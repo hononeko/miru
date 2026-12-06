@@ -16,6 +16,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -35,6 +36,8 @@ internal fun createTautulliCompatService(
     libraryRepository: LibraryRepository,
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository?,
+    activeSessionRepository: ActiveSessionRepository? = null,
+    mediaServerRepository: MediaServerRepository? = null,
 ): TautulliCompatService =
     TautulliCompatService(
         playbackHistoryRepository = playbackHistoryRepository,
@@ -46,6 +49,9 @@ internal fun createTautulliCompatService(
         },
         plexAdapter = { mediaServerRegistry.runtimeForServerType("plex")?.adapter?.currentDelegate() },
         authAccountRepository = authAccountRepository,
+        activeSessionRepository = activeSessionRepository,
+        liveTechnicalProvider = { mediaServerRegistry.currentLiveTechnical() },
+        mediaServerRepository = mediaServerRepository,
     )
 
 @Suppress("LongParameterList")

@@ -9,6 +9,8 @@ import app.hononeko.miru.service.TAUTULLI_DEFAULT_QUERY_DAYS
 import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.service.TautulliHistoryQuery
 import app.hononeko.miru.service.TautulliHomeStatsQuery
+import app.hononeko.miru.service.TautulliLibrariesSortField
+import app.hononeko.miru.service.TautulliLibrariesTableQuery
 import app.hononeko.miru.service.TautulliStat
 import arrow.core.Either
 import arrow.core.raise.Raise
@@ -45,12 +47,17 @@ private const val DEFAULT_HISTORY_LENGTH = 25
 private val COMMANDS =
     listOf(
         "arnold",
+        "get_activity",
         "get_children_metadata",
         "get_history",
         "get_home_stats",
         "get_item_user_stats",
         "get_item_watch_time_stats",
+        "get_libraries",
+        "get_libraries_table",
+        "get_library_names",
         "get_metadata",
+        "get_server_info",
         "get_tautulli_info",
         "get_user_watch_time_stats",
         "get_users",
@@ -76,7 +83,21 @@ private val UNSUPPORTED_PARAMETERS =
                 "search",
                 "json_data",
             ),
+        "get_libraries_table" to listOf("json_data"),
         "status" to listOf("check"),
+    )
+
+private val LIBRARIES_TABLE_SORT_FIELDS =
+    mapOf(
+        "section_name" to TautulliLibrariesSortField.SECTION_NAME,
+        "section_type" to TautulliLibrariesSortField.SECTION_TYPE,
+        "count" to TautulliLibrariesSortField.COUNT,
+        "parent_count" to TautulliLibrariesSortField.PARENT_COUNT,
+        "child_count" to TautulliLibrariesSortField.CHILD_COUNT,
+        "last_accessed" to TautulliLibrariesSortField.LAST_ACCESSED,
+        "last_played" to TautulliLibrariesSortField.LAST_PLAYED,
+        "plays" to TautulliLibrariesSortField.PLAYS,
+        "duration" to TautulliLibrariesSortField.DURATION,
     )
 
 private val HISTORY_SORT_FIELDS =
@@ -118,6 +139,11 @@ fun Route.tautulliCompatRoutes(
                         rejectUnsupported(command, params)
                         when (command) {
                             "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
+                            "get_server_info" -> TautulliAnswer(tautulliCompatService.serverInfo().bind().toTautulliServerInfo())
+                            "get_activity" -> activity(params, tautulliCompatService)
+                            "get_libraries" -> TautulliAnswer(tautulliCompatService.libraries().bind().toTautulliLibraries())
+                            "get_library_names" -> TautulliAnswer(tautulliCompatService.libraries().bind().toTautulliLibraryNames())
+                            "get_libraries_table" -> librariesTable(params, tautulliCompatService)
                             "get_metadata" ->
                                 TautulliAnswer(tautulliCompatService.metadata(requiredId(params, "rating_key")).bind().toTautulliMetadata())
                             "get_children_metadata" ->
@@ -163,6 +189,45 @@ private fun Raise<MiruError>.rejectUnsupported(
     UNSUPPORTED_PARAMETERS[command].orEmpty().forEach { name ->
         ensure(params.text(name) == null) { unsupported(name) }
     }
+}
+
+private suspend fun Raise<MiruError>.activity(
+    params: Parameters,
+    service: TautulliCompatService,
+): TautulliAnswer =
+    TautulliAnswer(
+        service
+            .activity(
+                sessionKey = params.text("session_key"),
+                sessionId = params.text("session_id"),
+            ).bind()
+            .toTautulliActivity(),
+    )
+
+private suspend fun Raise<MiruError>.librariesTable(
+    params: Parameters,
+    service: TautulliCompatService,
+): TautulliAnswer {
+    val sortBy =
+        ensureNotNull(LIBRARIES_TABLE_SORT_FIELDS[params.text("order_column") ?: "section_name"]) {
+            MiruError.ValidationError("order_column must be one of ${LIBRARIES_TABLE_SORT_FIELDS.keys.joinToString(", ")}")
+        }
+    val sortDir =
+        when ((params.text("order_dir") ?: "asc").lowercase()) {
+            "asc" -> HistorySortDirection.ASC
+            "desc" -> HistorySortDirection.DESC
+            else -> raise(MiruError.ValidationError("order_dir must be asc or desc"))
+        }
+    val query =
+        TautulliLibrariesTableQuery(
+            sortBy = sortBy,
+            sortDir = sortDir,
+            search = params.text("search"),
+            start = int(params, "start", default = 0, range = 0..Int.MAX_VALUE),
+            length = int(params, "length", default = DEFAULT_HISTORY_LENGTH, range = 1..MAX_HISTORY_LENGTH),
+        )
+    val draw = int(params, "draw", default = 1, range = 0..Int.MAX_VALUE)
+    return TautulliAnswer(service.librariesTable(query).bind().toTautulliLibrariesTable(draw))
 }
 
 private suspend fun Raise<MiruError>.homeStats(

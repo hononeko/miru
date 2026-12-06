@@ -23,7 +23,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
 | `ScheduledJobRoutes.kt` | `/api/v1/admin/jobs*` | `ADMIN` (`PATCH`/`POST` also `leaderOnly`) | `ScheduledJobService`, `ScheduledJobDtos.kt` |
 | `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli*` (multipart `/tautulli`, chunked `/uploads*` & `/jobs/{jobId}`) | `ADMIN` | `TautulliImporterService`, `TautulliImportJobManager` (legacy 256 MiB multipart + 8 MiB chunked compressed staging up to 1 GiB + async polling) |
-| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa, Seerr & Maintainerr compat envelope, see `docs/tautulli-api.md` |
+| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant compat envelope, see `docs/tautulli-api.md` |
 | `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
 Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO helpers in `HttpDtoSupport.kt`) and `src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
@@ -42,7 +42,7 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
 | `StreamControlService.kt` | Manual stream termination, guardrail rule CRUD, termination audit log, emits `WebhookEvent.StreamTerminated` via `WebhookEmitter` |
 | `StreamGuardrailEvaluator.kt`, `StreamGuardrailRunner.kt` | Stateful 4K transcode, paused timeout, and concurrent-stream policy evaluator + event/ticker runner (`DISABLED`/`WARN`/`ENFORCE`) |
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
-| `TautulliCompatService.kt` | Tautulli-compatible `get_home_stats`, history, watch-time, user and Plex hierarchy queries |
+| `TautulliCompatService.kt` | Tautulli-compatible `get_activity`, `get_users`, `get_server_info`, `get_home_stats` (incl. `top_users`), `get_history`, library summaries, watch-time & Plex hierarchy queries |
 | `ReleaseCheckService.kt` | Leader-scheduled GitHub Releases SemVer check (`UPDATE_CHECK_ENABLED`, fail-open) persisted in `release_check_state` for non-blocking leader/follower reads |
 | `MediaServerStatusService.kt`, `MediaServerOnboardingService.kt`, `MediaServerManagementService.kt`, `MediaUserSyncService.kt`, `MediaSectionAccessChecker.kt`, `PlexOAuthService.kt`, `JellyfinQuickConnectService.kt` | Covered in `media-servers-and-realtime.md` |
 

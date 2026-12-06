@@ -2,16 +2,23 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.ActiveSessionKey
+import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
@@ -19,17 +26,24 @@ import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
 import arrow.core.raise.ensureNotNull
+import java.net.URI
 import java.time.LocalDate
 import java.time.ZoneOffset
+import java.util.concurrent.ConcurrentHashMap
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private const val DEFAULT_SERVER_INFO_CACHE_TTL_MS = 60_000L
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
 private val WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode", "track")
+private val SECTION_KEY_ORDER: Comparator<String> =
+    compareBy<String>({ it.toLongOrNull() == null }, { it.toLongOrNull() ?: 0L }, { it })
 
-/** The home statistics of Tautulli that are about media, in Tautulli's order. */
+/** The home statistics of Tautulli supported by Miru, in Tautulli's order. */
 enum class TautulliStat(
     val id: String,
     val title: String,
-    val mediaType: String,
+    val mediaType: String?,
     val popular: Boolean,
 ) {
     TOP_MOVIES("top_movies", "Most Watched Movies", "movie", popular = false),
@@ -38,6 +52,7 @@ enum class TautulliStat(
     POPULAR_TV("popular_tv", "Most Popular TV Shows", "episode", popular = true),
     TOP_MUSIC("top_music", "Most Played Artists", "track", popular = false),
     POPULAR_MUSIC("popular_music", "Most Popular Artists", "track", popular = true),
+    TOP_USERS("top_users", "Most Active Users", mediaType = null, popular = false),
 }
 
 data class TautulliHomeStatsQuery(
@@ -53,8 +68,10 @@ data class TautulliHomeStatsQuery(
 
 data class TautulliHomeStat(
     val stat: TautulliStat,
-    val rows: List<TautulliMediaStat>,
+    val rows: List<TautulliHomeStatRow>,
 )
+
+sealed interface TautulliHomeStatRow
 
 /** A movie, show or artist with its plays. [ratingKey] is the one of the movie, show or artist itself. */
 data class TautulliMediaStat(
@@ -68,6 +85,81 @@ data class TautulliMediaStat(
     val durationSec: Long,
     val users: Int,
     val lastStartedAtMs: Long,
+) : TautulliHomeStatRow
+
+/** A user with their total plays and duration in the `top_users` home statistic. */
+data class TautulliUserStat(
+    val user: UserRecord,
+    val plays: Int,
+    val durationSec: Long,
+    val lastStartedAtMs: Long,
+) : TautulliHomeStatRow
+
+data class TautulliActivitySession(
+    val session: ActiveSessionRecord,
+    val user: UserRecord?,
+    val liveTech: StreamTechnicalInfo?,
+    val libraryName: String?,
+    val grandparentRatingKey: String?,
+)
+
+data class TautulliActivity(
+    val sessions: List<TautulliActivitySession>,
+    val matchedSession: TautulliActivitySession?,
+    val filtered: Boolean,
+)
+
+data class TautulliUserInfo(
+    val user: UserRecord,
+    val sharedLibraries: List<String>,
+)
+
+data class TautulliServerInfo(
+    val identifier: String,
+    val name: String,
+    val platform: String,
+    val version: String,
+    val ip: String,
+    val port: Int,
+    val ssl: Boolean,
+    val url: String,
+)
+
+enum class TautulliLibrariesSortField {
+    SECTION_NAME,
+    SECTION_TYPE,
+    COUNT,
+    PARENT_COUNT,
+    CHILD_COUNT,
+    LAST_ACCESSED,
+    LAST_PLAYED,
+    PLAYS,
+    DURATION,
+}
+
+data class TautulliLibrariesTableQuery(
+    val sortBy: TautulliLibrariesSortField = TautulliLibrariesSortField.SECTION_NAME,
+    val sortDir: HistorySortDirection = HistorySortDirection.ASC,
+    val search: String? = null,
+    val start: Int = 0,
+    val length: Int = 25,
+)
+
+data class TautulliLibraryTableRow(
+    val rowId: Int,
+    val section: LibrarySectionRecord,
+    val plays: Long,
+    val durationSec: Long,
+    val lastStartedAtMs: Long?,
+    val lastPlayedTitle: String,
+    val lastRatingKey: String?,
+    val lastMediaType: String?,
+)
+
+data class TautulliLibrariesTable(
+    val rows: List<TautulliLibraryTableRow>,
+    val filteredCount: Int,
+    val totalCount: Int,
 )
 
 data class TautulliHistoryQuery(
@@ -130,12 +222,31 @@ class TautulliCompatService(
     /** Names users by their account's name, like the rest of Miru does; it is what `friendly_name` answers. */
     private val authAccountRepository: AuthAccountRepository? = null,
     private val plexAdapter: () -> MediaServerAdapter? = { null },
+    private val activeSessionRepository: ActiveSessionRepository? = null,
+    private val liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
+    private val mediaServerRepository: MediaServerRepository? = null,
+    private val serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
 ) {
+    private data class CachedServerIdentity(
+        val identity: ServerIdentity,
+        val fetchedAtMs: Long,
+    )
+
+    private val serverIdentityCache = ConcurrentHashMap<String, CachedServerIdentity>()
+
     suspend fun homeStats(query: TautulliHomeStatsQuery): Either<MiruError, List<TautulliHomeStat>> =
         either {
             val serverId = serverIdProvider().bind()
-            val mediaTypes = query.stats.mapTo(HashSet()) { it.mediaType }
-            val accumulator = MediaStatAccumulator(libraryRepository.findGrandparents(serverId).bind())
+            val includeUsers = TautulliStat.TOP_USERS in query.stats
+            val includeMedia = query.stats.any { it.mediaType != null }
+            val mediaTypes =
+                buildSet {
+                    query.stats.mapNotNullTo(this) { it.mediaType }
+                    if (includeUsers) addAll(WATCH_TIME_MEDIA_TYPES)
+                }
+            val mediaAccumulator =
+                if (includeMedia) MediaStatAccumulator(libraryRepository.findGrandparents(serverId).bind()) else null
+            val userAccumulator = if (includeUsers) UserStatAccumulator() else null
 
             playbackHistoryRepository
                 .forEachMediaPlay(
@@ -145,22 +256,100 @@ class TautulliCompatService(
                     userIds = query.userIds?.let { resolveUserIds(serverId, it) },
                 ) { row ->
                     if (query.sectionId == null || row.sectionKey == query.sectionId) {
-                        accumulator.record(row)
+                        mediaAccumulator?.record(row)
+                        userAccumulator?.record(row)
                     }
                 }.bind()
 
+            val topUserRows =
+                if (userAccumulator != null) {
+                    val named = namedUsers(userAccumulator.userIds()).bind()
+                    userAccumulator
+                        .stats(named)
+                        .sortedWith(userRanking(query.byDuration))
+                        .drop(query.start)
+                        .take(query.count)
+                } else {
+                    emptyList()
+                }
+
             query.stats.map { stat ->
-                TautulliHomeStat(
-                    stat = stat,
-                    rows =
-                        accumulator
-                            .stats(stat.mediaType)
+                val rows: List<TautulliHomeStatRow> =
+                    if (stat.mediaType == null) {
+                        topUserRows
+                    } else {
+                        mediaAccumulator
+                            ?.stats(stat.mediaType)
+                            .orEmpty()
                             .sortedWith(ranking(stat, query.byDuration))
                             .drop(query.start)
-                            .take(query.count),
-                )
+                            .take(query.count)
+                    }
+                TautulliHomeStat(stat = stat, rows = rows)
             }
         }
+
+    suspend fun activity(
+        sessionKey: String? = null,
+        sessionId: String? = null,
+    ): Either<MiruError, TautulliActivity> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val normalizedKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
+            val filtered = normalizedKey != null || normalizedId != null
+
+            val serverSessions =
+                activeSessionRepository
+                    ?.findAll()
+                    ?.bind()
+                    .orEmpty()
+                    .filter { it.serverId == serverId }
+
+            if (filtered) {
+                val matched =
+                    serverSessions.firstOrNull { session ->
+                        (normalizedKey == null || session.sessionKey == normalizedKey) &&
+                            (normalizedId == null || session.sessionId == normalizedId)
+                    }
+                        ?: return@either TautulliActivity(sessions = emptyList(), matchedSession = null, filtered = true)
+                val enriched = enrichActivitySessions(serverId, listOf(matched)).single()
+                return@either TautulliActivity(sessions = listOf(enriched), matchedSession = enriched, filtered = true)
+            }
+
+            if (serverSessions.isEmpty()) {
+                return@either TautulliActivity(sessions = emptyList(), matchedSession = null, filtered = false)
+            }
+
+            val enriched = enrichActivitySessions(serverId, serverSessions)
+            TautulliActivity(sessions = enriched, matchedSession = null, filtered = false)
+        }
+
+    private suspend fun Raise<MiruError>.enrichActivitySessions(
+        serverId: String,
+        sessions: List<ActiveSessionRecord>,
+    ): List<TautulliActivitySession> {
+        val liveTechByKey = liveTechnicalProvider()
+        val users = namedUsers(sessions.map { it.userId }).bind()
+        val sectionNames =
+            libraryRepository
+                .findSectionsByServer(serverId)
+                .bind()
+                .associate { it.sectionKey to it.title }
+        val grandparentKeys =
+            libraryRepository
+                .findGrandparentKeys(serverId, sessions.mapTo(HashSet()) { it.media.ratingKey })
+                .bind()
+        return sessions.map { session ->
+            TautulliActivitySession(
+                session = session,
+                user = users[session.userId],
+                liveTech = liveTechByKey[session.key],
+                libraryName = session.media.librarySectionKey?.let { sectionNames[it] },
+                grandparentRatingKey = grandparentKeys[session.media.ratingKey],
+            )
+        }
+    }
 
     suspend fun history(query: TautulliHistoryQuery): Either<MiruError, TautulliHistory> =
         either {
@@ -226,12 +415,177 @@ class TautulliCompatService(
     suspend fun children(ratingKey: String): Either<MiruError, List<MediaItemDetails>> =
         either { requirePlex().fetchMediaChildren(ratingKey).bind() }
 
-    suspend fun users(): Either<MiruError, List<UserRecord>> =
+    suspend fun users(): Either<MiruError, List<TautulliUserInfo>> =
         either {
-            val users = userRepository.findByServer(serverIdProvider().bind()).bind()
-            val named = namedUsers(users.map { it.id }).bind()
-            users.map { named[it.id] ?: it }
+            val serverId = serverIdProvider().bind()
+            val activeUsers = userRepository.findByServer(serverId).bind().filterNot { it.isDeactivated }
+            val named = namedUsers(activeUsers.map { it.id }).bind()
+            val accessByExternalId =
+                libraryRepository
+                    .findUserLibraryAccessByServer(serverId)
+                    .bind()
+                    .associateBy { it.externalUserId }
+            val allSectionKeys =
+                if (accessByExternalId.values.any { it.allLibraries }) {
+                    libraryRepository
+                        .findSectionsByServer(serverId)
+                        .bind()
+                        .map { it.sectionKey }
+                        .sortedWith(SECTION_KEY_ORDER)
+                } else {
+                    emptyList()
+                }
+            activeUsers.map { user ->
+                val access = accessByExternalId[user.externalUserId]
+                val sharedLibraries =
+                    when {
+                        access == null -> emptyList()
+                        access.allLibraries -> allSectionKeys
+                        else -> access.sectionKeys.sortedWith(SECTION_KEY_ORDER)
+                    }
+                TautulliUserInfo(
+                    user = named[user.id] ?: user,
+                    sharedLibraries = sharedLibraries,
+                )
+            }
         }
+
+    suspend fun serverInfo(): Either<MiruError, TautulliServerInfo> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val dbRecord = mediaServerRepository?.findById(serverId)?.bind()
+            val identity = fetchCachedServerIdentity(serverId)
+            if (dbRecord == null && identity == null) {
+                raise(MiruError.UpstreamUnavailable("plex", "Plex server information is unavailable"))
+            }
+            val parsedUrl = parseServerUrl(dbRecord?.baseUrl)
+            TautulliServerInfo(
+                identifier =
+                    identity?.machineIdentifier?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+                        ?: dbRecord?.machineId.orEmpty(),
+                name = dbRecord?.name?.trim()?.takeIf { it.isNotEmpty() } ?: identity?.friendlyName.orEmpty(),
+                platform = identity?.platform?.trim().orEmpty(),
+                version =
+                    identity?.version?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }.orEmpty(),
+                ip = parsedUrl.ip,
+                port = parsedUrl.port,
+                ssl = parsedUrl.ssl,
+                url = parsedUrl.url,
+            )
+        }
+
+    suspend fun libraries(): Either<MiruError, List<LibrarySectionRecord>> =
+        either {
+            libraryRepository.findSectionsByServer(serverIdProvider().bind()).bind()
+        }
+
+    suspend fun librariesTable(query: TautulliLibrariesTableQuery): Either<MiruError, TautulliLibrariesTable> =
+        either {
+            val serverId = serverIdProvider().bind()
+            val sections = libraryRepository.findSectionsByServer(serverId).bind()
+            val summariesBySection = playbackHistoryRepository.summarizeByLibrarySection(serverId).bind()
+            val allRows =
+                sections.mapIndexed { index, section ->
+                    val summary = summariesBySection[section.sectionKey]
+                    val lastPlayedTitle =
+                        summary?.let {
+                            listOfNotNull(it.lastGrandparentTitle?.takeIf(String::isNotBlank), it.lastTitle).joinToString(" - ")
+                        }.orEmpty()
+                    TautulliLibraryTableRow(
+                        rowId = index + 1,
+                        section = section,
+                        plays = summary?.plays ?: 0L,
+                        durationSec = summary?.durationSec ?: 0L,
+                        lastStartedAtMs = summary?.lastStartedAtMs,
+                        lastPlayedTitle = lastPlayedTitle,
+                        lastRatingKey = summary?.lastRatingKey,
+                        lastMediaType = summary?.lastMediaType,
+                    )
+                }
+            val normalizedSearch = query.search?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+            val filteredRows =
+                if (normalizedSearch == null) {
+                    allRows
+                } else {
+                    allRows.filter { row ->
+                        row.section.title.lowercase().contains(normalizedSearch) ||
+                            row.section.sectionType.lowercase().contains(normalizedSearch) ||
+                            row.section.sectionKey.lowercase().contains(normalizedSearch) ||
+                            row.lastPlayedTitle.lowercase().contains(normalizedSearch)
+                    }
+                }
+            val sortedRows = filteredRows.sortedWith(libraryTableComparator(query.sortBy, query.sortDir))
+            TautulliLibrariesTable(
+                rows = sortedRows.drop(query.start).take(query.length),
+                filteredCount = filteredRows.size,
+                totalCount = allRows.size,
+            )
+        }
+
+    private suspend fun fetchCachedServerIdentity(serverId: String): ServerIdentity? {
+        val now = clock()
+        val cached = serverIdentityCache[serverId]
+        if (cached != null && now - cached.fetchedAtMs < serverInfoCacheTtlMs) {
+            return cached.identity
+        }
+        val fresh = plexAdapter()?.checkHealth()?.getOrNull() ?: return null
+        serverIdentityCache[serverId] = CachedServerIdentity(identity = fresh, fetchedAtMs = now)
+        return fresh
+    }
+
+    private data class ParsedServerUrl(
+        val ip: String,
+        val port: Int,
+        val ssl: Boolean,
+        val url: String,
+    )
+
+    private fun parseServerUrl(rawBaseUrl: String?): ParsedServerUrl {
+        val trimmed = rawBaseUrl?.trim()?.trimEnd('/').orEmpty()
+        if (trimmed.isEmpty()) {
+            return ParsedServerUrl(ip = "", port = 0, ssl = false, url = "")
+        }
+        val uri = Either.catch { URI(trimmed) }.getOrNull()
+        val scheme = uri?.scheme?.lowercase()
+        val ssl = scheme == "https"
+        val host = uri?.host.orEmpty()
+        val port =
+            uri?.port?.takeIf { it > 0 }
+                ?: when (scheme) {
+                    "https" -> HTTPS_DEFAULT_PORT
+                    "http" -> HTTP_DEFAULT_PORT
+                    else -> 0
+                }
+        val hasEmbeddedUserInfo = !uri?.rawUserInfo.isNullOrEmpty()
+        val sanitizedUrl =
+            if (hasEmbeddedUserInfo && !scheme.isNullOrEmpty() && host.isNotEmpty()) {
+                val portPart = if (uri.port > 0) ":${uri.port}" else ""
+                "$scheme://$host$portPart${uri.rawPath.orEmpty()}".trimEnd('/')
+            } else {
+                trimmed
+            }
+        return ParsedServerUrl(ip = host, port = port, ssl = ssl, url = sanitizedUrl)
+    }
+
+    private fun libraryTableComparator(
+        sortBy: TautulliLibrariesSortField,
+        sortDir: HistorySortDirection,
+    ): Comparator<TautulliLibraryTableRow> {
+        val primary: Comparator<TautulliLibraryTableRow> =
+            when (sortBy) {
+                TautulliLibrariesSortField.SECTION_NAME -> compareBy { it.section.title.lowercase() }
+                TautulliLibrariesSortField.SECTION_TYPE -> compareBy { it.section.sectionType.lowercase() }
+                TautulliLibrariesSortField.COUNT -> compareBy { it.section.itemCount }
+                TautulliLibrariesSortField.PARENT_COUNT -> compareBy { it.section.childCount }
+                TautulliLibrariesSortField.CHILD_COUNT -> compareBy { it.section.leafCount }
+                TautulliLibrariesSortField.LAST_ACCESSED -> compareBy { it.lastStartedAtMs ?: Long.MIN_VALUE }
+                TautulliLibrariesSortField.LAST_PLAYED -> compareBy { it.lastPlayedTitle.lowercase() }
+                TautulliLibrariesSortField.PLAYS -> compareBy { it.plays }
+                TautulliLibrariesSortField.DURATION -> compareBy { it.durationSec }
+            }
+        val directed = if (sortDir == HistorySortDirection.DESC) primary.reversed() else primary
+        return directed.thenBy { it.section.title.lowercase() }.thenBy { it.section.sectionKey }
+    }
 
     /**
      * The watch time of an item in each window of [queryDays]. The item is a movie, episode or track by its own rating
@@ -345,7 +699,49 @@ class TautulliCompatService(
         return ranking.thenByDescending { it.lastStartedAtMs }.thenBy { it.ratingKey }
     }
 
+    private fun userRanking(byDuration: Boolean): Comparator<TautulliUserStat> {
+        val primary =
+            if (byDuration) {
+                compareByDescending<TautulliUserStat> { it.durationSec }.thenByDescending { it.plays }
+            } else {
+                compareByDescending<TautulliUserStat> { it.plays }.thenByDescending { it.durationSec }
+            }
+        return primary.thenByDescending { it.lastStartedAtMs }.thenBy { it.user.externalUserId }
+    }
+
     private fun LocalDate.startOfDayMs(): Long = atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
+}
+
+private class UserStatAccumulator {
+    private class Totals {
+        var plays = 0
+        var durationSec = 0L
+        var lastStartedAtMs = Long.MIN_VALUE
+    }
+
+    private val totalsByUserId = LinkedHashMap<String, Totals>()
+
+    fun record(row: MediaPlayRow) {
+        val totals = totalsByUserId.getOrPut(row.userId) { Totals() }
+        totals.plays++
+        totals.durationSec += row.watchedDurationSec
+        if (row.startedAtMs > totals.lastStartedAtMs) {
+            totals.lastStartedAtMs = row.startedAtMs
+        }
+    }
+
+    fun userIds(): Set<String> = totalsByUserId.keys
+
+    fun stats(usersById: Map<String, UserRecord>): List<TautulliUserStat> =
+        totalsByUserId.entries.mapNotNull { (userId, totals) ->
+            val user = usersById[userId] ?: return@mapNotNull null
+            TautulliUserStat(
+                user = user,
+                plays = totals.plays,
+                durationSec = totals.durationSec,
+                lastStartedAtMs = totals.lastStartedAtMs,
+            )
+        }
 }
 
 /**

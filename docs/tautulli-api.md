@@ -1,11 +1,14 @@
 # Tautulli API
 
-Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending-tautulli/api-reference) that [Kometa](https://kometa.wiki), [Seerr](https://docs.seerr.dev) and Maintainerr use, so that they can read from Miru instead of Tautulli. It is off by default.
+Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending-tautulli/api-reference) that [Kometa](https://kometa.wiki), [Seerr](https://docs.seerr.dev), Maintainerr, [Homepage](https://gethomepage.dev), [Homarr](https://homarr.dev), and [Home Assistant](https://www.home-assistant.io/integrations/tautulli/) use, so that they can read from Miru instead of Tautulli. It is off by default.
 
 - [Setup](#setup)
   - [Kometa](#kometa)
   - [Seerr](#seerr)
   - [Maintainerr](#maintainerr)
+  - [Homepage](#homepage)
+  - [Homarr](#homarr)
+  - [Home Assistant](#home-assistant)
 - [Commands](#commands)
 - [Differences from Tautulli](#differences-from-tautulli)
 
@@ -15,7 +18,7 @@ Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending
 2. Create an API key with the role `ADMIN` on the Admin page. Keys with the role `USER` are refused, because tools take the answers to be about everyone.
 3. Set up the tool as below.
 
-Tools send the key in the URL. Miru does not log it, but reverse proxies usually do, so use an address that reaches Miru directly. The key is also accepted in the `X-Api-Key` header.
+Tools send the key in the URL (`?apikey=...`). Miru does not log it, but reverse proxies usually do, so use an address that reaches Miru directly. The key is also accepted in the `X-Api-Key` header. All `/api/v2` responses include `Cache-Control: no-store`.
 
 The shows of episodes and the artists of tracks come from Miru's library scan. After an upgrade from a version without this API, Miru scans the libraries once when it starts; until that is done, shows and artists are missing from the statistics.
 
@@ -50,14 +53,94 @@ Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{Exte
 
 ### Maintainerr
 
-In Maintainerr's Tautulli settings, enter the direct Miru URL and an
-administrator API key. Use a Miru instance connected to the same Plex server
-as Maintainerr. Verify watch-based rule results with deletion disabled before
-relying on them.
+In Maintainerr's Tautulli settings, enter the direct Miru URL and an administrator API key. Use a Miru instance connected to the same Plex server as Maintainerr. Verify watch-based rule results with deletion disabled before relying on them.
 
-Show and season history follows the current Plex episode hierarchy. Episodes
-removed from Plex may be absent from these grouped results. A Plex hierarchy
-request that fails or returns an incomplete page fails the API request.
+Show and season history follows the current Plex episode hierarchy. Episodes removed from Plex may be absent from these grouped results. A Plex hierarchy request that fails or returns an incomplete page fails the API request.
+
+### Homepage
+
+In Homepage's `services.yaml`, point the built-in `tautulli` widget at Miru:
+
+```yaml
+- Miru:
+    href: https://miru.example.com
+    icon: mdi-television-play
+    widget:
+      type: tautulli
+      url: http://miru:8080
+      key: miru_...
+      enableUser: true
+      showEpisodeNumber: true
+      expandOneStreamToTwoRows: true
+```
+
+When no streams are playing, `get_activity` returns a complete idle activity object (`stream_count: 0`, `sessions: []`), and episode indices (`media_index`, `parent_media_index`) are always non-null so `showEpisodeNumber: true` renders cleanly.
+
+### Homarr
+
+Homarr does not ship a native Tautulli integration, so connect Miru using a **Custom Widget** (`homarr-custom-widget-v2`).
+
+Import the template below in Homarr (**Board → Add Widget → Custom Widget → Import JSON**) and replace `http://miru:8080` and `miru_...` with your Miru address and `ADMIN` API key:
+
+```json
+{
+  "schema": "homarr-custom-widget-v2",
+  "name": "Miru Live Activity (Tautulli API)",
+  "request": {
+    "url": "http://miru:8080/api/v2?cmd=get_activity",
+    "method": "GET",
+    "headers": {
+      "X-Api-Key": "miru_..."
+    }
+  },
+  "refreshIntervalSeconds": 15,
+  "fields": [
+    {
+      "label": "Active Streams",
+      "path": "$.response.data.stream_count"
+    },
+    {
+      "label": "Direct Play",
+      "path": "$.response.data.stream_count_direct_play"
+    },
+    {
+      "label": "Direct Stream",
+      "path": "$.response.data.stream_count_direct_stream"
+    },
+    {
+      "label": "Transcoding",
+      "path": "$.response.data.stream_count_transcode"
+    },
+    {
+      "label": "Total Bandwidth (kbps)",
+      "path": "$.response.data.total_bandwidth"
+    }
+  ]
+}
+```
+
+For library counts and playback summaries in a second custom widget, query `get_libraries` or `get_libraries_table`:
+
+```text
+GET http://miru:8080/api/v2?cmd=get_libraries_table&order_column=plays&order_dir=desc
+Header: X-Api-Key: miru_...
+```
+
+Each entry in `$.response.data.data[]` includes `section_name`, `section_type`, `count`, `parent_count`, `child_count`, `plays`, `duration`, and `last_played`.
+
+### Home Assistant
+
+Miru works with Home Assistant's built-in **Tautulli** integration (`pytautulli`):
+
+1. Open **Settings → Devices & Services → Add Integration → Tautulli**.
+2. Enter Miru's URL (for example `http://miru:8080`) and your `ADMIN` API key.
+3. Home Assistant validates credentials via `get_server_info` (returning HTTP `401` on invalid keys so re-authentication triggers cleanly) and polls `get_activity`, `get_home_stats`, and `get_users`.
+
+Supported sensors in Home Assistant:
+
+- **Global activity sensors:** active stream count, direct play count, direct stream count, transcode count, total bandwidth, LAN bandwidth, and WAN bandwidth (`get_activity`).
+- **Home statistics sensors:** top movie, top TV show, top artist, and top user (`get_home_stats`, including `top_users`).
+- **Per-user sensors:** registered for each active Plex user returned by `get_users`, matching live playback state, title, progress, and transcode metadata by `user_id` against `get_activity`.
 
 ## Commands
 
@@ -65,32 +148,41 @@ request that fails or returns an incomplete page fails the API request.
 
 | Command | Parameters | Used by |
 | --- | --- | --- |
-| `get_home_stats` | `time_range` (days, default 30), `stats_count` (default 10, up to 10,000), `stats_start`, `stats_type` (`plays` or `duration`), `stat_id`, `section_id`, `user_id` | Kometa |
+| `get_activity` | `session_key`, `session_id` | Homepage, Homarr, Home Assistant |
+| `get_users` | | Home Assistant, Maintainerr |
+| `get_server_info` | | Home Assistant |
+| `get_home_stats` | `time_range` (days, default 30), `stats_count` (default 10, up to 10,000), `stats_start`, `stats_type` (`plays` or `duration`), `stat_id`, `section_id`, `user_id` | Kometa, Home Assistant |
 | `get_history` | `section_id`, `user_id`, `rating_key`, `parent_rating_key`, `grandparent_rating_key`, `media_type`, `after`, `before`, `order_column` (`date`, `started`, `stopped`, `duration` or `full_title`), `order_dir`, `start`, `length` (default 25, up to 1,000), `draw` | Kometa, Seerr, Maintainerr |
+| `get_libraries` | | Homarr, homelab dashboards |
+| `get_library_names` | | Homarr, homelab dashboards |
+| `get_libraries_table` | `draw`, `start`, `length` (default 25, up to 1,000), `order_column` (`section_name`, `section_type`, `count`, `parent_count`, `child_count`, `last_accessed`, `last_played`, `plays` or `duration`), `order_dir` (`asc` or `desc`), `search` | Homarr, homelab dashboards |
 | `get_metadata` | `rating_key` (required) | Maintainerr |
 | `get_children_metadata` | `rating_key` (required) | Maintainerr |
-| `get_users` | | Maintainerr |
 | `get_item_watch_time_stats` | `rating_key` (required), `query_days` | Seerr |
 | `get_item_user_stats` | `rating_key` (required) | Seerr |
 | `get_user_watch_time_stats` | `user_id` (required), `query_days` | Seerr |
 | `get_tautulli_info` | | Kometa, Seerr |
-| `status` | | |
-| `arnold` | | |
+| `status` | | Health checks |
+| `arnold` | | Diagnostics |
 
-- `stat_id` is `top_movies`, `popular_movies`, `top_tv`, `popular_tv`, `top_music` or `popular_music`. Without it, all of them are answered.
+- `stat_id` is `top_movies`, `popular_movies`, `top_tv`, `popular_tv`, `top_music`, `popular_music`, or `top_users`. Without it, all seven are answered.
 - `user_id` is the ID of a Plex account. `user_id`, and in `get_history` also `section_id`, `rating_key` and `media_type`, accept up to 100 comma-separated values (`parent_rating_key` and `grandparent_rating_key` accept up to 50).
 - `rating_key` of the item commands is the key of a movie, episode or track, or of a show or artist, whose plays are those of its episodes or tracks.
 - `query_days` is a list of days separated by commas (at most 50 values), by default `1,7,30,0`. Each window counts the plays that stopped in the last that many days, and `0` is all time. There is one answer per value, in that order.
+- `get_activity` returns the full activity summary (including when idle with `stream_count: 0` and `sessions: []`). Passing `session_key` and/or `session_id` returns the matching session object directly, or `{}` when no matching session is active.
 - `get_tautulli_info` answers the version of Tautulli that this follows, 2.19.1.
 
 ## Differences from Tautulli
 
-- **Refused parameters:** a filter that Tautulli has and Miru does not, such as `user` or `search` in `get_history`, or `media_type=collection` in the item commands, is an error (400). Without it, the answer would be about more plays than the tool asked for.
-- **Media server:** answers are about the Plex server Miru is connected to.
-- **Plays:** Miru keeps a resumed play as one, so `grouping` has no effect and `group_count` is always 1. `include_archived` has no effect either, as Miru does not archive users or libraries.
+- **Refused parameters:** a filter that Tautulli has and Miru does not, such as `user` or `search` in `get_history`, `json_data` in `get_history` or `get_libraries_table`, or `media_type=collection` in the item commands, is an error (400). Without it, the answer would be about more plays than the tool asked for.
+- **Plex-only scope:** `/api/v2` answers for the connected Plex server. Multi-server and Jellyfin per-server routing are tracked separately.
+- **Cached/fallback `get_server_info`:** `pms_version` and `pms_platform` come from a short-TTL cached live health check against Plex. If Plex is temporarily unreachable, Miru degrades gracefully to the stored server record in its database with empty `pms_version` and `pms_platform`. `pms_url_manual`, `pms_is_remote`, and `pms_plexpass` default to `0`.
+- **Library metadata defaults:** Miru does not store Plex library agents, thumbnails, artwork paths, or per-library archival/history flags. In `get_libraries`, `get_library_names`, and `get_libraries_table`, `agent`, `thumb`, and `art` are `""`, `is_active` and `keep_history` are `1`, and `is_archived` is `0`.
+- **User metadata defaults:** `get_users` returns only active (non-deactivated) users on the connected Plex server. `shared_libraries` reflects synced Plex library access; `is_home_user`, `is_allow_sync`, `is_restricted`, and `allow_guest` default to `0`, while `is_active`, `do_notify`, and `keep_history` default to `1`.
+- **Plays:** Miru keeps a resumed play as one, so `grouping` has no effect and `group_count` is always 1. `include_archived` has no effect either, as Miru does not archive libraries.
 - **Watch time:** `total_time` and `total_duration` are the time a play was watched. Tautulli's `total_time` is the time from start to stop without the time paused, which is usually close.
 - **Shows and artists:** plays of those that are no longer in the library are left out of `get_home_stats` and of the item commands, as there is no rating key to report them with. So are episodes that are gone if several shows in the library have their title.
 - **Seasons and albums:** Miru does not know their rating keys, so the item commands have no plays for them.
-- **Live TV** is only in the history.
+- **Live TV** is reported with `live: 1` and `media_type: "episode"` in `get_history` and `get_activity`, and is excluded from `get_home_stats` and watch-time totals.
 - **Dates** are in UTC.
-- **Empty fields:** what Miru does not know, such as `art`, `guid`, `labels`, `parent_rating_key` and `originally_available_at`, is there but empty. The IDs of plays (`row_id`, `reference_id`) are text. `get_history` has no `filter_duration` and `total_duration`.
+- **Empty fields:** what Miru does not know, such as `art`, `guid`, `labels`, `parent_rating_key` and `originally_available_at`, is there but empty. The IDs of plays (`row_id`, `reference_id`) in `get_history` are text. `get_history` has no `filter_duration` and `total_duration`.

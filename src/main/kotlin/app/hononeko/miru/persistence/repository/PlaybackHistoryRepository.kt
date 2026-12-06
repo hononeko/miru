@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
+import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
@@ -46,6 +47,7 @@ import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.SortOrder
+import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.count
@@ -63,6 +65,7 @@ import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.notInList
 import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -224,6 +227,11 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
         userIds: Set<String>,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, List<UserPlaybackBreakdownRow>>
+
+    /** Per-library-section play totals and latest play metadata for [serverId], keyed by `library_section_key`. */
+    suspend fun summarizeByLibrarySection(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> = Either.Right(emptyMap())
 
     /** Plays of [mediaTypes] on a server that stopped at or after [fromMs], oldest first. */
     suspend fun forEachMediaPlay(
@@ -1270,6 +1278,73 @@ class ExposedPlaybackHistoryRepository(
                 }
         }
     }
+
+    override suspend fun summarizeByLibrarySection(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> =
+        readDatabase.exposedReadQuery("playback_history_summarize_by_library_section") {
+            val sql =
+                """
+                WITH agg AS (
+                    SELECT
+                        library_section_key,
+                        COUNT(*) AS plays,
+                        COALESCE(SUM(watched_duration_sec), 0) AS duration_sec
+                    FROM playback_history
+                    WHERE server_id = ? AND library_section_key IS NOT NULL AND library_section_key <> ''
+                    GROUP BY library_section_key
+                ),
+                latest AS (
+                    SELECT
+                        library_section_key,
+                        started_at_ms,
+                        rating_key,
+                        media_type,
+                        title,
+                        grandparent_title,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY library_section_key
+                            ORDER BY started_at_ms DESC, stopped_at_ms DESC, id DESC
+                        ) AS rn
+                    FROM playback_history
+                    WHERE server_id = ? AND library_section_key IS NOT NULL AND library_section_key <> ''
+                )
+                SELECT
+                    a.library_section_key,
+                    a.plays,
+                    a.duration_sec,
+                    l.started_at_ms,
+                    l.rating_key,
+                    l.media_type,
+                    l.title,
+                    l.grandparent_title
+                FROM agg a
+                JOIN latest l ON l.library_section_key = a.library_section_key AND l.rn = 1
+                """.trimIndent()
+            val args =
+                listOf(
+                    TextColumnType() to serverId,
+                    TextColumnType() to serverId,
+                )
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                val result = LinkedHashMap<String, LibrarySectionPlaySummary>()
+                while (rs.next()) {
+                    val sectionKey = rs.getString("library_section_key")
+                    result[sectionKey] =
+                        LibrarySectionPlaySummary(
+                            sectionKey = sectionKey,
+                            plays = rs.getLong("plays"),
+                            durationSec = rs.getLong("duration_sec"),
+                            lastStartedAtMs = rs.getLong("started_at_ms"),
+                            lastRatingKey = rs.getString("rating_key"),
+                            lastMediaType = rs.getString("media_type"),
+                            lastTitle = rs.getString("title"),
+                            lastGrandparentTitle = rs.getString("grandparent_title"),
+                        )
+                }
+                result
+            }.orEmpty()
+        }
 
     private fun Op<Boolean>.onServer(serverId: String?): Op<Boolean> =
         if (serverId != null) this and (PlaybackHistoryTable.serverId eq serverId) else this

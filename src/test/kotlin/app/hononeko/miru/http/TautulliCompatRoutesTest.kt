@@ -839,7 +839,7 @@ class TautulliCompatRoutesTest :
                             .data.jsonArray
                             .map { it.jsonObject }
                     stats.map { it.getValue("stat_id").jsonPrimitive.content } shouldContainExactly
-                        listOf("top_movies", "popular_movies", "top_tv", "popular_tv", "top_music", "popular_music")
+                        listOf("top_movies", "popular_movies", "top_tv", "popular_tv", "top_music", "popular_music", "top_users")
 
                     val (top, popular) = stats.take(2).map { it.getValue("rows").jsonArray.single().jsonObject }
                     val fields =
@@ -1106,7 +1106,7 @@ class TautulliCompatRoutesTest :
                             "get_history" to ("media_type" to "collection"),
                             "get_history" to ("include_activity" to "1"),
                             "get_home_stats" to ("before" to "2026-01-01"),
-                            "get_home_stats" to ("stat_id" to "top_users"),
+                            "get_home_stats" to ("stat_id" to "top_platforms"),
                             "status" to ("check" to "database"),
                             "status" to ("out_type" to "xml"),
                         )

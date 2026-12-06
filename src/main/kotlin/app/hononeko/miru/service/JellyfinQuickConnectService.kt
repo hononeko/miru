@@ -1,8 +1,12 @@
-package app.hononeko.miru.adapter.jellyfin
+package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
+import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
+import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectPollOutcome
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
@@ -26,7 +30,7 @@ import org.slf4j.LoggerFactory
 import java.util.UUID
 
 private val quickConnectServiceLogger =
-    LoggerFactory.getLogger("app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService")
+    LoggerFactory.getLogger("app.hononeko.miru.service.JellyfinQuickConnectService")
 
 private const val MAX_ATTEMPTS = 64
 private const val MAX_ATTEMPTS_PER_ADMIN = 4
@@ -41,7 +45,7 @@ private const val NOT_ADMIN_MESSAGE = "Quick Connect must be approved by a Jelly
 /**
  * Coordinates Jellyfin Quick Connect onboarding, administrator verification, API key creation,
  * temporary session logout, AES-256-GCM credential persistence, reconnect cleanup, and live
- * [JellyfinRuntimeManager] hot-reload.
+ * [ServerInstanceRuntime] hot-reload.
  */
 @Suppress("LongParameterList")
 class JellyfinQuickConnectService(
@@ -49,7 +53,7 @@ class JellyfinQuickConnectService(
     private val encryptionKey: String?,
     private val quickConnectClient: JellyfinQuickConnectClient,
     private val mediaServerRepository: MediaServerRepository,
-    private val runtimeManager: JellyfinRuntimeManager,
+    private val runtimeManager: ServerInstanceRuntime,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,

@@ -1,16 +1,19 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -54,6 +57,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.ReconcileTrigger
 import ch.qos.logback.classic.Level
@@ -175,25 +179,31 @@ internal class DisconnectHarness(
     val qcClient = JellyfinQuickConnectClient({ qcHttpClient }, "1.0.0")
 
     val plexRuntime =
-        PlexRuntimeManager(
-            plexConfig = plexConfig,
+        ServerInstanceRuntime(
+            provider = PlexMediaServerProvider(httpClientEngineFactory = { plexEngine }, plexTvBaseUrl = "https://plex.tv"),
+            options = plexConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = sessionConfig,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { plexEngine },
-            encryptionKey = MGMT_ENCRYPTION_KEY,
-            plexTvBaseUrl = "https://plex.tv",
+            secretDecryptor = mediaServerSecretDecryptor(MGMT_ENCRYPTION_KEY),
             clock = { nowMs.get() },
         )
 
     val jfRuntime =
-        JellyfinRuntimeManager(
-            jellyfinConfig = jfConfig,
+        ServerInstanceRuntime(
+            provider =
+                JellyfinMediaServerProvider(
+                    httpClientEngineFactory = { jfEngine },
+                    revokeApiKey = { baseUrl, apiKey, deviceId ->
+                        qcClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
+                    },
+                    defaultDeviceId = "miru-jf-device",
+                ),
+            options = jfConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = sessionConfig,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { jfEngine },
-            encryptionKey = MGMT_ENCRYPTION_KEY,
+            secretDecryptor = mediaServerSecretDecryptor(MGMT_ENCRYPTION_KEY),
             clock = { nowMs.get() },
         )
 
@@ -201,7 +211,13 @@ internal class DisconnectHarness(
         MediaServerRegistry(
             runtimes = listOf(plexRuntime, jfRuntime),
             mediaServerRepository = serverRepo,
-            jellyfinConfig = jfConfig,
+        )
+
+    val statusService =
+        MediaServerStatusService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            userRepository = userRepo,
         )
 
     val metricsService =
@@ -217,11 +233,8 @@ internal class DisconnectHarness(
         MediaServerManagementService(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
+            mediaServerStatusService = statusService,
             encryptionKey = MGMT_ENCRYPTION_KEY,
-            jellyfinRevokeApiKey = { baseUrl, apiKey, deviceId ->
-                qcClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
-            },
-            jellyfinDefaultDeviceId = "miru-jf-device",
             onServerDisconnected = { metricsService.onServerDisconnected() },
             onServerRemoved = { id -> metricsService.onServerRemoved(id) },
             clock = { nowMs.get() },
@@ -269,6 +282,7 @@ internal class DisconnectHarness(
                 analyticsServices = createAnalyticsServices(historyRepo, userRepo, mediaServerRepository = serverRepo),
                 libraryQueryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
                 mediaServerRegistry = registry,
+                mediaServerStatusService = statusService,
                 mediaServerManagementService = managementService,
             )
         }
@@ -500,11 +514,12 @@ class MediaServerDisconnectAndRemoveTest :
 
                     // Simulated restart: a fresh runtime manager against the same DB stays dormant
                     val restartedRuntime =
-                        JellyfinRuntimeManager(
-                            jellyfinConfig = JellyfinConfig(websocketEnabled = false),
+                        ServerInstanceRuntime(
+                            provider = JellyfinMediaServerProvider(),
+                            options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
                             databaseHandle = harness.handle,
                             mediaServerRepository = harness.serverRepo,
-                            encryptionKey = MGMT_ENCRYPTION_KEY,
+                            secretDecryptor = mediaServerSecretDecryptor(MGMT_ENCRYPTION_KEY),
                         )
                     restartedRuntime.initialize().shouldBeRight() shouldBe false
                     restartedRuntime.isConfigured() shouldBe false
@@ -669,11 +684,12 @@ class MediaServerDisconnectAndRemoveTest :
 
                     // Fresh Plex runtime after disconnect stays dormant
                     val restartedPlex =
-                        PlexRuntimeManager(
-                            plexConfig = PlexConfig(websocketEnabled = false),
+                        ServerInstanceRuntime(
+                            provider = PlexMediaServerProvider(),
+                            options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
                             databaseHandle = harness.handle,
                             mediaServerRepository = harness.serverRepo,
-                            encryptionKey = MGMT_ENCRYPTION_KEY,
+                            secretDecryptor = mediaServerSecretDecryptor(MGMT_ENCRYPTION_KEY),
                         )
                     restartedPlex.initialize().shouldBeRight() shouldBe false
                     restartedPlex.stop()

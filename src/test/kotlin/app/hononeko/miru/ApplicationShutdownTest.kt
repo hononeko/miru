@@ -1,8 +1,12 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -168,17 +172,18 @@ class ApplicationShutdownTest :
                 val historyRepo = ExposedPlaybackHistoryRepository(handle)
                 val sessionRepo = ExposedAuthSessionRepository(handle)
                 val plexRuntime =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig(baseUrl = "", token = ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(baseUrl = "", token = "").toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
                     )
                 val jellyfinRuntime =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig = JellyfinConfig(baseUrl = "", apiKey = ""),
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(),
+                        options = JellyfinConfig(baseUrl = "", apiKey = "").toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
-                        encryptionKey = "",
                     )
                 val config =
                     AppConfig(
@@ -204,11 +209,10 @@ class ApplicationShutdownTest :
                 val metricsRuntime =
                     createMetricsRuntime(
                         appConfig = config,
-                        plexRuntimeManager = plexRuntime,
                         libraryRepository = libraryRepo,
                         mediaServerRepository = mediaServerRepo,
-                        libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
                         mediaServerRegistry = wiring.mediaServerRegistry,
+                        primaryRuntime = plexRuntime,
                     )
 
                 val tasks =
@@ -222,10 +226,6 @@ class ApplicationShutdownTest :
                     listOf(
                         "realtime-pipeline-1",
                         "realtime-pipeline-2",
-                        "library-stats-collector-1",
-                        "library-stats-collector-2",
-                        "media-user-sync-1",
-                        "media-user-sync-2",
                         "stream-guardrail-runner",
                         "webhook-sources",
                         "webhook-rail",
@@ -297,12 +297,14 @@ class ApplicationShutdownTest :
                 val libraryRepo = ExposedLibraryRepository(handle)
                 val userRepo = ExposedUserRepository(handle)
                 val plexRuntime =
-                    PlexRuntimeManager(
-                        plexConfig = PlexConfig("", ""),
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig("", "").toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = mediaServerRepo,
                     )
-                val syncServices = createSyncServices(plexRuntime, libraryRepo, userRepo)
+                val registry = MediaServerRegistry(listOf(plexRuntime), mediaServerRepo)
+                val syncServices = createSyncServices(registry, libraryRepo, userRepo)
                 val config =
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
@@ -332,7 +334,7 @@ class ApplicationShutdownTest :
                 stopped.get() shouldBe 1
 
                 // Order 2 (production order): registerLifecycleHandlers first, then miruModule with same realtime.
-                val syncServices2 = createSyncServices(plexRuntime, libraryRepo, userRepo)
+                val syncServices2 = createSyncServices(registry, libraryRepo, userRepo)
                 testApplication {
                     application {
                         registerLifecycleHandlers(

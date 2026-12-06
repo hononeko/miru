@@ -196,16 +196,6 @@ private fun buildSyncShutdownTasks(
         val name = if (realtimes.size == 1) "realtime-pipeline" else "realtime-pipeline-${index + 1}"
         tasks += NamedShutdownTask(name) { realtime.stop() }
     }
-    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    allCollectors.forEachIndexed { index, collector ->
-        val name = if (allCollectors.size == 1) "library-stats-collector" else "library-stats-collector-${index + 1}"
-        tasks += NamedShutdownTask(name) { collector.stop() }
-    }
-    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
-    allUserSyncs.forEachIndexed { index, userSync ->
-        val name = if (allUserSyncs.size == 1) "media-user-sync" else "media-user-sync-${index + 1}"
-        tasks += NamedShutdownTask(name) { userSync.stop() }
-    }
     syncServices.streamGuardrailRunner?.let { runner ->
         tasks += NamedShutdownTask("stream-guardrail-runner") { runner.stop() }
     }
@@ -245,10 +235,6 @@ internal fun startLeaderBackgroundWorkers(
     tautulliImportJobManager: TautulliImportJobManager? = null,
 ) {
     realtimes.forEach { realtime -> realtime.start() }
-    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
-    allCollectors.forEach { collector -> collector.start() }
-    allUserSyncs.forEach { userSync -> userSync.start() }
     syncServices.streamGuardrailRunner?.start()
     syncServices.webhookDispatcher?.start()
     syncServices.webhookRail?.start()
@@ -363,8 +349,6 @@ internal fun Application.registerLifecycleHandlers(
         shutdownState.registerRealtime(realtime)
     }
 
-    val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
     monitor.subscribe(ApplicationStarted) {
         if (leaderElectionCoordinator != null) {
             logger.info("Leader election enabled; starting metrics service and leader election coordinator")
@@ -377,8 +361,6 @@ internal fun Application.registerLifecycleHandlers(
                     activeRealtime.start()
                 }
             }
-            allCollectors.forEach { collector -> collector.start() }
-            allUserSyncs.forEach { userSync -> userSync.start() }
             syncServices.streamGuardrailRunner?.start()
             syncServices.webhookDispatcher?.start()
             syncServices.webhookRail?.start()

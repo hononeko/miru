@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.CredentialRevocationResult
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
@@ -9,7 +10,6 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AdminServerStatusDto
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.RemoveServerResponse
-import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -18,21 +18,15 @@ import org.slf4j.LoggerFactory
 
 /**
  * Coordinates disconnecting UI-configured media servers (stopping monitoring, closing active
- * sessions into history, revoking credentials where supported, and preserving historical data)
- * and permanently removing disconnected servers along with their cascaded data.
+ * sessions into history, delegating credential revocation to the server's provider, and preserving
+ * historical data) and permanently removing disconnected servers along with their cascaded data.
  */
 class MediaServerManagementService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
+    private val mediaServerStatusService: MediaServerStatusService =
+        MediaServerStatusService(mediaServerRegistry, mediaServerRepository),
     private val encryptionKey: String? = null,
-    private val jellyfinRevokeApiKey: suspend (baseUrl: String, apiKey: String, deviceId: String) -> Either<MiruError, Unit> = {
-        _,
-        _,
-        _,
-        ->
-        Either.Left(MiruError.UpstreamUnavailable("jellyfin", "Revocation client is not configured"))
-    },
-    private val jellyfinDefaultDeviceId: String = "miru",
     private val onServerDisconnected: suspend () -> Unit = {},
     private val onServerRemoved: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
@@ -61,10 +55,10 @@ class MediaServerManagementService(
                 MiruError.Conflict("Server '${record.name}' is already disconnected.")
             }
 
-            // Decrypt any Jellyfin API key before clearing DB storage; never log or serialize it.
+            // Decrypt any stored secret before clearing DB storage so the provider can attempt revocation; never log or serialize it.
             val encryptedToken = record.encryptedToken
-            val jellyfinPlainApiKey =
-                if (record.serverType.equals("jellyfin", ignoreCase = true) && !encryptedToken.isNullOrBlank()) {
+            val plainSecret =
+                if (!encryptedToken.isNullOrBlank()) {
                     CredentialCrypto
                         .decrypt(
                             encrypted = encryptedToken,
@@ -88,8 +82,9 @@ class MediaServerManagementService(
             mediaServerRegistry.notifyServerStatusChanged()
             onServerDisconnected()
 
-            val (credentialRevoked, revocationNotice) =
-                revokeRemoteCredentialsBestEffort(record, jellyfinPlainApiKey)
+            val revocation =
+                mediaServerRegistry.providerForType(record.serverType)?.revokeCredentials(record, plainSecret)
+                    ?: CredentialRevocationResult(revoked = false, notice = null)
 
             logger.info(
                 "Admin action=disconnect admin={} serverId={} serverName={} serverType={} closedSessions={} credentialRevoked={}",
@@ -98,7 +93,7 @@ class MediaServerManagementService(
                 record.name,
                 record.serverType.lowercase(),
                 closedSessions,
-                credentialRevoked,
+                revocation.revoked,
             )
 
             DisconnectServerResponse(
@@ -107,8 +102,8 @@ class MediaServerManagementService(
                 serverType = record.serverType.lowercase(),
                 disconnected = true,
                 closedSessions = closedSessions,
-                credentialRevoked = credentialRevoked,
-                revocationNotice = revocationNotice,
+                credentialRevoked = revocation.revoked,
+                revocationNotice = revocation.notice,
             )
         }
 
@@ -191,48 +186,8 @@ class MediaServerManagementService(
                 normalizedExternalUrl ?: "<cleared>",
             )
 
-            mediaServerRegistry.adminServerStatus(updated.id)
+            mediaServerStatusService.adminServerStatus(updated.id)
                 ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
-        }
-
-    private suspend fun revokeRemoteCredentialsBestEffort(
-        record: MediaServerRecord,
-        jellyfinPlainApiKey: String?,
-    ): Pair<Boolean, String?> =
-        when (record.serverType.lowercase()) {
-            "jellyfin" -> {
-                if (jellyfinPlainApiKey.isNullOrBlank()) {
-                    false to
-                        "Stored credentials were cleared locally, but the API key could not be decrypted to revoke remotely. " +
-                        "Delete the \"Miru\" key manually under Jellyfin Dashboard -> API Keys."
-                } else {
-                    val deviceId = record.clientIdentifier?.takeIf { it.isNotBlank() } ?: jellyfinDefaultDeviceId
-                    jellyfinRevokeApiKey(record.baseUrl, jellyfinPlainApiKey, deviceId).fold(
-                        ifLeft = { err ->
-                            logger.warn(
-                                "Best-effort Jellyfin API key revocation failed for server '{}' ({}): {}",
-                                record.name,
-                                record.id,
-                                redactSecret(err.message, jellyfinPlainApiKey),
-                            )
-                            false to
-                                "Disconnected locally, but could not revoke the API key on Jellyfin. " +
-                                "Delete the \"Miru\" key manually under Jellyfin Dashboard -> API Keys."
-                        },
-                        ifRight = {
-                            true to "The Miru API key was revoked on Jellyfin."
-                        },
-                    )
-                }
-            }
-
-            // Plex's official documentation (developer.plex.tv) does not expose a single-token revocation endpoint.
-            "plex" ->
-                false to
-                    "Plex credentials were removed from Miru. To revoke Miru's access on your Plex account, " +
-                    "remove Miru under Settings -> Authorized Devices at https://app.plex.tv."
-
-            else -> false to null
         }
 
     private fun validateServerId(serverId: String): Either<MiruError.ValidationError, String> =
@@ -246,9 +201,4 @@ class MediaServerManagementService(
             }
             trimmed
         }
-
-    private fun redactSecret(
-        raw: String,
-        secret: String,
-    ): String = if (secret.isNotBlank()) raw.replace(secret, "***") else raw
 }

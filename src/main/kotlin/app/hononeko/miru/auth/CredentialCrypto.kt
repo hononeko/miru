@@ -1,5 +1,6 @@
 package app.hononeko.miru.auth
 
+import app.hononeko.miru.adapter.SecretDecryptor
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.raise.either
@@ -229,3 +230,14 @@ object CredentialCrypto {
         return SecretKeySpec(keyBytes, AES_ALGORITHM)
     }
 }
+
+/** Creates a [SecretDecryptor] bound to [CredentialPurpose.MEDIA_SERVER_TOKEN] for [ServerInstanceRuntime]. */
+fun mediaServerSecretDecryptor(encryptionKey: String?): SecretDecryptor =
+    SecretDecryptor { encrypted, recordId ->
+        CredentialCrypto.decrypt(
+            encrypted = encrypted,
+            encryptionKey = encryptionKey,
+            purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+            recordId = recordId,
+        )
+    }

@@ -1,6 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.adapter.plex.PlexOAuthService
+import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError

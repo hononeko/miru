@@ -1,0 +1,115 @@
+package app.hononeko.miru.adapter.plex
+
+import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.OpenedServerConnection
+import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.adapter.StaticServerConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import arrow.core.Either
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.engine.java.Java
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.flow.emptyFlow
+import org.slf4j.LoggerFactory
+
+private val plexProviderLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.plex.PlexMediaServerProvider")
+
+/** Converts 1.x [PlexConfig] into provider-neutral [ServerRuntimeOptions]. */
+fun PlexConfig.toRuntimeOptions(): ServerRuntimeOptions =
+    ServerRuntimeOptions(
+        pollIntervalSeconds = pollIntervalSeconds,
+        websocketEnabled = websocketEnabled,
+        defaultClientIdentifier = clientIdentifier,
+        staticConfig =
+            if (isStaticConfigured) {
+                StaticServerConfig(
+                    baseUrl = baseUrl,
+                    secret = token,
+                    clientIdentifier = clientIdentifier,
+                )
+            } else {
+                null
+            },
+    )
+
+/**
+ * [MediaServerProvider] implementation for Plex Media Server.
+ */
+class PlexMediaServerProvider(
+    private val httpClientEngineFactory: () -> HttpClientEngine = { Java.create() },
+    private val wsClientFactory: (() -> HttpClient)? = null,
+    private val plexTvBaseUrl: String? = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
+) : MediaServerProvider {
+    override val serverType: String = PROVIDER_NAME
+    override val displayName: String = DISPLAY_NAME
+
+    override fun openConnection(
+        config: ServerInstanceConnectionConfig,
+        pipelineScope: CoroutineScope,
+    ): OpenedServerConnection {
+        val runtimePlexConfig =
+            PlexConfig(
+                baseUrl = config.baseUrl,
+                token = config.secret,
+                pollIntervalSeconds = config.pollIntervalSeconds,
+                websocketEnabled = config.websocketEnabled,
+                clientIdentifier = config.clientIdentifier,
+                plexTvBaseUrl = plexTvBaseUrl ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
+            )
+        val restClient = createPlexHttpClient(engine = httpClientEngineFactory())
+        val wsClient =
+            if (runtimePlexConfig.websocketEnabled) {
+                wsClientFactory?.invoke() ?: createPlexWebSocketClient()
+            } else {
+                null
+            }
+        val listener =
+            wsClient?.let {
+                PlexNotificationListener(
+                    connector = KtorPlexNotificationConnector(httpClient = it, config = runtimePlexConfig),
+                    scope = pipelineScope,
+                    secretToRedact = config.secret,
+                )
+            }
+        val concreteAdapter =
+            PlexMediaServerAdapter(
+                config = runtimePlexConfig,
+                httpClient = restClient,
+                plexTvBaseUrl = plexTvBaseUrl,
+                eventSource = listener?.events ?: emptyFlow(),
+            )
+        return OpenedServerConnection(
+            adapter = concreteAdapter,
+            notificationSource = listener,
+            onClose = {
+                Either.catch { wsClient?.close() }.onLeft { err ->
+                    plexProviderLogger.debug("Failed to close Plex WebSocket client: {}", err.message)
+                }
+                Either.catch { restClient.close() }.onLeft { err ->
+                    plexProviderLogger.debug("Failed to close Plex HTTP client: {}", err.message)
+                }
+            },
+        )
+    }
+
+    // Plex's official documentation (developer.plex.tv) does not expose a single-token revocation endpoint.
+    override suspend fun revokeCredentials(
+        record: MediaServerRecord,
+        plainSecret: String?,
+    ): CredentialRevocationResult =
+        CredentialRevocationResult(
+            revoked = false,
+            notice =
+                "Plex credentials were removed from Miru. To revoke Miru's access on your Plex account, " +
+                    "remove Miru under Settings -> Authorized Devices at https://app.plex.tv.",
+        )
+
+    companion object {
+        const val PROVIDER_NAME = "plex"
+        const val DISPLAY_NAME = "Plex"
+    }
+}

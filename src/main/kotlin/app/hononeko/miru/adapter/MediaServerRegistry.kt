@@ -1,24 +1,23 @@
 package app.hononeko.miru.adapter
 
-import app.hononeko.miru.auth.MiruPrincipal
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.AdminServerStatusDto
-import app.hononeko.miru.http.AdminServersResponse
-import app.hononeko.miru.http.MediaServerSummaryDto
-import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.ServerDataSummaryDto
+import app.hononeko.miru.library.LibraryStatsCollector
+import app.hononeko.miru.library.LibrarySyncMode
+import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.ServerDataCounts
-import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.scheduler.runDeepLibraryScanAcrossServers
+import app.hononeko.miru.scheduler.runLibraryAccessSyncAcrossServers
+import app.hononeko.miru.scheduler.runLibraryMetadataEnrichAcrossServers
+import app.hononeko.miru.scheduler.runUserSyncAcrossServers
+import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
-import arrow.core.raise.either
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -30,25 +29,45 @@ import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.slf4j.LoggerFactory
+
+private val registryLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.MediaServerRegistry")
+private val DEFAULT_DISCONNECTED_STATE: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
 
 /**
- * Runtime contract shared by server-specific runtime managers (e.g. Plex, Jellyfin) so
- * [MediaServerRegistry] can manage lifecycles, event streams, and server-scoped routing uniformly.
+ * Runtime contract shared by managed media server instances so [MediaServerRegistry] can manage
+ * lifecycles, event streams, sync workers, and server-scoped routing uniformly.
  */
 interface ManagedMediaServerRuntime : RealtimeLifecycle {
     val serverType: String
+    val provider: MediaServerProvider?
+        get() = null
+    val displayName: String
+        get() = provider?.displayName ?: serverType.replaceFirstChar { it.uppercase() }
     val adapter: DelegatingMediaServerAdapter
     val sessionEngine: SessionStateEngine
     val serverIdProvider: suspend () -> Either<MiruError, String>
+    val libraryStatsCollector: LibraryStatsCollector?
+        get() = null
+    val userSyncService: MediaUserSyncService?
+        get() = null
     val reconcileHealth: SharedFlow<ReconcileHealthSignal>
     val realtimeConnection: SharedFlow<RealtimeConnectionSignal>?
         get() = null
     val statusChanges: Flow<Unit>
+        get() = emptyFlow()
+    val websocketConnected: StateFlow<Boolean>
+        get() = DEFAULT_DISCONNECTED_STATE
+    val websocketReconnected: Flow<Unit>
         get() = emptyFlow()
 
     fun isConfigured(): Boolean
@@ -63,13 +82,22 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun isEnvConfigured(): Boolean = false
 
+    fun configuredEnvBaseUrl(): String? = null
+
     fun currentCredentialSource(): CredentialSource = CredentialSource.NOT_CONFIGURED
 
     fun connectionState(): ConnectionState
 
     fun lastReconcileHealth(): ReconcileHealthSignal?
 
+    suspend fun currentServerName(): String? = currentServerSummary()?.name
+
     suspend fun currentServerSummary(): ServerSummary?
+
+    fun attachSyncWorkers(
+        libraryStatsCollector: LibraryStatsCollector?,
+        userSyncService: MediaUserSyncService?,
+    ) = Unit
 
     fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?)
 
@@ -84,14 +112,14 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
 /**
  * Coordinates all configured media server runtimes, merges their session and health event streams,
- * and resolves server-scoped [MediaServerAdapter] instances for multi-server deployments.
+ * resolves server-scoped [MediaServerAdapter] instances, and dispatches cross-server sync operations.
  */
 class MediaServerRegistry(
     val runtimes: List<ManagedMediaServerRuntime>,
     private val mediaServerRepository: MediaServerRepository,
-    private val jellyfinConfig: JellyfinConfig = JellyfinConfig(),
-    private val userRepository: UserRepository? = null,
-) : RealtimeLifecycle {
+) : RealtimeLifecycle,
+    ServerAdapterResolver,
+    LibrarySyncTrigger {
     private var scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-server-registry"))
     private val lock = Any()
     private val collectorJobs = mutableListOf<Job>()
@@ -124,41 +152,111 @@ class MediaServerRegistry(
         )
     val serverStatusChanges: SharedFlow<Unit> = _serverStatusChanges.asSharedFlow()
 
-    @Volatile
-    private var deepLibraryScanAllAction: (suspend () -> Either<MiruError, String>)? = null
+    fun librarySyncEvents(): Flow<LibrarySyncSummary> =
+        runtimes.mapNotNull { it.libraryStatsCollector?.syncEvents }.merge()
 
-    @Volatile
-    private var libraryAccessSyncAllAction: (suspend () -> Either<MiruError, String>)? = null
-
-    @Volatile
-    private var userSyncAllAction: (suspend () -> Either<MiruError, String>)? = null
-
-    @Volatile
-    private var libraryMetadataEnrichAllAction: (suspend () -> Either<MiruError, String>)? = null
-
-    internal fun bindScheduledSyncActions(
-        deepLibraryScanAll: suspend () -> Either<MiruError, String>,
-        libraryAccessSyncAll: suspend () -> Either<MiruError, String>,
-        userSyncAll: suspend () -> Either<MiruError, String>,
-        libraryMetadataEnrichAll: (suspend () -> Either<MiruError, String>)? = null,
-    ) {
-        deepLibraryScanAllAction = deepLibraryScanAll
-        libraryAccessSyncAllAction = libraryAccessSyncAll
-        userSyncAllAction = userSyncAll
-        libraryMetadataEnrichAllAction = libraryMetadataEnrichAll
+    suspend fun runDeepLibraryScanAll(): Either<MiruError, String> {
+        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        return if (collectors.isEmpty()) {
+            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+        } else {
+            runDeepLibraryScanAcrossServers(collectors)
+        }
     }
 
-    suspend fun runDeepLibraryScanAll(): Either<MiruError, String> =
-        deepLibraryScanAllAction?.invoke() ?: Either.Right("No configured media servers")
+    suspend fun runLibraryAccessSyncAll(): Either<MiruError, String> {
+        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        return if (collectors.isEmpty()) {
+            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+        } else {
+            runLibraryAccessSyncAcrossServers(collectors)
+        }
+    }
 
-    suspend fun runLibraryAccessSyncAll(): Either<MiruError, String> =
-        libraryAccessSyncAllAction?.invoke() ?: Either.Right("No configured media servers")
+    suspend fun runUserSyncAll(): Either<MiruError, String> {
+        val userSyncs = runtimes.mapNotNull { runtime -> runtime.userSyncService?.let { runtime to it } }
+        return if (userSyncs.isEmpty()) {
+            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+        } else {
+            runUserSyncAcrossServers(userSyncs)
+        }
+    }
 
-    suspend fun runUserSyncAll(): Either<MiruError, String> =
-        userSyncAllAction?.invoke() ?: Either.Right("No configured media servers")
+    suspend fun runLibraryMetadataEnrichAll(): Either<MiruError, String> {
+        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        return if (collectors.isEmpty()) {
+            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+        } else {
+            runLibraryMetadataEnrichAcrossServers(collectors)
+        }
+    }
 
-    suspend fun runLibraryMetadataEnrichAll(): Either<MiruError, String> =
-        libraryMetadataEnrichAllAction?.invoke() ?: Either.Right("No configured media servers")
+    /** Re-syncs the users of the media server [serverId] now, logging (not failing on) upstream errors. */
+    suspend fun syncUsersOf(serverId: String) {
+        for (runtime in runtimes) {
+            val userSync = runtime.userSyncService ?: continue
+            val served =
+                userSync.syncIfServes(serverId).fold(
+                    ifLeft = { error ->
+                        registryLogger.warn("On-demand user sync failed: {}", error.message)
+                        false
+                    },
+                    ifRight = { it },
+                )
+            if (served) return
+        }
+    }
+
+    override suspend fun triggerSync(
+        deep: Boolean,
+        sectionKey: String?,
+    ): Either<MiruError, LibrarySyncSummary> =
+        triggerSync(deep = deep, sectionKey = sectionKey, serverId = null)
+
+    override suspend fun triggerSync(
+        deep: Boolean,
+        sectionKey: String?,
+        serverId: String?,
+    ): Either<MiruError, LibrarySyncSummary> {
+        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        if (collectors.isEmpty()) {
+            return Either.Left(MiruError.UpstreamUnavailable("media_server", NO_CONFIGURED_SERVERS_MESSAGE))
+        }
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        if (normalizedServerId != null) {
+            val match =
+                collectors.firstOrNull { (runtime, _) ->
+                    runtime.isConfigured() &&
+                        (
+                            runtime.cachedServerIdOrNull() == normalizedServerId ||
+                                runtime.serverIdProvider().getOrNull() == normalizedServerId
+                            )
+                }
+                    ?: return Either.Left(MiruError.NotFound(resource = "Media server", id = normalizedServerId))
+            return match.second.triggerSync(deep = deep, sectionKey = sectionKey)
+        }
+
+        val active = collectors.filter { (runtime, _) -> runtime.isConfigured() }
+        if (active.isEmpty()) {
+            return collectors.first().second.triggerSync(deep = deep, sectionKey = sectionKey)
+        }
+        val results = active.map { (_, collector) -> collector.triggerSync(deep = deep, sectionKey = sectionKey) }
+        if (results.size == 1) return results.first()
+
+        val successes = results.mapNotNull { it.getOrNull() }
+        if (successes.isEmpty()) return results.first()
+        return Either.Right(
+            LibrarySyncSummary(
+                mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
+                syncedSections = successes.sumOf { it.syncedSections },
+                failedSections = successes.sumOf { it.failedSections },
+                totalItemsSynced = successes.sumOf { it.totalItemsSynced },
+                snapshotsCreated = successes.sumOf { it.snapshotsCreated },
+                prunedItems = successes.sumOf { it.prunedItems },
+                syncedAtMs = successes.maxOf { it.syncedAtMs },
+            ),
+        )
+    }
 
     fun notifyServerStatusChanged() {
         _serverStatusChanges.tryEmit(Unit)
@@ -233,7 +331,7 @@ class MediaServerRegistry(
     fun activeAdapters(): List<MediaServerAdapter> =
         runtimes.filter { it.isConfigured() }.map { it.adapter }
 
-    suspend fun activeServerAdapters(): List<Pair<String?, MediaServerAdapter>> =
+    override suspend fun activeServerAdapters(): List<Pair<String?, MediaServerAdapter>> =
         runtimes
             .filter { it.isConfigured() }
             .map { runtime ->
@@ -241,10 +339,10 @@ class MediaServerRegistry(
                 sid to runtime.adapter
             }
 
-    fun configuredBaseUrls(): List<String> =
+    override fun configuredBaseUrls(): List<String> =
         runtimes.mapNotNull { it.currentBaseUrl()?.trim()?.takeIf(String::isNotEmpty) }
 
-    suspend fun adapterForServer(serverId: String?): MediaServerAdapter? {
+    override suspend fun adapterForServer(serverId: String?): MediaServerAdapter? {
         val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
         findRuntimeByCachedId(normalizedId)?.let { return it.adapter }
 
@@ -300,35 +398,15 @@ class MediaServerRegistry(
     fun runtimeForServerType(serverType: String): ManagedMediaServerRuntime? =
         runtimes.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
 
+    fun providerForType(serverType: String): MediaServerProvider? =
+        runtimeForServerType(serverType)?.provider
+
     fun isEnvManaged(record: MediaServerRecord): Boolean {
-        val type = record.serverType.lowercase()
-        val matchedRuntime = runtimeForServerType(type)
-        val envActiveForType =
-            when (type) {
-                "plex" -> matchedRuntime?.isEnvConfigured() == true
-                "jellyfin" -> jellyfinConfig.isConfigured || matchedRuntime?.isEnvConfigured() == true
-                else -> matchedRuntime?.isEnvConfigured() == true
-            }
-        if (!envActiveForType) return false
-
-        if (matchedRuntime != null && matchedRuntime.isEnvConfigured() && matchesRuntimeRecord(matchedRuntime, record)) {
-            return true
-        }
-        return type == "jellyfin" &&
-            jellyfinConfig.isConfigured &&
-            record.baseUrl.trimEnd('/') == jellyfinConfig.baseUrl.trimEnd('/')
-    }
-
-    private fun matchesRuntimeRecord(
-        runtime: ManagedMediaServerRuntime,
-        record: MediaServerRecord,
-    ): Boolean {
-        val cachedId = runtime.cachedServerIdOrNull()
-        if (cachedId != null && cachedId == record.id) return true
-        val mid = runtime.currentMachineId()
-        if (mid != null && mid == record.machineId) return true
-        val base = runtime.currentBaseUrl()?.trimEnd('/')
-        return base != null && base == record.baseUrl.trimEnd('/')
+        val matchedRuntime = runtimeForServerType(record.serverType) ?: return false
+        if (!matchedRuntime.isEnvConfigured()) return false
+        if (matchesRuntimeRecord(matchedRuntime, record)) return true
+        val envBaseUrl = matchedRuntime.configuredEnvBaseUrl()?.trimEnd('/')
+        return envBaseUrl != null && record.baseUrl.trimEnd('/') == envBaseUrl
     }
 
     fun isRuntimeActiveForRecord(record: MediaServerRecord): Boolean {
@@ -342,230 +420,7 @@ class MediaServerRegistry(
         return base != null && base == record.baseUrl.trimEnd('/')
     }
 
-    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersResponse> {
-        if (principal.isAdmin()) {
-            return Either.Right(listPublicServers())
-        }
-        if (principal.linkedMediaUserIds.isEmpty()) {
-            return Either.Right(MediaServersResponse(servers = emptyList()))
-        }
-        val repo = userRepository ?: return Either.Right(MediaServersResponse(servers = emptyList()))
-        return either {
-            val linkedUsers = repo.findByIds(principal.linkedMediaUserIds).bind()
-            val allowedServerIds = linkedUsers.map { it.serverId }.toSet()
-            if (allowedServerIds.isEmpty()) {
-                MediaServersResponse(servers = emptyList())
-            } else {
-                listPublicServers(allowedServerIds = allowedServerIds)
-            }
-        }
-    }
-
-    suspend fun listPublicServers(allowedServerIds: Set<String>? = null): MediaServersResponse {
-        val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
-        val matchedIds = linkedSetOf<String>()
-        val summaries = mutableListOf<MediaServerSummaryDto>()
-
-        for (runtime in runtimes) {
-            val matchedRecord = matchRecordForRuntime(runtime, dbServers)
-            val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
-            if (!runtime.isConfigured() && resolvedId == null) {
-                continue
-            }
-            if (allowedServerIds != null && (resolvedId == null || resolvedId !in allowedServerIds)) {
-                continue
-            }
-            if (resolvedId != null) {
-                matchedIds += resolvedId
-            }
-            val configured = runtime.isConfigured()
-            val reachable =
-                if (configured) {
-                    runtime.lastReconcileHealth()?.reachable
-                        ?: (runtime.connectionState() == ConnectionState.Connected)
-                } else {
-                    false
-                }
-            summaries +=
-                MediaServerSummaryDto(
-                    id = resolvedId ?: runtime.serverType,
-                    name = matchedRecord?.name ?: defaultDisplayName(runtime.serverType),
-                    serverType = runtime.serverType,
-                    configured = configured,
-                    reachable = reachable,
-                    websocketEnabled = if (configured) runtime.websocketEnabled() else false,
-                    websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
-                    externalUrl = matchedRecord?.externalUrl,
-                )
-        }
-
-        for (record in dbServers) {
-            if (record.id !in matchedIds && (allowedServerIds == null || record.id in allowedServerIds)) {
-                summaries +=
-                    MediaServerSummaryDto(
-                        id = record.id,
-                        name = record.name,
-                        serverType = record.serverType.lowercase(),
-                        configured = false,
-                        reachable = false,
-                        websocketEnabled = false,
-                        websocketState = "DISCONNECTED",
-                        externalUrl = record.externalUrl,
-                    )
-            }
-        }
-
-        return MediaServersResponse(servers = summaries)
-    }
-
-    suspend fun listAdminServers(): AdminServersResponse {
-        val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
-        val dataCounts = mediaServerRepository.countAllServerData().getOrNull().orEmpty()
-        val matchedIds = linkedSetOf<String>()
-        val items = mutableListOf<AdminServerStatusDto>()
-
-        for (runtime in runtimes) {
-            val matchedRecord = matchRecordForRuntime(runtime, dbServers)
-            val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
-            if (resolvedId != null) {
-                matchedIds += resolvedId
-            }
-            items += buildRuntimeAdminStatus(runtime, matchedRecord, resolvedId, dataCounts)
-        }
-
-        for (record in dbServers) {
-            if (record.id !in matchedIds) {
-                items += buildUnmatchedAdminStatus(record, dataCounts)
-            }
-        }
-
-        return AdminServersResponse(servers = items)
-    }
-
-    suspend fun adminServerStatus(serverId: String): AdminServerStatusDto? {
-        val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
-        val record = dbServers.firstOrNull { it.id == serverId } ?: return null
-        val counts = mediaServerRepository.countServerData(serverId).getOrNull() ?: ServerDataCounts()
-        val dataCounts = mapOf(serverId to counts)
-        val matchedRuntime =
-            runtimes.firstOrNull { runtime ->
-                val matchedRecord = matchRecordForRuntime(runtime, dbServers)
-                val resolvedId = runtime.cachedServerIdOrNull() ?: matchedRecord?.id
-                resolvedId == serverId
-            }
-        return if (matchedRuntime != null) {
-            buildRuntimeAdminStatus(matchedRuntime, record, serverId, dataCounts)
-        } else {
-            buildUnmatchedAdminStatus(record, dataCounts)
-        }
-    }
-
-    private suspend fun buildRuntimeAdminStatus(
-        runtime: ManagedMediaServerRuntime,
-        matchedRecord: MediaServerRecord?,
-        resolvedId: String?,
-        dataCounts: Map<String, ServerDataCounts>,
-    ): AdminServerStatusDto {
-        val configured = runtime.isConfigured()
-        val credentialSource = resolveCredentialSource(runtime, matchedRecord)
-        val baseUrl = runtime.currentBaseUrl() ?: matchedRecord?.baseUrl
-        val machineId = runtime.currentMachineId() ?: matchedRecord?.machineId
-        val healthResult = if (configured) runtime.adapter.checkHealth() else null
-        if (healthResult != null) {
-            runtime.recordHealthCheck(healthResult)
-        }
-        val lastHealth = runtime.lastReconcileHealth()
-
-        val reachable = healthResult?.isRight() ?: false
-        val statusMessage =
-            when {
-                !configured -> unconfiguredStatusMessage(runtime.serverType, matchedRecord)
-                healthResult is Either.Left -> healthResult.value.message
-                lastHealth != null && !lastHealth.reachable -> lastHealth.errorMessage
-                else -> null
-            }
-        val serverName =
-            healthResult?.getOrNull()?.friendlyName?.takeIf { it.isNotBlank() }
-                ?: matchedRecord?.name
-                ?: defaultDisplayName(runtime.serverType)
-
-        val envManaged =
-            (matchedRecord != null && isEnvManaged(matchedRecord)) ||
-                credentialSource == CredentialSource.ENV_OVERRIDE
-        val hasStoredToken = matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()
-        val canDisconnect = matchedRecord != null && !envManaged && (configured || hasStoredToken)
-        val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
-
-        return AdminServerStatusDto(
-            id = resolvedId,
-            name = serverName,
-            serverType = runtime.serverType,
-            configured = configured,
-            credentialSource = credentialSource,
-            machineId = machineId,
-            baseUrl = baseUrl,
-            externalUrl = matchedRecord?.externalUrl,
-            reachable = reachable,
-            websocketEnabled = if (configured) runtime.websocketEnabled() else false,
-            websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
-            statusMessage = statusMessage,
-            lastCheckedAtMs = lastHealth?.timestampMs,
-            canDisconnect = canDisconnect,
-            canRemove = canRemove,
-            dataSummary = resolvedId?.let { (dataCounts[it] ?: ServerDataCounts()).toSummaryDto() },
-        )
-    }
-
-    private fun buildUnmatchedAdminStatus(
-        record: MediaServerRecord,
-        dataCounts: Map<String, ServerDataCounts>,
-    ): AdminServerStatusDto {
-        val envManaged = isEnvManaged(record)
-        val hasStoredToken = !record.encryptedToken.isNullOrBlank()
-        return AdminServerStatusDto(
-            id = record.id,
-            name = record.name,
-            serverType = record.serverType.lowercase(),
-            configured = false,
-            credentialSource =
-                when {
-                    envManaged -> CredentialSource.ENV_OVERRIDE
-                    hasStoredToken -> CredentialSource.STORED_ENCRYPTED
-                    else -> CredentialSource.NOT_CONFIGURED
-                },
-            machineId = record.machineId,
-            baseUrl = record.baseUrl,
-            externalUrl = record.externalUrl,
-            reachable = false,
-            websocketEnabled = false,
-            websocketState = "DISCONNECTED",
-            statusMessage = "Historical or unconfigured server record",
-            canDisconnect = !envManaged && hasStoredToken,
-            canRemove = !envManaged && !hasStoredToken,
-            dataSummary = (dataCounts[record.id] ?: ServerDataCounts()).toSummaryDto(),
-        )
-    }
-
-    private fun ServerDataCounts.toSummaryDto(): ServerDataSummaryDto =
-        ServerDataSummaryDto(plays = plays, users = users, libraries = libraries)
-
-    private fun findRuntimeByCachedId(serverId: String): ManagedMediaServerRuntime? =
-        runtimes.firstOrNull { it.isConfigured() && it.cachedServerIdOrNull() == serverId }
-
-    private fun findRuntimeForRecord(record: MediaServerRecord): ManagedMediaServerRuntime? {
-        val normalizedType = record.serverType.lowercase()
-        val normalizedUrl = record.baseUrl.trimEnd('/')
-        return runtimes.firstOrNull { runtime ->
-            runtime.isConfigured() &&
-                runtime.serverType.equals(normalizedType, ignoreCase = true) &&
-                (
-                    (runtime.currentMachineId() != null && runtime.currentMachineId() == record.machineId) ||
-                        runtime.currentBaseUrl()?.trimEnd('/') == normalizedUrl
-                    )
-        } ?: runtimes.firstOrNull { it.isConfigured() && it.serverType.equals(normalizedType, ignoreCase = true) }
-    }
-
-    private fun matchRecordForRuntime(
+    fun matchRecordForRuntime(
         runtime: ManagedMediaServerRuntime,
         dbServers: List<MediaServerRecord>,
     ): MediaServerRecord? {
@@ -590,59 +445,37 @@ class MediaServerRegistry(
                 )
     }
 
-    private fun resolveCredentialSource(
+    private fun matchesRuntimeRecord(
         runtime: ManagedMediaServerRuntime,
-        matchedRecord: MediaServerRecord?,
-    ): CredentialSource =
-        if (runtime.serverType.equals("jellyfin", ignoreCase = true) && jellyfinConfig.isConfigured) {
-            CredentialSource.ENV_OVERRIDE
-        } else if (runtime.isConfigured()) {
-            runtime.currentCredentialSource()
-        } else if (matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()) {
-            CredentialSource.STORED_ENCRYPTED
-        } else {
-            runtime.currentCredentialSource()
-        }
+        record: MediaServerRecord,
+    ): Boolean {
+        val cachedId = runtime.cachedServerIdOrNull()
+        if (cachedId != null && cachedId == record.id) return true
+        val mid = runtime.currentMachineId()
+        if (mid != null && mid == record.machineId) return true
+        val base = runtime.currentBaseUrl()?.trimEnd('/')
+        return base != null && base == record.baseUrl.trimEnd('/')
+    }
 
-    private fun unconfiguredStatusMessage(
-        serverType: String,
-        matchedRecord: MediaServerRecord?,
-    ): String =
-        when (serverType.lowercase()) {
-            "plex" ->
-                when {
-                    matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank() -> "Plex adapter is not active"
-                    matchedRecord != null -> "Disconnected — playback history, users, and libraries are kept"
-                    else -> "No Plex server configured"
-                }
+    private fun findRuntimeByCachedId(serverId: String): ManagedMediaServerRuntime? =
+        runtimes.firstOrNull { it.isConfigured() && it.cachedServerIdOrNull() == serverId }
 
-            "jellyfin" ->
-                when {
-                    matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank() -> "Jellyfin adapter is not active"
-                    matchedRecord != null -> "Disconnected — playback history, users, and libraries are kept"
-                    else -> "No Jellyfin server configured"
-                }
-            else -> "Server is not configured"
-        }
-
-    private fun defaultDisplayName(serverType: String): String =
-        when (serverType.lowercase()) {
-            "plex" -> "Plex"
-            "jellyfin" -> "Jellyfin"
-            else -> serverType.replaceFirstChar { it.uppercase() }
-        }
-
-    private fun ConnectionState.toStatusLabel(): String =
-        when (this) {
-            ConnectionState.Connected -> "CONNECTED"
-            is ConnectionState.Connecting -> "CONNECTING"
-            is ConnectionState.Backoff -> "BACKOFF"
-            ConnectionState.Disconnected -> "DISCONNECTED"
-            ConnectionState.Stopped -> "STOPPED"
-        }
+    private fun findRuntimeForRecord(record: MediaServerRecord): ManagedMediaServerRuntime? {
+        val normalizedType = record.serverType.lowercase()
+        val normalizedUrl = record.baseUrl.trimEnd('/')
+        return runtimes.firstOrNull { runtime ->
+            runtime.isConfigured() &&
+                runtime.serverType.equals(normalizedType, ignoreCase = true) &&
+                (
+                    (runtime.currentMachineId() != null && runtime.currentMachineId() == record.machineId) ||
+                        runtime.currentBaseUrl()?.trimEnd('/') == normalizedUrl
+                    )
+        } ?: runtimes.firstOrNull { it.isConfigured() && it.serverType.equals(normalizedType, ignoreCase = true) }
+    }
 
     private companion object {
         const val MERGED_EVENT_BUFFER_CAPACITY = 256
         const val MERGED_HEALTH_BUFFER_CAPACITY = 64
+        const val NO_CONFIGURED_SERVERS_MESSAGE = "No configured media servers"
     }
 }

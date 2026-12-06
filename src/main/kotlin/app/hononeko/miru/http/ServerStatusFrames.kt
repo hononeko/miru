@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.service.MediaServerStatusService
 import io.ktor.sse.ServerSentEvent
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -30,7 +31,8 @@ internal data class ServerStatusSnapshot(
 )
 
 internal class ServerStatusFrames(
-    private val mediaServerRegistry: MediaServerRegistry,
+    mediaServerRegistry: MediaServerRegistry,
+    private val mediaServerStatusService: MediaServerStatusService,
     scope: CoroutineScope,
 ) {
     val snapshots: SharedFlow<ServerStatusSnapshot> =
@@ -45,7 +47,7 @@ internal class ServerStatusFrames(
         serverId: String? = null,
     ): List<MediaServerSummaryDto>? {
         val response =
-            mediaServerRegistry.listPublicServersFor(principal).fold(
+            mediaServerStatusService.listPublicServersFor(principal).fold(
                 ifLeft = { error ->
                     serverStatusFramesLogger.warn("Failed to build scoped server status for SSE: {}", error.message)
                     return null
@@ -80,7 +82,7 @@ internal class ServerStatusFrames(
 
     private suspend fun buildSnapshot(): ServerStatusSnapshot? =
         try {
-            val servers = mediaServerRegistry.listPublicServers().servers
+            val servers = mediaServerStatusService.listPublicServers().servers
             ServerStatusSnapshot(servers = servers, adminEvent = encodeEvent(servers))
         } catch (e: CancellationException) {
             throw e

@@ -1,16 +1,17 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
-import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
-import app.hononeko.miru.adapter.plex.PlexOAuthService
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.auth.AccountProfileAutoImporter
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -20,6 +21,7 @@ import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.auth.ProfileImportSources
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.auth.installMiruAuth
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
@@ -76,7 +78,6 @@ import app.hononeko.miru.importer.TautulliCli
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.library.LibraryStatsCollector
-import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.metrics.MiruMetricsService
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -112,16 +113,15 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
-import app.hononeko.miru.scheduler.runDeepLibraryScanAcrossServers
-import app.hononeko.miru.scheduler.runLibraryAccessSyncAcrossServers
-import app.hononeko.miru.scheduler.runLibraryMetadataEnrichAcrossServers
-import app.hononeko.miru.scheduler.runUserSyncAcrossServers
+import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.MediaUserSyncService
+import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.service.StreamControlService
@@ -182,7 +182,6 @@ import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
@@ -222,9 +221,10 @@ fun main(args: Array<String>) {
 }
 
 internal data class CoreServiceWiring(
-    val plexRuntimeManager: PlexRuntimeManager,
-    val jellyfinRuntimeManager: JellyfinRuntimeManager,
+    val plexRuntimeManager: ServerInstanceRuntime,
+    val jellyfinRuntimeManager: ServerInstanceRuntime,
     val mediaServerRegistry: MediaServerRegistry,
+    val mediaServerStatusService: MediaServerStatusService,
     val libraryRepository: LibraryRepository,
     val plexOAuthHttpClient: LazyCloseableHttpClient,
     val plexOAuthService: PlexOAuthService,
@@ -445,19 +445,14 @@ internal fun createServerRuntime(
             personalHighlightsService = personalHighlightsService,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
-    val mergedLibrarySyncEvents =
-        (listOf(wiring.syncServices.libraryStatsCollector) + wiring.syncServices.additionalLibraryCollectors)
-            .map { it.syncEvents }
-            .merge()
     val metricsRuntime =
         createMetricsRuntime(
             appConfig = appConfig,
-            plexRuntimeManager = wiring.plexRuntimeManager,
             libraryRepository = wiring.libraryRepository,
             mediaServerRepository = mediaServerRepository,
-            libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
             mediaServerRegistry = wiring.mediaServerRegistry,
-            librarySyncEvents = mergedLibrarySyncEvents,
+            primaryRuntime = wiring.plexRuntimeManager,
+            librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
         )
     metricsRuntime?.service?.let { statsCache.listener = it.statsCacheListener() }
     val mediaServerManagementService =
@@ -589,8 +584,9 @@ internal fun buildMainServer(
             jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
             metricsService = metricsRuntime?.service,
             mediaServerRegistry = wiring.mediaServerRegistry,
+            mediaServerStatusService = wiring.mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
-            syncServerUsers = { serverId -> wiring.syncServices.syncUsersOf(serverId) },
+            syncServerUsers = { serverId -> wiring.mediaServerRegistry.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
             releaseCheckService = wiring.releaseCheckService,
@@ -622,35 +618,40 @@ internal fun createCoreServiceWiring(
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
         },
 ): CoreServiceWiring {
+    val jellyfinQuickConnectHttpClient = LazyCloseableHttpClient { createJellyfinHttpClient() }
+    val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
     val (plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry) =
         createMediaServerRuntimes(
-            appConfig,
-            databaseHandle,
-            mediaServerRepository,
-            userRepository,
-            playbackHistoryRepository,
-            transactionRunner,
+            appConfig = appConfig,
+            databaseHandle = databaseHandle,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            playbackHistoryRepository = playbackHistoryRepository,
+            jellyfinQuickConnectClient = jellyfinQuickConnectClient,
+            transactionRunner = transactionRunner,
+        )
+    val mediaServerStatusService =
+        MediaServerStatusService(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
         )
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
-            adapter = plexRuntimeManager.adapter,
-            adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
+            adapterResolver = mediaServerRegistry,
         )
     val plexOAuthHttpClient = LazyCloseableHttpClient { createPlexHttpClient() }
     val plexOAuthService =
         createPlexOAuthService(appConfig, plexOAuthHttpClient, appVersion, mediaServerRepository, plexRuntimeManager)
-    val jellyfinQuickConnectHttpClient = LazyCloseableHttpClient { createJellyfinHttpClient() }
-    val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
     val jellyfinQuickConnectService =
         createJellyfinQuickConnectService(appConfig, jellyfinQuickConnectClient, mediaServerRepository, jellyfinRuntimeManager)
     val artworkProxyService =
         createArtworkProxyService(
-            plexRuntimeManager = plexRuntimeManager,
+            adapterResolver = mediaServerRegistry,
             userRepository = userRepository,
             libraryRepository = libraryRepository,
             sectionAccessChecker = sectionAccessChecker,
-            mediaServerRegistry = mediaServerRegistry,
             authAccountRepository = accountRepository,
         )
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
@@ -680,14 +681,13 @@ internal fun createCoreServiceWiring(
         )
     val streamControlService =
         createStreamControlService(
-            plexRuntimeManager,
-            activeSessionRepository,
-            userRepository,
-            databaseHandle,
-            appConfig,
-            mediaServerRegistry,
-            accountRepository,
-            webhookBundle.rail,
+            adapterResolver = mediaServerRegistry,
+            activeSessionRepository = activeSessionRepository,
+            userRepository = userRepository,
+            databaseHandle = databaseHandle,
+            appConfig = appConfig,
+            authAccountRepository = accountRepository,
+            webhookEmitter = webhookBundle.rail,
         )
     val libraryQueryService =
         LibraryQueryService(
@@ -697,14 +697,13 @@ internal fun createCoreServiceWiring(
         )
     val mediaDetailsService =
         createMediaDetailsService(
-            plexRuntimeManager,
-            playbackHistoryRepository,
-            libraryRepository,
-            sectionAccessChecker,
-            mediaServerRegistry,
-            mediaServerRepository,
-            userRepository,
-            accountRepository,
+            adapterResolver = mediaServerRegistry,
+            playbackHistoryRepository = playbackHistoryRepository,
+            libraryRepository = libraryRepository,
+            sectionAccessChecker = sectionAccessChecker,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            authAccountRepository = accountRepository,
         )
     val tautulliCompatService =
         createTautulliCompatService(playbackHistoryRepository, userRepository, libraryRepository, plexRuntimeManager, accountRepository)
@@ -712,7 +711,7 @@ internal fun createCoreServiceWiring(
         createReleaseCheckServices(appConfig, appVersion, ExposedReleaseCheckStateRepository(databaseHandle))
     val syncServices =
         createSyncServices(
-            plexRuntimeManager = plexRuntimeManager,
+            mediaServerRegistry = mediaServerRegistry,
             libraryRepository = libraryRepository,
             userRepository = userRepository,
             streamControlService = streamControlService,
@@ -722,8 +721,6 @@ internal fun createCoreServiceWiring(
             webhookScope = webhookBundle.scope,
             webhookTargetRepository = webhookBundle.targetRepository,
             sessionRepository = sessionRepository,
-            mediaServerRegistry = mediaServerRegistry,
-            additionalRuntimes = listOf(jellyfinRuntimeManager),
             onExpiredSessionsCleaned = onExpiredSessionsCleaned,
             scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
             refreshWrappedPatterns = refreshWrappedPatterns,
@@ -739,6 +736,7 @@ internal fun createCoreServiceWiring(
         plexRuntimeManager = plexRuntimeManager,
         jellyfinRuntimeManager = jellyfinRuntimeManager,
         mediaServerRegistry = mediaServerRegistry,
+        mediaServerStatusService = mediaServerStatusService,
         libraryRepository = libraryRepository,
         plexOAuthHttpClient = plexOAuthHttpClient,
         plexOAuthService = plexOAuthService,
@@ -785,11 +783,8 @@ internal fun createMediaServerManagementService(
     MediaServerManagementService(
         mediaServerRegistry = wiring.mediaServerRegistry,
         mediaServerRepository = mediaServerRepository,
+        mediaServerStatusService = wiring.mediaServerStatusService,
         encryptionKey = appConfig.security.encryptionKey,
-        jellyfinRevokeApiKey = { baseUrl, apiKey, deviceId ->
-            wiring.jellyfinQuickConnectClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
-        },
-        jellyfinDefaultDeviceId = appConfig.jellyfin.clientIdentifier ?: "miru",
         onServerDisconnected = { metricsRuntime?.service?.onServerDisconnected() },
         onServerRemoved = { serverId ->
             metricsRuntime?.service?.onServerRemoved(serverId)
@@ -805,26 +800,38 @@ private fun createMediaServerRuntimes(
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
     playbackHistoryRepository: PlaybackHistoryRepository,
+    jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
-): Triple<PlexRuntimeManager, JellyfinRuntimeManager, MediaServerRegistry> {
+): Triple<ServerInstanceRuntime, ServerInstanceRuntime, MediaServerRegistry> {
+    val secretDecryptor = mediaServerSecretDecryptor(appConfig.security.encryptionKey)
+    val plexProvider = PlexMediaServerProvider(plexTvBaseUrl = appConfig.plex.plexTvBaseUrl)
+    val jellyfinProvider =
+        JellyfinMediaServerProvider(
+            revokeApiKey = { baseUrl, apiKey, deviceId ->
+                jellyfinQuickConnectClient.deleteApiKey(baseUrl, apiKey, apiKey, deviceId)
+            },
+            defaultDeviceId = appConfig.jellyfin.clientIdentifier ?: "miru",
+        )
     val plexRuntimeManager =
-        PlexRuntimeManager(
-            plexConfig = appConfig.plex,
+        ServerInstanceRuntime(
+            provider = plexProvider,
+            options = appConfig.plex.toRuntimeOptions(),
             databaseHandle = databaseHandle,
             sessionConfig = appConfig.session,
             mediaServerRepository = mediaServerRepository,
-            encryptionKey = appConfig.security.encryptionKey,
+            secretDecryptor = secretDecryptor,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
             transactionRunner = transactionRunner,
         )
     val jellyfinRuntimeManager =
-        JellyfinRuntimeManager(
-            jellyfinConfig = appConfig.jellyfin,
+        ServerInstanceRuntime(
+            provider = jellyfinProvider,
+            options = appConfig.jellyfin.toRuntimeOptions(),
             databaseHandle = databaseHandle,
             sessionConfig = appConfig.session,
             mediaServerRepository = mediaServerRepository,
-            encryptionKey = appConfig.security.encryptionKey,
+            secretDecryptor = secretDecryptor,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
             transactionRunner = transactionRunner,
@@ -833,30 +840,25 @@ private fun createMediaServerRuntimes(
         MediaServerRegistry(
             runtimes = listOf(plexRuntimeManager, jellyfinRuntimeManager),
             mediaServerRepository = mediaServerRepository,
-            jellyfinConfig = appConfig.jellyfin,
-            userRepository = userRepository,
         )
     return Triple(plexRuntimeManager, jellyfinRuntimeManager, mediaServerRegistry)
 }
 
 @Suppress("LongParameterList")
 private fun createMediaDetailsService(
-    plexRuntimeManager: PlexRuntimeManager,
+    adapterResolver: ServerAdapterResolver,
     playbackHistoryRepository: PlaybackHistoryRepository,
     libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
-    mediaServerRegistry: MediaServerRegistry,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
 ): MediaDetailsService =
     MediaDetailsService(
-        mediaServerAdapter = plexRuntimeManager.adapter,
+        adapterResolver = adapterResolver,
         playbackHistoryRepository = playbackHistoryRepository,
         libraryRepository = libraryRepository,
         sectionAccessChecker = sectionAccessChecker,
-        adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
-        allServerAdaptersProvider = { mediaServerRegistry.activeServerAdapters() },
         mediaServerRepository = mediaServerRepository,
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
@@ -867,7 +869,7 @@ private fun createPlexOAuthService(
     plexOAuthHttpClient: LazyCloseableHttpClient,
     appVersion: String,
     mediaServerRepository: MediaServerRepository,
-    plexRuntimeManager: PlexRuntimeManager,
+    plexRuntimeManager: ServerInstanceRuntime,
 ): PlexOAuthService =
     PlexOAuthService(
         plexConfig = appConfig.plex,
@@ -881,7 +883,7 @@ private fun createJellyfinQuickConnectService(
     appConfig: AppConfig,
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     mediaServerRepository: MediaServerRepository,
-    jellyfinRuntimeManager: JellyfinRuntimeManager,
+    jellyfinRuntimeManager: ServerInstanceRuntime,
 ): JellyfinQuickConnectService =
     JellyfinQuickConnectService(
         jellyfinConfig = appConfig.jellyfin,
@@ -985,22 +987,17 @@ private fun createWebhookServices(
 
 @Suppress("LongParameterList")
 internal fun createArtworkProxyService(
-    plexRuntimeManager: PlexRuntimeManager,
+    adapterResolver: ServerAdapterResolver,
     userRepository: UserRepository,
     libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
-    mediaServerRegistry: MediaServerRegistry? = null,
     authAccountRepository: AuthAccountRepository? = null,
 ): ArtworkProxyService =
     ArtworkProxyService(
-        adapter = plexRuntimeManager.adapter,
+        adapterResolver = adapterResolver,
         userRepository = userRepository,
-        plexBaseUrlProvider = { plexRuntimeManager.currentBaseUrl() },
         libraryRepository = libraryRepository,
         sectionAccessChecker = sectionAccessChecker,
-        adapterForServer = mediaServerRegistry?.let { reg -> { sid -> reg.adapterForServer(sid) } },
-        allServerAdaptersProvider = mediaServerRegistry?.let { reg -> { reg.activeServerAdapters() } },
-        serverBaseUrlsProvider = mediaServerRegistry?.let { reg -> { reg.configuredBaseUrls() } },
         authAccountRepository = authAccountRepository,
     )
 
@@ -1110,34 +1107,28 @@ private fun createStreamsAndUsersService(
 
 @Suppress("LongParameterList")
 private fun createStreamControlService(
-    plexRuntimeManager: PlexRuntimeManager,
+    adapterResolver: ServerAdapterResolver,
     activeSessionRepository: ExposedActiveSessionRepository,
     userRepository: UserRepository,
     databaseHandle: DatabaseHandle,
     appConfig: AppConfig,
-    mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository?,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): StreamControlService =
     StreamControlService(
-        adapter = plexRuntimeManager.adapter,
+        adapterResolver = adapterResolver,
         activeSessionRepository = activeSessionRepository,
         userRepository = userRepository,
         guardrailRuleRepository = ExposedGuardrailRuleRepository(databaseHandle),
         auditRepository = ExposedStreamTerminationAuditRepository(databaseHandle),
         guardrailsConfig = appConfig.guardrails,
-        adapterForServer = { sid -> mediaServerRegistry.adapterForServer(sid) },
         authAccountRepository = authAccountRepository,
         webhookEmitter = webhookEmitter,
     )
 
 internal data class SyncServices(
     val libraryCollectorScope: CoroutineScope,
-    val libraryStatsCollector: LibraryStatsCollector,
-    val additionalLibraryCollectors: List<LibraryStatsCollector> = emptyList(),
     val userSyncScope: CoroutineScope,
-    val mediaUserSyncService: MediaUserSyncService,
-    val additionalUserSyncServices: List<MediaUserSyncService> = emptyList(),
     val guardrailScope: CoroutineScope? = null,
     val streamGuardrailRunner: StreamGuardrailRunner? = null,
     val webhookScope: CoroutineScope? = null,
@@ -1148,29 +1139,14 @@ internal data class SyncServices(
     val sessionCleanupService: SessionCleanupService? = null,
     val scheduledJobScope: CoroutineScope? = null,
     val scheduledJobService: ScheduledJobService? = null,
-    val compositeLibrarySyncTrigger: LibrarySyncTrigger = libraryStatsCollector,
-) {
-    /** Re-syncs the users of the media server [serverId] now, logging (not failing on) upstream errors. */
-    suspend fun syncUsersOf(serverId: String) {
-        for (userSync in listOf(mediaUserSyncService) + additionalUserSyncServices) {
-            val served =
-                userSync.syncIfServes(serverId).fold(
-                    ifLeft = { error ->
-                        logger.warn("On-demand user sync failed: {}", error.message)
-                        false
-                    },
-                    ifRight = { it },
-                )
-            if (served) return
-        }
-    }
-}
+    val compositeLibrarySyncTrigger: LibrarySyncTrigger,
+)
 
 @Suppress("LongParameterList", "LongMethod")
 internal fun createSyncServices(
-    plexRuntimeManager: PlexRuntimeManager,
-    libraryRepository: app.hononeko.miru.persistence.repository.LibraryRepository,
-    userRepository: app.hononeko.miru.persistence.repository.UserRepository,
+    mediaServerRegistry: MediaServerRegistry,
+    libraryRepository: LibraryRepository,
+    userRepository: UserRepository,
     streamControlService: StreamControlService? = null,
     webhookSourceRunner: WebhookSourceRunner? = null,
     webhookRail: WebhookRail? = null,
@@ -1178,8 +1154,6 @@ internal fun createSyncServices(
     webhookScope: CoroutineScope? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
     sessionRepository: AuthSessionRepository? = null,
-    mediaServerRegistry: MediaServerRegistry? = null,
-    additionalRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
     onExpiredSessionsCleaned: (Long) -> Unit = {},
     scheduledJobRepository: ScheduledJobRepository? = null,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
@@ -1191,31 +1165,9 @@ internal fun createSyncServices(
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
     val enablePeriodicLoops = scheduledJobRepository == null
     val libraryCollectorScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("library-stats-collector"))
-    val libraryStatsCollector =
-        LibraryStatsCollector(
-            adapter = plexRuntimeManager.adapter,
-            serverIdProvider = plexRuntimeManager.serverIdProvider,
-            libraryRepository = libraryRepository,
-            scope = libraryCollectorScope,
-            webhookEmitter = webhookEmitter,
-            enablePeriodicLoop = enablePeriodicLoops,
-            onLibrarySynced = onLibrarySynced,
-        )
     val userSyncScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync"))
-    val mediaUserSyncService =
-        MediaUserSyncService(
-            adapter = plexRuntimeManager.adapter,
-            serverIdProvider = plexRuntimeManager.serverIdProvider,
-            userRepository = userRepository,
-            scope = userSyncScope,
-            onUsersSynced = afterUserSync,
-            webhookEmitter = webhookEmitter,
-            enablePeriodicLoop = enablePeriodicLoops,
-        )
 
-    val extraCollectors = mutableListOf<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>>()
-    val extraUserSyncs = mutableListOf<Pair<ManagedMediaServerRuntime, MediaUserSyncService>>()
-    for (runtime in additionalRuntimes) {
+    for (runtime in mediaServerRegistry.runtimes) {
         val collector =
             LibraryStatsCollector(
                 adapter = runtime.adapter,
@@ -1236,16 +1188,7 @@ internal fun createSyncServices(
                 webhookEmitter = webhookEmitter,
                 enablePeriodicLoop = enablePeriodicLoops,
             )
-        runtime.setOnReloadLibrarySync {
-            collector.syncInitial().onLeft { error ->
-                logger.warn("Post-reload library sync ({}) failed: {}", runtime.serverType, error.message)
-            }
-            userSync.syncOnce().onLeft { error ->
-                logger.warn("Post-reload user sync ({}) failed: {}", runtime.serverType, error.message)
-            }
-        }
-        extraCollectors += runtime to collector
-        extraUserSyncs += runtime to userSync
+        runtime.attachSyncWorkers(libraryStatsCollector = collector, userSyncService = userSync)
     }
 
     val guardrailScope =
@@ -1254,20 +1197,12 @@ internal fun createSyncServices(
         }
     val streamGuardrailRunner =
         if (streamControlService != null && guardrailScope != null) {
-            if (mediaServerRegistry != null) {
-                StreamGuardrailRunner(
-                    sessionEvents = mediaServerRegistry.sessionEvents,
-                    currentSessionsProvider = { mediaServerRegistry.currentSessions() },
-                    streamControlService = streamControlService,
-                    scope = guardrailScope,
-                )
-            } else {
-                StreamGuardrailRunner(
-                    sessionEngine = plexRuntimeManager.sessionEngine,
-                    streamControlService = streamControlService,
-                    scope = guardrailScope,
-                )
-            }
+            StreamGuardrailRunner(
+                sessionEvents = mediaServerRegistry.sessionEvents,
+                currentSessionsProvider = { mediaServerRegistry.currentSessions() },
+                streamControlService = streamControlService,
+                scope = guardrailScope,
+            )
         } else {
             null
         }
@@ -1286,25 +1221,6 @@ internal fun createSyncServices(
         } else {
             null
         }
-    plexRuntimeManager.setOnReloadLibrarySync {
-        libraryStatsCollector.syncInitial().onLeft { error ->
-            logger.warn("Post-reload library sync failed: {}", error.message)
-        }
-        mediaUserSyncService.syncOnce().onLeft { error ->
-            logger.warn("Post-reload user sync failed: {}", error.message)
-        }
-    }
-
-    val runtimeCollectorPairs: List<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>> =
-        listOf(plexRuntimeManager to libraryStatsCollector) + extraCollectors
-    val runtimeUserSyncPairs: List<Pair<ManagedMediaServerRuntime, MediaUserSyncService>> =
-        listOf(plexRuntimeManager to mediaUserSyncService) + extraUserSyncs
-    mediaServerRegistry?.bindScheduledSyncActions(
-        deepLibraryScanAll = { runDeepLibraryScanAcrossServers(runtimeCollectorPairs) },
-        libraryAccessSyncAll = { runLibraryAccessSyncAcrossServers(runtimeCollectorPairs) },
-        userSyncAll = { runUserSyncAcrossServers(runtimeUserSyncPairs) },
-        libraryMetadataEnrichAll = { runLibraryMetadataEnrichAcrossServers(runtimeCollectorPairs) },
-    )
     val scheduledJobScope =
         scheduledJobRepository?.let {
             CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("scheduled-jobs"))
@@ -1329,16 +1245,10 @@ internal fun createSyncServices(
         } else {
             null
         }
-    val compositeLibrarySyncTrigger =
-        createCompositeLibrarySyncTrigger(runtimeCollectorPairs)
 
     return SyncServices(
         libraryCollectorScope = libraryCollectorScope,
-        libraryStatsCollector = libraryStatsCollector,
-        additionalLibraryCollectors = extraCollectors.map { it.second },
         userSyncScope = userSyncScope,
-        mediaUserSyncService = mediaUserSyncService,
-        additionalUserSyncServices = extraUserSyncs.map { it.second },
         guardrailScope = guardrailScope,
         streamGuardrailRunner = streamGuardrailRunner,
         webhookScope = webhookScope,
@@ -1349,7 +1259,7 @@ internal fun createSyncServices(
         sessionCleanupService = sessionCleanupService,
         scheduledJobScope = scheduledJobScope,
         scheduledJobService = scheduledJobService,
-        compositeLibrarySyncTrigger = compositeLibrarySyncTrigger,
+        compositeLibrarySyncTrigger = mediaServerRegistry,
     )
 }
 
@@ -1362,30 +1272,28 @@ internal data class MetricsRuntime(
 @Suppress("LongParameterList")
 internal fun createMetricsRuntime(
     appConfig: AppConfig,
-    plexRuntimeManager: PlexRuntimeManager,
-    libraryRepository: app.hononeko.miru.persistence.repository.LibraryRepository,
-    mediaServerRepository: app.hononeko.miru.persistence.repository.MediaServerRepository,
-    libraryStatsCollector: LibraryStatsCollector,
-    mediaServerRegistry: MediaServerRegistry? = null,
-    librarySyncEvents: Flow<LibrarySyncSummary> = libraryStatsCollector.syncEvents,
+    libraryRepository: LibraryRepository,
+    mediaServerRepository: MediaServerRepository,
+    mediaServerRegistry: MediaServerRegistry,
+    primaryRuntime: ServerInstanceRuntime? = mediaServerRegistry.runtimes.firstOrNull() as? ServerInstanceRuntime,
+    librarySyncEvents: Flow<LibrarySyncSummary> = mediaServerRegistry.librarySyncEvents(),
 ): MetricsRuntime? {
     if (!appConfig.metrics.enabled) return null
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("miru-metrics"))
+    val wsRuntime = primaryRuntime ?: mediaServerRegistry.runtimes.firstOrNull()
     val service =
         MiruMetricsService(
-            sessionEvents = mediaServerRegistry?.sessionEvents ?: plexRuntimeManager.sessionEngine.sessionEvents,
-            activeSessionsProvider = {
-                mediaServerRegistry?.currentSessions() ?: plexRuntimeManager.sessionEngine.currentSessions()
-            },
+            sessionEvents = mediaServerRegistry.sessionEvents,
+            activeSessionsProvider = { mediaServerRegistry.currentSessions() },
             librarySectionsProvider = { libraryRepository.findAllSections() },
             librarySyncEvents = librarySyncEvents,
-            websocketConnected = plexRuntimeManager.websocketConnected,
-            websocketReconnected = plexRuntimeManager.websocketReconnected,
+            websocketConnected = wsRuntime?.websocketConnected ?: MutableStateFlow(false).asStateFlow(),
+            websocketReconnected = wsRuntime?.websocketReconnected ?: kotlinx.coroutines.flow.emptyFlow(),
             serverNameByIdProvider = { serverId ->
                 mediaServerRepository.findById(serverId).getOrNull()?.name
             },
             activeWebsocketServerLabelProvider = {
-                plexRuntimeManager.currentServerName() ?: mediaServerRegistry?.currentDefaultServerName()
+                wsRuntime?.currentServerName() ?: mediaServerRegistry.currentDefaultServerName()
             },
             scope = scope,
         )
@@ -1401,58 +1309,6 @@ internal fun createMetricsRuntime(
         }
     return MetricsRuntime(scope = scope, service = service, dedicatedServer = dedicatedServer)
 }
-
-internal fun createCompositeLibrarySyncTrigger(
-    collectors: List<Pair<ManagedMediaServerRuntime, LibraryStatsCollector>>,
-): LibrarySyncTrigger =
-    object : LibrarySyncTrigger {
-        override suspend fun triggerSync(
-            deep: Boolean,
-            sectionKey: String?,
-        ): arrow.core.Either<MiruError, LibrarySyncSummary> =
-            triggerSync(deep = deep, sectionKey = sectionKey, serverId = null)
-
-        override suspend fun triggerSync(
-            deep: Boolean,
-            sectionKey: String?,
-            serverId: String?,
-        ): arrow.core.Either<MiruError, LibrarySyncSummary> {
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            if (normalizedServerId != null) {
-                val match =
-                    collectors.firstOrNull { (runtime, _) ->
-                        runtime.isConfigured() &&
-                            (runtime.cachedServerIdOrNull() == normalizedServerId ||
-                                runtime.serverIdProvider().getOrNull() == normalizedServerId)
-                    }
-                        ?: return arrow.core.Either.Left(
-                            MiruError.NotFound(resource = "Media server", id = normalizedServerId),
-                        )
-                return match.second.triggerSync(deep = deep, sectionKey = sectionKey)
-            }
-
-            val active = collectors.filter { (runtime, _) -> runtime.isConfigured() }
-            if (active.isEmpty()) {
-                return collectors.first().second.triggerSync(deep = deep, sectionKey = sectionKey)
-            }
-            val results = active.map { (_, collector) -> collector.triggerSync(deep = deep, sectionKey = sectionKey) }
-            if (results.size == 1) return results.first()
-
-            val successes = results.mapNotNull { it.getOrNull() }
-            if (successes.isEmpty()) return results.first()
-            return arrow.core.Either.Right(
-                LibrarySyncSummary(
-                    mode = if (deep) LibrarySyncMode.DEEP else LibrarySyncMode.FAST,
-                    syncedSections = successes.sumOf { it.syncedSections },
-                    failedSections = successes.sumOf { it.failedSections },
-                    totalItemsSynced = successes.sumOf { it.totalItemsSynced },
-                    snapshotsCreated = successes.sumOf { it.snapshotsCreated },
-                    prunedItems = successes.sumOf { it.prunedItems },
-                    syncedAtMs = successes.maxOf { it.syncedAtMs },
-                ),
-            )
-        }
-    }
 
 private fun loadStartupConfig(): AppConfig {
     val hoconConfig = ApplicationConfig("application.conf")
@@ -1592,6 +1448,7 @@ fun Application.miruModule(
     authRateLimiter: AuthRateLimiter = AuthRateLimiter(config.auth.rateLimit),
     metricsService: MiruMetricsService? = null,
     mediaServerRegistry: MediaServerRegistry? = null,
+    mediaServerStatusService: MediaServerStatusService? = null,
     mediaServerManagementService: MediaServerManagementService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
@@ -1691,6 +1548,7 @@ fun Application.miruModule(
                 jellyfinQuickConnectService = jellyfinQuickConnectService,
                 authRateLimiter = authRateLimiter,
                 mediaServerRegistry = mediaServerRegistry,
+                mediaServerStatusService = mediaServerStatusService,
                 mediaServerManagementService = mediaServerManagementService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
@@ -1732,6 +1590,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     jellyfinQuickConnectService: JellyfinQuickConnectService?,
     authRateLimiter: AuthRateLimiter,
     mediaServerRegistry: MediaServerRegistry?,
+    mediaServerStatusService: MediaServerStatusService?,
     mediaServerManagementService: MediaServerManagementService?,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
@@ -1763,9 +1622,9 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             leadershipState = leadershipState,
         )
     }
-    if (mediaServerRegistry != null) {
+    if (mediaServerStatusService != null) {
         serverRoutes(
-            mediaServerRegistry = mediaServerRegistry,
+            mediaServerStatusService = mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
             leadershipState = leadershipState,
         )
@@ -1783,6 +1642,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             keepaliveInterval = sseKeepaliveInterval,
             leadershipState = leadershipState,
             mediaServerRegistry = mediaServerRegistry,
+            mediaServerStatusService = mediaServerStatusService,
         )
     }
     if (streamControlService != null) {

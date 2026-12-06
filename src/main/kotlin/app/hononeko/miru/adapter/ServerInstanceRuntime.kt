@@ -1,20 +1,8 @@
-package app.hononeko.miru.adapter.jellyfin
+package app.hononeko.miru.adapter
 
-import app.hononeko.miru.adapter.ConnectionState
-import app.hononeko.miru.adapter.CredentialSource
-import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.ManagedMediaServerRuntime
-import app.hononeko.miru.adapter.RealtimeConnectionSignal
-import app.hononeko.miru.adapter.RealtimeLifecycle
-import app.hononeko.miru.adapter.ReconcileHealthSignal
-import app.hononeko.miru.adapter.ServerIdentity
-import app.hononeko.miru.adapter.ServerSummary
-import app.hononeko.miru.adapter.toRealtimeConnectionSignal
-import app.hononeko.miru.auth.CredentialCrypto
-import app.hononeko.miru.auth.CredentialPurpose
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
@@ -27,6 +15,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.ActiveSessionsSink
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
@@ -35,10 +24,6 @@ import arrow.core.flatMap
 import arrow.core.left
 import arrow.core.raise.either
 import arrow.core.right
-import io.ktor.client.HttpClient
-import io.ktor.client.engine.HttpClientEngine
-import io.ktor.client.engine.java.Java
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -49,8 +34,11 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.BufferOverflow
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharedFlow
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asSharedFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.isActive
@@ -61,20 +49,24 @@ import org.slf4j.LoggerFactory
 import java.util.UUID
 import kotlin.time.Duration.Companion.seconds
 
-private val jellyfinRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager")
+private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.ServerInstanceRuntime")
 
 /**
- * Manages the active Jellyfin adapter, WebSocket listener, and [SessionReconciler] lifecycle,
- * supporting zero-config startup, stored encrypted credentials, and live hot-reload after Quick Connect.
+ * Provider-agnostic runtime managing a single media server instance's adapter, notification source,
+ * [SessionReconciler], [SessionStateEngine], and attached sync workers ([LibraryStatsCollector] and
+ * [MediaUserSyncService]), supporting zero-config startup, stored encrypted credentials, and live hot-reload.
  */
-class JellyfinRuntimeManager(
-    private val jellyfinConfig: JellyfinConfig,
+@Suppress("LongParameterList")
+class ServerInstanceRuntime(
+    override val provider: MediaServerProvider,
+    private val options: ServerRuntimeOptions = ServerRuntimeOptions(),
     databaseHandle: DatabaseHandle,
     sessionConfig: SessionConfig = SessionConfig(),
     private val mediaServerRepository: MediaServerRepository = ExposedMediaServerRepository(databaseHandle),
-    private val httpClientEngineFactory: () -> HttpClientEngine = { Java.create() },
-    private val wsClientFactory: (() -> HttpClient)? = null,
-    private val encryptionKey: String? = null,
+    private val secretDecryptor: SecretDecryptor =
+        SecretDecryptor { _, _ ->
+            Either.Left(MiruError.ValidationError("MIRU_ENCRYPTION_KEY is not configured"))
+        },
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     // Injected so the caller can wrap them, for example to invalidate cached stats when a play is recorded
@@ -85,9 +77,7 @@ class JellyfinRuntimeManager(
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
         val scope: CoroutineScope,
-        val restClient: HttpClient,
-        val wsClient: HttpClient?,
-        val listener: JellyfinNotificationListener?,
+        val connection: OpenedServerConnection,
         val reconciler: SessionReconciler,
         val eventForwarderJob: Job?,
     ) {
@@ -95,22 +85,21 @@ class JellyfinRuntimeManager(
             try {
                 coroutineScope {
                     launch { reconciler.stop() }
-                    listener?.let { active -> launch { active.stop() } }
+                    connection.notificationSource?.let { active -> launch { active.stop() } }
                 }
                 eventForwarderJob?.cancelAndJoin()
             } finally {
                 scope.cancel()
-                runCatching { wsClient?.close() }
-                    .onFailure { jellyfinRuntimeLogger.debug("Failed to close Jellyfin WebSocket client: {}", it.message) }
-                runCatching { restClient.close() }
-                    .onFailure { jellyfinRuntimeLogger.debug("Failed to close Jellyfin HTTP client: {}", it.message) }
+                Either.catch { connection.onClose() }.onLeft { err ->
+                    runtimeLogger.debug("Failed to close media server connection resources: {}", err.message)
+                }
             }
         }
     }
 
-    override val serverType: String = JellyfinMediaServerAdapter.PROVIDER_NAME
-    override val adapter: DelegatingMediaServerAdapter =
-        DelegatingMediaServerAdapter(serverType = JellyfinMediaServerAdapter.PROVIDER_NAME)
+    override val serverType: String = provider.serverType
+    override val displayName: String = provider.displayName
+    override val adapter: DelegatingMediaServerAdapter = DelegatingMediaServerAdapter(serverType = provider.serverType)
 
     private val _reconcileHealth =
         MutableSharedFlow<ReconcileHealthSignal>(
@@ -133,10 +122,21 @@ class JellyfinRuntimeManager(
         )
     override val statusChanges: SharedFlow<Unit> = _statusChanges.asSharedFlow()
 
+    private val _websocketConnected = MutableStateFlow(false)
+    override val websocketConnected: StateFlow<Boolean> = _websocketConnected.asStateFlow()
+
+    private val _websocketReconnected =
+        MutableSharedFlow<Unit>(
+            extraBufferCapacity = WS_RECONNECT_BUFFER_CAPACITY,
+            onBufferOverflow = BufferOverflow.DROP_OLDEST,
+        )
+    override val websocketReconnected: SharedFlow<Unit> = _websocketReconnected.asSharedFlow()
+
     private val lifecycleLock = Any()
     private val reloadMutex = Mutex()
     private val serverIdMutex = Mutex()
-    private var managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-runtime-manager"))
+    private var managerScope = newManagerScope()
+    private var started = false
 
     @Volatile
     private var activeBaseUrl: String? = null
@@ -157,9 +157,21 @@ class JellyfinRuntimeManager(
     private var onReloadLibrarySync: (suspend () -> Unit)? = null
 
     @Volatile
+    private var _libraryStatsCollector: LibraryStatsCollector? = null
+
+    @Volatile
+    private var _userSyncService: MediaUserSyncService? = null
+
+    @Volatile
     private var activePipeline: ActivePipeline? = null
     private var startupJob: Job? = null
     private var postReloadSyncJob: Job? = null
+
+    override val libraryStatsCollector: LibraryStatsCollector?
+        get() = _libraryStatsCollector
+
+    override val userSyncService: MediaUserSyncService?
+        get() = _userSyncService
 
     override val serverIdProvider: suspend () -> Either<MiruError, String> = {
         cachedServerId?.right()
@@ -181,11 +193,29 @@ class JellyfinRuntimeManager(
             transactionRunner = transactionRunner,
         )
 
+    /**
+     * Attaches per-server sync workers so [ServerInstanceRuntime] owns their start/stop lifecycle
+     * and triggers an initial library + user sync after every runtime reload.
+     */
+    override fun attachSyncWorkers(
+        libraryStatsCollector: LibraryStatsCollector?,
+        userSyncService: MediaUserSyncService?,
+    ) {
+        val shouldStart =
+            synchronized(lifecycleLock) {
+                _libraryStatsCollector = libraryStatsCollector
+                _userSyncService = userSyncService
+                started
+            }
+        if (shouldStart) {
+            libraryStatsCollector?.start()
+            userSyncService?.start()
+        }
+    }
+
     override fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?) {
         onReloadLibrarySync = callback
     }
-
-    override fun isConfigured(): Boolean = adapter.currentDelegate() != null
 
     override fun currentBaseUrl(): String? = activeBaseUrl
 
@@ -195,14 +225,20 @@ class JellyfinRuntimeManager(
 
     override fun currentCredentialSource(): CredentialSource = activeCredentialSource
 
-    override fun websocketEnabled(): Boolean = jellyfinConfig.websocketEnabled
+    override fun isConfigured(): Boolean = adapter.currentDelegate() != null
 
-    override fun isEnvConfigured(): Boolean = jellyfinConfig.isConfigured
+    override fun websocketEnabled(): Boolean = options.websocketEnabled
+
+    override fun isEnvConfigured(): Boolean = options.staticConfig != null
+
+    override fun configuredEnvBaseUrl(): String? = options.staticConfig?.baseUrl?.trim()?.trimEnd('/')
 
     override fun connectionState(): ConnectionState =
-        activePipeline?.listener?.connectionState?.value ?: ConnectionState.Disconnected
+        activePipeline?.connection?.notificationSource?.connectionState?.value ?: ConnectionState.Disconnected
 
     override fun lastReconcileHealth(): ReconcileHealthSignal? = latestReconcileHealth
+
+    override suspend fun currentServerName(): String? = currentServerSummary()?.name
 
     override suspend fun currentServerSummary(): ServerSummary? {
         if (!isConfigured()) return null
@@ -211,6 +247,11 @@ class JellyfinRuntimeManager(
         val servers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matched =
             machineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
+                ?: baseUrl?.let { url ->
+                    servers.firstOrNull {
+                        it.serverType.equals(serverType, ignoreCase = true) && it.baseUrl.trimEnd('/') == url
+                    }
+                }
                 ?: baseUrl?.let { url -> servers.firstOrNull { it.baseUrl.trimEnd('/') == url } }
                 ?: servers.firstOrNull { it.serverType.equals(serverType, ignoreCase = true) }
         val id = cachedServerId ?: matched?.id ?: return null
@@ -220,24 +261,31 @@ class JellyfinRuntimeManager(
     }
 
     override fun start() {
-        synchronized(lifecycleLock) {
-            if (startupJob?.isActive == true) return
-            val scope = ensureManagerScopeLocked()
-            startupJob =
-                scope.launch {
-                    initialize()
+        val (collector, userSync) =
+            synchronized(lifecycleLock) {
+                started = true
+                if (startupJob?.isActive != true) {
+                    val scope = ensureManagerScopeLocked()
+                    startupJob =
+                        scope.launch {
+                            initialize()
+                        }
                 }
-        }
+                _libraryStatsCollector to _userSyncService
+            }
+        collector?.start()
+        userSync?.start()
     }
 
     suspend fun initialize(): Either<MiruError, Boolean> =
         reloadMutex.withLock {
-            if (jellyfinConfig.isConfigured) {
+            val staticConfig = options.staticConfig
+            if (staticConfig != null) {
                 activateLocked(
-                    baseUrl = jellyfinConfig.baseUrl,
-                    apiKey = jellyfinConfig.apiKey,
+                    baseUrl = staticConfig.baseUrl,
+                    secret = staticConfig.secret,
                     machineId = null,
-                    clientIdentifier = jellyfinConfig.clientIdentifier,
+                    clientIdentifier = staticConfig.clientIdentifier ?: options.defaultClientIdentifier,
                     source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
                 )
@@ -249,7 +297,7 @@ class JellyfinRuntimeManager(
 
     suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> =
         reloadMutex.withLock {
-            if (jellyfinConfig.isConfigured) {
+            if (options.staticConfig != null) {
                 false.right()
             } else {
                 loadAndActivateStoredLocked(triggerSync = true)
@@ -258,15 +306,15 @@ class JellyfinRuntimeManager(
 
     suspend fun reload(
         baseUrl: String,
-        apiKey: String,
+        secret: String,
         machineId: String? = null,
-        clientIdentifier: String? = jellyfinConfig.clientIdentifier,
+        clientIdentifier: String? = options.defaultClientIdentifier,
         source: CredentialSource = CredentialSource.STORED_ENCRYPTED,
     ) {
         reloadMutex.withLock {
             activateLocked(
                 baseUrl = baseUrl,
-                apiKey = apiKey,
+                secret = secret,
                 machineId = machineId,
                 clientIdentifier = clientIdentifier,
                 source = source,
@@ -295,185 +343,44 @@ class JellyfinRuntimeManager(
                     }
                 clearActiveStateLocked()
                 _statusChanges.tryEmit(Unit)
-                jellyfinRuntimeLogger.info("Disconnected Jellyfin runtime {} closedSessions={}", targetServerId ?: "none", closedSessions)
+                runtimeLogger.info(
+                    "Disconnected {} runtime {} closedSessions={}",
+                    displayName,
+                    targetServerId ?: "none",
+                    closedSessions,
+                )
                 closedSessions
             }
         }
     }
 
     override suspend fun stop() {
-        val (pendingStartup, pendingSync) =
+        val snapshot =
             synchronized(lifecycleLock) {
-                startupJob.also { startupJob = null } to postReloadSyncJob.also { postReloadSyncJob = null }
+                started = false
+                StopSnapshot(
+                    pendingStartup = startupJob.also { startupJob = null },
+                    pendingSync = postReloadSyncJob.also { postReloadSyncJob = null },
+                    collector = _libraryStatsCollector,
+                    userSync = _userSyncService,
+                )
             }
-        pendingStartup?.cancelAndJoin()
-        pendingSync?.cancelAndJoin()
+        snapshot.pendingStartup?.cancelAndJoin()
+        snapshot.pendingSync?.cancelAndJoin()
 
-        reloadMutex.withLock {
-            stopActivePipelineLocked()
-            clearActiveStateLocked()
-            sessionEngine.resetInMemoryState()
+        coroutineScope {
+            snapshot.collector?.let { launch { it.stop() } }
+            snapshot.userSync?.let { launch { it.stop() } }
+            launch {
+                reloadMutex.withLock {
+                    stopActivePipelineLocked()
+                    clearActiveStateLocked()
+                    sessionEngine.resetInMemoryState()
+                }
+            }
         }
         synchronized(lifecycleLock) {
             managerScope.cancel()
-        }
-    }
-
-    private fun ensureManagerScopeLocked(): CoroutineScope {
-        if (!managerScope.isActive) {
-            managerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-runtime-manager"))
-        }
-        return managerScope
-    }
-
-    private fun clearActiveStateLocked() {
-        adapter.setDelegate(null)
-        activeBaseUrl = null
-        activeMachineId = null
-        cachedServerId = null
-        latestReconcileHealth = null
-        activeCredentialSource = CredentialSource.NOT_CONFIGURED
-    }
-
-    private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
-        either {
-            val servers = mediaServerRepository.findAll().bind()
-            val stored = servers.findActiveStoredServer(serverType)
-            if (stored == null) {
-                jellyfinRuntimeLogger.debug("Jellyfin is not configured; Jellyfin runtime remains dormant")
-                return@either false
-            }
-
-            val encrypted = stored.encryptedToken ?: return@either false
-            val decrypted =
-                CredentialCrypto
-                    .decrypt(
-                        encrypted = encrypted,
-                        encryptionKey = encryptionKey,
-                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
-                        recordId = stored.machineId,
-                    ).fold(
-                    ifLeft = { error ->
-                        jellyfinRuntimeLogger.warn(
-                            "Found stored Jellyfin credentials for '{}' but failed to decrypt ({}); " +
-                                "waiting for valid MIRU_ENCRYPTION_KEY or Quick Connect re-auth",
-                            stored.name,
-                            error.message,
-                        )
-                        raise(error)
-                    },
-                    ifRight = { it },
-                )
-
-            activateLocked(
-                baseUrl = stored.baseUrl,
-                apiKey = decrypted,
-                machineId = stored.machineId,
-                clientIdentifier = stored.clientIdentifier ?: jellyfinConfig.clientIdentifier,
-                source = CredentialSource.STORED_ENCRYPTED,
-                triggerSync = triggerSync,
-            )
-            true
-        }
-
-    @Suppress("LongParameterList")
-    private suspend fun activateLocked(
-        baseUrl: String,
-        apiKey: String,
-        machineId: String?,
-        clientIdentifier: String?,
-        source: CredentialSource,
-        triggerSync: Boolean,
-    ) {
-        stopActivePipelineLocked()
-
-        val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
-        val runtimeConfig =
-            jellyfinConfig.copy(
-                baseUrl = normalizedBaseUrl,
-                apiKey = apiKey,
-                clientIdentifier = clientIdentifier ?: jellyfinConfig.clientIdentifier,
-            )
-        val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("jellyfin-realtime"))
-        val restClient = createJellyfinHttpClient(engine = httpClientEngineFactory())
-        val wsClient =
-            if (runtimeConfig.websocketEnabled) {
-                wsClientFactory?.invoke() ?: createJellyfinWebSocketClient()
-            } else {
-                null
-            }
-
-        val listener =
-            wsClient?.let {
-                JellyfinNotificationListener(
-                    connector = KtorJellyfinNotificationConnector(httpClient = it, config = runtimeConfig),
-                    scope = pipelineScope,
-                    secretToRedact = runtimeConfig.apiKey,
-                )
-            }
-        val wsDisconnectSignals =
-            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-        val wsConnectSignals =
-            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
-        val forwarderJob =
-            listener?.let { startEventForwarder(it, pipelineScope, wsDisconnectSignals, wsConnectSignals) }
-        val concreteAdapter =
-            JellyfinMediaServerAdapter(
-                config = runtimeConfig,
-                httpClient = restClient,
-                eventSource = listener?.events ?: emptyFlow(),
-            )
-        val sink: ActiveSessionsSink = sessionEngine
-        val reconciler =
-            createReconciler(
-                concreteAdapter = concreteAdapter,
-                sink = sink,
-                pipelineScope = pipelineScope,
-                runtimeConfig = runtimeConfig,
-                listener = listener,
-                wsDisconnectSignals = wsDisconnectSignals,
-                wsConnectSignals = wsConnectSignals,
-            )
-
-        activePipeline =
-            ActivePipeline(
-                scope = pipelineScope,
-                restClient = restClient,
-                wsClient = wsClient,
-                listener = listener,
-                reconciler = reconciler,
-                eventForwarderJob = forwarderJob,
-            )
-
-        activeBaseUrl = normalizedBaseUrl
-        activeMachineId = machineId
-        activeCredentialSource = source
-        cachedServerId = null
-        latestReconcileHealth = null
-        adapter.setDelegate(concreteAdapter)
-
-        listener?.start()
-        reconciler.start()
-        _statusChanges.tryEmit(Unit)
-
-        jellyfinRuntimeLogger.info("Activated Jellyfin runtime for {} (source={})", normalizedBaseUrl, source)
-
-        if (triggerSync) {
-            onReloadLibrarySync?.let { syncCallback ->
-                synchronized(lifecycleLock) {
-                    postReloadSyncJob?.cancel()
-                    postReloadSyncJob =
-                        ensureManagerScopeLocked().launch(CoroutineName("jellyfin-post-reload-sync")) {
-                            try {
-                                syncCallback()
-                            } catch (e: CancellationException) {
-                                throw e
-                            } catch (e: Exception) {
-                                jellyfinRuntimeLogger.warn("Post-reload Jellyfin library sync failed: {}", e.message)
-                            }
-                        }
-                }
-            }
         }
     }
 
@@ -506,22 +413,182 @@ class JellyfinRuntimeManager(
             _statusChanges.tryEmit(Unit)
         }
         if (previousHealth?.reachable == false && signal.reachable) {
-            activePipeline?.listener?.wakeUp()
+            activePipeline?.connection?.notificationSource?.wakeUp()
+        }
+    }
+
+    private fun newManagerScope(): CoroutineScope =
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-runtime-manager"))
+
+    private fun ensureManagerScopeLocked(): CoroutineScope {
+        if (!managerScope.isActive) {
+            managerScope = newManagerScope()
+        }
+        return managerScope
+    }
+
+    private fun clearActiveStateLocked() {
+        adapter.setDelegate(null)
+        activeBaseUrl = null
+        activeMachineId = null
+        cachedServerId = null
+        latestReconcileHealth = null
+        activeCredentialSource = CredentialSource.NOT_CONFIGURED
+        _websocketConnected.value = false
+    }
+
+    private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
+        either {
+            val servers = mediaServerRepository.findAll().bind()
+            val stored = servers.findActiveStoredServer(serverType)
+            if (stored == null) {
+                runtimeLogger.debug("No {} server configured yet; runtime remains dormant", displayName)
+                return@either false
+            }
+
+            val encrypted = stored.encryptedToken ?: return@either false
+            val decrypted =
+                secretDecryptor.decrypt(encrypted = encrypted, recordId = stored.machineId).fold(
+                    ifLeft = { error ->
+                        runtimeLogger.warn(
+                            "Found stored {} credentials for '{}' but failed to decrypt ({}); " +
+                                "waiting for valid MIRU_ENCRYPTION_KEY or re-auth",
+                            displayName,
+                            stored.name,
+                            error.message,
+                        )
+                        raise(error)
+                    },
+                    ifRight = { it },
+                )
+
+            activateLocked(
+                baseUrl = stored.baseUrl,
+                secret = decrypted,
+                machineId = stored.machineId,
+                clientIdentifier = stored.clientIdentifier ?: options.defaultClientIdentifier,
+                source = CredentialSource.STORED_ENCRYPTED,
+                triggerSync = triggerSync,
+            )
+            true
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun activateLocked(
+        baseUrl: String,
+        secret: String,
+        machineId: String?,
+        clientIdentifier: String?,
+        source: CredentialSource,
+        triggerSync: Boolean,
+    ) {
+        stopActivePipelineLocked()
+
+        val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+        val connectionConfig =
+            ServerInstanceConnectionConfig(
+                baseUrl = normalizedBaseUrl,
+                secret = secret,
+                pollIntervalSeconds = options.pollIntervalSeconds,
+                websocketEnabled = options.websocketEnabled,
+                clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
+            )
+        val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime"))
+        val connection = provider.openConnection(connectionConfig, pipelineScope)
+        val notificationSource = connection.notificationSource
+        val wsDisconnectSignals =
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val wsConnectSignals =
+            MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
+        val forwarderJob =
+            notificationSource?.let { startEventForwarder(it, pipelineScope, wsDisconnectSignals, wsConnectSignals) }
+        if (notificationSource == null) {
+            _websocketConnected.value = false
+        }
+        val sink: ActiveSessionsSink = sessionEngine
+        val reconciler =
+            createReconciler(
+                concreteAdapter = connection.adapter,
+                sink = sink,
+                pipelineScope = pipelineScope,
+                notificationSource = notificationSource,
+                wsDisconnectSignals = wsDisconnectSignals,
+                wsConnectSignals = wsConnectSignals,
+            )
+
+        activePipeline =
+            ActivePipeline(
+                scope = pipelineScope,
+                connection = connection,
+                reconciler = reconciler,
+                eventForwarderJob = forwarderJob,
+            )
+
+        activeBaseUrl = normalizedBaseUrl
+        activeMachineId = machineId
+        activeCredentialSource = source
+        cachedServerId = null
+        latestReconcileHealth = null
+        adapter.setDelegate(connection.adapter)
+
+        notificationSource?.start()
+        reconciler.start()
+        _statusChanges.tryEmit(Unit)
+
+        runtimeLogger.info(
+            "Activated {} runtime for {} (source={})",
+            displayName,
+            normalizedBaseUrl,
+            source,
+        )
+
+        if (triggerSync) {
+            launchPostReloadSync()
+        }
+    }
+
+    private fun launchPostReloadSync() {
+        val customCallback = onReloadLibrarySync
+        val collector = _libraryStatsCollector
+        val userSync = _userSyncService
+        val syncAction: (suspend () -> Unit) =
+            customCallback ?: if (collector != null || userSync != null) {
+                {
+                    collector?.syncInitial()?.onLeft { error ->
+                        runtimeLogger.warn("Post-reload library sync ({}) failed: {}", serverType, error.message)
+                    }
+                    userSync?.syncOnce()?.onLeft { error ->
+                        runtimeLogger.warn("Post-reload user sync ({}) failed: {}", serverType, error.message)
+                    }
+                }
+            } else {
+                return
+            }
+
+        synchronized(lifecycleLock) {
+            postReloadSyncJob?.cancel()
+            postReloadSyncJob =
+                ensureManagerScopeLocked().launch(CoroutineName("$serverType-post-reload-sync")) {
+                    Either.catch { syncAction() }.onLeft { err ->
+                        runtimeLogger.warn("Post-reload {} library sync failed: {}", displayName, err.message)
+                    }
+                }
         }
     }
 
     private fun startEventForwarder(
-        activeListener: JellyfinNotificationListener,
+        activeListener: MediaServerNotificationSource,
         pipelineScope: CoroutineScope,
         wsDisconnectSignals: MutableSharedFlow<Unit>,
         wsConnectSignals: MutableSharedFlow<Unit>,
     ): Job =
-        pipelineScope.launch(CoroutineName("jellyfin-event-forwarder")) {
-            launch(CoroutineName("jellyfin-ws-state-forwarder")) {
+        pipelineScope.launch(CoroutineName("$serverType-event-forwarder")) {
+            launch(CoroutineName("$serverType-ws-state-forwarder")) {
                 var previousState: ConnectionState? = null
                 activeListener.connectionState.collect { state ->
                     val prev = previousState
                     previousState = state
+                    _websocketConnected.value = (state == ConnectionState.Connected)
                     state.toRealtimeConnectionSignal(clock(), cachedServerId ?: currentServerSummary()?.id)?.let {
                         _realtimeConnection.tryEmit(it)
                     }
@@ -538,17 +605,22 @@ class JellyfinRuntimeManager(
                     }
                 }
             }
+            launch(CoroutineName("$serverType-ws-reconnect-forwarder")) {
+                activeListener.reconnected.collect {
+                    _websocketReconnected.tryEmit(Unit)
+                }
+            }
             activeListener.events.collect { event ->
                 adapter.emitEvent(event)
             }
         }
 
+    @Suppress("LongParameterList")
     private fun createReconciler(
-        concreteAdapter: JellyfinMediaServerAdapter,
+        concreteAdapter: MediaServerAdapter,
         sink: ActiveSessionsSink,
         pipelineScope: CoroutineScope,
-        runtimeConfig: JellyfinConfig,
-        listener: JellyfinNotificationListener?,
+        notificationSource: MediaServerNotificationSource?,
         wsDisconnectSignals: MutableSharedFlow<Unit>,
         wsConnectSignals: MutableSharedFlow<Unit>,
     ): SessionReconciler =
@@ -556,9 +628,9 @@ class JellyfinRuntimeManager(
             adapter = concreteAdapter,
             sink = sink,
             scope = pipelineScope,
-            interval = runtimeConfig.pollIntervalSeconds.seconds,
-            reconnectSignals = listener?.let { merge(it.reconnected, wsConnectSignals) } ?: emptyFlow(),
-            disconnectSignals = if (listener != null) wsDisconnectSignals else emptyFlow(),
+            interval = options.pollIntervalSeconds.seconds,
+            reconnectSignals = notificationSource?.let { merge(it.reconnected, wsConnectSignals) } ?: emptyFlow(),
+            disconnectSignals = if (notificationSource != null) wsDisconnectSignals else emptyFlow(),
             onReconcileOutcome = { outcome ->
                 val nowMs = clock()
                 val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
@@ -588,7 +660,7 @@ class JellyfinRuntimeManager(
                     _statusChanges.tryEmit(Unit)
                 }
                 if (previousHealth?.reachable == false && signal.reachable) {
-                    listener?.wakeUp()
+                    notificationSource?.wakeUp()
                 }
             },
         )
@@ -596,13 +668,17 @@ class JellyfinRuntimeManager(
     private suspend fun stopActivePipelineLocked() {
         val current = activePipeline
         activePipeline = null
-        current?.stopAndClose()
+        try {
+            current?.stopAndClose()
+        } finally {
+            _websocketConnected.value = false
+        }
     }
 
     private suspend fun resolveCurrentServerId(): Either<MiruError, String> {
         val normalizedBaseUrl =
             activeBaseUrl?.trimEnd('/')
-                ?: return MiruError.UpstreamUnavailable(serverType, "Jellyfin server is not configured").left()
+                ?: return MiruError.UpstreamUnavailable(serverType, "$displayName server is not configured").left()
 
         return adapter.checkHealth().fold(
             ifRight = { identity ->
@@ -623,17 +699,26 @@ class JellyfinRuntimeManager(
             ifLeft = { healthError ->
                 mediaServerRepository.findAll().flatMap { servers ->
                     val matching =
-                        servers.firstOrNull { server ->
-                            server.serverType.equals(adapter.serverType, ignoreCase = true) &&
-                                server.baseUrl.trimEnd('/') == normalizedBaseUrl
-                        }
+                        activeMachineId?.let { mid -> servers.firstOrNull { it.machineId == mid } }
+                            ?: servers.firstOrNull { server ->
+                                server.serverType.equals(adapter.serverType, ignoreCase = true) &&
+                                    server.baseUrl.trimEnd('/') == normalizedBaseUrl
+                            }
                     matching?.id?.right() ?: healthError.left()
                 }
             },
         )
     }
 
+    private data class StopSnapshot(
+        val pendingStartup: Job?,
+        val pendingSync: Job?,
+        val collector: LibraryStatsCollector?,
+        val userSync: MediaUserSyncService?,
+    )
+
     private companion object {
         const val RECONCILE_HEALTH_BUFFER_CAPACITY = 64
+        const val WS_RECONNECT_BUFFER_CAPACITY = 16
     }
 }

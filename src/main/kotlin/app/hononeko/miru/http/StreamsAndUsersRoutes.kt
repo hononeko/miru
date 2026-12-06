@@ -16,6 +16,7 @@ import app.hononeko.miru.auth.revalidateCallPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
@@ -59,9 +60,15 @@ fun Route.streamsAndUsersRoutes(
     keepaliveInterval: Duration = DEFAULT_SSE_KEEPALIVE_INTERVAL,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     mediaServerRegistry: MediaServerRegistry? = null,
+    mediaServerStatusService: MediaServerStatusService? = null,
 ) {
     val sessionEventFrames = sessionEvents?.let { SessionEventFrames(it, streamsAndUsersService, application) }
-    val serverStatusFrames = mediaServerRegistry?.let { ServerStatusFrames(it, application) }
+    val serverStatusFrames =
+        if (mediaServerRegistry != null && mediaServerStatusService != null) {
+            ServerStatusFrames(mediaServerRegistry, mediaServerStatusService, application)
+        } else {
+            null
+        }
     application.ensureSseShutdownJob()
     requireAuth {
         route("/api/v1/streams") {

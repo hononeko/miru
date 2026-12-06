@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexFixtures
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
@@ -632,10 +633,9 @@ class MediaDetailsRoutesTest :
                     )
                 val serviceWithRepo =
                     MediaDetailsService(
-                        mediaServerAdapter = plexAdapter,
+                        adapterResolver = ServerAdapterResolver.single(plexAdapter, serverId = "srv-plex"),
                         playbackHistoryRepository = harness.historyRepo,
                         libraryRepository = harness.libraryRepo,
-                        allServerAdaptersProvider = { listOf("srv-plex" to plexAdapter) },
                         mediaServerRepository = harness.serverRepo,
                         userRepository = harness.userRepo,
                     )

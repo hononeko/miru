@@ -1,12 +1,12 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerStatusService
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
@@ -19,7 +19,7 @@ import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
 
 fun Route.serverRoutes(
-    mediaServerRegistry: MediaServerRegistry,
+    mediaServerStatusService: MediaServerStatusService,
     mediaServerManagementService: MediaServerManagementService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -29,7 +29,7 @@ fun Route.serverRoutes(
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
-                    mediaServerRegistry.listPublicServersFor(principal).bind()
+                    mediaServerStatusService.listPublicServersFor(principal).bind()
                 }
             call.respondEither(result)
         }
@@ -38,7 +38,7 @@ fun Route.serverRoutes(
     requireAdmin {
         get("/api/v1/admin/servers") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondEither(Either.Right(mediaServerRegistry.listAdminServers()))
+            call.respondEither(Either.Right(mediaServerStatusService.listAdminServers()))
         }
 
         leaderOnly(

@@ -189,19 +189,14 @@ private fun createPipelineItEnv(
             sessionRepository = sessionRepo,
             emailLinker = emailLinker,
         )
-    val mergedSyncEvents =
-        (listOf(wiring.syncServices.libraryStatsCollector) + wiring.syncServices.additionalLibraryCollectors)
-            .map { it.syncEvents }
-            .merge()
     val metricsRuntime =
         createMetricsRuntime(
             appConfig = appConfig,
-            plexRuntimeManager = wiring.plexRuntimeManager,
             libraryRepository = wiring.libraryRepository,
             mediaServerRepository = serverRepo,
-            libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
             mediaServerRegistry = wiring.mediaServerRegistry,
-            librarySyncEvents = mergedSyncEvents,
+            primaryRuntime = wiring.plexRuntimeManager,
+            librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
         )!!
     return PipelineItEnv(
         plexServer = plexServer,
@@ -230,8 +225,7 @@ private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionConte
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 
     env.wiring.syncServices.compositeLibrarySyncTrigger.triggerSync(deep = true, sectionKey = null, serverId = null).shouldBeRight()
-    env.wiring.syncServices.mediaUserSyncService.syncOnce().shouldBeRight()
-    env.wiring.syncServices.additionalUserSyncServices.forEach { it.syncOnce().shouldBeRight() }
+    env.wiring.mediaServerRegistry.runUserSyncAll().shouldBeRight()
 
     val allUsers = env.userRepo.findAll().shouldBeRight()
     val plexAlice = allUsers.first { it.serverId == plexSid && it.username == "alice" }
@@ -416,6 +410,7 @@ private fun mediaServerPipelineIntegrationSpec(
                         mediaDetailsService = env.wiring.mediaDetailsService,
                         metricsService = env.metricsRuntime.service,
                         mediaServerRegistry = env.wiring.mediaServerRegistry,
+                        mediaServerStatusService = env.wiring.mediaServerStatusService,
                     )
                 }
                 verifyServersAndCatalog(client, ctx)

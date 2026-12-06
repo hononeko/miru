@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.plex
 import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.config.PlexConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
@@ -118,7 +119,7 @@ class PlexNotificationListener(
     private val random: Random = Random.Default,
     private val timeSource: TimeSource = TimeSource.Monotonic,
     private val secretToRedact: String? = null,
-) {
+) : MediaServerNotificationSource {
     private val logger = LoggerFactory.getLogger(PlexNotificationListener::class.java)
     private val lock = Any()
     private var job: Job? = null
@@ -128,34 +129,34 @@ class PlexNotificationListener(
             extraBufferCapacity = EVENT_BUFFER_CAPACITY,
             onBufferOverflow = BufferOverflow.DROP_OLDEST,
         )
-    val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
+    override val events: SharedFlow<MediaServerEvent> = _events.asSharedFlow()
 
     private val _reconnected =
         MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
 
     /** Emits each time the socket is re-established after a previous successful connection. */
-    val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
+    override val reconnected: Flow<Unit> = _reconnected.asSharedFlow()
 
     private val _state = MutableStateFlow<ConnectionState>(ConnectionState.Disconnected)
-    val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
+    override val connectionState: StateFlow<ConnectionState> = _state.asStateFlow()
 
     private val wakeupChannel = Channel<Unit>(Channel.CONFLATED)
 
     /** Interrupts an active backoff sleep so the listener retries immediately when HTTP health recovers. */
-    fun wakeUp() {
+    override fun wakeUp() {
         if (_state.value is ConnectionState.Backoff) {
             wakeupChannel.trySend(Unit)
         }
     }
 
     /** Starts the connection loop. Idempotent: repeated calls return the already-running job. */
-    fun start(): Job =
+    override fun start(): Job =
         synchronized(lock) {
             job?.takeIf { it.isActive }
                 ?: scope.launch(CoroutineName("plex-ws-listener")) { runLoop() }.also { job = it }
         }
 
-    suspend fun stop() {
+    override suspend fun stop() {
         val current = synchronized(lock) { job.also { job = null } }
         current?.cancelAndJoin()
         val stillStopped = synchronized(lock) { job == null }

@@ -2,6 +2,7 @@ package app.hononeko.miru.artwork
 
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
@@ -107,23 +108,48 @@ sealed interface AvatarTarget {
  */
 @Suppress("LongParameterList")
 class ArtworkProxyService(
-    private val adapter: MediaServerAdapter,
+    private val adapterResolver: ServerAdapterResolver,
     private val userRepository: UserRepository,
     externalAvatarClient: HttpClient? = null,
     private val cache: BoundedArtworkCache = BoundedArtworkCache(),
     allowedAvatarHosts: Set<String> = DEFAULT_ALLOWED_AVATAR_HOSTS,
-    private val plexBaseUrlProvider: () -> String? = { null },
     private val libraryRepository: LibraryRepository? = null,
     private val sectionAccessChecker: MediaSectionAccessChecker =
-        MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = adapter),
+        MediaSectionAccessChecker(libraryRepository = libraryRepository, adapterResolver = adapterResolver),
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val externalAvatarFetcher: ExternalAvatarFetcher =
         externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
-    private val adapterForServer: (suspend (String?) -> MediaServerAdapter?)? = null,
-    private val allServerAdaptersProvider: (suspend () -> List<Pair<String?, MediaServerAdapter>>)? = null,
-    private val serverBaseUrlsProvider: (() -> List<String>)? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
 ) {
+    @Suppress("LongParameterList")
+    constructor(
+        adapter: MediaServerAdapter,
+        userRepository: UserRepository,
+        externalAvatarClient: HttpClient? = null,
+        cache: BoundedArtworkCache = BoundedArtworkCache(),
+        allowedAvatarHosts: Set<String> = DEFAULT_ALLOWED_AVATAR_HOSTS,
+        plexBaseUrlProvider: () -> String? = { null },
+        libraryRepository: LibraryRepository? = null,
+        sectionAccessChecker: MediaSectionAccessChecker =
+            MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = adapter),
+        dnsResolver: DnsResolver = SystemDnsResolver,
+        externalAvatarFetcher: ExternalAvatarFetcher =
+            externalAvatarClient?.let(::HttpClientExternalAvatarFetcher) ?: PinnedHttpsAvatarFetcher(),
+        authAccountRepository: AuthAccountRepository? = null,
+    ) : this(
+        adapterResolver = ServerAdapterResolver.single(adapter = adapter, baseUrlProvider = plexBaseUrlProvider),
+        userRepository = userRepository,
+        externalAvatarClient = externalAvatarClient,
+        cache = cache,
+        allowedAvatarHosts = allowedAvatarHosts,
+        libraryRepository = libraryRepository,
+        sectionAccessChecker = sectionAccessChecker,
+        dnsResolver = dnsResolver,
+        externalAvatarFetcher = externalAvatarFetcher,
+        authAccountRepository = authAccountRepository,
+    )
+
+    @Suppress("LongParameterList")
     constructor(
         adapter: MediaServerAdapter,
         userRepository: UserRepository,
@@ -158,12 +184,10 @@ class ArtworkProxyService(
             "plex.tv" in normalizedAllowedHosts
 
     private fun currentServerOrigins(): List<NormalizedOrigin> =
-        buildList {
-            plexBaseUrlProvider()?.let { add(it) }
-            serverBaseUrlsProvider?.invoke()?.let { addAll(it) }
-        }.mapNotNull { raw ->
-            raw.trim().takeIf { it.isNotEmpty() }?.let(::parseOrigin)
-        }.distinct()
+        adapterResolver
+            .configuredBaseUrls()
+            .mapNotNull { raw -> raw.trim().takeIf { it.isNotEmpty() }?.let(::parseOrigin) }
+            .distinct()
 
     suspend fun getMediaArtwork(
         principal: MiruPrincipal,
@@ -241,33 +265,32 @@ class ArtworkProxyService(
         either {
             if (requestedServerId != null) {
                 val targetAdapter =
-                    if (adapterForServer != null) {
-                        adapterForServer(requestedServerId)
-                            ?: raise(MiruError.NotFound(resource = "Media server", id = requestedServerId))
-                    } else {
-                        adapter
-                    }
+                    adapterResolver.adapterForServer(requestedServerId)
+                        ?: raise(MiruError.NotFound(resource = "Media server", id = requestedServerId))
                 return@either listOf(requestedServerId to targetAdapter)
             }
 
             val targets = linkedMapOf<String?, MediaServerAdapter>()
-            if (adapterForServer != null) {
-                val dbServerIds =
-                    libraryRepository
-                        ?.findSectionKeysByRatingKey(ratingKey)
-                        ?.getOrNull()
-                        .orEmpty()
-                        .map { it.first }
-                        .distinct()
-                for (dbServerId in dbServerIds) {
-                    adapterForServer(dbServerId)?.let { targets[dbServerId] = it }
-                }
+            val dbServerIds =
+                libraryRepository
+                    ?.findSectionKeysByRatingKey(ratingKey)
+                    ?.getOrNull()
+                    .orEmpty()
+                    .map { it.first }
+                    .distinct()
+            for (dbServerId in dbServerIds) {
+                adapterResolver.adapterForServer(dbServerId)?.let { targets[dbServerId] = it }
             }
-            allServerAdaptersProvider?.invoke()?.forEach { (sid, candidateAdapter) ->
+            adapterResolver.activeServerAdapters().forEach { (sid, candidateAdapter) ->
                 targets.putIfAbsent(sid, candidateAdapter)
             }
             if (targets.isEmpty()) {
-                targets[null] = adapter
+                raise(
+                    MiruError.UpstreamUnavailable(
+                        provider = "media_server",
+                        message = "No active media server adapter is configured",
+                    ),
+                )
             }
             targets.entries.map { it.key to it.value }
         }
@@ -392,8 +415,7 @@ class ArtworkProxyService(
         requestId: String,
     ): Either<MiruError, MediaServerAdapter> =
         either {
-            if (adapterForServer == null) return@either adapter
-            adapterForServer.invoke(user.serverId)
+            adapterResolver.adapterForServer(user.serverId)
                 ?: raise(
                     MiruError.UpstreamUnavailable(
                         provider = "media_server",

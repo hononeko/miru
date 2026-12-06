@@ -2,10 +2,13 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
-import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
+import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.Argon2Params
@@ -118,7 +121,7 @@ private class QuickConnectTestHarness(
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
     val authService: AuthService,
-    val runtimeManager: JellyfinRuntimeManager,
+    val runtimeManager: ServerInstanceRuntime,
     val quickConnectService: JellyfinQuickConnectService,
     val appConfig: AppConfig,
     val mockEngine: MockEngine,
@@ -308,13 +311,13 @@ private fun createQuickConnectHarness(
         )
     val engine = createMockJellyfinEngine(state)
     val runtimeManager =
-        JellyfinRuntimeManager(
-            jellyfinConfig = jellyfinConfig,
+        ServerInstanceRuntime(
+            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { engine }),
+            options = jellyfinConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { engine },
-            encryptionKey = encryptionKey,
+            secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
             clock = { state.nowMs.get() },
         )
     val qcClient =
@@ -534,14 +537,14 @@ class JellyfinQuickConnectRoutesTest :
                         state.logoutCalls.get() shouldBe 1
                     }
 
-                    // Simulated restart: fresh JellyfinRuntimeManager with zero env vars loads stored encrypted key
+                    // Simulated restart: fresh ServerInstanceRuntime with zero env vars loads stored encrypted key
                     val restartedManager =
-                        JellyfinRuntimeManager(
-                            jellyfinConfig = JellyfinConfig(websocketEnabled = false),
+                        ServerInstanceRuntime(
+                            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine }),
+                            options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
                             databaseHandle = harness.dbHandle,
                             mediaServerRepository = harness.serverRepo,
-                            httpClientEngineFactory = { harness.mockEngine },
-                            encryptionKey = JF_TEST_ENCRYPTION_KEY,
+                            secretDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY),
                         )
                     restartedManager.initialize().shouldBeRight() shouldBe true
                     restartedManager.isConfigured() shouldBe true
@@ -642,12 +645,12 @@ class JellyfinQuickConnectRoutesTest :
 
                 // Restart loads jf-mach-2 (not jf-mach-1)
                 val restarted =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig = JellyfinConfig(websocketEnabled = false),
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { harness.mockEngine }),
+                        options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
                         databaseHandle = harness.dbHandle,
                         mediaServerRepository = harness.serverRepo,
-                        httpClientEngineFactory = { harness.mockEngine },
-                        encryptionKey = JF_TEST_ENCRYPTION_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(JF_TEST_ENCRYPTION_KEY),
                     )
                 restarted.initialize().shouldBeRight() shouldBe true
                 restarted.currentMachineId() shouldBe "jf-mach-2"

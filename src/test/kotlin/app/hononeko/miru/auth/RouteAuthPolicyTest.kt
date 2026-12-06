@@ -216,11 +216,10 @@ class RouteAuthPolicyTest :
                 val metricsRuntime =
                     createMetricsRuntime(
                         appConfig = appConfig,
-                        plexRuntimeManager = wiring.plexRuntimeManager,
                         libraryRepository = wiring.libraryRepository,
                         mediaServerRepository = serverRepo,
-                        libraryStatsCollector = wiring.syncServices.libraryStatsCollector,
                         mediaServerRegistry = wiring.mediaServerRegistry,
+                        primaryRuntime = wiring.plexRuntimeManager,
                     )
                 val serverManagement =
                     createMediaServerManagementService(appConfig, wiring, serverRepo, metricsRuntime, authService)
@@ -249,6 +248,7 @@ class RouteAuthPolicyTest :
                                 jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
                                 metricsService = metricsRuntime?.service,
                                 mediaServerRegistry = wiring.mediaServerRegistry,
+                                mediaServerStatusService = wiring.mediaServerStatusService,
                                 mediaServerManagementService = serverManagement,
                                 releaseCheckService = wiring.releaseCheckService,
                                 scheduledJobService = wiring.syncServices.scheduledJobService,

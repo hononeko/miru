@@ -11,7 +11,7 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `SystemRoutes.kt` | `/healthz`, `/readyz`, `/api/v1/openapi.yaml`, `/api/v1/admin/system/update` | Probes (unscoped), `publicApi` (OpenAPI), `requireAdmin` (`/admin/system/update`) | `ReadinessService`, `ReleaseCheckService`, `SystemUpdateDtos.kt`; serves `src/main/resources/openapi/openapi.yaml` |
 | `MetricsRoutes.kt` | `/metrics` | Public (opt-in; separate port by default) | `MiruMetricsService`; dedicated Netty server if `METRICS_PORT != MIRU_PORT` |
 | `AuthRoutes.kt` | `/api/v1/auth/*` (incl. `/me/profile`, `/me/avatar`, `/me/preferences`, `/me/password`), `/api/v1/admin/accounts/*`, `/api/v1/admin/api-keys/*` | `publicApi` (`LOCAL_LOGIN`/`OIDC` gated where applicable), `requireAuth` (`/me*`, `LOCAL_LOGIN` on `/me/password`), `requireAdmin` (accounts/keys, `LOCAL_LOGIN` on `POST /accounts` & `/{id}/activate`) | `AuthService`, `OidcAuthService`, `AuthRateLimiter`, `AuthDtos.kt` |
-| `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerRegistry`, `MediaServerManagementService`, `ServerDtos.kt` |
+| `ServerRoutes.kt` | `/api/v1/servers`, `/api/v1/admin/servers/*` | Auth (list), `ADMIN` (status/edit/disconnect/delete) | `MediaServerStatusService`, `MediaServerManagementService`, `ServerDtos.kt` |
 | `PlexOAuthRoutes.kt` | `/api/v1/admin/plex/*` | `ADMIN` | `PlexOAuthService`, `PlexOAuthDtos.kt` |
 | `JellyfinQuickConnectRoutes.kt` | `/api/v1/admin/jellyfin/*` | `ADMIN` | `JellyfinQuickConnectService`, `JellyfinQuickConnectDtos.kt` |
 | `StreamsAndUsersRoutes.kt` | `/api/v1/streams`, `/api/v1/streams/events` (SSE), `/api/v1/users`, `/api/v1/users/{id}` (`GET`/`PATCH`) | Auth (`USER` scoped to linked IDs), `ADMIN` (`GET /users`, `PATCH /users/{id}`) | `StreamsAndUsersService`, `SessionEventFrames.kt` (encode-once fan-out), `ServerStatusFrames.kt` (`server_status` push), `StreamsAndUsersDtos.kt` |
@@ -44,7 +44,7 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
 | `WebhookService.kt` | Admin webhook target CRUD, test dispatch, delivery history |
 | `TautulliCompatService.kt` | Tautulli-compatible `get_home_stats`, history, watch-time, user and Plex hierarchy queries |
 | `ReleaseCheckService.kt` | Leader-scheduled GitHub Releases SemVer check (`UPDATE_CHECK_ENABLED`, fail-open) persisted in `release_check_state` for non-blocking leader/follower reads |
-| `MediaServerManagementService.kt`, `MediaUserSyncService.kt`, `MediaSectionAccessChecker.kt` | Covered in `media-servers-and-realtime.md` |
+| `MediaServerStatusService.kt`, `MediaServerManagementService.kt`, `MediaUserSyncService.kt`, `MediaSectionAccessChecker.kt`, `PlexOAuthService.kt`, `JellyfinQuickConnectService.kt` | Covered in `media-servers-and-realtime.md` |
 
 ## Outbound Webhooks & Tautulli Importer
 

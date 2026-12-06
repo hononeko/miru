@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MediaDetailsResponse
@@ -31,18 +32,35 @@ import arrow.core.raise.ensure
  */
 @Suppress("LongParameterList")
 class MediaDetailsService(
-    private val mediaServerAdapter: MediaServerAdapter,
+    private val adapterResolver: ServerAdapterResolver,
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val libraryRepository: LibraryRepository,
     private val sectionAccessChecker: MediaSectionAccessChecker =
-        MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = mediaServerAdapter),
-    private val adapterForServer: (suspend (String?) -> MediaServerAdapter?)? = null,
-    private val allServerAdaptersProvider: (suspend () -> List<Pair<String?, MediaServerAdapter>>)? = null,
+        MediaSectionAccessChecker(libraryRepository = libraryRepository, adapterResolver = adapterResolver),
     private val mediaServerRepository: MediaServerRepository? = null,
     /** With [authAccountRepository], names who watched last the way the rest of Miru names them. */
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
 ) {
+    @Suppress("LongParameterList")
+    constructor(
+        mediaServerAdapter: MediaServerAdapter,
+        playbackHistoryRepository: PlaybackHistoryRepository,
+        libraryRepository: LibraryRepository,
+        sectionAccessChecker: MediaSectionAccessChecker =
+            MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = mediaServerAdapter),
+        mediaServerRepository: MediaServerRepository? = null,
+        userRepository: UserRepository? = null,
+        authAccountRepository: AuthAccountRepository? = null,
+    ) : this(
+        adapterResolver = ServerAdapterResolver.single(mediaServerAdapter),
+        playbackHistoryRepository = playbackHistoryRepository,
+        libraryRepository = libraryRepository,
+        sectionAccessChecker = sectionAccessChecker,
+        mediaServerRepository = mediaServerRepository,
+        userRepository = userRepository,
+        authAccountRepository = authAccountRepository,
+    )
     suspend fun getMediaDetails(
         principal: MiruPrincipal,
         ratingKey: String,
@@ -432,36 +450,28 @@ class MediaDetailsService(
         either {
             if (requestedServerId != null) {
                 val adapter =
-                    if (adapterForServer != null) {
-                        adapterForServer(requestedServerId)
-                            ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
-                    } else {
-                        mediaServerAdapter
-                    }
+                    adapterResolver.adapterForServer(requestedServerId)
+                        ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = requestedServerId))
                 return@either requestedServerId to adapter.fetchMediaDetails(ratingKey).bind()
             }
 
-            if (adapterForServer != null) {
-                val dbServerIds =
-                    libraryRepository
-                        .findSectionKeysByRatingKey(ratingKey)
-                        .getOrNull()
-                        .orEmpty()
-                        .map { it.first }
-                        .distinct()
-                        .filter { serverId -> preloadedAccess == null || preloadedAccess.hasAnyAccessToServer(serverId) }
-                for (dbServerId in dbServerIds) {
-                    val candidateAdapter = adapterForServer(dbServerId) ?: continue
-                    val result = candidateAdapter.fetchMediaDetails(ratingKey)
-                    if (result is Either.Right) {
-                        return@either dbServerId to result.value
-                    }
+            val dbServerIds =
+                libraryRepository
+                    .findSectionKeysByRatingKey(ratingKey)
+                    .getOrNull()
+                    .orEmpty()
+                    .map { it.first }
+                    .distinct()
+                    .filter { serverId -> preloadedAccess == null || preloadedAccess.hasAnyAccessToServer(serverId) }
+            for (dbServerId in dbServerIds) {
+                val candidateAdapter = adapterResolver.adapterForServer(dbServerId) ?: continue
+                val result = candidateAdapter.fetchMediaDetails(ratingKey)
+                if (result is Either.Right) {
+                    return@either dbServerId to result.value
                 }
             }
 
-            val allCandidates =
-                allServerAdaptersProvider?.invoke()?.takeIf { it.isNotEmpty() }
-                    ?: listOf(null to mediaServerAdapter)
+            val allCandidates = adapterResolver.activeServerAdapters()
             val candidates =
                 if (preloadedAccess != null) {
                     allCandidates.filter { (candidateServerId, _) ->

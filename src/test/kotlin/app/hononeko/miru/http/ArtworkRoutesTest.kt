@@ -3,7 +3,10 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
@@ -1130,15 +1133,17 @@ class ArtworkRoutesTest :
                 checker.requireAccessForKnownSection(allLibsPrincipal, "777", "1").shouldBeRight()
 
                 val runtimeManager =
-                    PlexRuntimeManager(
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = harness.appConfig.plex.toRuntimeOptions(),
                         databaseHandle = harness.dbHandle,
-                        plexConfig = harness.appConfig.plex,
                         mediaServerRepository = harness.serverRepo,
                     )
+                val registry = MediaServerRegistry(listOf(runtimeManager), harness.serverRepo)
                 try {
                     val created =
                         createArtworkProxyService(
-                            plexRuntimeManager = runtimeManager,
+                            adapterResolver = registry,
                             userRepository = harness.userRepo,
                             libraryRepository = harness.libraryRepo,
                             sectionAccessChecker = checker,

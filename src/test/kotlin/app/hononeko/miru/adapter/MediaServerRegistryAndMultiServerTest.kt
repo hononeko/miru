@@ -1,8 +1,11 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -84,9 +87,10 @@ private const val JF_SECRET = "jf-multi-secret-key"
 private class MultiServerHarness(
     val tempDir: Path,
     val dbHandle: DatabaseHandle,
-    val plexRuntime: PlexRuntimeManager,
-    val jellyfinRuntime: JellyfinRuntimeManager,
+    val plexRuntime: ServerInstanceRuntime,
+    val jellyfinRuntime: ServerInstanceRuntime,
     val registry: MediaServerRegistry,
+    val statusService: MediaServerStatusService,
     val authService: AuthService,
     val appConfig: AppConfig,
     val serverRepo: ExposedMediaServerRepository,
@@ -260,18 +264,18 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
     val jfEngine = createJellyfinMockEngine()
 
     val plexRuntime =
-        PlexRuntimeManager(
-            plexConfig = plexConfig,
+        ServerInstanceRuntime(
+            provider = PlexMediaServerProvider(httpClientEngineFactory = { plexEngine }),
+            options = plexConfig.toRuntimeOptions(),
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { plexEngine },
         )
     val jfRuntime =
-        JellyfinRuntimeManager(
-            jellyfinConfig = jfConfig,
+        ServerInstanceRuntime(
+            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { jfEngine }),
+            options = jfConfig.toRuntimeOptions(),
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { jfEngine },
         )
     plexRuntime.initialize().shouldBeRight()
     jfRuntime.initialize().shouldBeRight()
@@ -280,7 +284,11 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
         MediaServerRegistry(
             runtimes = listOf(plexRuntime, jfRuntime),
             mediaServerRepository = serverRepo,
-            jellyfinConfig = jfConfig,
+        )
+    val statusService =
+        MediaServerStatusService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
             userRepository = userRepo,
         )
     val plexSid = plexRuntime.serverIdProvider().shouldBeRight()
@@ -316,6 +324,7 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
         plexRuntime,
         jfRuntime,
         registry,
+        statusService,
         authService,
         appConfig,
         serverRepo,
@@ -328,11 +337,16 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
 
 class MediaServerRegistryAndMultiServerTest :
     FunSpec({
-        test("unconfigured JellyfinRuntimeManager stays dormant cleanly") {
+        test("unconfigured Jellyfin ServerInstanceRuntime stays dormant cleanly") {
             val dir = Files.createTempDirectory("miru-jf-dormant-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             try {
-                val jf = JellyfinRuntimeManager(JellyfinConfig(), handle)
+                val jf =
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(),
+                        options = JellyfinConfig().toRuntimeOptions(),
+                        databaseHandle = handle,
+                    )
                 jf.initialize().shouldBeRight() shouldBe false
                 jf.isConfigured() shouldBe false
                 jf.stop()
@@ -354,8 +368,7 @@ class MediaServerRegistryAndMultiServerTest :
                 val sectionChecker =
                     MediaSectionAccessChecker(
                         libraryRepository = h.libraryRepo,
-                        adapter = h.plexRuntime.adapter,
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
+                        adapterResolver = h.registry,
                     )
                 val streamsUsers =
                     StreamsAndUsersService(
@@ -370,32 +383,26 @@ class MediaServerRegistryAndMultiServerTest :
                 val libQuery = LibraryQueryService(h.libraryRepo, mediaServerRepository = h.serverRepo)
                 val detailsService =
                     MediaDetailsService(
-                        h.plexRuntime.adapter,
-                        h.historyRepo,
-                        h.libraryRepo,
-                        sectionChecker,
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
-                        allServerAdaptersProvider = { h.registry.activeServerAdapters() },
+                        adapterResolver = h.registry,
+                        playbackHistoryRepository = h.historyRepo,
+                        libraryRepository = h.libraryRepo,
+                        sectionAccessChecker = sectionChecker,
                         mediaServerRepository = h.serverRepo,
                     )
                 val artworkService =
                     ArtworkProxyService(
-                        adapter = h.plexRuntime.adapter,
+                        adapterResolver = h.registry,
                         userRepository = h.userRepo,
                         libraryRepository = h.libraryRepo,
                         sectionAccessChecker = sectionChecker,
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
-                        allServerAdaptersProvider = { h.registry.activeServerAdapters() },
-                        serverBaseUrlsProvider = { h.registry.configuredBaseUrls() },
                     )
                 val streamControl =
                     StreamControlService(
-                        h.plexRuntime.adapter,
-                        h.sessionRepo,
-                        h.userRepo,
-                        ExposedGuardrailRuleRepository(h.dbHandle),
-                        ExposedStreamTerminationAuditRepository(h.dbHandle),
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
+                        adapterResolver = h.registry,
+                        activeSessionRepository = h.sessionRepo,
+                        userRepository = h.userRepo,
+                        guardrailRuleRepository = ExposedGuardrailRuleRepository(h.dbHandle),
+                        auditRepository = ExposedStreamTerminationAuditRepository(h.dbHandle),
                     )
 
                 testApplication {
@@ -410,6 +417,7 @@ class MediaServerRegistryAndMultiServerTest :
                             artworkProxyService = artworkService,
                             streamControlService = streamControl,
                             mediaServerRegistry = h.registry,
+                            mediaServerStatusService = h.statusService,
                         )
                     }
 
@@ -637,9 +645,9 @@ class MediaServerRegistryAndMultiServerTest :
                 h.registry.adapterForServer(jfSid)?.serverType shouldBe "jellyfin"
                 h.registry.adapterForServer("missing-id") shouldBe null
 
-                val pub = h.registry.listPublicServers()
+                val pub = h.statusService.listPublicServers()
                 pub.servers shouldHaveSize 3
-                val adm = h.registry.listAdminServers()
+                val adm = h.statusService.listAdminServers()
                 adm.servers.first { it.id == "hist-srv" }.statusMessage shouldBe
                     "Historical or unconfigured server record"
 
@@ -656,20 +664,30 @@ class MediaServerRegistryAndMultiServerTest :
             try {
                 val serverRepo = ExposedMediaServerRepository(handle)
                 val plexUnconfigured =
-                    PlexRuntimeManager(PlexConfig(websocketEnabled = false), handle, mediaServerRepository = serverRepo)
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                    )
                 val jfUnconfigured =
-                    JellyfinRuntimeManager(JellyfinConfig(websocketEnabled = false), handle, mediaServerRepository = serverRepo)
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(),
+                        options = JellyfinConfig(websocketEnabled = false).toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                    )
                 val emptyRegistry =
                     MediaServerRegistry(
                         runtimes = listOf(plexUnconfigured, jfUnconfigured),
                         mediaServerRepository = serverRepo,
-                        jellyfinConfig = JellyfinConfig(),
                     )
+                val emptyStatus = MediaServerStatusService(emptyRegistry, serverRepo)
                 emptyRegistry.currentDefaultServerName().shouldBeNull()
                 emptyRegistry.serverSummaryById(null).shouldBeNull()
                 emptyRegistry.adapterForServer("   ").shouldBeNull()
-                emptyRegistry.listPublicServers().servers shouldHaveSize 0
-                val adminEmpty = emptyRegistry.listAdminServers().servers
+                emptyStatus.listPublicServers().servers shouldHaveSize 0
+                val adminEmpty = emptyStatus.listAdminServers().servers
                 adminEmpty shouldHaveSize 2
                 adminEmpty.first { it.serverType == "plex" }.statusMessage shouldBe "No Plex server configured"
                 adminEmpty.first { it.serverType == "jellyfin" }.statusMessage shouldBe
@@ -679,14 +697,14 @@ class MediaServerRegistryAndMultiServerTest :
                 val jfEngine = createJellyfinMockEngine()
                 val jfConfig = JellyfinConfig(baseUrl = "http://jf-only.local:8096", apiKey = JF_SECRET, websocketEnabled = false)
                 val jfOnly =
-                    JellyfinRuntimeManager(
-                        jellyfinConfig = jfConfig,
+                    ServerInstanceRuntime(
+                        provider = JellyfinMediaServerProvider(httpClientEngineFactory = { jfEngine }),
+                        options = jfConfig.toRuntimeOptions(),
                         databaseHandle = handle,
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { jfEngine },
                     )
                 jfOnly.initialize().shouldBeRight() shouldBe true
-                val singleRegistry = MediaServerRegistry(listOf(jfOnly), serverRepo, jfConfig)
+                val singleRegistry = MediaServerRegistry(listOf(jfOnly), serverRepo)
                 val jfSid = jfOnly.serverIdProvider().shouldBeRight()
                 singleRegistry.currentDefaultServerName() shouldBe "Studio Jellyfin"
                 singleRegistry.adapterForServer(jfSid)?.serverType shouldBe "jellyfin"
@@ -729,14 +747,20 @@ class MediaServerRegistryAndMultiServerTest :
                 ).shouldBeRight()
 
                 val plexRuntime =
-                    PlexRuntimeManager(PlexConfig(websocketEnabled = false), handle, mediaServerRepository = serverRepo)
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(),
+                        options = PlexConfig(websocketEnabled = false).toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = serverRepo,
+                    )
                 val registry =
                     MediaServerRegistry(
                         runtimes = listOf(plexRuntime),
                         mediaServerRepository = serverRepo,
                     )
+                val statusService = MediaServerStatusService(registry, serverRepo)
 
-                val adminBeforeStart = registry.listAdminServers().servers
+                val adminBeforeStart = statusService.listAdminServers().servers
                 adminBeforeStart shouldHaveSize 2
                 val primaryRow = adminBeforeStart.first { it.id == "plex-b" }
                 primaryRow.statusMessage shouldBe "Plex adapter is not active"
@@ -744,7 +768,7 @@ class MediaServerRegistryAndMultiServerTest :
                 historicalRow.configured shouldBe false
                 historicalRow.statusMessage shouldBe "Historical or unconfigured server record"
 
-                val pubBeforeStart = registry.listPublicServers().servers
+                val pubBeforeStart = statusService.listPublicServers().servers
                 pubBeforeStart.count { it.configured } shouldBe 0
 
                 // Fail closed for non-admin callers when userRepository is not wired
@@ -756,7 +780,7 @@ class MediaServerRegistryAndMultiServerTest :
                         role = MiruRole.USER,
                         linkedMediaUserIds = setOf("u-1"),
                     )
-                registry.listPublicServersFor(viewerPrincipal).shouldBeRight().servers shouldHaveSize 0
+                statusService.listPublicServersFor(viewerPrincipal).shouldBeRight().servers shouldHaveSize 0
 
                 // serverSummaryById includes externalUrl when set on stored record
                 serverRepo.updateExternalUrl("plex-b", "https://plex-b.example.com", 400L).shouldBeRight()
@@ -771,7 +795,7 @@ class MediaServerRegistryAndMultiServerTest :
             }
         }
 
-        test("PlexRuntimeManager and JellyfinRuntimeManager currentServerSummary and MediaDetailsResponse expose Jellyfin externalUrl") {
+        test("ServerInstanceRuntime currentServerSummary and MediaDetailsResponse expose Jellyfin externalUrl") {
             createMultiServerHarness().use { h ->
                 val plexSid = h.plexRuntime.serverIdProvider().shouldBeRight()
                 val jfSid = h.jellyfinRuntime.serverIdProvider().shouldBeRight()
@@ -793,17 +817,14 @@ class MediaServerRegistryAndMultiServerTest :
                 val sectionChecker =
                     MediaSectionAccessChecker(
                         libraryRepository = h.libraryRepo,
-                        adapter = h.plexRuntime.adapter,
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
+                        adapterResolver = h.registry,
                     )
                 val detailsService =
                     MediaDetailsService(
-                        h.plexRuntime.adapter,
-                        h.historyRepo,
-                        h.libraryRepo,
-                        sectionChecker,
-                        adapterForServer = { sid -> h.registry.adapterForServer(sid) },
-                        allServerAdaptersProvider = { h.registry.activeServerAdapters() },
+                        adapterResolver = h.registry,
+                        playbackHistoryRepository = h.historyRepo,
+                        libraryRepository = h.libraryRepo,
+                        sectionAccessChecker = sectionChecker,
                         mediaServerRepository = h.serverRepo,
                     )
                 testApplication {
@@ -813,6 +834,7 @@ class MediaServerRegistryAndMultiServerTest :
                             authService = h.authService,
                             mediaDetailsService = detailsService,
                             mediaServerRegistry = h.registry,
+                            mediaServerStatusService = h.statusService,
                         )
                     }
                     val jfDetails =

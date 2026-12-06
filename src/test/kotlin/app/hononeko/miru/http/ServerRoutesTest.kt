@@ -3,8 +3,13 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
+import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -82,9 +87,10 @@ private class ServerRoutesHarness(
     val userRepo: ExposedUserRepository,
     val accountRepo: ExposedAuthAccountRepository,
     val authService: AuthService,
-    val plexRuntime: PlexRuntimeManager,
-    val jfRuntime: JellyfinRuntimeManager,
+    val plexRuntime: ServerInstanceRuntime,
+    val jfRuntime: ServerInstanceRuntime,
     val registry: MediaServerRegistry,
+    val statusService: MediaServerStatusService,
     val managementService: MediaServerManagementService,
     val appConfig: AppConfig,
 ) : AutoCloseable {
@@ -111,6 +117,7 @@ private class ServerRoutesHarness(
                 config = appConfig,
                 authService = authService,
                 mediaServerRegistry = registry,
+                mediaServerStatusService = statusService,
                 mediaServerManagementService = managementService,
             )
         }
@@ -174,35 +181,39 @@ private fun createServerRoutesHarness(
             }
         }
     val plexRuntime =
-        PlexRuntimeManager(
-            plexConfig = plexConfig,
+        ServerInstanceRuntime(
+            provider = PlexMediaServerProvider(httpClientEngineFactory = { plexEngine }, plexTvBaseUrl = "https://plex.tv"),
+            options = plexConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { plexEngine },
-            encryptionKey = SRV_ENC_KEY,
-            plexTvBaseUrl = "https://plex.tv",
+            secretDecryptor = mediaServerSecretDecryptor(SRV_ENC_KEY),
         )
     val jfRuntime =
-        JellyfinRuntimeManager(
-            jellyfinConfig = jfConfig,
+        ServerInstanceRuntime(
+            provider = JellyfinMediaServerProvider(httpClientEngineFactory = { jfEngine }),
+            options = jfConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { jfEngine },
-            encryptionKey = SRV_ENC_KEY,
+            secretDecryptor = mediaServerSecretDecryptor(SRV_ENC_KEY),
         )
     val registry =
         MediaServerRegistry(
             runtimes = listOf(plexRuntime, jfRuntime),
             mediaServerRepository = serverRepo,
-            jellyfinConfig = jfConfig,
+        )
+    val statusService =
+        MediaServerStatusService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
             userRepository = userRepo,
         )
     val managementService =
         MediaServerManagementService(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
+            mediaServerStatusService = statusService,
             encryptionKey = SRV_ENC_KEY,
             clock = { 1_700_000_005_000L },
         )
@@ -227,6 +238,7 @@ private fun createServerRoutesHarness(
         plexRuntime = plexRuntime,
         jfRuntime = jfRuntime,
         registry = registry,
+        statusService = statusService,
         managementService = managementService,
         appConfig = appConfig,
     )

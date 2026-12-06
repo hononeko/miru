@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.config.GuardrailsConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -61,7 +62,7 @@ internal fun formatAuditMediaTitle(media: MediaMetadataRecord): String {
  */
 @Suppress("LongParameterList")
 class StreamControlService(
-    private val adapter: MediaServerAdapter,
+    private val adapterResolver: ServerAdapterResolver,
     private val activeSessionRepository: ActiveSessionRepository,
     private val userRepository: UserRepository,
     private val guardrailRuleRepository: GuardrailRuleRepository,
@@ -70,11 +71,36 @@ class StreamControlService(
     private val evaluator: StreamGuardrailEvaluator = StreamGuardrailEvaluator(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private val adapterForServer: (suspend (String) -> MediaServerAdapter?)? = null,
     /** Names the users in the audit by their account's name, like the rest of Miru does. */
     private val authAccountRepository: AuthAccountRepository? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) {
+    @Suppress("LongParameterList")
+    constructor(
+        adapter: MediaServerAdapter,
+        activeSessionRepository: ActiveSessionRepository,
+        userRepository: UserRepository,
+        guardrailRuleRepository: GuardrailRuleRepository,
+        auditRepository: StreamTerminationAuditRepository,
+        guardrailsConfig: GuardrailsConfig = GuardrailsConfig(),
+        evaluator: StreamGuardrailEvaluator = StreamGuardrailEvaluator(),
+        clock: () -> Long = System::currentTimeMillis,
+        idGenerator: () -> String = { UUID.randomUUID().toString() },
+        authAccountRepository: AuthAccountRepository? = null,
+        webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    ) : this(
+        adapterResolver = ServerAdapterResolver.single(adapter),
+        activeSessionRepository = activeSessionRepository,
+        userRepository = userRepository,
+        guardrailRuleRepository = guardrailRuleRepository,
+        auditRepository = auditRepository,
+        guardrailsConfig = guardrailsConfig,
+        evaluator = evaluator,
+        clock = clock,
+        idGenerator = idGenerator,
+        authAccountRepository = authAccountRepository,
+        webhookEmitter = webhookEmitter,
+    )
     private val logger = LoggerFactory.getLogger(StreamControlService::class.java)
 
     suspend fun terminateStream(
@@ -465,12 +491,8 @@ class StreamControlService(
                     MiruError.Conflict("The media server has not reported a session ID for this stream, so it cannot be stopped")
                 }
             val targetAdapter =
-                if (adapterForServer != null) {
-                    adapterForServer(session.serverId)
-                        ?: raise(MiruError.UpstreamUnavailable("server", "No active adapter for server '${session.serverId}'"))
-                } else {
-                    adapter
-                }
+                adapterResolver.adapterForServer(session.serverId)
+                    ?: raise(MiruError.UpstreamUnavailable("server", "No active adapter for server '${session.serverId}'"))
             targetAdapter.terminateSession(sessionId, reason).bind()
         }
 

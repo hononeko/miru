@@ -3,10 +3,14 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
-import app.hononeko.miru.adapter.plex.PlexOAuthService
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
+import app.hononeko.miru.auth.mediaServerSecretDecryptor
+import app.hononeko.miru.service.MediaServerStatusService
+import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.createAvatarHttpClient
@@ -81,7 +85,7 @@ private class OAuthTestHarness(
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
     val authService: AuthService,
-    val runtimeManager: PlexRuntimeManager,
+    val runtimeManager: ServerInstanceRuntime,
     val oauthService: PlexOAuthService,
     val artworkProxyService: ArtworkProxyService,
     val appConfig: AppConfig,
@@ -208,13 +212,13 @@ private fun createOAuthHarness(
     val plexTvEngine = createPlexTvMockEngine(pinAuthorized)
 
     val runtimeManager =
-        PlexRuntimeManager(
-            plexConfig = plexConfig,
+        ServerInstanceRuntime(
+            provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
+            options = plexConfig.toRuntimeOptions(),
             databaseHandle = handle,
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
-            httpClientEngineFactory = { plexServerEngine },
-            encryptionKey = encryptionKey,
+            secretDecryptor = mediaServerSecretDecryptor(encryptionKey),
         )
     val oauthClient =
         PlexOAuthClient(
@@ -865,13 +869,13 @@ class PlexOAuthRoutesTest :
                 }
 
             val runtimeManager =
-                PlexRuntimeManager(
-                    plexConfig = plexConfig,
+                ServerInstanceRuntime(
+                    provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
+                    options = plexConfig.toRuntimeOptions(),
                     databaseHandle = handle,
                     sessionConfig = SessionConfig(),
                     mediaServerRepository = serverRepo,
-                    httpClientEngineFactory = { plexServerEngine },
-                    encryptionKey = ENCRYPTION_KEY,
+                    secretDecryptor = mediaServerSecretDecryptor(ENCRYPTION_KEY),
                     clock = { nowMs.get() },
                 )
             val oauthService =
@@ -885,6 +889,7 @@ class PlexOAuthRoutesTest :
                     dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                 )
             val registry = MediaServerRegistry(listOf(runtimeManager), serverRepo)
+            val statusService = MediaServerStatusService(registry, serverRepo, userRepo)
             val appConfig =
                 AppConfig(
                     server = ServerConfig(host = "127.0.0.1", port = 8080),
@@ -906,6 +911,7 @@ class PlexOAuthRoutesTest :
                             authService = authService,
                             plexOAuthService = oauthService,
                             mediaServerRegistry = registry,
+                            mediaServerStatusService = statusService,
                         )
                     }
 
@@ -1047,15 +1053,15 @@ class PlexOAuthRoutesTest :
                     historyRepo.query(HistoryFilter(serverId = srvA.id)).shouldBeRight().totalCount shouldBe 1L
                 }
 
-                // 3. Simulating restart: fresh PlexRuntimeManager initializes to Plex Beta
+                // 3. Simulating restart: fresh ServerInstanceRuntime initializes to Plex Beta
                 val restartedRuntime =
-                    PlexRuntimeManager(
-                        plexConfig = plexConfig,
+                    ServerInstanceRuntime(
+                        provider = PlexMediaServerProvider(httpClientEngineFactory = { plexServerEngine }),
+                        options = plexConfig.toRuntimeOptions(),
                         databaseHandle = handle,
                         sessionConfig = SessionConfig(),
                         mediaServerRepository = serverRepo,
-                        httpClientEngineFactory = { plexServerEngine },
-                        encryptionKey = ENCRYPTION_KEY,
+                        secretDecryptor = mediaServerSecretDecryptor(ENCRYPTION_KEY),
                         clock = { nowMs.get() },
                     )
                 try {

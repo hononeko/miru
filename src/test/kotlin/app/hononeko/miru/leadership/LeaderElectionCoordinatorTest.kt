@@ -1,8 +1,11 @@
 package app.hononeko.miru.leadership
 
 import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.PlexRuntimeManager
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
+import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -486,15 +489,27 @@ class LeaderElectionCoordinatorTest :
             released.get().shouldBeTrue()
         }
 
-        test("PlexRuntimeManager, JellyfinRuntimeManager, MediaServerRegistry, and TautulliImportJobManager are safely restartable") {
+        test("ServerInstanceRuntime, MediaServerRegistry, and TautulliImportJobManager are safely restartable") {
             val dir = Files.createTempDirectory("miru-restartable-test-")
             val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("restart.db").toString())).shouldBeRight()
             val stagingDir = dir.resolve("staging")
             val mediaServerRepo = ExposedMediaServerRepository(handle)
             val userRepo = ExposedUserRepository(handle)
             val historyRepo = ExposedPlaybackHistoryRepository(handle)
-            val plex = PlexRuntimeManager(PlexConfig(), handle, mediaServerRepository = mediaServerRepo)
-            val jellyfin = JellyfinRuntimeManager(JellyfinConfig(), handle, mediaServerRepository = mediaServerRepo)
+            val plex =
+                ServerInstanceRuntime(
+                    provider = PlexMediaServerProvider(),
+                    options = PlexConfig().toRuntimeOptions(),
+                    databaseHandle = handle,
+                    mediaServerRepository = mediaServerRepo,
+                )
+            val jellyfin =
+                ServerInstanceRuntime(
+                    provider = JellyfinMediaServerProvider(),
+                    options = JellyfinConfig().toRuntimeOptions(),
+                    databaseHandle = handle,
+                    mediaServerRepository = mediaServerRepo,
+                )
             val registry = MediaServerRegistry(listOf(plex, jellyfin), mediaServerRepo)
             val importManager =
                 TautulliImportJobManager(

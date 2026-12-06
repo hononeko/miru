@@ -1,8 +1,12 @@
-package app.hononeko.miru.adapter.plex
+package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.plex.DiscoveredPlexServer
+import app.hononeko.miru.adapter.plex.PlexOAuthClient
+import app.hononeko.miru.adapter.plex.PlexPinPollResult
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
@@ -45,7 +49,7 @@ class PlexOAuthService(
     private val plexConfig: PlexConfig,
     private val oauthClient: PlexOAuthClient,
     private val mediaServerRepository: MediaServerRepository,
-    private val runtimeManager: PlexRuntimeManager,
+    private val runtimeManager: ServerInstanceRuntime,
     private val encryptionKey: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },

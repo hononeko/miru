@@ -1,6 +1,10 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -18,16 +22,18 @@ import arrow.core.raise.ensure
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import org.slf4j.LoggerFactory
-import java.net.URI
 import java.util.UUID
 
 private val quickConnectServiceLogger =
     LoggerFactory.getLogger("app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService")
 
 private const val MAX_ATTEMPTS = 64
+private const val MAX_ATTEMPTS_PER_ADMIN = 4
 private const val QUICK_CONNECT_TTL_MS = 10 * 60 * 1000L
 private const val EXPIRED_ATTEMPT_RETENTION_MS = 15 * 60 * 1000L
 private const val MAX_ATTEMPT_ID_LENGTH = 128
+private const val JELLYFIN_QC_START_SCOPE = "jellyfin-quick-connect"
+private const val DEFAULT_OWNER_ACCOUNT_ID = "default"
 private const val EXPIRED_MESSAGE = "Quick Connect code expired. Start again to generate a new code."
 private const val NOT_ADMIN_MESSAGE = "Quick Connect must be approved by a Jellyfin administrator account."
 
@@ -36,6 +42,7 @@ private const val NOT_ADMIN_MESSAGE = "Quick Connect must be approved by a Jelly
  * temporary session logout, AES-256-GCM credential persistence, reconnect cleanup, and live
  * [JellyfinRuntimeManager] hot-reload.
  */
+@Suppress("LongParameterList")
 class JellyfinQuickConnectService(
     private val jellyfinConfig: JellyfinConfig,
     private val encryptionKey: String?,
@@ -44,9 +51,12 @@ class JellyfinQuickConnectService(
     private val runtimeManager: JellyfinRuntimeManager,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val dnsResolver: DnsResolver = SystemDnsResolver,
+    private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     private data class PendingAttempt(
         val attemptId: String,
+        val ownerAccountId: String,
         var secret: String?,
         val code: String,
         val baseUrl: String,
@@ -63,7 +73,8 @@ class JellyfinQuickConnectService(
         val mutex: Mutex = Mutex(),
     ) {
         override fun toString(): String =
-            "PendingAttempt(attemptId=$attemptId, secret=${if (secret != null) "***" else "null"}, " +
+            "PendingAttempt(attemptId=$attemptId, ownerAccountId=$ownerAccountId, " +
+                "secret=${if (secret != null) "***" else "null"}, " +
                 "code=***, baseUrl=$baseUrl, machineId=$machineId, status=$status)"
     }
 
@@ -181,10 +192,19 @@ class JellyfinQuickConnectService(
     suspend fun startQuickConnect(
         rawBaseUrl: String,
         rawExternalUrl: String? = null,
+        ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
     ): Either<MiruError, JellyfinQuickConnectStartResponse> =
         either {
+            probeRateLimiter.checkAndRecord(JELLYFIN_QC_START_SCOPE, ownerAccountId).bind()
             CredentialCrypto.validateKey(encryptionKey).bind()
-            val normalizedUrl = normalizeAndValidateUrl(rawBaseUrl).bind()
+            val normalizedUrl =
+                MediaServerUrlSafety
+                    .validateAndResolveBaseUrl(
+                        rawUrl = rawBaseUrl,
+                        fieldName = "baseUrl",
+                        provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
+                        dnsResolver = dnsResolver,
+                    ).bind()
             val normalizedExternalUrl = MediaServerExternalUrl.validate(rawExternalUrl).bind()
 
             val serverInfo = quickConnectClient.fetchPublicSystemInfo(normalizedUrl).bind()
@@ -204,13 +224,17 @@ class JellyfinQuickConnectService(
 
             attemptsMutex.withLock {
                 pruneExpiredLocked(startedAtMs)
-                while (attempts.size >= MAX_ATTEMPTS) {
-                    val oldestKey = attempts.keys.firstOrNull() ?: break
-                    attempts.remove(oldestKey)
+                evictOwnOverflowLocked(ownerAccountId)
+                ensure(attempts.size < MAX_ATTEMPTS) {
+                    MiruError.TooManyRequests(
+                        message = "Too many concurrent Jellyfin Quick Connect sessions are active; please retry shortly",
+                        retryAfterSeconds = 60L,
+                    )
                 }
                 attempts[attemptId] =
                     PendingAttempt(
                         attemptId = attemptId,
+                        ownerAccountId = ownerAccountId,
                         secret = initiated.secret,
                         code = initiated.code,
                         baseUrl = normalizedUrl,
@@ -233,7 +257,10 @@ class JellyfinQuickConnectService(
             )
         }
 
-    suspend fun pollQuickConnect(attemptId: String): Either<MiruError, JellyfinQuickConnectPollResponse> =
+    suspend fun pollQuickConnect(
+        attemptId: String,
+        ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
+    ): Either<MiruError, JellyfinQuickConnectPollResponse> =
         either {
             val trimmedId = attemptId.trim()
             ensure(trimmedId.isNotEmpty() && trimmedId.length <= MAX_ATTEMPT_ID_LENGTH && !trimmedId.any { it.isWhitespace() }) {
@@ -246,7 +273,7 @@ class JellyfinQuickConnectService(
             val attempt =
                 attemptsMutex.withLock {
                     pruneExpiredLocked(clock())
-                    attempts[trimmedId]
+                    attempts[trimmedId]?.takeIf { it.ownerAccountId == ownerAccountId }
                 } ?: raise(MiruError.NotFound(resource = "Jellyfin Quick Connect attempt", id = trimmedId))
 
             attempt.mutex.withLock {
@@ -553,29 +580,16 @@ class JellyfinQuickConnectService(
             fromDb ?: "miru-${idGenerator()}"
         }
 
-    private fun normalizeAndValidateUrl(rawBaseUrl: String): Either<MiruError.ValidationError, String> =
-        either {
-            val trimmed = rawBaseUrl.trim().trimEnd('/')
-            val valid =
-                trimmed.isNotEmpty() &&
-                    runCatching {
-                        val uri = URI(trimmed)
-                        val schemeValid = uri.scheme.equals("http", ignoreCase = true) || uri.scheme.equals("https", ignoreCase = true)
-                        schemeValid &&
-                            !uri.host.isNullOrBlank() &&
-                            uri.rawUserInfo == null &&
-                            uri.rawQuery == null &&
-                            uri.rawFragment == null
-                    }.getOrDefault(false)
-
-            ensure(valid) {
-                MiruError.ValidationError(
-                    message = "Invalid Jellyfin server URL",
-                    fieldErrors = mapOf("baseUrl" to "must be a valid http:// or https:// URL without embedded credentials"),
-                )
-            }
-            trimmed
+    private fun evictOwnOverflowLocked(ownerAccountId: String) {
+        val ownKeys =
+            attempts.entries
+                .filter { it.value.ownerAccountId == ownerAccountId }
+                .map { it.key }
+        val overflow = ownKeys.size - (MAX_ATTEMPTS_PER_ADMIN - 1)
+        if (overflow > 0) {
+            ownKeys.take(overflow).forEach { attempts.remove(it) }
         }
+    }
 
     private fun pruneExpiredLocked(nowMs: Long) {
         val iterator = attempts.entries.iterator()

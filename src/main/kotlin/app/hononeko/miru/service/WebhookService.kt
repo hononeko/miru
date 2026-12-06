@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
@@ -50,6 +51,7 @@ class WebhookService(
     private val mediaServerRepository: MediaServerRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
+    private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     private val logger = LoggerFactory.getLogger(WebhookService::class.java)
 
@@ -129,6 +131,7 @@ class WebhookService(
     ): Either<MiruError, WebhookTargetDto> =
         either {
             principal.requireAdmin().bind()
+            probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
             val existing =
                 targetRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "Webhook target", id = id))
@@ -220,6 +223,7 @@ class WebhookService(
     ): Either<MiruError, WebhookDeliveryDto> =
         either {
             principal.requireAdmin().bind()
+            probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
             val target =
                 targetRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "Webhook target", id = id))
@@ -252,6 +256,7 @@ class WebhookService(
     ): Either<MiruError, WebhookDeliveryDto> =
         either {
             principal.requireAdmin().bind()
+            probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
             val existing =
                 request.targetId?.trim()?.takeIf { it.isNotEmpty() }?.let { tid ->
                     targetRepository.findById(tid).bind()

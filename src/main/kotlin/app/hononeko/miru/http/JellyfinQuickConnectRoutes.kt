@@ -2,7 +2,9 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
 import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.leadership.LeadershipState
+import arrow.core.raise.either
 import io.ktor.server.request.receive
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -26,17 +28,31 @@ fun Route.jellyfinQuickConnectRoutes(
             ) {
                 post("/quick-connect") {
                     val request = call.receive<JellyfinQuickConnectStartRequest>()
-                    call.respondEither(
-                        jellyfinQuickConnectService.startQuickConnect(
-                            rawBaseUrl = request.baseUrl,
-                            rawExternalUrl = request.externalUrl,
-                        ),
-                    )
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            jellyfinQuickConnectService
+                                .startQuickConnect(
+                                    rawBaseUrl = request.baseUrl,
+                                    rawExternalUrl = request.externalUrl,
+                                    ownerAccountId = principal.accountId,
+                                ).bind()
+                        }
+                    call.respondEither(result)
                 }
 
                 get("/quick-connect/{attemptId}") {
                     val attemptId = call.parameters["attemptId"].orEmpty()
-                    call.respondEither(jellyfinQuickConnectService.pollQuickConnect(attemptId))
+                    val result =
+                        either {
+                            val principal = call.requireMiruPrincipal().bind()
+                            jellyfinQuickConnectService
+                                .pollQuickConnect(
+                                    attemptId = attemptId,
+                                    ownerAccountId = principal.accountId,
+                                ).bind()
+                        }
+                    call.respondEither(result)
                 }
             }
         }

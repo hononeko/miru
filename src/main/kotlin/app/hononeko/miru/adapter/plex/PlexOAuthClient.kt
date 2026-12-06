@@ -36,6 +36,17 @@ private const val DEFAULT_PIN_TTL_MS = 15 * 60 * 1000L
 private const val MILLIS_PER_SECOND = 1_000L
 
 @Serializable
+internal data class PlexIdentityEnvelopeDto(
+    @SerialName("MediaContainer")
+    val mediaContainer: PlexIdentityContainerDto? = null,
+)
+
+@Serializable
+internal data class PlexIdentityContainerDto(
+    val machineIdentifier: String? = null,
+)
+
+@Serializable
 internal data class PlexPinDto(
     val id: Long,
     val code: String,
@@ -428,6 +439,62 @@ class PlexOAuthClient(
                     { it.uri },
                 ),
             )
+
+    /**
+     * Queries a Plex Media Server's unauthenticated `/identity` endpoint (without sending any
+     * `X-Plex-Token`) to verify that a custom connection URI actually serves the expected
+     * `machineIdentifier` before Miru stores or transmits Plex credentials to it.
+     */
+    suspend fun verifyServerIdentity(baseUrl: String): Either<MiruError, String> =
+        either {
+            val targetUrl = "${baseUrl.trimEnd('/')}/identity"
+            val response =
+                try {
+                    httpClient.get(targetUrl) {
+                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    raise(
+                        MiruError.ValidationError(
+                            message = "Unable to verify Plex server identity at custom connection URI",
+                            fieldErrors =
+                                mapOf(
+                                    "connectionUri" to
+                                        "could not reach Plex /identity endpoint: ${sanitizeMessage(e.message, null)}",
+                                ),
+                        ),
+                    )
+                }
+
+            ensure(response.status.isSuccess()) {
+                MiruError.ValidationError(
+                    message = "Custom Plex connection URI did not return a valid Plex server identity (HTTP ${response.status.value})",
+                    fieldErrors = mapOf("connectionUri" to "failed Plex /identity verification (HTTP ${response.status.value})"),
+                )
+            }
+
+            val body = response.bodyAsText()
+            val machineId =
+                try {
+                    MiruJson
+                        .decodeFromString<PlexIdentityEnvelopeDto>(body)
+                        .mediaContainer
+                        ?.machineIdentifier
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                } catch (_: SerializationException) {
+                    null
+                }
+            ensure(machineId != null) {
+                MiruError.ValidationError(
+                    message = "Custom Plex connection URI did not return a Plex machineIdentifier",
+                    fieldErrors = mapOf("connectionUri" to "response from /identity did not include machineIdentifier"),
+                )
+            }
+            machineId
+        }
 
     private fun connectionTier(conn: DiscoveredPlexConnection): Int =
         when {

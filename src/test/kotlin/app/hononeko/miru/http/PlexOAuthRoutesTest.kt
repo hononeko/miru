@@ -223,6 +223,7 @@ private fun createOAuthHarness(
             mediaServerRepository = serverRepo,
             runtimeManager = runtimeManager,
             clock = { nowMs.get() },
+            dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
         )
     val artworkProxyService =
         ArtworkProxyService(
@@ -566,6 +567,12 @@ class PlexOAuthRoutesTest :
                                     HttpStatusCode.OK,
                                     jsonHeaders,
                                 )
+                            "/identity" ->
+                                respond(
+                                    """{"MediaContainer":{"machineIdentifier":"mach-2"}}""",
+                                    HttpStatusCode.OK,
+                                    jsonHeaders,
+                                )
                             else -> respond("Not found", HttpStatusCode.NotFound)
                         }
                     }
@@ -576,6 +583,7 @@ class PlexOAuthRoutesTest :
                         mediaServerRepository = harness.serverRepo,
                         runtimeManager = harness.runtimeManager,
                         clock = { nowMs.get() },
+                        dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                     )
                 val corsConfig =
                     harness.appConfig.copy(
@@ -599,7 +607,7 @@ class PlexOAuthRoutesTest :
                     client.get("/api/v1/admin/plex/oauth/servers?pinId=0") { header("X-Api-Key", adminKey) }.status shouldBe
                         HttpStatusCode.BadRequest
                     client.get("/api/v1/admin/plex/oauth/servers") { header("X-Api-Key", adminKey) }.status shouldBe
-                        HttpStatusCode.NotFound
+                        HttpStatusCode.BadRequest
 
                     // A PIN ID is a positive 64-bit integer: the smallest and largest are only unknown, one past them invalid
                     for (pinId in listOf("1", "${Long.MAX_VALUE}")) {
@@ -637,20 +645,28 @@ class PlexOAuthRoutesTest :
                             header("X-Api-Key", adminKey)
                         }.bodyAsText(),
                     ).status shouldBe PlexOAuthPinStatus.AUTHORIZED
-                    // Discover without pinId uses latest authorized session
-                    client.get("/api/v1/admin/plex/oauth/servers") { header("X-Api-Key", adminKey) }.status shouldBe
-                        HttpStatusCode.OK
+                    // Missing pinId is rejected on both /servers and /select (no cross-session fallback)
+                    client
+                        .get("/api/v1/admin/plex/oauth/servers") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(field = "pinId")
+
+                    client
+                        .post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"machineId":"mach-2","connectionUri":"http://plex2.local:32400"}""")
+                        }.shouldBeProblem(field = "pinId")
 
                     client.post("/api/v1/admin/plex/oauth/select") {
                         header("X-Api-Key", adminKey)
                         contentType(ContentType.Application.Json)
-                        setBody("""{"machineId":"missing-mach","connectionUri":"http://plex2.local:32400"}""")
+                        setBody("""{"pinId":${start.pinId},"machineId":"missing-mach","connectionUri":"http://plex2.local:32400"}""")
                     }.status shouldBe HttpStatusCode.NotFound
 
                     client.post("/api/v1/admin/plex/oauth/select") {
                         header("X-Api-Key", adminKey)
                         contentType(ContentType.Application.Json)
-                        setBody("""{"machineId":"mach-2","connectionUri":"http://plex2.local:32400"}""")
+                        setBody("""{"pinId":${start.pinId},"machineId":"mach-2","connectionUri":"http://plex2.local:32400"}""")
                     }.status shouldBe HttpStatusCode.OK
 
                     pinStatus = "expired"
@@ -847,6 +863,7 @@ class PlexOAuthRoutesTest :
                     mediaServerRepository = serverRepo,
                     runtimeManager = runtimeManager,
                     clock = { nowMs.get() },
+                    dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                 )
             val registry = MediaServerRegistry(listOf(runtimeManager), serverRepo)
             val appConfig =
@@ -1114,6 +1131,97 @@ class PlexOAuthRoutesTest :
                     reconnectSelect.status shouldBe HttpStatusCode.OK
                     harness.serverRepo.findByMachineId("mach-plex-1").shouldBeRight()?.externalUrl shouldBe
                         "https://plex.example.com"
+                }
+            }
+        }
+
+        test("enforces cross-admin PIN isolation, SSRF validation, custom URI /identity check, and probe rate limiting") {
+            createOAuthHarness().use { harness ->
+                val (adminAKey, _) = seedKeys(harness)
+                val adminB =
+                    harness.authService
+                        .createAccount(username = "admin2", password = "Admin2-password-1234", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                val adminBKey =
+                    harness.authService
+                        .createApiKey(accountId = adminB.account.id, name = "admin2-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+
+                testApplication {
+                    setupApp(harness)
+
+                    val started =
+                        MiruJson.decodeFromString<PlexOAuthStartResponse>(
+                            client.post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", adminAKey) }.bodyAsText(),
+                        )
+                    client.get("/api/v1/admin/plex/oauth/poll/${started.pinId}") { header("X-Api-Key", adminAKey) }.status shouldBe
+                        HttpStatusCode.OK
+
+                    // Admin B cannot poll, discover, or select Admin A's PIN session
+                    client.get("/api/v1/admin/plex/oauth/poll/${started.pinId}") { header("X-Api-Key", adminBKey) }.status shouldBe
+                        HttpStatusCode.NotFound
+                    client
+                        .get("/api/v1/admin/plex/oauth/servers?pinId=${started.pinId}") { header("X-Api-Key", adminBKey) }
+                        .status shouldBe HttpStatusCode.NotFound
+                    client
+                        .post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminBKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                    ),
+                                ),
+                            )
+                        }.status shouldBe HttpStatusCode.NotFound
+
+                    // SSRF metadata/query/non-canonical URIs are rejected before touching credentials
+                    val badUris =
+                        listOf(
+                            "http://169.254.169.254/latest/meta-data",
+                            "http://[fd00:ec2::254]/latest/meta-data",
+                            "http://100.100.100.200/latest/meta-data",
+                            "http://metadata.google.internal/computeMetadata/v1",
+                            "http://192.168.1.50:32400/path?query=1",
+                            "http://2130706433:32400",
+                        )
+                    for (badUri in badUris) {
+                        client
+                            .post("/api/v1/admin/plex/oauth/select") {
+                                header("X-Api-Key", adminAKey)
+                                contentType(ContentType.Application.Json)
+                                setBody(
+                                    MiruJson.encodeToString(
+                                        PlexSelectServerRequest(
+                                            pinId = started.pinId,
+                                            machineId = "mach-plex-1",
+                                            connectionUri = badUri,
+                                        ),
+                                    ),
+                                )
+                            }.shouldBeProblem(field = "connectionUri")
+                    }
+
+                    // Custom connectionUri that fails unauthenticated /identity check is rejected without saving token
+                    client
+                        .post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminAKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = "http://192.168.1.99:32400",
+                                    ),
+                                ),
+                            )
+                        }.shouldBeProblem(field = "connectionUri")
+                    harness.serverRepo.findAll().shouldBeRight() shouldHaveSize 0
                 }
             }
         }

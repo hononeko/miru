@@ -3292,7 +3292,7 @@ export interface components {
         };
         PlexSelectServerRequest: {
             /** Format: int64 */
-            pinId?: number | null;
+            pinId: number;
             machineId: string;
             connectionUri: string;
             externalUrl?: string | null;
@@ -6489,8 +6489,8 @@ export interface operations {
     };
     discoverPlexServers: {
         parameters: {
-            query?: {
-                pinId?: number;
+            query: {
+                pinId: number;
             };
             header?: never;
             path?: never;

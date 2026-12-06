@@ -5,6 +5,8 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectService
 import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -60,6 +62,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
+import java.net.InetAddress
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
@@ -324,6 +327,7 @@ private fun createQuickConnectHarness(
             mediaServerRepository = serverRepo,
             runtimeManager = runtimeManager,
             clock = { state.nowMs.get() },
+            dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.75")) },
         )
     val appConfig =
         AppConfig(
@@ -1074,5 +1078,70 @@ class JellyfinQuickConnectRoutesTest :
                     } shouldBe true
                 }
             }
+        }
+
+        test("enforces cross-admin attempt isolation, SSRF baseUrl validation, and probe rate limiting") {
+            val state = MockJellyfinQuickConnectState(authenticated = false)
+            createQuickConnectHarness(state = state).use { harness ->
+                val (adminAKey, _) = seedAdminAndUserKeys(harness)
+                val adminB =
+                    harness.authService
+                        .createAccount(username = "admin2", password = "Admin2-password-1234", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                val adminBKey =
+                    harness.authService
+                        .createApiKey(accountId = adminB.account.id, name = "admin2-key", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+
+                testApplication {
+                    setupQcApp(harness)
+
+                    // SSRF metadata/non-canonical URLs rejected
+                    for (badUrl in listOf(
+                        "http://169.254.169.254",
+                        "http://[fd00:ec2::254]",
+                        "http://100.100.100.200",
+                        "http://metadata.google.internal",
+                        "http://2130706433:8096",
+                    )) {
+                        client
+                            .post("/api/v1/admin/jellyfin/quick-connect") {
+                                header("X-Api-Key", adminAKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"baseUrl":"$badUrl"}""")
+                            }.status shouldBe HttpStatusCode.BadRequest
+                    }
+
+                    // Admin A starts attempt; Admin B cannot poll it
+                    val started =
+                        MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(
+                            client
+                                .post("/api/v1/admin/jellyfin/quick-connect") {
+                                    header("X-Api-Key", adminAKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody("""{"baseUrl":"$MOCK_JF_URL"}""")
+                                }.bodyAsText(),
+                        )
+                    client
+                        .get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminBKey)
+                        }.status shouldBe HttpStatusCode.NotFound
+                    client
+                        .get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminAKey)
+                        }.status shouldBe HttpStatusCode.OK
+                }
+            }
+
+            // Per-admin probe rate limiter enforces 429 TooManyRequests
+            val nowMs = AtomicLong(1_000L)
+            val limiter = AdminProbeRateLimiter(maxRequestsPerWindow = 2, windowMs = 60_000L, clock = { nowMs.get() })
+            limiter.checkAndRecord("jellyfin-quick-connect", "admin-1").shouldBeRight()
+            limiter.checkAndRecord("jellyfin-quick-connect", "admin-1").shouldBeRight()
+            limiter.checkAndRecord("jellyfin-quick-connect", "admin-1").isLeft() shouldBe true
+            limiter.checkAndRecord("jellyfin-quick-connect", "admin-2").shouldBeRight()
+            nowMs.addAndGet(60_001L)
+            limiter.checkAndRecord("jellyfin-quick-connect", "admin-1").shouldBeRight()
         }
     })

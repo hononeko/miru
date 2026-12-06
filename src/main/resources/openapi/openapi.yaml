@@ -2334,7 +2334,7 @@ paths:
       parameters:
         - name: pinId
           in: query
-          required: false
+          required: true
           schema:
             type: integer
             format: int64
@@ -9003,12 +9003,11 @@ components:
 
     PlexSelectServerRequest:
       type: object
-      required: [machineId, connectionUri]
+      required: [pinId, machineId, connectionUri]
       properties:
         pinId:
           type: integer
           format: int64
-          nullable: true
         machineId:
           type: string
         connectionUri:

@@ -96,6 +96,7 @@
 	let formTranscodeSwOnly = $state(false);
 	let formBandwidthThresholdMbps = $state('50');
 	let formBandwidthWanOnly = $state(true);
+	let formStaleMediaUnwatchedDays = $state('180');
 	let formServerScope = $state<WebhookServerScope>('ALL');
 	let formServerIds = $state<string[]>([]);
 	let formSigningSecret = $state('');
@@ -160,6 +161,7 @@
 				formTranscodeSwOnly = editingTarget.transcodeSwOnly ?? false;
 				formBandwidthThresholdMbps = String(editingTarget.bandwidthThresholdMbps ?? 50);
 				formBandwidthWanOnly = editingTarget.bandwidthWanOnly ?? true;
+				formStaleMediaUnwatchedDays = String(editingTarget.staleMediaUnwatchedDays ?? 180);
 				formServerScope = editingTarget.serverScope ?? 'ALL';
 				formServerIds = [...(editingTarget.serverIds ?? [])];
 				formSigningSecret = '';
@@ -183,6 +185,7 @@
 				formTranscodeSwOnly = false;
 				formBandwidthThresholdMbps = '50';
 				formBandwidthWanOnly = true;
+				formStaleMediaUnwatchedDays = '180';
 				formServerScope = 'ALL';
 				formServerIds = [];
 				formSigningSecret = '';
@@ -236,7 +239,11 @@
 				formBandwidthThresholdMbps,
 				editingTarget?.bandwidthThresholdMbps ?? 50
 			),
-			bandwidthWanOnly: formBandwidthWanOnly
+			bandwidthWanOnly: formBandwidthWanOnly,
+			staleMediaUnwatchedDays: safeIntOrFallback(
+				formStaleMediaUnwatchedDays,
+				editingTarget?.staleMediaUnwatchedDays ?? 180
+			)
 		})
 	);
 
@@ -278,7 +285,8 @@
 			formTranscode4kOnly !== editingTarget.transcode4kOnly ||
 			formTranscodeSwOnly !== (editingTarget.transcodeSwOnly ?? false) ||
 			formBandwidthThresholdMbps.trim() !== String(editingTarget.bandwidthThresholdMbps ?? 50) ||
-			formBandwidthWanOnly !== (editingTarget.bandwidthWanOnly ?? true)
+			formBandwidthWanOnly !== (editingTarget.bandwidthWanOnly ?? true) ||
+			formStaleMediaUnwatchedDays.trim() !== String(editingTarget.staleMediaUnwatchedDays ?? 180)
 		);
 	});
 
@@ -286,7 +294,8 @@
 		invalidField === 'concurrent' ||
 			invalidField === 'bufferingSpikes' ||
 			invalidField === 'bufferingWindow' ||
-			invalidField === 'bandwidth'
+			invalidField === 'bandwidth' ||
+			invalidField === 'staleMediaDays'
 			? invalidField
 			: null
 	);
@@ -411,6 +420,15 @@
 			const bw = parseIntegerInRange(formBandwidthThresholdMbps, 'Bandwidth Limit (Mbps)', 1, 10000);
 			if (bw.error) return { field: 'bandwidth', message: bw.error };
 		}
+		if (formEvents.includes('library.stale_media_detected')) {
+			const days = parseIntegerInRange(
+				formStaleMediaUnwatchedDays,
+				'Unwatched Threshold (days)',
+				1,
+				3650
+			);
+			if (days.error) return { field: 'staleMediaDays', message: days.error };
+		}
 		return null;
 	}
 
@@ -468,7 +486,8 @@
 			field === 'concurrent' ||
 			field === 'bufferingSpikes' ||
 			field === 'bufferingWindow' ||
-			field === 'bandwidth'
+			field === 'bandwidth' ||
+			field === 'staleMediaDays'
 		) {
 			if (isEdit) editTab = 'events';
 			else if (createStep !== 2) {
@@ -685,6 +704,10 @@
 			formBandwidthThresholdMbps,
 			editingTarget?.bandwidthThresholdMbps ?? 50
 		);
+		const staleMediaUnwatchedDays = safeIntOrFallback(
+			formStaleMediaUnwatchedDays,
+			editingTarget?.staleMediaUnwatchedDays ?? 180
+		);
 
 		formSubmitting = true;
 		try {
@@ -711,6 +734,7 @@
 							transcodeSwOnly: formTranscodeSwOnly,
 							bandwidthThresholdMbps,
 							bandwidthWanOnly: formBandwidthWanOnly,
+							staleMediaUnwatchedDays,
 							serverScope: formServerScope,
 							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret:
@@ -745,6 +769,7 @@
 							transcodeSwOnly: formTranscodeSwOnly,
 							bandwidthThresholdMbps,
 							bandwidthWanOnly: formBandwidthWanOnly,
+							staleMediaUnwatchedDays,
 							serverScope: formServerScope,
 							serverIds: formServerScope === 'SELECTED' ? formServerIds : [],
 							signingSecret: formSigningSecret.length > 0 ? formSigningSecret : null,
@@ -1347,6 +1372,7 @@
 									bind:bufferingWindowSeconds={formBufferingWindowSeconds}
 									bind:bandwidthThresholdMbps={formBandwidthThresholdMbps}
 									bind:bandwidthWanOnly={formBandwidthWanOnly}
+									bind:staleMediaUnwatchedDays={formStaleMediaUnwatchedDays}
 								/>
 							</div>
 						{:else}
@@ -1399,6 +1425,7 @@
 										bind:bufferingWindowSeconds={formBufferingWindowSeconds}
 										bind:bandwidthThresholdMbps={formBandwidthThresholdMbps}
 										bind:bandwidthWanOnly={formBandwidthWanOnly}
+										bind:staleMediaUnwatchedDays={formStaleMediaUnwatchedDays}
 									/>
 								</div>
 							{:else}

@@ -531,7 +531,8 @@
 						bufferingSpikeThreshold: target.bufferingSpikeThreshold,
 						bufferingWindowSeconds: target.bufferingWindowSeconds,
 						bandwidthThresholdMbps: target.bandwidthThresholdMbps ?? 50,
-						bandwidthWanOnly: target.bandwidthWanOnly ?? true
+						bandwidthWanOnly: target.bandwidthWanOnly ?? true,
+						staleMediaUnwatchedDays: target.staleMediaUnwatchedDays ?? 180
 					})}
 					<div class="flex flex-col px-4 py-3.5">
 						<div class="flex flex-col gap-2.5 lg:flex-row lg:items-start lg:justify-between">

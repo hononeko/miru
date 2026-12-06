@@ -6,16 +6,36 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.model.WebhookServerScope
+import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotContain
 import io.kotest.matchers.shouldBe
 import io.ktor.client.engine.mock.MockEngine
@@ -218,6 +238,247 @@ class BuiltInScheduledJobsTest :
                 calls.get() shouldBe 2
             } finally {
                 client.close()
+            }
+        }
+
+        test("library_hygiene_alerts is disabled by default and emits per-library stale digests") {
+            val dir = Files.createTempDirectory("miru-hygiene-alerts-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val dayMs = 86_400_000L
+            val nowMs = 1_800_000_000_000L
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle)
+                val userRepo = ExposedUserRepository(handle)
+                val libraryRepo = ExposedLibraryRepository(handle)
+                val historyRepo = ExposedPlaybackHistoryRepository(handle)
+                val webhookTargetRepo = ExposedWebhookTargetRepository(handle)
+                val registry = MediaServerRegistry(emptyList(), serverRepo)
+
+                val emitted = mutableListOf<WebhookEvent>()
+                val emitter = WebhookEmitter { event ->
+                    emitted += event
+                    true
+                }
+
+                val defs =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = null,
+                        mediaServerRegistry = registry,
+                        libraryRepository = libraryRepo,
+                        webhookTargetRepository = webhookTargetRepo,
+                        webhookEmitter = emitter,
+                    )
+                val hygieneDef = defs.single { it.id == BuiltInScheduledJobs.LIBRARY_HYGIENE_ALERTS }
+                hygieneDef.defaultEnabled shouldBe false
+                hygieneDef.defaultCron shouldBe "0 5 * * 1"
+                hygieneDef.category shouldBe "library"
+                hygieneDef.supportsManualRun shouldBe true
+
+                // No targets subscribed -> skips cleanly without scanning
+                runLibraryHygieneAlerts(libraryRepo, webhookTargetRepo, emitter, clock = { nowMs }).shouldBeRight() shouldBe
+                    "No enabled webhook targets subscribed to library.stale_media_detected"
+                emitted.shouldBeEmpty()
+
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://plex-1.local:32400",
+                            machineId = "mach-1",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            name = "Backup Jellyfin",
+                            serverType = "JELLYFIN",
+                            baseUrl = "http://jf-2.local:8096",
+                            machineId = "mach-2",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                userRepo
+                    .upsert(UserRecord("u-1", "srv-1", "ext-1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L))
+                    .shouldBeRight()
+
+                // Two sections on srv-1 (Movies with 52 stale items, Fresh with 0 stale items) + one section on srv-2
+                libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-1", "sec-movies", "Movies", "movie", updatedAtMs = nowMs))
+                    .shouldBeRight()
+                libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-1", "sec-fresh", "Fresh Releases", "movie", updatedAtMs = nowMs))
+                    .shouldBeRight()
+                libraryRepo
+                    .upsertSection(LibrarySectionRecord("srv-2", "sec-anime", "Anime", "show", updatedAtMs = nowMs))
+                    .shouldBeRight()
+
+                val staleMovies =
+                    (1..52).map { idx ->
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "m-$idx",
+                            sectionKey = "sec-movies",
+                            mediaType = "movie",
+                            title = "Movie $idx",
+                            year = 2020,
+                            tech = MediaItemTechRecord(fileSizeBytes = idx.toLong() * 1_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = nowMs - 200L * dayMs,
+                            updatedAtMs = nowMs,
+                        )
+                    }
+                val freshMovie =
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "m-fresh",
+                        sectionKey = "sec-fresh",
+                        mediaType = "movie",
+                        title = "Brand New Movie",
+                        year = 2026,
+                        tech = MediaItemTechRecord(fileSizeBytes = 5_000_000_000L, videoResolution = "1080p"),
+                        addedAtMs = nowMs - 10L * dayMs,
+                        updatedAtMs = nowMs,
+                    )
+                val animeEpisode =
+                    MediaItemCacheRecord(
+                        serverId = "srv-2",
+                        ratingKey = "ep-1",
+                        sectionKey = "sec-anime",
+                        mediaType = "episode",
+                        title = "Episode 1",
+                        grandparentTitle = "Frieren",
+                        year = 2023,
+                        tech = MediaItemTechRecord(fileSizeBytes = 2_000_000_000L, videoResolution = "1080p"),
+                        addedAtMs = nowMs - 120L * dayMs,
+                        updatedAtMs = nowMs,
+                    )
+                libraryRepo.upsertMediaItems(staleMovies + freshMovie + animeEpisode).shouldBeRight()
+
+                // One of the stale movies was played 190 days ago (still stale for 180d threshold, playCount = 1),
+                // and the fresh movie was played 5 days ago so sec-fresh has 0 stale items under both thresholds.
+                historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-1",
+                            serverId = "srv-1",
+                            userId = "u-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "m-52",
+                                    mediaType = "movie",
+                                    title = "Movie 52",
+                                    durationMs = 3_600_000L,
+                                ),
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Apple TV", playerMachineId = "dev-1", location = "lan"),
+                            startedAtMs = nowMs - 190L * dayMs,
+                            stoppedAtMs = nowMs - 190L * dayMs + 3_600_000L,
+                            viewOffsetMs = 3_500_000L,
+                            watchedDurationSec = 3_500,
+                            pausedDurationSec = 0,
+                            completionPercent = 97.2,
+                            isWatched = true,
+                        ),
+                    ).shouldBeRight()
+                historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-fresh",
+                            serverId = "srv-1",
+                            userId = "u-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "m-fresh",
+                                    mediaType = "movie",
+                                    title = "Brand New Movie",
+                                    durationMs = 3_600_000L,
+                                ),
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Apple TV", playerMachineId = "dev-1", location = "lan"),
+                            startedAtMs = nowMs - 5L * dayMs,
+                            stoppedAtMs = nowMs - 5L * dayMs + 3_600_000L,
+                            viewOffsetMs = 3_500_000L,
+                            watchedDurationSec = 3_500,
+                            pausedDurationSec = 0,
+                            completionPercent = 97.2,
+                            isWatched = true,
+                        ),
+                    ).shouldBeRight()
+
+                // Target 1: 180d threshold scoped to srv-1 only
+                webhookTargetRepo
+                    .insert(
+                        WebhookTargetRecord(
+                            id = "wh-srv1-180",
+                            name = "Srv1 Cleanup",
+                            url = "http://cleanup.local/180",
+                            enabled = true,
+                            subscribedEvents = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
+                            staleMediaUnwatchedDays = 180,
+                            serverScope = WebhookServerScope.SELECTED,
+                            serverIds = listOf("srv-1"),
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                // Target 2: 90d threshold for ALL servers (matches both srv-1 Movies and srv-2 Anime, skips srv-1 Fresh)
+                webhookTargetRepo
+                    .insert(
+                        WebhookTargetRecord(
+                            id = "wh-all-90",
+                            name = "All Cleanup 90d",
+                            url = "http://cleanup.local/90",
+                            enabled = true,
+                            subscribedEvents = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
+                            staleMediaUnwatchedDays = 90,
+                            serverScope = WebhookServerScope.ALL,
+                            createdAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val summary = runLibraryHygieneAlerts(libraryRepo, webhookTargetRepo, emitter, clock = { nowMs }).shouldBeRight()
+                summary shouldBe "Emitted 3 stale media digests across 2 sections"
+                emitted shouldHaveSize 3
+
+                val events = emitted.map { it as WebhookEvent.LibraryStaleMediaDetected }
+                val srv1Digest180 = events.single { it.serverId == "srv-1" && it.unwatchedDays == 180 }
+                srv1Digest180.sectionKey shouldBe "sec-movies"
+                srv1Digest180.sectionTitle shouldBe "Movies"
+                srv1Digest180.sectionType shouldBe "movie"
+                srv1Digest180.totalStaleCount shouldBe 52L
+                srv1Digest180.neverPlayedCount shouldBe 51L
+                srv1Digest180.truncated shouldBe true
+                srv1Digest180.items shouldHaveSize STALE_MEDIA_WEBHOOK_MAX_ITEMS
+                // Heaviest item first (m-52 = 52GB, played 190d ago)
+                srv1Digest180.items.first().ratingKey shouldBe "m-52"
+                srv1Digest180.items.first().playCount shouldBe 1L
+                srv1Digest180.items.first().daysSinceAdded shouldBe 200L
+                srv1Digest180.items.first().daysSinceLastPlayed shouldBe 189L
+
+                val srv2Digest90 = events.single { it.serverId == "srv-2" && it.unwatchedDays == 90 }
+                srv2Digest90.sectionKey shouldBe "sec-anime"
+                srv2Digest90.truncated shouldBe false
+                srv2Digest90.totalStaleCount shouldBe 1L
+                srv2Digest90.neverPlayedCount shouldBe 1L
+                srv2Digest90.items.single().grandparentTitle shouldBe "Frieren"
+                srv2Digest90.items.single().daysSinceLastPlayed shouldBe null
+
+                // Running again always emits (no hidden fingerprint suppression)
+                emitted.clear()
+                runLibraryHygieneAlerts(libraryRepo, webhookTargetRepo, emitter, clock = { nowMs }).shouldBeRight() shouldBe
+                    "Emitted 3 stale media digests across 2 sections"
+                emitted shouldHaveSize 3
+            } finally {
+                scope.cancel()
+                handle.close()
+                dir.toFile().deleteRecursively()
             }
         }
     })

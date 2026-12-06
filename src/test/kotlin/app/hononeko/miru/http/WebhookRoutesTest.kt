@@ -461,6 +461,8 @@ class WebhookRoutesTest :
                             base.copy(bufferingSpikeThreshold = WebhookTargetRecord.MAX_BUFFERING_SPIKE_THRESHOLD),
                             base.copy(bufferingWindowSeconds = WebhookTargetRecord.MIN_BUFFERING_WINDOW_SECONDS),
                             base.copy(bufferingWindowSeconds = WebhookTargetRecord.MAX_BUFFERING_WINDOW_SECONDS),
+                            base.copy(staleMediaUnwatchedDays = WebhookTargetRecord.MIN_STALE_MEDIA_UNWATCHED_DAYS),
+                            base.copy(staleMediaUnwatchedDays = WebhookTargetRecord.MAX_STALE_MEDIA_UNWATCHED_DAYS),
                         )
                     for (request in accepted) {
                         create(json(request)).shouldHaveStatus(HttpStatusCode.Created)
@@ -492,6 +494,10 @@ class WebhookRoutesTest :
                                 "bufferingWindowSeconds",
                             base.copy(bufferingWindowSeconds = WebhookTargetRecord.MAX_BUFFERING_WINDOW_SECONDS + 1) to
                                 "bufferingWindowSeconds",
+                            base.copy(staleMediaUnwatchedDays = WebhookTargetRecord.MIN_STALE_MEDIA_UNWATCHED_DAYS - 1) to
+                                "staleMediaUnwatchedDays",
+                            base.copy(staleMediaUnwatchedDays = WebhookTargetRecord.MAX_STALE_MEDIA_UNWATCHED_DAYS + 1) to
+                                "staleMediaUnwatchedDays",
                         )
                     for ((request, field) in rejected) {
                         create(json(request)).shouldBeProblem(field = field)
@@ -974,6 +980,7 @@ class WebhookRoutesTest :
                                             listOf(
                                                 "playback.started",
                                                 "library.item_added",
+                                                "library.stale_media_detected",
                                                 "bandwidth.threshold",
                                                 "guardrail.warned",
                                                 "auth.rate_limited",
@@ -981,6 +988,7 @@ class WebhookRoutesTest :
                                         transcodeSwOnly = true,
                                         bandwidthThresholdMbps = 75,
                                         bandwidthWanOnly = false,
+                                        staleMediaUnwatchedDays = 90,
                                     ),
                                 ),
                             )
@@ -990,8 +998,9 @@ class WebhookRoutesTest :
                     created.transcodeSwOnly shouldBe true
                     created.bandwidthThresholdMbps shouldBe 75
                     created.bandwidthWanOnly shouldBe false
+                    created.staleMediaUnwatchedDays shouldBe 90
 
-                    // PATCH updates bandwidthThresholdMbps and toggles flags
+                    // PATCH updates bandwidthThresholdMbps, staleMediaUnwatchedDays, and toggles flags
                     val patchRes =
                         client.patch("/api/v1/admin/webhooks/${created.id}") {
                             cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
@@ -1003,6 +1012,7 @@ class WebhookRoutesTest :
                                         transcodeSwOnly = false,
                                         bandwidthThresholdMbps = 120,
                                         bandwidthWanOnly = true,
+                                        staleMediaUnwatchedDays = 365,
                                     ),
                                 ),
                             )
@@ -1012,6 +1022,7 @@ class WebhookRoutesTest :
                     patched.transcodeSwOnly shouldBe false
                     patched.bandwidthThresholdMbps shouldBe 120
                     patched.bandwidthWanOnly shouldBe true
+                    patched.staleMediaUnwatchedDays shouldBe 365
                 }
             }
         }

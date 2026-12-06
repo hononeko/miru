@@ -35,7 +35,8 @@ export const CONFIGURABLE_EVENT_KEYS: ReadonlySet<WebhookEventType> = new Set([
 	'transcode.started',
 	'stream.concurrent_limit',
 	'stream.buffering_spike',
-	'bandwidth.threshold'
+	'bandwidth.threshold',
+	'library.stale_media_detected'
 ]);
 
 export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
@@ -140,6 +141,12 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 				key: 'library.sync_failed',
 				label: 'Library Sync Failed',
 				description: 'One or more library sections fail to sync'
+			},
+			{
+				key: 'library.stale_media_detected',
+				label: 'Stale Media Digest',
+				description:
+					'Scheduled per-library digest of media unwatched past the day threshold (enable Library Hygiene Alerts in Admin → Tasks)'
 			},
 			{
 				key: 'import.completed',
@@ -287,6 +294,7 @@ export interface WebhookThresholdValues {
 	bufferingWindowSeconds: number;
 	bandwidthThresholdMbps: number;
 	bandwidthWanOnly: boolean;
+	staleMediaUnwatchedDays?: number;
 }
 
 export function activeThresholdSummaries(values: WebhookThresholdValues): string[] {
@@ -304,6 +312,9 @@ export function activeThresholdSummaries(values: WebhookThresholdValues): string
 	}
 	if (selected.has('bandwidth.threshold')) {
 		tags.push(`${values.bandwidthWanOnly ? 'WAN' : 'Total'} > ${values.bandwidthThresholdMbps} Mbps`);
+	}
+	if (selected.has('library.stale_media_detected')) {
+		tags.push(`Unwatched ≥ ${values.staleMediaUnwatchedDays ?? 180}d`);
 	}
 	return tags;
 }

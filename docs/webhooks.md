@@ -130,6 +130,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `library.item_added` | New media items are detected after a debounced library scan (grouped per show/artist). | `sectionKey`, `sectionTitle`, `mediaType`, `ratingKey`, `title`, `grandparentTitle`, `parentTitle`, `year`, `videoResolution`, `addedCount`, `itemTitles` |
 | `library.sync_completed` | A fast or deep library sync completes on a media server. | `mode`, `syncedSections`, `totalItemsSynced`, `snapshotsCreated`, `prunedItems` |
 | `library.sync_failed` | A library sync fails for one or more sections on a media server. | `mode`, `syncedSections`, `failedSections`, `reason` |
+| `library.stale_media_detected` | Scheduled library hygiene scan finds stale or unwatched media in a library section (digest per section, disabled by default in **Admin → Tasks**). | `sectionKey`, `sectionTitle`, `sectionType`, `unwatchedDays`, `totalStaleCount`, `totalReclaimableBytes`, `neverPlayedCount`, `truncated`, `items` |
 | `user.new_device` | A user streams from a client/device machine ID not previously seen in history. | `playerMachineId`, `playerName`, `playerPlatform`, `playerProduct`, `location` |
 | `user.added` | User sync discovers a new user added to a media server roster. | `externalUserId`, `username`, `isAdmin` |
 | `user.access_revoked` | User sync deactivates a user who no longer has access to a media server. | `externalUserId`, `username` |
@@ -190,8 +191,15 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `location` | string | Network location of the stream (`lan` or `wan`). |
 | `playerMachineId` | string | Client/device machine identifier reported by the media server. |
 | `playerProduct` | string | Client application/product reported by the player, if known. |
-| `sectionKey` | string | Key of the library section where items were added. |
+| `sectionKey` | string | Key of the library section. |
 | `sectionTitle` | string | Title of the library section. |
+| `sectionType` | string | Media type of the library section (`movie`, `show`, `artist`, etc.). |
+| `unwatchedDays` | integer | The target's configured stale-media unwatched threshold in days. |
+| `totalStaleCount` | integer | Total stale items matching the threshold in the library section. |
+| `totalReclaimableBytes` | integer | Combined file size in bytes of all stale items in the section. |
+| `neverPlayedCount` | integer | Number of stale items in the section with zero recorded plays. |
+| `truncated` | boolean | Whether `items` was capped at the 50-item digest limit (`totalStaleCount > items.length`). |
+| `items` | array | Up to 50 heaviest stale items sorted by `fileSizeBytes` descending; each entry includes `ratingKey`, `mediaType`, `title`, `addedAtMs`, `daysSinceAdded`, `playCount`, plus optional `grandparentTitle`, `year`, `fileSizeBytes`, `videoResolution`, `lastPlayedAtMs`, and `daysSinceLastPlayed`. |
 | `addedCount` | integer | Number of newly added items in the grouped batch. |
 | `itemTitles` | array | Up to 25 titles of the newly added items in the batch. |
 | `mode` | string | Library sync mode (`FAST` or `DEEP`). |

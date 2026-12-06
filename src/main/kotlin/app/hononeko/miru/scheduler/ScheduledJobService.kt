@@ -38,6 +38,7 @@ data class ScheduledJobDefinition(
     val description: String,
     val category: String,
     val defaultCron: String,
+    val defaultEnabled: Boolean = true,
     val supportsManualRun: Boolean = true,
     val defaultRunOnStartup: Boolean = false,
     val action: suspend () -> Either<MiruError, String> = { Either.Right("") },
@@ -149,7 +150,7 @@ class ScheduledJobService(
 
             val existing = repository.findJobById(jobId).bind()
             val nowMs = clock()
-            val nextEnabled = enabled ?: existing?.enabled ?: true
+            val nextEnabled = enabled ?: existing?.enabled ?: definition.defaultEnabled
             val nextCronOverride =
                 when {
                     cronExpression == null -> existing?.cronExpression
@@ -290,7 +291,7 @@ class ScheduledJobService(
     ): Either<MiruError, ScheduledJobRecord> =
         either {
             val existing = repository.findJobById(definition.id).bind()
-            val enabled = existing?.enabled ?: true
+            val enabled = existing?.enabled ?: definition.defaultEnabled
             val effectiveCron = existing?.cronExpression?.takeIf { it.isNotBlank() } ?: definition.defaultCron
             val parsedCron =
                 CronExpression.parse(effectiveCron).getOrNull()
@@ -432,7 +433,7 @@ class ScheduledJobService(
         }
         val existing = repository.findJobById(definition.id).getOrNull()
         val nowMs = completedRun.finishedAtMs ?: clock()
-        val enabled = existing?.enabled ?: true
+        val enabled = existing?.enabled ?: definition.defaultEnabled
         val effectiveCron = existing?.cronExpression?.takeIf { it.isNotBlank() } ?: definition.defaultCron
         val nextRunAtMs =
             if (enabled) {
@@ -467,7 +468,7 @@ class ScheduledJobService(
         definition: ScheduledJobDefinition,
         record: ScheduledJobRecord?,
     ): ScheduledJobView {
-        val enabled = record?.enabled ?: true
+        val enabled = record?.enabled ?: definition.defaultEnabled
         val effectiveCron = record?.cronExpression?.takeIf { it.isNotBlank() } ?: definition.defaultCron
         val parsedCron =
             CronExpression.parse(effectiveCron).getOrNull()

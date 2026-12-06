@@ -20,6 +20,7 @@ object WebhookTargetsTable : Table("webhook_targets") {
     val transcodeSwOnly = bool("transcode_sw_only").default(false)
     val bandwidthThresholdMbps = integer("bandwidth_threshold_mbps").default(50)
     val bandwidthWanOnly = bool("bandwidth_wan_only").default(true)
+    val staleMediaUnwatchedDays = integer("stale_media_unwatched_days").default(180)
     val serverScope = text("server_scope").default("ALL")
     val createdAtMs = long("created_at_ms")
     val updatedAtMs = long("updated_at_ms")

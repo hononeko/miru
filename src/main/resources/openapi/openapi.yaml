@@ -2139,6 +2139,7 @@ paths:
               - library.item_added
               - library.sync_completed
               - library.sync_failed
+              - library.stale_media_detected
               - user.new_device
               - user.added
               - user.access_revoked
@@ -9802,6 +9803,7 @@ components:
         - library.item_added
         - library.sync_completed
         - library.sync_failed
+        - library.stale_media_detected
         - user.new_device
         - user.added
         - user.access_revoked
@@ -9837,6 +9839,7 @@ components:
         - transcodeSwOnly
         - bandwidthThresholdMbps
         - bandwidthWanOnly
+        - staleMediaUnwatchedDays
         - serverScope
         - serverIds
         - createdAtMs
@@ -9877,6 +9880,8 @@ components:
           type: integer
         bandwidthWanOnly:
           type: boolean
+        staleMediaUnwatchedDays:
+          type: integer
         serverScope:
           $ref: '#/components/schemas/WebhookServerScope'
         serverIds:
@@ -10010,6 +10015,11 @@ components:
         bandwidthWanOnly:
           type: boolean
           default: true
+        staleMediaUnwatchedDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
+          default: 180
         serverScope:
           $ref: '#/components/schemas/WebhookServerScope'
           default: ALL
@@ -10090,6 +10100,11 @@ components:
           nullable: true
         bandwidthWanOnly:
           type: boolean
+          nullable: true
+        staleMediaUnwatchedDays:
+          type: integer
+          minimum: 1
+          maximum: 3650
           nullable: true
         serverScope:
           $ref: '#/components/schemas/WebhookServerScope'

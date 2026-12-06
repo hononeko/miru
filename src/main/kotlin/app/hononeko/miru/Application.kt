@@ -109,6 +109,7 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runDeepLibraryScanAcrossServers
@@ -721,6 +722,7 @@ internal fun createCoreServiceWiring(
             webhookRail = webhookBundle.rail,
             webhookDispatcher = webhookBundle.dispatcher,
             webhookScope = webhookBundle.scope,
+            webhookTargetRepository = webhookBundle.targetRepository,
             sessionRepository = sessionRepository,
             mediaServerRegistry = mediaServerRegistry,
             additionalRuntimes = listOf(jellyfinRuntimeManager),
@@ -1176,6 +1178,7 @@ internal fun createSyncServices(
     webhookRail: WebhookRail? = null,
     webhookDispatcher: WebhookDispatcher? = null,
     webhookScope: CoroutineScope? = null,
+    webhookTargetRepository: WebhookTargetRepository? = null,
     sessionRepository: AuthSessionRepository? = null,
     mediaServerRegistry: MediaServerRegistry? = null,
     additionalRuntimes: List<ManagedMediaServerRuntime> = emptyList(),
@@ -1316,6 +1319,9 @@ internal fun createSyncServices(
                         refreshWrappedPatterns = refreshWrappedPatterns,
                         refreshPersonalHighlights = refreshPersonalHighlights,
                         releaseCheckService = releaseCheckService,
+                        libraryRepository = libraryRepository,
+                        webhookTargetRepository = webhookTargetRepository,
+                        webhookEmitter = webhookEmitter,
                     ),
                 scope = scheduledJobScope,
             )

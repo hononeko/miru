@@ -176,8 +176,8 @@ class MediaServerStatusService(
                 else -> null
             }
         val serverName =
-            healthResult?.getOrNull()?.friendlyName?.takeIf { it.isNotBlank() }
-                ?: matchedRecord?.name
+            matchedRecord?.name?.takeIf { it.isNotBlank() }
+                ?: healthResult?.getOrNull()?.friendlyName?.takeIf { it.isNotBlank() }
                 ?: runtime.displayName
 
         val envManaged =

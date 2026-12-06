@@ -233,6 +233,8 @@ class ServerInstanceRuntime(
 
     override fun configuredEnvBaseUrl(): String? = options.staticConfig?.baseUrl?.trim()?.trimEnd('/')
 
+    override fun defaultClientIdentifier(): String? = options.defaultClientIdentifier
+
     override fun connectionState(): ConnectionState =
         activePipeline?.connection?.notificationSource?.connectionState?.value ?: ConnectionState.Disconnected
 
@@ -295,7 +297,7 @@ class ServerInstanceRuntime(
             }
         }
 
-    suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> =
+    override suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> =
         reloadMutex.withLock {
             if (options.staticConfig != null) {
                 false.right()
@@ -469,6 +471,7 @@ class ServerInstanceRuntime(
                 clientIdentifier = stored.clientIdentifier ?: options.defaultClientIdentifier,
                 source = CredentialSource.STORED_ENCRYPTED,
                 triggerSync = triggerSync,
+                serverId = stored.id,
             )
             true
         }
@@ -481,6 +484,7 @@ class ServerInstanceRuntime(
         clientIdentifier: String?,
         source: CredentialSource,
         triggerSync: Boolean,
+        serverId: String? = null,
     ) {
         stopActivePipelineLocked()
 
@@ -527,7 +531,7 @@ class ServerInstanceRuntime(
         activeBaseUrl = normalizedBaseUrl
         activeMachineId = machineId
         activeCredentialSource = source
-        cachedServerId = null
+        cachedServerId = serverId
         latestReconcileHealth = null
         adapter.setDelegate(connection.adapter)
 
@@ -684,14 +688,21 @@ class ServerInstanceRuntime(
             ifRight = { identity ->
                 activeMachineId = identity.machineIdentifier
                 val nowMs = clock()
+                val existing = mediaServerRepository.findByMachineId(identity.machineIdentifier).getOrNull()
+                val effectiveName =
+                    if (activeCredentialSource == CredentialSource.STORED_ENCRYPTED && existing != null && existing.name.isNotBlank()) {
+                        existing.name
+                    } else {
+                        identity.friendlyName
+                    }
                 val record =
                     MediaServerRecord(
-                        id = idGenerator(),
-                        name = identity.friendlyName,
+                        id = existing?.id ?: idGenerator(),
+                        name = effectiveName,
                         serverType = adapter.serverType,
                         machineId = identity.machineIdentifier,
                         baseUrl = normalizedBaseUrl,
-                        createdAtMs = nowMs,
+                        createdAtMs = existing?.createdAtMs ?: nowMs,
                         updatedAtMs = nowMs,
                     )
                 mediaServerRepository.upsert(record).map { it.id }

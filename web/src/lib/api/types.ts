@@ -151,6 +151,8 @@ export type ServerDataSummaryDto = Schemas['ServerDataSummaryDto'];
 export type AdminServerStatusDto = Schemas['AdminServerStatusDto'];
 export type AdminServersResponse = Schemas['AdminServersResponse'];
 export type UpdateMediaServerRequest = Schemas['UpdateMediaServerRequest'];
+export type ConnectMediaServerRequest = Schemas['ConnectMediaServerRequest'];
+export type ConnectMediaServerResponse = Schemas['ConnectMediaServerResponse'];
 export type DisconnectServerResponse = Schemas['DisconnectServerResponse'];
 export type RemoveServerResponse = Schemas['RemoveServerResponse'];
 

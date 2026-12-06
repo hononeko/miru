@@ -250,6 +250,7 @@ class RouteAuthPolicyTest :
                                 mediaServerRegistry = wiring.mediaServerRegistry,
                                 mediaServerStatusService = wiring.mediaServerStatusService,
                                 mediaServerManagementService = serverManagement,
+                                mediaServerOnboardingService = wiring.mediaServerOnboardingService,
                                 releaseCheckService = wiring.releaseCheckService,
                                 scheduledJobService = wiring.syncServices.scheduledJobService,
                             )
@@ -299,6 +300,7 @@ class RouteAuthPolicyTest :
                     byKey["GET /api/v1/admin/system/update"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/jobs"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["GET /api/v1/admin/webhooks"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["POST /api/v1/admin/servers/connect"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/streams/{sessionId}/terminate"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/libraries/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/imports/tautulli/uploads"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)

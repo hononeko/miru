@@ -2891,6 +2891,78 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/servers/connect:
+    post:
+      tags: [Admin, Servers]
+      operationId: connectAdminServer
+      summary: Connect a Plex or Jellyfin media server manually using its base URL and token or API key (admin only)
+      description: >
+        Validates the base URL against SSRF targets, verifies credentials and server identity against the upstream
+        server, encrypts the token at rest with `MIRU_ENCRYPTION_KEY`, persists the server (updating in place when
+        reconnecting an existing `machineId` while preserving its `id` and `slug` unless explicitly changed), and
+        hot-activates the server runtime without a restart. Raw tokens are never logged or returned.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ConnectMediaServerRequest'
+      responses:
+        '200':
+          description: Media server verified, persisted, and activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectMediaServerResponse'
+        '400':
+          description: Invalid server type, URL, SSRF-blocked target, token, slug, name, or missing/invalid `MIRU_ENCRYPTION_KEY`
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Requested slug is already in use by another media server
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          description: Rate limit exceeded for admin outbound server probes
+          headers:
+            Retry-After:
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream server rejected the credentials or could not be reached
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/servers/{id}/disconnect:
     post:
       tags: [Admin, Servers]
@@ -9403,6 +9475,67 @@ components:
           maxLength: 63
           pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           description: Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected).
+
+    ConnectMediaServerRequest:
+      type: object
+      required: [serverType, baseUrl, token]
+      properties:
+        serverType:
+          type: string
+          enum: [plex, jellyfin]
+        baseUrl:
+          type: string
+          minLength: 1
+          maxLength: 2048
+          description: Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets).
+        token:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 4096
+          description: Plex access token or Jellyfin API key (encrypted at rest; never logged or returned).
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
+          description: Optional public/external web URL used for viewer links.
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+          nullable: true
+          description: Optional custom persistent URL-safe slug (auto-generated when omitted on new servers; preserved on reconnect unless changed).
+        name:
+          type: string
+          maxLength: 128
+          nullable: true
+          description: Optional display-name override (defaults to the upstream server friendly name).
+
+    ConnectMediaServerResponse:
+      type: object
+      required: [serverId, slug, serverName, serverType, machineId, baseUrl, hotReloaded, reachable]
+      properties:
+        serverId:
+          type: string
+        slug:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+          enum: [plex, jellyfin]
+        machineId:
+          type: string
+        baseUrl:
+          type: string
+        externalUrl:
+          type: string
+          nullable: true
+        hotReloaded:
+          type: boolean
+        reachable:
+          type: boolean
 
     DisconnectServerResponse:
       type: object

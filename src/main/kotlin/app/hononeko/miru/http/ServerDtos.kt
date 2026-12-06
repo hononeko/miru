@@ -61,6 +61,33 @@ data class UpdateMediaServerRequest(
 )
 
 @Serializable
+data class ConnectMediaServerRequest(
+    val serverType: String,
+    val baseUrl: String,
+    val token: String,
+    val externalUrl: String? = null,
+    val slug: String? = null,
+    val name: String? = null,
+) {
+    override fun toString(): String =
+        "ConnectMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "externalUrl=$externalUrl, slug=$slug, name=$name)"
+}
+
+@Serializable
+data class ConnectMediaServerResponse(
+    val serverId: String,
+    val slug: String,
+    val serverName: String,
+    val serverType: String,
+    val machineId: String,
+    val baseUrl: String,
+    val externalUrl: String? = null,
+    val hotReloaded: Boolean,
+    val reachable: Boolean,
+)
+
+@Serializable
 data class DisconnectServerResponse(
     val serverId: String,
     val serverName: String,

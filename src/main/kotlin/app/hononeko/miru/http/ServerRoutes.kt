@@ -8,6 +8,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.service.MediaServerManagementService
+import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
 import arrow.core.Either
 import arrow.core.raise.either
@@ -26,6 +27,7 @@ import kotlinx.serialization.json.JsonPrimitive
 fun Route.serverRoutes(
     mediaServerStatusService: MediaServerStatusService,
     mediaServerManagementService: MediaServerManagementService? = null,
+    mediaServerOnboardingService: MediaServerOnboardingService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAuth {
@@ -44,6 +46,25 @@ fun Route.serverRoutes(
         get("/api/v1/admin/servers") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
             call.respondEither(Either.Right(mediaServerStatusService.listAdminServers()))
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Connecting a media server is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/api/v1/admin/servers/connect") {
+                val service =
+                    mediaServerOnboardingService
+                        ?: return@post call.respondError(MiruError.InternalError("Server onboarding service is not configured"))
+                val request = call.receive<ConnectMediaServerRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        service.connectServer(principal, request).bind()
+                    }
+                call.respondEither(result)
+            }
         }
 
         leaderOnly(

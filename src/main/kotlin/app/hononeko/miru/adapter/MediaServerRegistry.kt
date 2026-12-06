@@ -84,6 +84,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     fun configuredEnvBaseUrl(): String? = null
 
+    fun defaultClientIdentifier(): String? = null
+
     fun currentCredentialSource(): CredentialSource = CredentialSource.NOT_CONFIGURED
 
     fun connectionState(): ConnectionState
@@ -100,6 +102,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     ) = Unit
 
     fun setOnReloadLibrarySync(callback: (suspend () -> Unit)?)
+
+    suspend fun reloadFromStoredCredentials(): Either<MiruError, Boolean> = Either.Right(false)
 
     suspend fun disconnect(serverId: String? = null): Either<MiruError, Int> = Either.Right(0)
 

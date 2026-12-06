@@ -11,7 +11,7 @@ crate-type = ["cdylib"]
 
 [dependencies]
 image = { version = "0.25.10", default-features = false, features = ["jpeg", "png", "webp"] }
-fast_image_resize = { version = "5.5.0", default-features = false }
+fast_image_resize = { version = "6.0.0", default-features = false, features = ["std"] }
 webp = { version = "0.3.1", default-features = false }
 jpeg-encoder = "0.7.0"
 

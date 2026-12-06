@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -85,14 +86,14 @@ private class StubSecurityAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> = 0.right()
 
     override suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
 
     override suspend fun terminateSession(
@@ -397,7 +398,7 @@ class MediaSectionAccessSecurityTest :
                         ),
                     ).shouldBeRight()
                 val jfSync =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = StubSecurityAdapter(serverType = "jellyfin"),
                         serverIdProvider = { "srv-jf".right() },
                         userRepository = userRepo,
@@ -419,7 +420,7 @@ class MediaSectionAccessSecurityTest :
                         ),
                     ).shouldBeRight()
                 val plexSync =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = StubSecurityAdapter(serverType = "plex"),
                         serverIdProvider = { "srv-1".right() },
                         userRepository = userRepo,

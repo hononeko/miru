@@ -19,6 +19,7 @@ import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -184,10 +185,10 @@ private fun createUnclaimedHarness(
                 PlexConfig(
                     baseUrl = "http://plex.local:32400",
                     token = "plex-secret-token",
-                    encryptionKey = "test-encryption-key-at-least-32-bytes",
                 ),
             session = SessionConfig(),
             auth = authConfig,
+            security = SecurityConfig(encryptionKey = "test-encryption-key-at-least-32-bytes"),
         )
     val verifyCount = AtomicInteger(0)
     val fastHasher =

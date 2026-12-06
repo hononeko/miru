@@ -163,8 +163,11 @@ object MediaServerAdapterContractSpec {
             sections.map { it.type } shouldContainAll
                 listOf(LibrarySectionType.MOVIE, LibrarySectionType.SHOW, LibrarySectionType.ARTIST, LibrarySectionType.PHOTO)
 
-            adapter.fetchLibraryCount(harness.showsSectionKey, mediaTypeCode = 4).shouldBeRight() shouldBe 25
-            val page = adapter.fetchLibraryItems(harness.showsSectionKey, start = 5, size = 2, mediaTypeCode = 4).shouldBeRight()
+            adapter.fetchLibraryCount(harness.showsSectionKey, itemType = LibraryItemType.EPISODE).shouldBeRight() shouldBe 25
+            val page =
+                adapter
+                    .fetchLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
+                    .shouldBeRight()
             page.totalSize shouldBe 25
             page.offset shouldBe 5
             page.items shouldHaveSize 1
@@ -173,15 +176,11 @@ object MediaServerAdapterContractSpec {
             page.items.single().fileSizeBytes shouldBe 500_000_000L
 
             val callsBeforeValidation = recorded().size
-            adapter.fetchLibraryCount("", mediaTypeCode = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter.fetchLibraryCount("../bad", mediaTypeCode = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter.fetchLibraryCount(harness.showsSectionKey, mediaTypeCode = 0)
-                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchLibraryCount("", itemType = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchLibraryCount("../bad", itemType = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             adapter.fetchLibraryItems(harness.showsSectionKey, start = -1, size = 10)
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             adapter.fetchLibraryItems(harness.showsSectionKey, start = 0, size = 0)
-                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter.fetchLibraryItems(harness.showsSectionKey, start = 0, size = 10, mediaTypeCode = -2)
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             recorded().size shouldBe callsBeforeValidation
         }
@@ -191,7 +190,7 @@ object MediaServerAdapterContractSpec {
 
             val recentPage =
                 adapter
-                    .fetchRecentLibraryItems(harness.showsSectionKey, start = 5, size = 2, mediaTypeCode = 4)
+                    .fetchRecentLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
                     .shouldBeRight()
             recentPage.totalSize shouldBe 25
             recentPage.offset shouldBe 5
@@ -208,8 +207,6 @@ object MediaServerAdapterContractSpec {
             adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = -1, size = 10)
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = 0, size = 0)
-                .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            adapter.fetchRecentLibraryItems(harness.showsSectionKey, start = 0, size = 10, mediaTypeCode = 0)
                 .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             recorded().size shouldBe callsBeforeBad
         }

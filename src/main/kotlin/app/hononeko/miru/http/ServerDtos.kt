@@ -1,5 +1,6 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.adapter.CredentialSource
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -32,7 +33,7 @@ data class AdminServerStatusDto(
     val name: String,
     val serverType: String,
     val configured: Boolean,
-    val credentialSource: PlexCredentialSource,
+    val credentialSource: CredentialSource,
     val machineId: String? = null,
     val baseUrl: String? = null,
     val externalUrl: String? = null,

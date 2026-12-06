@@ -1,20 +1,20 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.ConnectionState
+import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.RealtimeConnectionSignal
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerSummary
-import app.hononeko.miru.adapter.plex.ConnectionState
-import app.hononeko.miru.adapter.plex.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.plex.toRealtimeConnectionSignal
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
@@ -151,7 +151,7 @@ class JellyfinRuntimeManager(
     private var latestReconcileHealth: ReconcileHealthSignal? = null
 
     @Volatile
-    private var activeCredentialSource: PlexCredentialSource = PlexCredentialSource.NOT_CONFIGURED
+    private var activeCredentialSource: CredentialSource = CredentialSource.NOT_CONFIGURED
 
     @Volatile
     private var onReloadLibrarySync: (suspend () -> Unit)? = null
@@ -193,7 +193,7 @@ class JellyfinRuntimeManager(
 
     override fun cachedServerIdOrNull(): String? = cachedServerId
 
-    fun currentCredentialSource(): PlexCredentialSource = activeCredentialSource
+    override fun currentCredentialSource(): CredentialSource = activeCredentialSource
 
     override fun websocketEnabled(): Boolean = jellyfinConfig.websocketEnabled
 
@@ -238,7 +238,7 @@ class JellyfinRuntimeManager(
                     apiKey = jellyfinConfig.apiKey,
                     machineId = null,
                     clientIdentifier = jellyfinConfig.clientIdentifier,
-                    source = PlexCredentialSource.ENV_OVERRIDE,
+                    source = CredentialSource.ENV_OVERRIDE,
                     triggerSync = true,
                 )
                 true.right()
@@ -261,7 +261,7 @@ class JellyfinRuntimeManager(
         apiKey: String,
         machineId: String? = null,
         clientIdentifier: String? = jellyfinConfig.clientIdentifier,
-        source: PlexCredentialSource = PlexCredentialSource.STORED_ENCRYPTED,
+        source: CredentialSource = CredentialSource.STORED_ENCRYPTED,
     ) {
         reloadMutex.withLock {
             activateLocked(
@@ -332,7 +332,7 @@ class JellyfinRuntimeManager(
         activeMachineId = null
         cachedServerId = null
         latestReconcileHealth = null
-        activeCredentialSource = PlexCredentialSource.NOT_CONFIGURED
+        activeCredentialSource = CredentialSource.NOT_CONFIGURED
     }
 
     private suspend fun loadAndActivateStoredLocked(triggerSync: Boolean): Either<MiruError, Boolean> =
@@ -370,7 +370,7 @@ class JellyfinRuntimeManager(
                 apiKey = decrypted,
                 machineId = stored.machineId,
                 clientIdentifier = stored.clientIdentifier ?: jellyfinConfig.clientIdentifier,
-                source = PlexCredentialSource.STORED_ENCRYPTED,
+                source = CredentialSource.STORED_ENCRYPTED,
                 triggerSync = triggerSync,
             )
             true
@@ -382,7 +382,7 @@ class JellyfinRuntimeManager(
         apiKey: String,
         machineId: String?,
         clientIdentifier: String?,
-        source: PlexCredentialSource,
+        source: CredentialSource,
         triggerSync: Boolean,
     ) {
         stopActivePipelineLocked()

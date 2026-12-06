@@ -2,7 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService

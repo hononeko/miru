@@ -2,11 +2,12 @@ package app.hononeko.miru.library
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerEvent
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -505,7 +506,7 @@ class LibraryStatsCollector(
     ): Either<MiruError, IncrementalSectionOutcome> =
         either {
             val counts = fetchSectionCounts(section).bind()
-            val leafTypeCode = leafMediaTypeCode(section.type)
+            val leafItemType = leafLibraryItemType(section.type)
             val lookbackThresholdMs = (existingSection.lastSyncedAtMs ?: 0L) - TIMELINE_LOOKBACK_OVERLAP_MS
             val seenKeys = linkedSetOf<String>()
             val newlyAddedItems = mutableListOf<LibraryItemInfo>()
@@ -521,7 +522,7 @@ class LibraryStatsCollector(
                             sectionKey = section.sectionKey,
                             start = start,
                             size = pageSize,
-                            mediaTypeCode = leafTypeCode,
+                            itemType = leafItemType,
                         ).bind()
 
                 val items = page.items
@@ -661,7 +662,7 @@ class LibraryStatsCollector(
     ): Either<MiruError, DeepSectionOutcome> =
         either {
             val counts = fetchSectionCounts(section).bind()
-            val leafTypeCode = leafMediaTypeCode(section.type)
+            val leafItemType = leafLibraryItemType(section.type)
             val existingCachedKeys = libraryRepository.findCachedRatingKeys(serverId, section.sectionKey).getOrNull().orEmpty()
             val trackNewlyAdded = existingCachedKeys.isNotEmpty()
             val newlyAddedItems = mutableListOf<LibraryItemInfo>()
@@ -682,7 +683,7 @@ class LibraryStatsCollector(
                             sectionKey = section.sectionKey,
                             start = start,
                             size = pageSize,
-                            mediaTypeCode = leafTypeCode,
+                            itemType = leafItemType,
                         ).bind()
 
                 val items = page.items
@@ -800,25 +801,25 @@ class LibraryStatsCollector(
                 }
 
                 LibrarySectionType.SHOW -> {
-                    val shows = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_SHOW).bind()
-                    val seasons = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_SEASON).bind()
-                    val episodes = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_EPISODE).bind()
+                    val shows = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SHOW).bind()
+                    val seasons = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.SEASON).bind()
+                    val episodes = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.EPISODE).bind()
                     SectionCounts(itemCount = shows, childCount = seasons, leafCount = episodes)
                 }
 
                 LibrarySectionType.ARTIST -> {
-                    val artists = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_ARTIST).bind()
-                    val albums = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_ALBUM).bind()
-                    val tracks = adapter.fetchLibraryCount(section.sectionKey, mediaTypeCode = PLEX_TYPE_TRACK).bind()
+                    val artists = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ARTIST).bind()
+                    val albums = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.ALBUM).bind()
+                    val tracks = adapter.fetchLibraryCount(section.sectionKey, itemType = LibraryItemType.TRACK).bind()
                     SectionCounts(itemCount = artists, childCount = albums, leafCount = tracks)
                 }
             }
         }
 
-    private fun leafMediaTypeCode(sectionType: LibrarySectionType): Int? =
+    private fun leafLibraryItemType(sectionType: LibrarySectionType): LibraryItemType? =
         when (sectionType) {
-            LibrarySectionType.SHOW -> PLEX_TYPE_EPISODE
-            LibrarySectionType.ARTIST -> PLEX_TYPE_TRACK
+            LibrarySectionType.SHOW -> LibraryItemType.EPISODE
+            LibrarySectionType.ARTIST -> LibraryItemType.TRACK
             LibrarySectionType.MOVIE,
             LibrarySectionType.PHOTO,
             LibrarySectionType.OTHER,
@@ -1149,11 +1150,5 @@ class LibraryStatsCollector(
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
         private const val MILLIS_PER_SECOND = 1_000L
-        private const val PLEX_TYPE_SHOW = 2
-        private const val PLEX_TYPE_SEASON = 3
-        private const val PLEX_TYPE_EPISODE = 4
-        private const val PLEX_TYPE_ARTIST = 8
-        private const val PLEX_TYPE_ALBUM = 9
-        private const val PLEX_TYPE_TRACK = 10
     }
 }

@@ -17,6 +17,7 @@ import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -616,9 +617,10 @@ class OidcAuthServiceTest :
                     AppConfig(
                         server = ServerConfig(host = "127.0.0.1", port = 8080),
                         database = DatabaseConfig.Sqlite(":memory:"),
-                        plex = PlexConfig(encryptionKey = TEST_ENCRYPTION_KEY),
+                        plex = PlexConfig(),
                         session = SessionConfig(),
                         auth = h.authConfig.copy(mode = AuthMode.NONE),
+                        security = SecurityConfig(encryptionKey = TEST_ENCRYPTION_KEY),
                     )
                 initOidcServices(disabledConfig, h.authService, h.accountRepo, h.emailLinker) shouldBe (null to null)
 
@@ -658,7 +660,7 @@ class OidcAuthServiceTest :
                     err.shouldBeInstanceOf<MiruError.Unauthorized>()
                     err.message shouldBe "Invalid OIDC transaction cookie"
 
-                    // Verify it accepts a valid cookie encrypted with enabledConfig.plex.encryptionKey
+                    // Verify it accepts a valid cookie encrypted with enabledConfig.security.encryptionKey
                     // (decryption + replay cache pass, reaching oidcClient.exchangeCode which fails upstream)
                     val validKeyCookie =
                         CredentialCrypto

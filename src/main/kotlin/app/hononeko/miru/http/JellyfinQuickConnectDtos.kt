@@ -1,5 +1,6 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.adapter.CredentialSource
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -14,7 +15,7 @@ enum class JellyfinQuickConnectStatus {
 @Serializable
 data class JellyfinConnectionStatus(
     val configured: Boolean,
-    val credentialSource: PlexCredentialSource,
+    val credentialSource: CredentialSource,
     val encryptionKeyConfigured: Boolean,
     val serverName: String? = null,
     val machineId: String? = null,
@@ -56,5 +57,5 @@ data class JellyfinQuickConnectPollResponse(
     val baseUrl: String? = null,
     val hotReloaded: Boolean? = null,
     val envOverrideActive: Boolean? = null,
-    val credentialSource: PlexCredentialSource? = null,
+    val credentialSource: CredentialSource? = null,
 )

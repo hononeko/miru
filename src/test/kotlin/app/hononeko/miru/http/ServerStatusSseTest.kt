@@ -4,7 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
-import app.hononeko.miru.adapter.plex.ConnectionState
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -171,7 +171,6 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
         PlexConfig(
             baseUrl = "http://plex.local:32400",
             token = "plex-token",
-            encryptionKey = SSE_ENC_KEY,
             pollIntervalSeconds = 60,
             websocketEnabled = false,
         )
@@ -188,6 +187,7 @@ private fun createServerStatusSseHarness(): ServerStatusSseHarness {
             databaseHandle = handle,
             mediaServerRepository = serverRepo,
             httpClientEngineFactory = { createPlexEngine() },
+            encryptionKey = SSE_ENC_KEY,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
         )

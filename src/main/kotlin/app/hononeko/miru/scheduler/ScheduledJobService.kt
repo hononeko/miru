@@ -1,6 +1,6 @@
 package app.hononeko.miru.scheduler
 
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.ScheduledJobRecord

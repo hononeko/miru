@@ -1,6 +1,5 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
@@ -41,7 +40,7 @@ internal fun createTautulliCompatService(
         userRepository = userRepository,
         libraryRepository = libraryRepository,
         serverIdProvider = plexRuntimeManager.serverIdProvider,
-        plexAdapter = { plexRuntimeManager.adapter.currentDelegate() as? PlexMediaServerAdapter },
+        plexAdapter = { plexRuntimeManager.adapter.currentDelegate() },
         authAccountRepository = authAccountRepository,
     )
 

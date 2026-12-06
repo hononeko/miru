@@ -11,7 +11,7 @@ import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
-import app.hononeko.miru.service.PlexUserSyncService
+import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -287,7 +287,7 @@ internal suspend fun runLibraryAccessSyncAcrossServers(
 }
 
 internal suspend fun runUserSyncAcrossServers(
-    userSyncs: List<Pair<ManagedMediaServerRuntime, PlexUserSyncService>>,
+    userSyncs: List<Pair<ManagedMediaServerRuntime, MediaUserSyncService>>,
 ): Either<MiruError, String> {
     val active = userSyncs.filter { (runtime, _) -> runtime.isConfigured() }
     if (active.isEmpty()) return Either.Right("No configured media servers")

@@ -1,13 +1,7 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.adapter.CredentialSource
 import kotlinx.serialization.Serializable
-
-@Serializable
-enum class PlexCredentialSource {
-    ENV_OVERRIDE,
-    STORED_ENCRYPTED,
-    NOT_CONFIGURED,
-}
 
 @Serializable
 enum class PlexOAuthPinStatus {
@@ -19,7 +13,7 @@ enum class PlexOAuthPinStatus {
 @Serializable
 data class PlexConnectionStatus(
     val configured: Boolean,
-    val credentialSource: PlexCredentialSource,
+    val credentialSource: CredentialSource,
     val encryptionKeyConfigured: Boolean,
     val serverName: String? = null,
     val machineId: String? = null,
@@ -85,5 +79,5 @@ data class PlexSelectServerResponse(
     val serverName: String,
     val machineId: String,
     val baseUrl: String,
-    val credentialSource: PlexCredentialSource,
+    val credentialSource: CredentialSource,
 )

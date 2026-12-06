@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter.plex
+package app.hononeko.miru.adapter
 
 import kotlin.math.min
 import kotlin.math.pow

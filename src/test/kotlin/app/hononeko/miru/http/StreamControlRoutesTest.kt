@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -108,14 +109,14 @@ private class RecordingMediaServerAdapter : MediaServerAdapter {
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> = error("unused")
 
     override suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> = error("unused")
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")

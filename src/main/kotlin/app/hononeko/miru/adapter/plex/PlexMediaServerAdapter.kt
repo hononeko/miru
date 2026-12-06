@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.plex
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
@@ -396,18 +397,11 @@ class PlexMediaServerAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> =
         either {
             validateSectionKey(sectionKey).bind()
-            if (mediaTypeCode != null) {
-                ensure(mediaTypeCode > 0) {
-                    MiruError.ValidationError(
-                        message = "Invalid media type code",
-                        fieldErrors = mapOf("mediaTypeCode" to "must be greater than 0"),
-                    )
-                }
-            }
+            val plexTypeCode = itemType?.toPlexTypeCode()
 
             val response =
                 executeJsonGet<PlexLibraryItemsResponse>(
@@ -418,8 +412,8 @@ class PlexMediaServerAdapter(
                 ) {
                     parameter("X-Plex-Container-Start", 0)
                     parameter("X-Plex-Container-Size", 0)
-                    if (mediaTypeCode != null) {
-                        parameter("type", mediaTypeCode)
+                    if (plexTypeCode != null) {
+                        parameter("type", plexTypeCode)
                     }
                 }.bind()
 
@@ -430,13 +424,13 @@ class PlexMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         fetchLibraryItemsPage(
             sectionKey = sectionKey,
             start = start,
             size = size,
-            mediaTypeCode = mediaTypeCode,
+            itemType = itemType,
             sort = null,
         )
 
@@ -444,13 +438,13 @@ class PlexMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         fetchLibraryItemsPage(
             sectionKey = sectionKey,
             start = start,
             size = size,
-            mediaTypeCode = mediaTypeCode,
+            itemType = itemType,
             sort = "addedAt:desc",
         )
 
@@ -458,7 +452,7 @@ class PlexMediaServerAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
         sort: String?,
     ): Either<MiruError, LibraryItemsPage> =
         either {
@@ -475,14 +469,7 @@ class PlexMediaServerAdapter(
                     fieldErrors = mapOf("size" to "must be greater than 0"),
                 )
             }
-            if (mediaTypeCode != null) {
-                ensure(mediaTypeCode > 0) {
-                    MiruError.ValidationError(
-                        message = "Invalid media type code",
-                        fieldErrors = mapOf("mediaTypeCode" to "must be greater than 0"),
-                    )
-                }
-            }
+            val plexTypeCode = itemType?.toPlexTypeCode()
 
             val response =
                 executeJsonGet<PlexLibraryItemsResponse>(
@@ -493,8 +480,8 @@ class PlexMediaServerAdapter(
                 ) {
                     parameter("X-Plex-Container-Start", start)
                     parameter("X-Plex-Container-Size", size)
-                    if (mediaTypeCode != null) {
-                        parameter("type", mediaTypeCode)
+                    if (plexTypeCode != null) {
+                        parameter("type", plexTypeCode)
                     }
                     if (sort != null) {
                         parameter("sort", sort)
@@ -545,9 +532,9 @@ class PlexMediaServerAdapter(
             )
         }
 
-    suspend fun fetchMediaChildren(
+    override suspend fun fetchMediaChildren(
         ratingKey: String,
-        allLeaves: Boolean = false,
+        allLeaves: Boolean,
     ): Either<MiruError, List<MediaItemDetails>> =
         either {
             validateRatingKey(ratingKey).bind()
@@ -1107,5 +1094,35 @@ class PlexMediaServerAdapter(
             "Plex refused to stop the stream because it did not accept its session ID."
         private val SECTION_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val MACHINE_ID_REGEX = Regex("^[A-Za-z0-9._-]+$")
+        private const val PLEX_TYPE_MOVIE = 1
+        private const val PLEX_TYPE_SHOW = 2
+        private const val PLEX_TYPE_SEASON = 3
+        private const val PLEX_TYPE_EPISODE = 4
+        private const val PLEX_TYPE_ARTIST = 8
+        private const val PLEX_TYPE_ALBUM = 9
+        private const val PLEX_TYPE_TRACK = 10
+
+        internal fun LibraryItemType.toPlexTypeCode(): Int =
+            when (this) {
+                LibraryItemType.MOVIE -> PLEX_TYPE_MOVIE
+                LibraryItemType.SHOW -> PLEX_TYPE_SHOW
+                LibraryItemType.SEASON -> PLEX_TYPE_SEASON
+                LibraryItemType.EPISODE -> PLEX_TYPE_EPISODE
+                LibraryItemType.ARTIST -> PLEX_TYPE_ARTIST
+                LibraryItemType.ALBUM -> PLEX_TYPE_ALBUM
+                LibraryItemType.TRACK -> PLEX_TYPE_TRACK
+            }
+
+        internal fun libraryItemTypeFromPlexCode(code: Int?): LibraryItemType? =
+            when (code) {
+                PLEX_TYPE_MOVIE -> LibraryItemType.MOVIE
+                PLEX_TYPE_SHOW -> LibraryItemType.SHOW
+                PLEX_TYPE_SEASON -> LibraryItemType.SEASON
+                PLEX_TYPE_EPISODE -> LibraryItemType.EPISODE
+                PLEX_TYPE_ARTIST -> LibraryItemType.ARTIST
+                PLEX_TYPE_ALBUM -> LibraryItemType.ALBUM
+                PLEX_TYPE_TRACK -> LibraryItemType.TRACK
+                else -> null
+            }
     }
 }

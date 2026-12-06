@@ -33,25 +33,36 @@ interface MediaServerAdapter {
 
     suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int? = null,
+        itemType: LibraryItemType? = null,
     ): Either<MiruError, Int>
 
     suspend fun fetchLibraryItems(
         sectionKey: String,
         start: Int = 0,
         size: Int = 100,
-        mediaTypeCode: Int? = null,
+        itemType: LibraryItemType? = null,
     ): Either<MiruError, LibraryItemsPage>
 
     suspend fun fetchRecentLibraryItems(
         sectionKey: String,
         start: Int = 0,
         size: Int = 100,
-        mediaTypeCode: Int? = null,
+        itemType: LibraryItemType? = null,
     ): Either<MiruError, LibraryItemsPage> =
-        fetchLibraryItems(sectionKey = sectionKey, start = start, size = size, mediaTypeCode = mediaTypeCode)
+        fetchLibraryItems(sectionKey = sectionKey, start = start, size = size, itemType = itemType)
 
     suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails>
+
+    suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean = false,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        Either.Left(
+            MiruError.UpstreamUnavailable(
+                provider = serverType,
+                message = "This media server does not expose media children",
+            ),
+        )
 
     suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
         fetchMediaDetails(ratingKey).map { it.librarySectionId }

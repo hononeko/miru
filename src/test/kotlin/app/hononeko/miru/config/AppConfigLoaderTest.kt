@@ -429,7 +429,7 @@ class AppConfigLoaderTest :
                                 "PLEX_CLIENT_IDENTIFIER" to "miru-custom-client-id",
                             ),
                     ).shouldBeRight()
-            config.plex.encryptionKey shouldBe encKey
+            config.security.encryptionKey shouldBe encKey
             config.plex.clientIdentifier shouldBe "miru-custom-client-id"
             config.toString() shouldNotContain encKey
         }

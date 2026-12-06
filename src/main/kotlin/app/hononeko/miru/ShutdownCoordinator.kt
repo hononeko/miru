@@ -1,6 +1,6 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -201,7 +201,7 @@ private fun buildSyncShutdownTasks(
         val name = if (allCollectors.size == 1) "library-stats-collector" else "library-stats-collector-${index + 1}"
         tasks += NamedShutdownTask(name) { collector.stop() }
     }
-    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
+    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
     allUserSyncs.forEachIndexed { index, userSync ->
         val name = if (allUserSyncs.size == 1) "media-user-sync" else "media-user-sync-${index + 1}"
         tasks += NamedShutdownTask(name) { userSync.stop() }
@@ -246,7 +246,7 @@ internal fun startLeaderBackgroundWorkers(
 ) {
     realtimes.forEach { realtime -> realtime.start() }
     val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
+    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
     allCollectors.forEach { collector -> collector.start() }
     allUserSyncs.forEach { userSync -> userSync.start() }
     syncServices.streamGuardrailRunner?.start()
@@ -364,7 +364,7 @@ internal fun Application.registerLifecycleHandlers(
     }
 
     val allCollectors = listOf(syncServices.libraryStatsCollector) + syncServices.additionalLibraryCollectors
-    val allUserSyncs = listOf(syncServices.plexUserSyncService) + syncServices.additionalUserSyncServices
+    val allUserSyncs = listOf(syncServices.mediaUserSyncService) + syncServices.additionalUserSyncServices
     monitor.subscribe(ApplicationStarted) {
         if (leaderElectionCoordinator != null) {
             logger.info("Leader election enabled; starting metrics service and leader election coordinator")

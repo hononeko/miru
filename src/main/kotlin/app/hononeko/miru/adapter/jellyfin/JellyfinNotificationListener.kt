@@ -1,9 +1,9 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.BackoffPolicy
+import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
-import app.hononeko.miru.adapter.plex.BackoffPolicy
-import app.hononeko.miru.adapter.plex.ConnectionState
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.logging.kv
 import io.ktor.client.HttpClient

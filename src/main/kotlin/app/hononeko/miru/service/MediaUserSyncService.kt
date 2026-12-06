@@ -2,8 +2,9 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaUser
-import app.hononeko.miru.adapter.plex.RealtimeLifecycle
+import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -21,7 +22,6 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import app.hononeko.miru.logging.kv
 import org.slf4j.LoggerFactory
 import java.util.UUID
 import kotlin.time.Duration
@@ -29,14 +29,14 @@ import kotlin.time.Duration.Companion.hours
 
 /**
  * Periodically syncs media server users (including avatar `thumbUrl`s and profile metadata)
- * from [MediaServerAdapter.fetchUsers] into [UserRepository].
+ * from [MediaServerAdapter.fetchUserRoster] into [UserRepository].
  */
-class PlexUserSyncService(
+class MediaUserSyncService(
     private val adapter: MediaServerAdapter,
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val userRepository: UserRepository,
     private val scope: CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("plex-user-sync")),
+        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("media-user-sync")),
     private val syncInterval: Duration = DEFAULT_SYNC_INTERVAL,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
@@ -49,7 +49,7 @@ class PlexUserSyncService(
         require(syncInterval.isPositive()) { "syncInterval must be positive" }
     }
 
-    private val logger = LoggerFactory.getLogger(PlexUserSyncService::class.java)
+    private val logger = LoggerFactory.getLogger(MediaUserSyncService::class.java)
     private val syncMutex = Mutex()
     private val lifecycleLock = Any()
     private var job: Job? = null
@@ -58,7 +58,7 @@ class PlexUserSyncService(
         synchronized(lifecycleLock) {
             if (job?.isActive == true) return
             job =
-                scope.launch(CoroutineName("plex-user-sync-loop")) {
+                scope.launch(CoroutineName("media-user-sync-loop")) {
                     runLoop()
                 }
         }
@@ -270,7 +270,7 @@ class PlexUserSyncService(
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            logger.error("Unexpected error during Plex {}", label, e)
+            logger.error("Unexpected error during {} {}", adapter.serverType, label, e)
         }
     }
 

@@ -55,12 +55,18 @@ sealed interface DatabaseConfig {
     }
 }
 
+data class SecurityConfig(
+    val encryptionKey: String? = null,
+) {
+    override fun toString(): String =
+        "SecurityConfig(encryptionKey=${if (encryptionKey != null) "***" else "null"})"
+}
+
 data class PlexConfig(
     val baseUrl: String = "",
     val token: String = "",
     val pollIntervalSeconds: Int = 20,
     val websocketEnabled: Boolean = true,
-    val encryptionKey: String? = null,
     val clientIdentifier: String? = null,
     val plexTvBaseUrl: String = DEFAULT_PLEX_TV_BASE_URL,
 ) {
@@ -69,7 +75,7 @@ data class PlexConfig(
 
     override fun toString(): String =
         "PlexConfig(baseUrl=$baseUrl, token=***, pollIntervalSeconds=$pollIntervalSeconds, " +
-            "websocketEnabled=$websocketEnabled, encryptionKey=${if (encryptionKey != null) "***" else "null"}, " +
+            "websocketEnabled=$websocketEnabled, " +
             "clientIdentifier=$clientIdentifier, plexTvBaseUrl=$plexTvBaseUrl)"
 
     companion object {
@@ -258,6 +264,7 @@ data class AppConfig(
     val plex: PlexConfig,
     val session: SessionConfig,
     val auth: AuthConfig,
+    val security: SecurityConfig = SecurityConfig(),
     val guardrails: GuardrailsConfig = GuardrailsConfig(),
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
@@ -334,6 +341,7 @@ object AppConfigLoader {
 
             val server = parseServerConfig(get, errors)
             val database = parseDatabaseConfig(get, errors)
+            val security = parseSecurityConfig(get, errors)
             val plex = parsePlexConfig(get, errors)
             val jellyfin = parseJellyfinConfig(get, errors)
             val session = parseSessionConfig(get, errors)
@@ -359,6 +367,7 @@ object AppConfigLoader {
                 plex = plex,
                 session = session,
                 auth = auth,
+                security = security,
                 guardrails = guardrails,
                 tautulliCompat = tautulliCompat,
                 metrics = metrics,
@@ -502,6 +511,17 @@ object AppConfigLoader {
         }
     }
 
+    private fun parseSecurityConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): SecurityConfig {
+        val encryptionKey = get("MIRU_ENCRYPTION_KEY", "miru.security.encryptionKey", null)
+        if (encryptionKey != null && encryptionKey.length < CredentialCrypto.MIN_KEY_LENGTH) {
+            errors["MIRU_ENCRYPTION_KEY"] = "must be at least ${CredentialCrypto.MIN_KEY_LENGTH} characters when set"
+        }
+        return SecurityConfig(encryptionKey = encryptionKey)
+    }
+
     private fun parsePlexConfig(
         get: (String, String, String?) -> String?,
         errors: MutableMap<String, String>,
@@ -530,11 +550,6 @@ object AppConfigLoader {
             errors["PLEX_WEBSOCKET_ENABLED"] = "must be 'true' or 'false'"
         }
 
-        val encryptionKey = get("MIRU_ENCRYPTION_KEY", "miru.security.encryptionKey", null)
-        if (encryptionKey != null && encryptionKey.length < CredentialCrypto.MIN_KEY_LENGTH) {
-            errors["MIRU_ENCRYPTION_KEY"] = "must be at least ${CredentialCrypto.MIN_KEY_LENGTH} characters when set"
-        }
-
         val clientIdentifier = get("PLEX_CLIENT_IDENTIFIER", "miru.plex.clientIdentifier", null)
         val plexTvBaseUrl =
             (get("PLEX_TV_BASE_URL", "miru.plex.plexTvBaseUrl", null) ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL)
@@ -548,7 +563,6 @@ object AppConfigLoader {
             token = token,
             pollIntervalSeconds = pollSeconds ?: 20,
             websocketEnabled = wsEnabled ?: true,
-            encryptionKey = encryptionKey,
             clientIdentifier = clientIdentifier,
             plexTvBaseUrl = plexTvBaseUrl,
         )

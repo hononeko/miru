@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.jellyfin.JellyfinRuntimeManager
 import app.hononeko.miru.adapter.plex.PlexRuntimeManager
@@ -17,6 +18,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
@@ -126,7 +128,6 @@ private fun createServerRoutesHarness(
         PlexConfig(
             baseUrl = ENV_PLEX_URL,
             token = ENV_PLEX_TOKEN,
-            encryptionKey = SRV_ENC_KEY,
             websocketEnabled = false,
         ),
     jfConfig: JellyfinConfig = JellyfinConfig(websocketEnabled = false),
@@ -179,6 +180,7 @@ private fun createServerRoutesHarness(
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
             httpClientEngineFactory = { plexEngine },
+            encryptionKey = SRV_ENC_KEY,
             plexTvBaseUrl = "https://plex.tv",
         )
     val jfRuntime =
@@ -212,6 +214,7 @@ private fun createServerRoutesHarness(
             jellyfin = jfConfig,
             session = SessionConfig(),
             auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SRV_SESSION_SECRET),
+            security = SecurityConfig(encryptionKey = SRV_ENC_KEY),
             metrics = MetricsConfig(enabled = false),
         )
     return ServerRoutesHarness(
@@ -317,7 +320,7 @@ class ServerRoutesTest :
                         envUpdateResp.status shouldBe HttpStatusCode.OK
                         val updatedEnv = MiruJson.decodeFromString<AdminServerStatusDto>(envUpdateResp.bodyAsText())
                         updatedEnv.id shouldBe plexId
-                        updatedEnv.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                        updatedEnv.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                         updatedEnv.baseUrl shouldBe ENV_PLEX_URL
                         updatedEnv.externalUrl shouldBe "https://app.plex.tv"
 
@@ -397,7 +400,7 @@ class ServerRoutesTest :
         test("GET /api/v1/servers scopes externalUrl to linked servers for USER and allows editing env-managed Jellyfin") {
             val envJfConfig = JellyfinConfig(baseUrl = ENV_JF_URL, apiKey = ENV_JF_KEY, websocketEnabled = false)
             createServerRoutesHarness(
-                plexConfig = PlexConfig(encryptionKey = SRV_ENC_KEY, websocketEnabled = false),
+                plexConfig = PlexConfig(websocketEnabled = false),
                 jfConfig = envJfConfig,
             ).use { harness ->
                 val (adminKey, viewerKey, viewerAccountId) = harness.seedAdminAndViewerKeys()
@@ -427,7 +430,7 @@ class ServerRoutesTest :
                         }
                     patchResp.status shouldBe HttpStatusCode.OK
                     val updated = MiruJson.decodeFromString<AdminServerStatusDto>(patchResp.bodyAsText())
-                    updated.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    updated.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                     updated.externalUrl shouldBe "https://jf.example.com"
 
                     val viewerServersResp =

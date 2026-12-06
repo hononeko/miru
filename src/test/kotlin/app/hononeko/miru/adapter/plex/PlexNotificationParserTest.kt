@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.plex
 
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.domain.error.MiruError
@@ -49,12 +50,12 @@ class PlexNotificationParserTest :
                     MediaServerEvent.TimelineEvent(
                         itemId = "12345",
                         sectionId = "1",
-                        mediaTypeCode = 1,
+                        itemType = LibraryItemType.MOVIE,
                         title = "Spirited Away",
                         state = 5,
                         metadataState = "created",
                     ),
-                    MediaServerEvent.TimelineEvent(itemId = "678", sectionId = "2", mediaTypeCode = 4, state = 9),
+                    MediaServerEvent.TimelineEvent(itemId = "678", sectionId = "2", itemType = LibraryItemType.EPISODE, state = 9),
                 )
         }
 

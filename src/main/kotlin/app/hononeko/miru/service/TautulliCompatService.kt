@@ -1,7 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -129,7 +129,7 @@ class TautulliCompatService(
     private val clock: () -> Long = System::currentTimeMillis,
     /** Names users by their account's name, like the rest of Miru does; it is what `friendly_name` answers. */
     private val authAccountRepository: AuthAccountRepository? = null,
-    private val plexAdapter: () -> PlexMediaServerAdapter? = { null },
+    private val plexAdapter: () -> MediaServerAdapter? = { null },
 ) {
     suspend fun homeStats(query: TautulliHomeStatsQuery): Either<MiruError, List<TautulliHomeStat>> =
         either {
@@ -207,7 +207,7 @@ class TautulliCompatService(
             )
         }
 
-    private fun Raise<MiruError>.requirePlex(): PlexMediaServerAdapter =
+    private fun Raise<MiruError>.requirePlex(): MediaServerAdapter =
         ensureNotNull(plexAdapter()) { MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable") }
 
     private suspend fun Raise<MiruError>.descendantKeys(

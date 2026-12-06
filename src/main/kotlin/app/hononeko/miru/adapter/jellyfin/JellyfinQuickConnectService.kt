@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter.jellyfin
 
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.artwork.DnsResolver
@@ -13,7 +14,6 @@ import app.hononeko.miru.http.JellyfinConnectionStatus
 import app.hononeko.miru.http.JellyfinQuickConnectPollResponse
 import app.hononeko.miru.http.JellyfinQuickConnectStartResponse
 import app.hononeko.miru.http.JellyfinQuickConnectStatus
-import app.hononeko.miru.http.PlexCredentialSource
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.webhook.WebhookUrlSafety
@@ -94,15 +94,15 @@ class JellyfinQuickConnectService(
 
             val source =
                 when {
-                    jellyfinConfig.isConfigured -> PlexCredentialSource.ENV_OVERRIDE
-                    storedServer != null -> PlexCredentialSource.STORED_ENCRYPTED
-                    else -> PlexCredentialSource.NOT_CONFIGURED
+                    jellyfinConfig.isConfigured -> CredentialSource.ENV_OVERRIDE
+                    storedServer != null -> CredentialSource.STORED_ENCRYPTED
+                    else -> CredentialSource.NOT_CONFIGURED
                 }
 
-            if (source == PlexCredentialSource.NOT_CONFIGURED) {
+            if (source == CredentialSource.NOT_CONFIGURED) {
                 return@either JellyfinConnectionStatus(
                     configured = false,
-                    credentialSource = PlexCredentialSource.NOT_CONFIGURED,
+                    credentialSource = CredentialSource.NOT_CONFIGURED,
                     encryptionKeyConfigured = encryptionKeyConfigured,
                     reachable = false,
                     statusMessage = "No Jellyfin server configured",
@@ -111,7 +111,7 @@ class JellyfinQuickConnectService(
 
             val activeUrl =
                 runtimeManager.currentBaseUrl()
-                    ?: if (source == PlexCredentialSource.ENV_OVERRIDE) jellyfinConfig.baseUrl else storedServer?.baseUrl
+                    ?: if (source == CredentialSource.ENV_OVERRIDE) jellyfinConfig.baseUrl else storedServer?.baseUrl
             val matchingDbServer =
                 storedServer
                     ?: runtimeManager.currentMachineId()?.let { mid ->
@@ -123,7 +123,7 @@ class JellyfinQuickConnectService(
                             server.baseUrl.trimEnd('/') == activeUrl.trimEnd('/')
                     }
 
-            if (source == PlexCredentialSource.STORED_ENCRYPTED && !encryptionKeyConfigured) {
+            if (source == CredentialSource.STORED_ENCRYPTED && !encryptionKeyConfigured) {
                 return@either JellyfinConnectionStatus(
                     configured = true,
                     credentialSource = source,
@@ -167,7 +167,7 @@ class JellyfinQuickConnectService(
                         version = identity.version,
                         reachable = true,
                         statusMessage =
-                            if (source == PlexCredentialSource.ENV_OVERRIDE) {
+                            if (source == CredentialSource.ENV_OVERRIDE) {
                                 "Connected via environment variables (ENV_OVERRIDE)"
                             } else {
                                 "Connected via stored encrypted credentials"
@@ -500,9 +500,9 @@ class JellyfinQuickConnectService(
                 }
             val credentialSource =
                 if (envOverrideActive) {
-                    PlexCredentialSource.ENV_OVERRIDE
+                    CredentialSource.ENV_OVERRIDE
                 } else {
-                    PlexCredentialSource.STORED_ENCRYPTED
+                    CredentialSource.STORED_ENCRYPTED
                 }
 
             if (previousKeyToDelete != null) {

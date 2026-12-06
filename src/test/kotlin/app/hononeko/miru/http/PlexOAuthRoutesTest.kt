@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.PlexOAuthService
@@ -20,6 +21,7 @@ import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.miruModule
@@ -180,7 +182,8 @@ private fun createPlexTvMockEngine(pinAuthorized: () -> Boolean): MockEngine {
 }
 
 private fun createOAuthHarness(
-    plexConfig: PlexConfig = PlexConfig(websocketEnabled = false, encryptionKey = ENCRYPTION_KEY),
+    plexConfig: PlexConfig = PlexConfig(websocketEnabled = false),
+    encryptionKey: String? = ENCRYPTION_KEY,
     pinAuthorized: () -> Boolean = { true },
     plexServerReachable: () -> Boolean = { true },
 ): OAuthTestHarness {
@@ -211,6 +214,7 @@ private fun createOAuthHarness(
             sessionConfig = SessionConfig(),
             mediaServerRepository = serverRepo,
             httpClientEngineFactory = { plexServerEngine },
+            encryptionKey = encryptionKey,
         )
     val oauthClient =
         PlexOAuthClient(
@@ -223,6 +227,7 @@ private fun createOAuthHarness(
             oauthClient = oauthClient,
             mediaServerRepository = serverRepo,
             runtimeManager = runtimeManager,
+            encryptionKey = encryptionKey,
             clock = { nowMs.get() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
         )
@@ -241,6 +246,7 @@ private fun createOAuthHarness(
             plex = plexConfig,
             session = SessionConfig(),
             auth = authConfig,
+            security = SecurityConfig(encryptionKey = encryptionKey),
         )
     return OAuthTestHarness(
         tempDir = dir,
@@ -330,7 +336,7 @@ class PlexOAuthRoutesTest :
                     initialResp.status shouldBe HttpStatusCode.OK
                     val initialStatus = MiruJson.decodeFromString<PlexConnectionStatus>(initialResp.bodyAsText())
                     initialStatus.configured shouldBe false
-                    initialStatus.credentialSource shouldBe PlexCredentialSource.NOT_CONFIGURED
+                    initialStatus.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
                     initialStatus.encryptionKeyConfigured shouldBe true
                     initialStatus.reachable shouldBe false
 
@@ -399,7 +405,7 @@ class PlexOAuthRoutesTest :
                     selected.saved shouldBe true
                     selected.hotReloaded shouldBe true
                     selected.envOverrideActive shouldBe false
-                    selected.credentialSource shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                    selected.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
                     selected.baseUrl shouldBe MOCK_SERVER_URL
 
                     // Verify DB has encrypted token + clientIdentifier
@@ -422,7 +428,7 @@ class PlexOAuthRoutesTest :
                     finalStatusResp.status shouldBe HttpStatusCode.OK
                     val finalStatus = MiruJson.decodeFromString<PlexConnectionStatus>(finalStatusResp.bodyAsText())
                     finalStatus.configured shouldBe true
-                    finalStatus.credentialSource shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                    finalStatus.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
                     finalStatus.reachable shouldBe true
                     finalStatus.serverName shouldBe "Living Room Plex"
                     finalStatus.baseUrl shouldBe MOCK_SERVER_URL
@@ -432,7 +438,8 @@ class PlexOAuthRoutesTest :
 
         test("rejects selectServer with 400 ProblemDetails when MIRU_ENCRYPTION_KEY is missing") {
             createOAuthHarness(
-                plexConfig = PlexConfig(websocketEnabled = false, encryptionKey = null),
+                plexConfig = PlexConfig(websocketEnabled = false),
+                encryptionKey = null,
             ).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
                 testApplication {
@@ -472,7 +479,6 @@ class PlexOAuthRoutesTest :
                     baseUrl = "http://env-plex.local:32400",
                     token = "env-override-token",
                     websocketEnabled = false,
-                    encryptionKey = ENCRYPTION_KEY,
                 )
             createOAuthHarness(plexConfig = envConfig).use { harness ->
                 harness.runtimeManager.initialize().shouldBeRight() shouldBe true
@@ -484,7 +490,7 @@ class PlexOAuthRoutesTest :
                         MiruJson.decodeFromString<PlexConnectionStatus>(
                             client.get("/api/v1/admin/plex/status") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
-                    status.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    status.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                     status.reachable shouldBe true
                     status.baseUrl shouldBe "http://env-plex.local:32400"
 
@@ -530,7 +536,7 @@ class PlexOAuthRoutesTest :
                     selected.saved shouldBe true
                     selected.hotReloaded shouldBe false
                     selected.envOverrideActive shouldBe true
-                    selected.credentialSource shouldBe PlexCredentialSource.ENV_OVERRIDE
+                    selected.credentialSource shouldBe CredentialSource.ENV_OVERRIDE
                     harness.runtimeManager.currentBaseUrl() shouldBe "http://env-plex.local:32400"
                     harness.serverRepo.findById("srv-old-env").shouldBeRight()?.encryptedToken.shouldBeNull()
                 }
@@ -588,6 +594,7 @@ class PlexOAuthRoutesTest :
                         oauthClient = PlexOAuthClient(httpClient = createPlexHttpClient(edgeTvEngine), clock = { nowMs.get() }),
                         mediaServerRepository = harness.serverRepo,
                         runtimeManager = harness.runtimeManager,
+                        encryptionKey = harness.appConfig.security.encryptionKey,
                         clock = { nowMs.get() },
                         dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                     )
@@ -716,18 +723,19 @@ class PlexOAuthRoutesTest :
 
                 val noKeyOAuth =
                     PlexOAuthService(
-                        plexConfig = PlexConfig(websocketEnabled = false, encryptionKey = null),
+                        plexConfig = PlexConfig(websocketEnabled = false),
                         oauthClient =
                             PlexOAuthClient(
                                 httpClient = createPlexHttpClient(engine = MockEngine { error("unused") }),
                             ),
                         mediaServerRepository = harness.serverRepo,
                         runtimeManager = harness.runtimeManager,
+                        encryptionKey = null,
                     )
 
                 noKeyOAuth.getConnectionStatus().shouldBeRight().let { st ->
                     st.configured shouldBe true
-                    st.credentialSource shouldBe PlexCredentialSource.STORED_ENCRYPTED
+                    st.credentialSource shouldBe CredentialSource.STORED_ENCRYPTED
                     st.encryptionKeyConfigured shouldBe false
                     st.reachable shouldBe false
                 }
@@ -760,7 +768,7 @@ class PlexOAuthRoutesTest :
             val userRepo = ExposedUserRepository(handle)
             val libraryRepo = ExposedLibraryRepository(handle)
             val historyRepo = ExposedPlaybackHistoryRepository(handle)
-            val plexConfig = PlexConfig(websocketEnabled = false, encryptionKey = ENCRYPTION_KEY)
+            val plexConfig = PlexConfig(websocketEnabled = false)
             val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SESSION_SECRET)
             val authService =
                 AuthService(
@@ -863,6 +871,7 @@ class PlexOAuthRoutesTest :
                     sessionConfig = SessionConfig(),
                     mediaServerRepository = serverRepo,
                     httpClientEngineFactory = { plexServerEngine },
+                    encryptionKey = ENCRYPTION_KEY,
                     clock = { nowMs.get() },
                 )
             val oauthService =
@@ -871,6 +880,7 @@ class PlexOAuthRoutesTest :
                     oauthClient = PlexOAuthClient(createPlexHttpClient(plexTvEngine), clock = { nowMs.get() }),
                     mediaServerRepository = serverRepo,
                     runtimeManager = runtimeManager,
+                    encryptionKey = ENCRYPTION_KEY,
                     clock = { nowMs.get() },
                     dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
                 )
@@ -1017,7 +1027,7 @@ class PlexOAuthRoutesTest :
                     admServers.servers.filter { it.configured }.map { it.machineId } shouldBe listOf("mach-plex-b")
                     admServers.servers.first { it.id == srvA.id }.let { oldRow ->
                         oldRow.configured shouldBe false
-                        oldRow.credentialSource shouldBe PlexCredentialSource.NOT_CONFIGURED
+                        oldRow.credentialSource shouldBe CredentialSource.NOT_CONFIGURED
                         oldRow.statusMessage shouldBe "Historical or unconfigured server record"
                     }
 
@@ -1045,6 +1055,7 @@ class PlexOAuthRoutesTest :
                         sessionConfig = SessionConfig(),
                         mediaServerRepository = serverRepo,
                         httpClientEngineFactory = { plexServerEngine },
+                        encryptionKey = ENCRYPTION_KEY,
                         clock = { nowMs.get() },
                     )
                 try {
@@ -1063,7 +1074,7 @@ class PlexOAuthRoutesTest :
         }
 
         test("POST /api/v1/admin/plex/oauth/select validates externalUrl, persists it, exposes it on status, and preserves when omitted") {
-            createOAuthHarness(plexConfig = PlexConfig(encryptionKey = ENCRYPTION_KEY, websocketEnabled = false)).use { harness ->
+            createOAuthHarness(plexConfig = PlexConfig(websocketEnabled = false)).use { harness ->
                 val (adminKey, _) = seedKeys(harness)
 
                 testApplication {

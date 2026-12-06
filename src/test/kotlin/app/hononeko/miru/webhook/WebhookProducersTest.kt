@@ -3,6 +3,8 @@ package app.hononeko.miru.webhook
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.ConnectionState
+import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
@@ -12,8 +14,7 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
-import app.hononeko.miru.adapter.plex.ConnectionState
-import app.hononeko.miru.adapter.plex.toRealtimeConnectionSignal
+import app.hononeko.miru.adapter.toRealtimeConnectionSignal
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthRateLimiter
@@ -60,7 +61,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
-import app.hononeko.miru.service.PlexUserSyncService
+import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.StreamControlService
 import arrow.core.Either
 import arrow.core.left
@@ -115,7 +116,7 @@ private class ProducerStubAdapter(
 
     override suspend fun fetchLibraryCount(
         sectionKey: String,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, Int> =
         itemsBySection[sectionKey]?.map { it.totalSize } ?: 0.right()
 
@@ -123,7 +124,7 @@ private class ProducerStubAdapter(
         sectionKey: String,
         start: Int,
         size: Int,
-        mediaTypeCode: Int?,
+        itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> =
         itemsBySection[sectionKey] ?: LibraryItemsPage(0, start, emptyList()).right()
 
@@ -333,7 +334,7 @@ class WebhookProducersTest :
             }
         }
 
-        test("PlexUserSyncService emits user.added after initial baseline and user.access_revoked when access is removed") {
+        test("MediaUserSyncService emits user.added after initial baseline and user.access_revoked when access is removed") {
             val dir = Files.createTempDirectory("miru-wh-prod-users-")
             val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
@@ -347,7 +348,7 @@ class WebhookProducersTest :
 
                 val emitter = RecordingWebhookEmitter()
                 val syncService =
-                    PlexUserSyncService(
+                    MediaUserSyncService(
                         adapter = adapter,
                         serverIdProvider = { "srv-1".right() },
                         userRepository = userRepo,

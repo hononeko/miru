@@ -33,7 +33,7 @@ class MediaServerDisconnectAndRemoveIntegrationTest :
             DisconnectHarness(
                 dir = null,
                 handle = handle,
-                plexConfig = PlexConfig(encryptionKey = MGMT_ENCRYPTION_KEY, websocketEnabled = false),
+                plexConfig = PlexConfig(websocketEnabled = false),
                 jfConfig = JellyfinConfig(websocketEnabled = false),
             ).use { harness ->
                 val (adminKey, _) = harness.seedAdminAndUserKeys()

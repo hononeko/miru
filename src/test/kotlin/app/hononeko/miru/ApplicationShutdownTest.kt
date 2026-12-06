@@ -268,7 +268,6 @@ class ApplicationShutdownTest :
                     tautulliImportJobManager = importJobManager,
                     wiring.plexOAuthHttpClient,
                     wiring.jellyfinQuickConnectHttpClient,
-                    wiring.webhookBundle.httpClient,
                 )
                 Files.list(stagingDir).use { it.count() } shouldBe 0L
             } finally {

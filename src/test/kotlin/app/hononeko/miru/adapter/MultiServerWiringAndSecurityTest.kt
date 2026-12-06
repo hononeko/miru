@@ -564,7 +564,6 @@ class MultiServerWiringAndSecurityTest :
                             handle,
                             wiring.plexOAuthHttpClient,
                             wiring.jellyfinQuickConnectHttpClient,
-                            wiring.webhookBundle.httpClient,
                         )
                         miruModule(
                             config = appConfig,
@@ -606,7 +605,6 @@ class MultiServerWiringAndSecurityTest :
                     handle,
                     wiring.plexOAuthHttpClient,
                     wiring.jellyfinQuickConnectHttpClient,
-                    wiring.webhookBundle.httpClient,
                 )
                 dir.toFile().deleteRecursively()
             }

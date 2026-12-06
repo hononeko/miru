@@ -43,6 +43,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.webhook.WebhookPayload
+import app.hononeko.miru.webhook.WebhookUrlSafety
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
@@ -75,6 +76,9 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
+import java.net.Inet4Address
+import java.net.NetworkInterface
+import java.net.SocketException
 import java.nio.file.Files
 import java.sql.Connection
 import java.sql.DriverManager
@@ -86,11 +90,35 @@ import kotlin.time.Duration.Companion.milliseconds
 private const val IT_SESSION_SECRET = "miru-pg-ha-session-secret-32-chars!"
 private const val IT_ADMIN_PASSWORD = "Very-strong-password-123"
 
+private fun findLocalWebhookBindHost(): String {
+    val candidates =
+        NetworkInterface
+            .getNetworkInterfaces()
+            ?.asSequence()
+            ?.filter { iface ->
+                try {
+                    iface.isUp && !iface.isLoopback
+                } catch (_: SocketException) {
+                    false
+                }
+            }
+            ?.flatMap { it.inetAddresses.asSequence() }
+            ?.filterIsInstance<Inet4Address>()
+            ?.map { it.hostAddress }
+            ?.filter { host -> WebhookUrlSafety.validateUrl("http://$host:8080/hook").isRight() }
+            ?.toList()
+            .orEmpty()
+    return candidates.firstOrNull()
+        ?: error("No non-loopback IPv4 interface available for EmbeddedWebhookReceiver")
+}
+
 private class EmbeddedWebhookReceiver : AutoCloseable {
     val payloads = CopyOnWriteArrayList<WebhookPayload>()
 
+    private val bindHost: String = findLocalWebhookBindHost()
+
     private val server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> =
-        embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+        embeddedServer(Netty, host = bindHost, port = 0) {
             routing {
                 post("/hook") {
                     val body = call.receiveText()
@@ -101,7 +129,7 @@ private class EmbeddedWebhookReceiver : AutoCloseable {
         }.start(wait = false)
 
     val port: Int = runBlocking { server.engine.resolvedConnectors().first().port }
-    val url: String = "http://127.0.0.1:$port/hook"
+    val url: String = "http://$bindHost:$port/hook"
 
     override fun close() {
         server.stop(0, 1_000)

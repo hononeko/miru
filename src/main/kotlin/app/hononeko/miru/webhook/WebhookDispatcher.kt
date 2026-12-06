@@ -16,15 +16,7 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.client.request.header
-import io.ktor.client.request.post
-import io.ktor.client.request.setBody
-import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsChannel
-import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
-import io.ktor.http.contentType
-import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -75,7 +67,7 @@ fun createWebhookHttpClient(
  */
 @Suppress("LongParameterList")
 class WebhookDispatcher(
-    private val httpClientProvider: () -> HttpClient,
+    httpClientProvider: (() -> HttpClient)? = null,
     private val deliveryRepository: WebhookDeliveryRepository,
     private val encryptionKey: String?,
     private val appVersion: String,
@@ -88,6 +80,8 @@ class WebhookDispatcher(
     maxConcurrentDeliveries: Int = DEFAULT_MAX_CONCURRENT_DELIVERIES,
     queueCapacity: Int = DEFAULT_QUEUE_CAPACITY,
     private val maxRetainedDeliveries: Int = DEFAULT_MAX_RETAINED_DELIVERIES,
+    private val httpPoster: WebhookHttpPoster =
+        httpClientProvider?.let(::HttpClientWebhookPoster) ?: PinnedWebhookHttpPoster(),
 ) : WebhookDeliverySink {
     private data class DispatchJob(
         val target: WebhookTargetRecord,
@@ -426,7 +420,7 @@ class WebhookDispatcher(
         val startedMs = clock()
         val secrets = decrypted.allSecrets()
 
-        val uri =
+        val validUrl =
             WebhookUrlSafety.validateUrl(target.url).fold(
                 ifLeft = { err ->
                     return AttemptResult(
@@ -436,40 +430,52 @@ class WebhookDispatcher(
                         errorMessage = WebhookUrlSafety.sanitizeErrorMessage(err.message, secrets),
                     )
                 },
-                ifRight = { validUrl -> URI(validUrl) },
+                ifRight = { it },
             )
+        val uri = URI(validUrl)
 
         val host = uri.host.orEmpty()
-        WebhookUrlSafety.resolveAndValidateHost(host, dnsResolver).fold(
-            ifLeft = { err ->
-                val retryable = err is MiruError.UpstreamUnavailable
-                return AttemptResult(
-                    succeeded = false,
-                    retryable = retryable,
-                    durationMs = elapsedMs(startedMs),
-                    errorMessage = WebhookUrlSafety.sanitizeErrorMessage(err.message, secrets),
-                )
-            },
-            ifRight = { /* Host resolved to permitted address(es) */ },
-        )
+        val resolvedAddresses =
+            WebhookUrlSafety.resolveAndValidateHost(host, dnsResolver).fold(
+                ifLeft = { err ->
+                    val retryable = err is MiruError.UpstreamUnavailable
+                    return AttemptResult(
+                        succeeded = false,
+                        retryable = retryable,
+                        durationMs = elapsedMs(startedMs),
+                        errorMessage = WebhookUrlSafety.sanitizeErrorMessage(err.message, secrets),
+                    )
+                },
+                ifRight = { it },
+            )
+
+        val requestHeaders =
+            buildMap {
+                put(HttpHeaders.UserAgent, "Miru/$appVersion")
+                put(HEADER_EVENT, eventType)
+                put(HEADER_DELIVERY, deliveryId)
+                if (signatureHeader != null) {
+                    put(HEADER_SIGNATURE, signatureHeader)
+                }
+                if (!decrypted.authHeaderName.isNullOrBlank() && !decrypted.authHeaderValue.isNullOrBlank()) {
+                    put(decrypted.authHeaderName, decrypted.authHeaderValue)
+                }
+            }
 
         return try {
             val response =
-                httpClientProvider().post(target.url) {
-                    contentType(ContentType.Application.Json.withParameter("charset", "utf-8"))
-                    header(HttpHeaders.UserAgent, "Miru/$appVersion")
-                    header(HEADER_EVENT, eventType)
-                    header(HEADER_DELIVERY, deliveryId)
-                    if (signatureHeader != null) {
-                        header(HEADER_SIGNATURE, signatureHeader)
-                    }
-                    if (!decrypted.authHeaderName.isNullOrBlank() && !decrypted.authHeaderValue.isNullOrBlank()) {
-                        header(decrypted.authHeaderName, decrypted.authHeaderValue)
-                    }
-                    setBody(bodyString)
-                }
+                httpPoster.post(
+                    request =
+                        WebhookHttpRequest(
+                            url = validUrl,
+                            body = bodyString,
+                            headers = requestHeaders,
+                            maxErrorSnippetBytes = MAX_RESPONSE_SNIPPET_BYTES,
+                        ),
+                    pinnedAddresses = resolvedAddresses,
+                )
 
-            val statusCode = response.status.value
+            val statusCode = response.statusCode
             val durationMs = elapsedMs(startedMs)
 
             if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
@@ -480,7 +486,7 @@ class WebhookDispatcher(
                     durationMs = durationMs,
                 )
             } else {
-                val bodySnippet = readTruncatedBodySnippet(response)
+                val bodySnippet = response.bodySnippet
                 val baseMsg =
                     when {
                         statusCode in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
@@ -553,23 +559,6 @@ class WebhookDispatcher(
             logger.debug("Failed pruning old webhook deliveries: {}", err.message)
         }
     }
-
-    private suspend fun readTruncatedBodySnippet(response: HttpResponse): String =
-        try {
-            val channel = response.bodyAsChannel()
-            val buffer = ByteArray(MAX_RESPONSE_SNIPPET_BYTES)
-            var total = 0
-            while (total < buffer.size) {
-                val read = channel.readAvailable(buffer, total, buffer.size - total)
-                if (read <= 0) break
-                total += read
-            }
-            if (total == 0) "" else String(buffer, 0, total, Charsets.UTF_8).trim()
-        } catch (e: CancellationException) {
-            throw e
-        } catch (_: Exception) {
-            ""
-        }
 
     private fun elapsedMs(startedMs: Long): Int =
         (clock() - startedMs).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()

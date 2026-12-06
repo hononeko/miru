@@ -132,6 +132,7 @@ import app.hononeko.miru.service.WebhookService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.webhook.DefaultWebhookContextResolver
+import app.hononeko.miru.webhook.PinnedWebhookHttpPoster
 import app.hononeko.miru.webhook.RealtimeConnectionWebhookSource
 import app.hononeko.miru.webhook.RepositoryWebhookTargetProvider
 import app.hononeko.miru.webhook.ServerHealthWebhookSource
@@ -140,7 +141,6 @@ import app.hononeko.miru.webhook.WebhookDispatcher
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookRail
 import app.hononeko.miru.webhook.WebhookSourceRunner
-import app.hononeko.miru.webhook.createWebhookHttpClient
 import app.hononeko.miru.webhook.toWebhookServerPayload
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -288,7 +288,6 @@ private fun runServer() {
             tautulliImportJobManager = runtime.tautulliImportJobManager,
             runtime.wiring.plexOAuthHttpClient,
             runtime.wiring.jellyfinQuickConnectHttpClient,
-            runtime.wiring.webhookBundle.httpClient,
             runtime.wiring.releaseCheckHttpClient,
             runtime.oidcClient,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
@@ -562,7 +561,6 @@ internal fun buildMainServer(
             tautulliImportJobManager = tautulliImportJobManager,
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
-            wiring.webhookBundle.httpClient,
             wiring.releaseCheckHttpClient,
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
@@ -891,7 +889,6 @@ private fun createJellyfinQuickConnectService(
     )
 
 internal data class WebhookServicesBundle(
-    val httpClient: LazyCloseableHttpClient,
     val scope: CoroutineScope,
     val targetRepository: CachingWebhookTargetRepository,
     val dispatcher: WebhookDispatcher,
@@ -912,7 +909,6 @@ private fun createWebhookServices(
     authAccountRepository: AuthAccountRepository?,
     isCacheActive: () -> Boolean = { true },
 ): WebhookServicesBundle {
-    val httpClient = LazyCloseableHttpClient { createWebhookHttpClient() }
     val targetRepository =
         CachingWebhookTargetRepository(
             delegate = ExposedWebhookTargetRepository(databaseHandle),
@@ -922,11 +918,11 @@ private fun createWebhookServices(
     val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("outbound-webhooks"))
     val dispatcher =
         WebhookDispatcher(
-            httpClientProvider = { httpClient.client },
             deliveryRepository = deliveryRepository,
             encryptionKey = appConfig.plex.encryptionKey,
             appVersion = appVersion,
             scope = scope,
+            httpPoster = PinnedWebhookHttpPoster(),
         )
     val defaultServerSummary: suspend () -> app.hononeko.miru.adapter.ServerSummary? = {
         mediaServerRegistry.runtimes.firstNotNullOfOrNull { it.currentServerSummary() }
@@ -975,7 +971,6 @@ private fun createWebhookServices(
             mediaServerRepository = mediaServerRepository,
         )
     return WebhookServicesBundle(
-        httpClient = httpClient,
         scope = scope,
         targetRepository = targetRepository,
         dispatcher = dispatcher,

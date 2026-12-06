@@ -19,10 +19,6 @@ fun Route.plexOAuthRoutes(
 ) {
     requireAdmin {
         route("/api/v1/admin/plex") {
-            get("/status") {
-                call.respondEither(plexOAuthService.getConnectionStatus())
-            }
-
             leaderOnly(
                 leadershipState = leadershipState,
                 detail = "Plex OAuth is temporarily unavailable while this instance is standing by " +
@@ -68,6 +64,7 @@ fun Route.plexOAuthRoutes(
                                     machineId = request.machineId,
                                     connectionUri = request.connectionUri,
                                     externalUrl = request.externalUrl,
+                                    slug = request.slug,
                                     ownerAccountId = principal.accountId,
                                 ).bind()
                         }

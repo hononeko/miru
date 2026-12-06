@@ -101,7 +101,6 @@ private fun createChunkedRoutesHarness(maxUploadBytes: Long = 10L * 1024L * 1024
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "secret-plex-token"),
             session = SessionConfig(),
             auth = authConfig,
             tautulliImport = TautulliImportConfig(maxUploadBytes = maxUploadBytes, tmpDir = stagingDir.toString()),
@@ -111,7 +110,6 @@ private fun createChunkedRoutesHarness(maxUploadBytes: Long = 10L * 1024L * 1024
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
-            fallbackBaseUrl = appConfig.plex.baseUrl,
         )
     return ChunkedRoutesHarness(
         tempDir = dir,

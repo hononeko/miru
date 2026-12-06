@@ -357,8 +357,6 @@ class FollowerModeRoutesTest :
                     AppConfig(
                         server = ServerConfig("127.0.0.1", 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig("", ""),
-                        jellyfin = JellyfinConfig("", ""),
                         session = SessionConfig(),
                         auth = authConfig,
                     )
@@ -415,18 +413,15 @@ class FollowerModeRoutesTest :
                     )
                 val plexOAuthService =
                     PlexOAuthService(
-                        plexConfig = appConfig.plex,
                         oauthClient = PlexOAuthClient({ mockHttp }, "http://plex.mock", "test"),
-                        mediaServerRepository = serverRepo,
-                        runtimeManager = wiring.plexRuntimeManager,
+                        onboarding = wiring.mediaServerOnboardingService,
                     )
                 val jfQuickConnectService =
                     JellyfinQuickConnectService(
-                        jellyfinConfig = appConfig.jellyfin,
                         encryptionKey = null,
                         quickConnectClient = JellyfinQuickConnectClient({ mockHttp }, "test"),
                         mediaServerRepository = serverRepo,
-                        runtimeManager = wiring.jellyfinRuntimeManager,
+                        onboarding = wiring.mediaServerOnboardingService,
                     )
                 val importManager =
                     TautulliImportJobManager(
@@ -560,10 +555,6 @@ class FollowerModeRoutesTest :
                     client.get("/readyz").status shouldBe HttpStatusCode.OK
                     client.get("/api/v1/servers") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
                     client.get("/api/v1/admin/servers") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
-                    client.get("/api/v1/admin/plex/status") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
-                    client
-                        .get("/api/v1/admin/jellyfin/status") { cookie(SESSION_COOKIE_NAME, adminCookie) }
-                        .status shouldBe HttpStatusCode.OK
                     client.get("/api/v1/admin/guardrails") { cookie(SESSION_COOKIE_NAME, adminCookie) }.status shouldBe HttpStatusCode.OK
                     client
                         .get("/api/v1/admin/guardrails/audit") { cookie(SESSION_COOKIE_NAME, adminCookie) }

@@ -259,9 +259,10 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
             readsAfter { servers.upsert(snapshotServer("srv-1", name = "Renamed", encryptedToken = null)).shouldBeRight() } shouldBe 1
             servers.findById("srv-1").shouldBeRight()?.name shouldBe "Renamed"
             readsAfter {
-                servers.upsertExclusiveStoredCredentials(snapshotServer("srv-2", encryptedToken = "enc-other")).shouldBeRight()
+                servers.upsert(snapshotServer("srv-2", encryptedToken = "enc-other")).shouldBeRight()
             } shouldBe 1
-            servers.findById("srv-1").shouldBeRight()?.encryptedToken.shouldBeNull()
+            servers.findById("srv-1").shouldBeRight()?.encryptedToken shouldBe STORED_TOKEN
+            servers.findById("srv-2").shouldBeRight()?.encryptedToken shouldBe "enc-other"
             readsAfter {
                 servers
                     .updateCredentials("srv-1", "Updated", "http://srv-1.lan:32400", STORED_TOKEN, "client-1", 300L)

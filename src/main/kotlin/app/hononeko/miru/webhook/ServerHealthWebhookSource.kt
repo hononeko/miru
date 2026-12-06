@@ -70,6 +70,14 @@ class ServerHealthWebhookSource(
         }
     }
 
+    suspend fun clearServerState(serverId: String) {
+        val normalized = serverId.trim()
+        if (normalized.isEmpty()) return
+        mutex.withLock {
+            stateByServer.remove(normalized)
+        }
+    }
+
     companion object {
         const val DEFAULT_UNREACHABLE_FAILURE_THRESHOLD = 3
     }

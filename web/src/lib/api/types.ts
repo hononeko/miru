@@ -158,7 +158,6 @@ export type RemoveServerResponse = Schemas['RemoveServerResponse'];
 
 export type PlexCredentialSource = Schemas['PlexCredentialSource'];
 export type PlexOAuthPinStatus = Schemas['PlexOAuthPinStatus'];
-export type PlexConnectionStatus = Schemas['PlexConnectionStatus'];
 export type PlexOAuthStartResponse = Schemas['PlexOAuthStartResponse'];
 export type PlexOAuthPollResponse = Schemas['PlexOAuthPollResponse'];
 export type PlexConnectionOptionDto = Schemas['PlexConnectionOptionDto'];
@@ -168,7 +167,6 @@ export type PlexSelectServerRequest = Schemas['PlexSelectServerRequest'];
 export type PlexSelectServerResponse = Schemas['PlexSelectServerResponse'];
 
 export type JellyfinQuickConnectStatus = Schemas['JellyfinQuickConnectStatus'];
-export type JellyfinConnectionStatus = Schemas['JellyfinConnectionStatus'];
 export type JellyfinQuickConnectStartRequest = Schemas['JellyfinQuickConnectStartRequest'];
 export type JellyfinQuickConnectStartResponse = Schemas['JellyfinQuickConnectStartResponse'];
 export type JellyfinQuickConnectPollResponse = Schemas['JellyfinQuickConnectPollResponse'];

@@ -6,7 +6,7 @@ import type {
 	AdminServerStatusDto,
 	ApiKeyResponse,
 	GuardrailRuleDto,
-	JellyfinConnectionStatus,
+	PlexCredentialSource,
 	SystemUpdateStatusResponse,
 	TerminationAuditEntryDto
 } from '$api/types';
@@ -191,24 +191,30 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 					response: new Response(null, { status: 200 })
 				};
 			}
-			if (url === '/api/v1/admin/plex/status') {
+			if (url === '/api/v1/admin/servers') {
 				return {
 					data: {
-						configured: true,
-						credentialSource: 'ENV_OVERRIDE',
-						encryptionKeyConfigured: true,
-						reachable: true
-					},
-					response: new Response(null, { status: 200 })
-				};
-			}
-			if (url === '/api/v1/admin/jellyfin/status') {
-				return {
-					data: {
-						configured: false,
-						credentialSource: 'NOT_CONFIGURED',
-						encryptionKeyConfigured: true,
-						reachable: false
+						servers: [
+							{
+								id: 'srv-plex-env',
+								name: 'Home Plex',
+								serverType: 'plex',
+								configured: true,
+								credentialSource: 'ENV_OVERRIDE',
+								envManaged: true,
+								envKey: 'PLEX',
+								machineId: 'plex-mid',
+								baseUrl: 'http://plex.local:32400',
+								reachable: true,
+								websocketEnabled: true,
+								websocketState: 'CONNECTED',
+								canDisconnect: false,
+								canRemove: false
+							}
+						],
+						maxServers: 10,
+						activeCount: 1,
+						encryptionKeyConfigured: true
 					},
 					response: new Response(null, { status: 200 })
 				};
@@ -890,8 +896,21 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 });
 
 describe('Admin console Jellyfin Quick Connect wizard', () => {
+	interface JellyfinMockStatus {
+		configured: boolean;
+		credentialSource: PlexCredentialSource;
+		encryptionKeyConfigured: boolean;
+		serverName?: string | null;
+		machineId?: string | null;
+		baseUrl?: string | null;
+		externalUrl?: string | null;
+		version?: string | null;
+		reachable: boolean;
+		statusMessage?: string | null;
+	}
+
 	function setupJellyfinMocks(options: {
-		jellyfinStatus: JellyfinConnectionStatus;
+		jellyfinStatus: JellyfinMockStatus;
 		adminServers?: AdminServerStatusDto[];
 	}) {
 		authStore.principal = {
@@ -916,6 +935,8 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 					serverType: 'jellyfin',
 					configured: options.jellyfinStatus.configured,
 					credentialSource: options.jellyfinStatus.credentialSource,
+					envManaged: options.jellyfinStatus.credentialSource === 'ENV_OVERRIDE',
+					envKey: options.jellyfinStatus.credentialSource === 'ENV_OVERRIDE' ? 'JELLYFIN' : null,
 					machineId: options.jellyfinStatus.machineId ?? null,
 					baseUrl: options.jellyfinStatus.baseUrl ?? null,
 					reachable: options.jellyfinStatus.reachable,
@@ -938,17 +959,16 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			if (url === '/api/v1/admin/system/update') {
 				return { data: { currentVersion: '1.6.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
 			}
-			if (url === '/api/v1/admin/plex/status') {
+			if (url === '/api/v1/admin/servers') {
 				return {
-					data: { configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: currentJellyfinStatus.encryptionKeyConfigured, reachable: false },
+					data: {
+						servers: currentAdminServers,
+						maxServers: 10,
+						activeCount: currentAdminServers.filter((s) => s.configured).length,
+						encryptionKeyConfigured: currentJellyfinStatus.encryptionKeyConfigured
+					},
 					response: new Response(null, { status: 200 })
 				};
-			}
-			if (url === '/api/v1/admin/jellyfin/status') {
-				return { data: currentJellyfinStatus, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/admin/servers') {
-				return { data: { servers: currentAdminServers }, response: new Response(null, { status: 200 }) };
 			}
 			if (url === '/api/v1/servers') {
 				return {
@@ -985,7 +1005,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		}) as never);
 
 		return {
-			setConnected(status: JellyfinConnectionStatus) {
+			setConnected(status: JellyfinMockStatus) {
 				currentJellyfinStatus = status;
 				currentAdminServers = [
 					{
@@ -994,6 +1014,8 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 						serverType: 'jellyfin',
 						configured: true,
 						credentialSource: status.credentialSource,
+						envManaged: status.credentialSource === 'ENV_OVERRIDE',
+						envKey: status.credentialSource === 'ENV_OVERRIDE' ? 'JELLYFIN' : null,
 						machineId: status.machineId ?? 'jf-1',
 						baseUrl: status.baseUrl ?? 'http://jf.local:8096',
 						reachable: status.reachable,
@@ -1049,7 +1071,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 		render(AdminPage);
 
 		await waitFor(() => {
-			expect(screen.getByText('Environment override active (JELLYFIN_URL / JELLYFIN_API_KEY)')).toBeTruthy();
+			expect(screen.getByText('Environment-managed server configuration active (MEDIA_SERVER_*)')).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: /Connect Jellyfin|Reconnect Jellyfin/ })).toBeNull();
 		expect(screen.getByText('Env managed')).toBeTruthy();
@@ -1404,25 +1426,17 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			if (url === '/api/v1/admin/system/update') {
 				return { data: { currentVersion: '1.6.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
 			}
-			if (url === '/api/v1/admin/plex/status') {
-				return {
-					data: { configured: true, credentialSource: 'ENV_OVERRIDE', encryptionKeyConfigured: true, reachable: true },
-					response: new Response(null, { status: 200 })
-				};
-			}
-			if (url === '/api/v1/admin/jellyfin/status') {
-				const jf = serversState.find((s) => s.serverType === 'jellyfin');
+			if (url === '/api/v1/admin/servers') {
 				return {
 					data: {
-						configured: jf?.configured ?? false,
-						credentialSource: jf?.credentialSource ?? 'NOT_CONFIGURED',
-						encryptionKeyConfigured: true,
-						reachable: jf?.reachable ?? false
+						servers: serversState,
+						maxServers: 10,
+						activeCount: serversState.filter((s) => s.configured).length,
+						encryptionKeyConfigured: true
 					},
 					response: new Response(null, { status: 200 })
 				};
 			}
-			if (url === '/api/v1/admin/servers') return { data: { servers: serversState }, response: new Response(null, { status: 200 }) };
 			if (url === '/api/v1/servers') {
 				return {
 					data: {
@@ -1475,6 +1489,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				serverType: 'plex',
 				configured: true,
 				credentialSource: 'ENV_OVERRIDE',
+				envManaged: true,
+				envKey: 'PLEX',
 				machineId: 'plex-mid',
 				baseUrl: 'http://plex.local:32400',
 				reachable: true,
@@ -1490,6 +1506,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				serverType: 'jellyfin',
 				configured: true,
 				credentialSource: 'STORED_ENCRYPTED',
+				envManaged: false,
+				envKey: null,
 				machineId: 'jf-mid',
 				baseUrl: 'http://jf.local:8096',
 				reachable: true,
@@ -1560,14 +1578,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows Env managed and only allows Edit external URL (no Disconnect or Remove)
+		// Env-managed row shows Env managed and is strictly read-only (no overflow menu, Disconnect, or Remove)
 		expect(screen.getAllByText('Env managed').length).toBeGreaterThanOrEqual(1);
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
-		const envMenu = await waitFor(() => screen.getByRole('menu'));
-		expect(within(envMenu).getByRole('menuitem', { name: 'Edit external URL' })).toBeTruthy();
-		expect(within(envMenu).queryByRole('menuitem', { name: 'Disconnect' })).toBeNull();
-		expect(within(envMenu).queryByRole('menuitem', { name: 'Remove' })).toBeNull();
-		await fireEvent.keyDown(envMenu, { key: 'Escape' });
+		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 
@@ -1627,7 +1640,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		});
 	});
 
-	it('displays and edits externalUrl for both ENV MANAGED and UI-configured servers, handles validation errors, and clears it', async () => {
+	it('displays externalUrl for ENV MANAGED servers (read-only) and edits externalUrl for UI-configured servers, handles validation errors, and clears it', async () => {
 		const initial: AdminServerStatusDto[] = [
 			{
 				id: 'srv-plex-env',
@@ -1635,6 +1648,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				serverType: 'plex',
 				configured: true,
 				credentialSource: 'ENV_OVERRIDE',
+				envManaged: true,
+				envKey: 'PLEX',
 				machineId: 'plex-mid',
 				baseUrl: 'http://plex-internal:32400',
 				externalUrl: 'https://app.plex.tv',
@@ -1646,18 +1661,20 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				dataSummary: { plays: 5, users: 1, libraries: 1 }
 			},
 			{
-				id: 'srv-jf-env',
-				name: 'Env Jellyfin',
+				id: 'srv-jf-ui',
+				name: 'Studio Jellyfin',
 				serverType: 'jellyfin',
 				configured: true,
-				credentialSource: 'ENV_OVERRIDE',
+				credentialSource: 'STORED_ENCRYPTED',
+				envManaged: false,
+				envKey: null,
 				machineId: 'jf-mid',
 				baseUrl: 'http://jf-internal:8096',
 				externalUrl: null,
 				reachable: true,
 				websocketEnabled: true,
 				websocketState: 'CONNECTED',
-				canDisconnect: false,
+				canDisconnect: true,
 				canRemove: false,
 				dataSummary: { plays: 3, users: 1, libraries: 1 }
 			}
@@ -1691,22 +1708,23 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		await waitFor(() => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
-			expect(screen.getByText('Env Jellyfin')).toBeTruthy();
+			expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
 		});
 
-		// Env Plex displays both Internal: and External: URLs cleanly
+		// Env Plex displays both Internal: and External: URLs cleanly and is read-only
 		expect(screen.getByText(/http:\/\/plex-internal:32400/)).toBeTruthy();
 		expect(screen.getByText('https://app.plex.tv')).toBeTruthy();
 		expect(screen.getAllByText('Internal:').length).toBe(1);
 		expect(screen.getAllByText('External:').length).toBe(1);
+		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
 
-		// Env-managed Jellyfin has overflow menu with Edit external URL even though it has no Connect button
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Jellyfin' }));
+		// Stored Jellyfin has overflow menu with Edit external URL
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
 		const jfMenu = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(jfMenu).getByRole('menuitem', { name: 'Edit external URL' }));
 
 		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Edit External URL · Env Jellyfin' })).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Edit External URL · Studio Jellyfin' })).toBeTruthy();
 		});
 
 		// Validation error from backend stays inline in sheet
@@ -1726,17 +1744,17 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/{id}', {
-				params: { path: { id: 'srv-jf-env' } },
+				params: { path: { id: 'srv-jf-ui' } },
 				body: { externalUrl: 'https://media.example.com/jellyfin' }
 			});
 			expect(screen.getByRole('status').textContent).toContain(
-				"Updated external URL for 'Env Jellyfin' to https://media.example.com/jellyfin."
+				"Updated external URL for 'Studio Jellyfin' to https://media.example.com/jellyfin."
 			);
 			expect(screen.getByText('https://media.example.com/jellyfin')).toBeTruthy();
 		});
 
 		// Reopen and clear via Clear URL button
-		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Jellyfin' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
 		const jfMenu2 = await waitFor(() => screen.getByRole('menu'));
 		await fireEvent.click(within(jfMenu2).getByRole('menuitem', { name: 'Edit external URL' }));
 
@@ -1745,10 +1763,10 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/{id}', {
-				params: { path: { id: 'srv-jf-env' } },
+				params: { path: { id: 'srv-jf-ui' } },
 				body: { externalUrl: null }
 			});
-			expect(screen.getByRole('status').textContent).toContain("Cleared external URL for 'Env Jellyfin'.");
+			expect(screen.getByRole('status').textContent).toContain("Cleared external URL for 'Studio Jellyfin'.");
 		});
 	});
 
@@ -1758,12 +1776,6 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		const originalGet = vi.mocked(api.GET).getMockImplementation()!;
 		vi.mocked(api.GET).mockImplementation((async (url: string, ...rest: unknown[]) => {
-			if (url === '/api/v1/admin/plex/status') {
-				return {
-					data: { configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false },
-					response: new Response(null, { status: 200 })
-				};
-			}
 			if (url === '/api/v1/admin/plex/oauth/poll/{pinId}') {
 				return {
 					data: { pinId: 101, status: 'AUTHORIZED', expiresAtMs: Date.now() + 60_000 },
@@ -1802,9 +1814,10 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			if (url === '/api/v1/admin/plex/oauth/select') {
 				return {
 					data: {
+						serverId: 'srv-plex-1',
+						slug: 'home-plex',
 						saved: true,
 						hotReloaded: true,
-						envOverrideActive: false,
 						serverName: 'Home Plex',
 						machineId: 'mach-plex-1',
 						baseUrl: 'http://192.168.1.50:32400',
@@ -1961,13 +1974,7 @@ describe('Admin console System Status release update badge & sheet', () => {
 			if (url === '/healthz') return ok({ status: 'ok', service: 'miru', version: '1.6.0' });
 			if (url === '/readyz') return ok({ status: 'ready', checks: {} });
 			if (url === '/api/v1/admin/system/update') return ok(updatePayload);
-			if (url === '/api/v1/admin/plex/status') {
-				return ok({ configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false });
-			}
-			if (url === '/api/v1/admin/jellyfin/status') {
-				return ok({ configured: false, credentialSource: 'NOT_CONFIGURED', encryptionKeyConfigured: true, reachable: false });
-			}
-			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			if (url === '/api/v1/admin/servers') return ok({ servers: [], maxServers: 10, activeCount: 0, encryptionKeyConfigured: true });
 			if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
 			if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
 			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });

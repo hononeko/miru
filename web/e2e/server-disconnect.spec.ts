@@ -32,15 +32,11 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Env-managed Plex row has Env managed badge and only Edit external URL in overflow menu (no Disconnect/Remove)
+		// Env-managed Plex row has Env managed badge and is strictly read-only (no overflow menu / Disconnect / Remove)
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 		const plexCard = serversSection.locator('> div > div').filter({ hasText: 'Miru Env Plex' });
 		await expect(plexCard).toContainText('Env managed');
-		await plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' }).click();
-		await expect(page.getByRole('menuitem', { name: 'Edit external URL' })).toBeVisible();
-		await expect(page.getByRole('menuitem', { name: 'Disconnect' })).toHaveCount(0);
-		await expect(page.getByRole('menuitem', { name: 'Remove' })).toHaveCount(0);
-		await page.keyboard.press('Escape');
+		await expect(plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
 

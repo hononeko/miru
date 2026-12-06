@@ -125,8 +125,6 @@ private fun createPolicyHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dbPath),
-            plex = PlexConfig(baseUrl = "", token = ""),
-            jellyfin = JellyfinConfig(baseUrl = "", apiKey = ""),
             session = SessionConfig(),
             auth = authConfig,
             tautulliCompat = TautulliCompatConfig(enabled = tautulliCompatEnabled),
@@ -162,8 +160,6 @@ class RouteAuthPolicyTest :
                     AppConfig(
                         server = ServerConfig(host = "127.0.0.1", port = 8080, staticWebDir = staticDir.toString()),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig(baseUrl = "", token = ""),
-                        jellyfin = JellyfinConfig(baseUrl = "", apiKey = ""),
                         session = SessionConfig(),
                         auth = authConfig,
                         tautulliCompat = TautulliCompatConfig(enabled = true),
@@ -219,7 +215,6 @@ class RouteAuthPolicyTest :
                         libraryRepository = wiring.libraryRepository,
                         mediaServerRepository = serverRepo,
                         mediaServerRegistry = wiring.mediaServerRegistry,
-                        primaryRuntime = wiring.plexRuntimeManager,
                     )
                 val serverManagement =
                     createMediaServerManagementService(appConfig, wiring, serverRepo, metricsRuntime, authService)

@@ -45,6 +45,8 @@ internal fun ResultRow.toMediaServerRecord(): MediaServerRecord =
         updatedAtMs = this[MediaServersTable.updatedAtMs],
         externalUrl = this[MediaServersTable.externalUrl],
         slug = this[MediaServersTable.slug],
+        pollIntervalSeconds = this[MediaServersTable.pollIntervalSeconds],
+        websocketEnabled = this[MediaServersTable.websocketEnabled],
     )
 
 internal fun ResultRow.toUserRecord(): UserRecord =

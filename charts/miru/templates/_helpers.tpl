@@ -148,13 +148,36 @@ Losing it makes the credentials Miru saved in the database unreadable.
 Refuse to render settings that would deploy a pod that cannot start or that would damage its data.
 */}}
 {{- define "miru.validate" -}}
+{{- if or (hasKey .Values "plex") (hasKey .Values "jellyfin") -}}
+{{- fail "Top-level `plex` and `jellyfin` values were removed in Miru 2.0. Migrate to `mediaServers` (pollIntervalSeconds, websocketEnabled, maxServers, plexTvBaseUrl, servers[]) and do not use `helm upgrade --reuse-values` from 1.x. See docs/upgrading/2.0.md." -}}
+{{- end -}}
+{{- $declaredServers := (.Values.mediaServers).servers | default list -}}
+{{- $maxServers := int (((.Values.mediaServers).maxServers) | default 10) -}}
+{{- if gt (len $declaredServers) $maxServers -}}
+{{- fail (printf "mediaServers.servers declares %d server(s), which exceeds mediaServers.maxServers (%d)." (len $declaredServers) $maxServers) -}}
+{{- end -}}
+{{- $seenServerKeys := dict -}}
+{{- range $srv := $declaredServers -}}
+{{- $k := upper (trim ($srv.key | default "")) -}}
+{{- if not (regexMatch "^[A-Z0-9]+(_[A-Z0-9]+)*$" $k) -}}
+{{- fail (printf "mediaServers.servers[].key %q must contain only letters, digits, and single underscores (e.g. home, plex_4k)." ($srv.key | default "")) -}}
+{{- end -}}
+{{- if hasKey $seenServerKeys $k -}}
+{{- fail (printf "Duplicate mediaServers.servers[].key %q (normalized to %q)." $srv.key $k) -}}
+{{- end -}}
+{{- $_ := set $seenServerKeys $k true -}}
+{{- if and (not $.Values.existingSecret) (not ($srv.token | default "")) -}}
+{{- fail (printf "mediaServers.servers[%q].token is required unless existingSecret provides MEDIA_SERVER_%s_TOKEN." $srv.key $k) -}}
+{{- end -}}
+{{- end -}}
 {{- if .Values.existingSecret -}}
 {{- $ignored := list -}}
 {{- if .Values.auth.sessionSecret }}{{ $ignored = append $ignored "auth.sessionSecret" }}{{ end -}}
 {{- if .Values.security.encryptionKey }}{{ $ignored = append $ignored "security.encryptionKey" }}{{ end -}}
 {{- if .Values.auth.adminPassword }}{{ $ignored = append $ignored "auth.adminPassword" }}{{ end -}}
-{{- if .Values.plex.token }}{{ $ignored = append $ignored "plex.token" }}{{ end -}}
-{{- if .Values.jellyfin.apiKey }}{{ $ignored = append $ignored "jellyfin.apiKey" }}{{ end -}}
+{{- range $srv := $declaredServers -}}
+{{- if $srv.token }}{{ $ignored = append $ignored (printf "mediaServers.servers[%s].token" $srv.key) }}{{ end -}}
+{{- end -}}
 {{- if .Values.database.postgres.password }}{{ $ignored = append $ignored "database.postgres.password" }}{{ end -}}
 {{- if .Values.auth.oidc.clientSecret }}{{ $ignored = append $ignored "auth.oidc.clientSecret" }}{{ end -}}
 {{- if $ignored -}}

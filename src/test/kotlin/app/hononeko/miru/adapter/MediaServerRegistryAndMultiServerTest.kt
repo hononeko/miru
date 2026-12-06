@@ -312,8 +312,6 @@ private suspend fun createMultiServerHarness(): MultiServerHarness {
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()),
-            plex = plexConfig,
-            jellyfin = jfConfig,
             session = SessionConfig(),
             auth = authConfig,
         )

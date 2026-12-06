@@ -5,7 +5,6 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -55,7 +54,6 @@ class ErrorMappingTest :
             AppConfig(
                 server = ServerConfig(host = "127.0.0.1", port = 8080),
                 database = DatabaseConfig.Sqlite(":memory:"),
-                plex = PlexConfig(baseUrl = "http://plex.local:32400", token = "test-token"),
                 session = SessionConfig(),
                 auth = AuthConfig(mode = AuthMode.NONE),
             )

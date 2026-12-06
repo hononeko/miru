@@ -274,8 +274,6 @@ private fun createManualConnectHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(":memory:"),
-            plex = plexConfig,
-            jellyfin = jfConfig,
             session = SessionConfig(),
             auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = CONNECT_SESSION_SECRET),
             security = SecurityConfig(encryptionKey = encryptionKey),

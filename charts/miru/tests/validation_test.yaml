@@ -237,3 +237,62 @@ tests:
     asserts:
       - template: templates/deployment.yaml
         failedTemplate: {}
+
+  - it: rejects legacy 1.x top-level plex values with 2.0 migration message
+    set:
+      plex:
+        url: http://plex:32400
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "Top-level `plex` and `jellyfin` values were removed in Miru 2.0. Migrate to `mediaServers` (pollIntervalSeconds, websocketEnabled, maxServers, plexTvBaseUrl, servers[]) and do not use `helm upgrade --reuse-values` from 1.x. See docs/upgrading/2.0.md."
+
+  - it: rejects mediaServers.servers count exceeding mediaServers.maxServers
+    set:
+      mediaServers:
+        maxServers: 1
+        servers:
+          - key: a
+            type: plex
+            url: http://plex-a:32400
+            token: tok-a
+          - key: b
+            type: jellyfin
+            url: http://jf-b:8096
+            token: tok-b
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "mediaServers.servers declares 2 server(s), which exceeds mediaServers.maxServers (1)."
+
+  - it: rejects duplicate mediaServers.servers keys after normalization
+    set:
+      mediaServers:
+        servers:
+          - key: home
+            type: plex
+            url: http://plex-a:32400
+            token: tok-a
+          - key: HOME
+            type: jellyfin
+            url: http://jf-b:8096
+            token: tok-b
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'Duplicate mediaServers.servers[].key "HOME" (normalized to "HOME").'
+
+  - it: rejects mediaServers.servers[].token when existingSecret is set
+    set:
+      existingSecret: miru-ext-secret
+      auth.sessionSecret: ""
+      mediaServers:
+        servers:
+          - key: home
+            type: plex
+            url: http://plex-a:32400
+            token: inline-token
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore mediaServers.servers[home].token. Put these in the "miru-ext-secret" Secret instead.'

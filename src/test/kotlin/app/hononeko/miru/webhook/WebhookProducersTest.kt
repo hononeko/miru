@@ -34,7 +34,6 @@ import app.hononeko.miru.config.AuthRateLimitConfig
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.GuardrailsConfig
 import app.hononeko.miru.config.OidcConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -500,7 +499,6 @@ class WebhookProducersTest :
                     AppConfig(
                         server = ServerConfig(host = "127.0.0.1", port = 8080),
                         database = DatabaseConfig.Sqlite(dbPath),
-                        plex = PlexConfig(),
                         session = SessionConfig(),
                         auth = authConfig,
                     )

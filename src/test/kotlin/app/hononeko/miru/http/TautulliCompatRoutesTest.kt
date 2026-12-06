@@ -274,7 +274,6 @@ private fun ApplicationTestBuilder.setupTautulliApp(
                 AppConfig(
                     server = ServerConfig(host = "127.0.0.1", port = 8080),
                     database = DatabaseConfig.Sqlite(":memory:"),
-                    plex = PlexConfig(baseUrl = "http://plex:32400", token = "test-token"),
                     session = SessionConfig(watchedThresholdPercent = 80),
                     auth = AuthConfig(mode = authMode, sessionSecret = "super-secret-session-signing-key-32-chars"),
                     tautulliCompat = TautulliCompatConfig(enabled = enabled),

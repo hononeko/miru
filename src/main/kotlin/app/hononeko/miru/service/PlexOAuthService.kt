@@ -1,35 +1,27 @@
 package app.hononeko.miru.service
 
-import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
-import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.MediaServerUrlSafety
-import app.hononeko.miru.adapter.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.DiscoveredPlexServer
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.PlexPinPollResult
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
-import app.hononeko.miru.auth.CredentialCrypto
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.PlexConnectionOptionDto
-import app.hononeko.miru.http.PlexConnectionStatus
 import app.hononeko.miru.http.PlexDiscoveredServerDto
 import app.hononeko.miru.http.PlexDiscoveredServersResponse
 import app.hononeko.miru.http.PlexOAuthPinStatus
 import app.hononeko.miru.http.PlexOAuthPollResponse
 import app.hononeko.miru.http.PlexOAuthStartResponse
 import app.hononeko.miru.http.PlexSelectServerResponse
-import app.hononeko.miru.persistence.model.findActiveStoredServer
-import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.model.MediaServerSlug
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
-import java.util.UUID
 
 private const val MAX_PIN_SESSIONS = 64
 private const val MAX_PIN_SESSIONS_PER_ADMIN = 4
@@ -45,27 +37,13 @@ private const val DEFAULT_OWNER_ACCOUNT_ID = "default"
  */
 @Suppress("LongParameterList")
 class PlexOAuthService(
-    private val plexConfig: PlexConfig,
     private val oauthClient: PlexOAuthClient,
-    private val mediaServerRepository: MediaServerRepository,
-    private val runtimeManager: ServerInstanceRuntime,
-    private val encryptionKey: String? = null,
+    private val onboarding: MediaServerOnboardingService,
+    private val defaultClientIdentifier: String? = null,
     private val clock: () -> Long = System::currentTimeMillis,
-    idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
-    onboardingService: MediaServerOnboardingService? = null,
 ) {
-    private val onboarding: MediaServerOnboardingService =
-        onboardingService ?: MediaServerOnboardingService(
-            mediaServerRegistry = MediaServerRegistry(listOf(runtimeManager), mediaServerRepository),
-            mediaServerRepository = mediaServerRepository,
-            encryptionKey = encryptionKey,
-            clock = clock,
-            idGenerator = idGenerator,
-            dnsResolver = dnsResolver,
-            probeRateLimiter = probeRateLimiter,
-        )
     private data class PinSession(
         val pinId: Long,
         val ownerAccountId: String,
@@ -84,109 +62,6 @@ class PlexOAuthService(
 
     private val sessionsMutex = Mutex()
     private val sessions = linkedMapOf<Long, PinSession>()
-
-    suspend fun getConnectionStatus(): Either<MiruError, PlexConnectionStatus> =
-        either {
-            val encryptionKeyConfigured = CredentialCrypto.isValidKey(encryptionKey)
-            val allServers = mediaServerRepository.findAll().bind()
-            val storedServer = allServers.findActiveStoredServer("plex")
-
-            val source =
-                when {
-                    plexConfig.isStaticConfigured -> CredentialSource.ENV_OVERRIDE
-                    storedServer != null -> CredentialSource.STORED_ENCRYPTED
-                    else -> CredentialSource.NOT_CONFIGURED
-                }
-
-            if (source == CredentialSource.NOT_CONFIGURED) {
-                return@either PlexConnectionStatus(
-                    configured = false,
-                    credentialSource = CredentialSource.NOT_CONFIGURED,
-                    encryptionKeyConfigured = encryptionKeyConfigured,
-                    reachable = false,
-                    statusMessage = "No Plex server configured",
-                )
-            }
-
-            val activeUrl =
-                runtimeManager.currentBaseUrl()
-                    ?: if (source == CredentialSource.ENV_OVERRIDE) plexConfig.baseUrl else storedServer?.baseUrl
-            val matchingDbServer =
-                storedServer
-                    ?: runtimeManager.currentMachineId()?.let { mid ->
-                        allServers.firstOrNull { it.machineId == mid }
-                    }
-                    ?: allServers.firstOrNull { server ->
-                        server.serverType.equals("plex", ignoreCase = true) &&
-                            activeUrl != null &&
-                            server.baseUrl.trimEnd('/') == activeUrl.trimEnd('/')
-                    }
-
-            if (source == CredentialSource.STORED_ENCRYPTED && !encryptionKeyConfigured) {
-                return@either PlexConnectionStatus(
-                    configured = true,
-                    credentialSource = source,
-                    encryptionKeyConfigured = false,
-                    serverName = storedServer?.name,
-                    machineId = storedServer?.machineId,
-                    baseUrl = activeUrl,
-                    externalUrl = storedServer?.externalUrl,
-                    reachable = false,
-                    statusMessage = "MIRU_ENCRYPTION_KEY must be configured (>= 32 chars) to decrypt stored credentials",
-                )
-            }
-
-            if (!runtimeManager.isConfigured()) {
-                return@either PlexConnectionStatus(
-                    configured = true,
-                    credentialSource = source,
-                    encryptionKeyConfigured = encryptionKeyConfigured,
-                    serverName = matchingDbServer?.name,
-                    machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
-                    baseUrl = activeUrl,
-                    externalUrl = matchingDbServer?.externalUrl,
-                    reachable = false,
-                    statusMessage = "Plex adapter is not active",
-                )
-            }
-
-            runtimeManager.adapter.checkHealth().fold(
-                ifRight = { identity ->
-                    val statusRecord =
-                        matchingDbServer
-                            ?: allServers.firstOrNull { it.machineId == identity.machineIdentifier }
-                    PlexConnectionStatus(
-                        configured = true,
-                        credentialSource = source,
-                        encryptionKeyConfigured = encryptionKeyConfigured,
-                        serverName = identity.friendlyName,
-                        machineId = identity.machineIdentifier,
-                        baseUrl = activeUrl,
-                        externalUrl = statusRecord?.externalUrl,
-                        reachable = true,
-                        statusMessage =
-                            if (source == CredentialSource.ENV_OVERRIDE) {
-                                "Connected via environment variables (ENV_OVERRIDE)"
-                            } else {
-                                "Connected via stored encrypted credentials"
-                            },
-                    )
-                },
-                ifLeft = { healthError ->
-                    PlexConnectionStatus(
-                        configured = true,
-                        credentialSource = source,
-                        encryptionKeyConfigured = encryptionKeyConfigured,
-                        serverName = matchingDbServer?.name,
-                        machineId = matchingDbServer?.machineId ?: runtimeManager.currentMachineId(),
-                        baseUrl = activeUrl,
-                        externalUrl = matchingDbServer?.externalUrl,
-                        reachable = false,
-                        statusMessage = healthError.message,
-                    )
-                },
-            )
-        }
 
     suspend fun startOAuth(ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID): Either<MiruError, PlexOAuthStartResponse> =
         either {
@@ -306,11 +181,13 @@ class PlexOAuthService(
             )
         }
 
+    @Suppress("LongParameterList")
     suspend fun selectServer(
         pinId: Long?,
         machineId: String,
         connectionUri: String,
         externalUrl: String? = null,
+        slug: String? = null,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
     ): Either<MiruError, PlexSelectServerResponse> =
         either {
@@ -338,6 +215,16 @@ class PlexOAuthService(
                     },
                     ifRight = { it },
                 )
+            val normalizedSlug =
+                slug?.let { rawSlug ->
+                    MediaServerSlug.validate(rawSlug).fold(
+                        ifLeft = { err ->
+                            validationErrors.putAll(err.fieldErrors)
+                            null
+                        },
+                        ifRight = { it },
+                    )
+                }
             ensure(validationErrors.isEmpty()) {
                 MiruError.ValidationError(
                     message = "Invalid Plex server selection parameters",
@@ -407,6 +294,7 @@ class PlexOAuthService(
                 selectedServer = selectedServer,
                 normalizedUri = validatedUri,
                 normalizedExternalUrl = normalizedExternalUrl,
+                explicitSlug = normalizedSlug,
                 plaintextToken = tokenToStore,
                 clientIdentifier = clientIdentifier,
             ).bind()
@@ -418,6 +306,7 @@ class PlexOAuthService(
         selectedServer: DiscoveredPlexServer,
         normalizedUri: String,
         normalizedExternalUrl: String?,
+        explicitSlug: String?,
         plaintextToken: String,
         clientIdentifier: String,
     ): Either<MiruError, PlexSelectServerResponse> =
@@ -431,10 +320,9 @@ class PlexOAuthService(
                             serverName = selectedServer.name,
                             baseUrl = normalizedUri,
                             externalUrl = normalizedExternalUrl,
+                            explicitSlug = explicitSlug,
                             plaintextToken = plaintextToken,
                             clientIdentifier = clientIdentifier,
-                            runtime = runtimeManager,
-                            envOverrideActive = plexConfig.isStaticConfigured,
                         ),
                     ).bind()
 
@@ -443,9 +331,10 @@ class PlexOAuthService(
             }
 
             PlexSelectServerResponse(
+                serverId = activated.record.id,
+                slug = activated.record.slug,
                 saved = true,
                 hotReloaded = activated.hotReloaded,
-                envOverrideActive = activated.envOverrideActive,
                 serverName = activated.record.name,
                 machineId = activated.record.machineId,
                 baseUrl = activated.record.baseUrl,
@@ -492,7 +381,7 @@ class PlexOAuthService(
     }
 
     private suspend fun resolveClientIdentifier(): Either<MiruError, String> =
-        onboarding.resolveClientIdentifier("plex", plexConfig.clientIdentifier)
+        onboarding.resolveClientIdentifier("plex", defaultClientIdentifier)
 
     private fun pruneExpiredLocked(nowMs: Long) {
         val iterator = sessions.entries.iterator()

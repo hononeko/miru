@@ -111,11 +111,6 @@ class StatsInvalidatingMediaServerRepository(
     override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> =
         invalidatingAfter(invalidate) { delegate.upsert(server) }
 
-    override suspend fun upsertExclusiveStoredCredentials(
-        server: MediaServerRecord,
-    ): Either<MiruError.PersistenceError, MediaServerRecord> =
-        invalidatingAfter(invalidate) { delegate.upsertExclusiveStoredCredentials(server) }
-
     override suspend fun updateCredentials(
         id: String,
         name: String,

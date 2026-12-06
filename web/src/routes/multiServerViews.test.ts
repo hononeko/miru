@@ -20,6 +20,8 @@ const ADMIN_SERVERS: AdminServerStatusDto[] = [
 		serverType: 'plex',
 		configured: true,
 		credentialSource: 'ENV_OVERRIDE',
+		envManaged: true,
+		envKey: 'PLEX',
 		machineId: 'plex-mid',
 		baseUrl: 'http://plex.local:32400',
 		reachable: true,
@@ -34,6 +36,8 @@ const ADMIN_SERVERS: AdminServerStatusDto[] = [
 		serverType: 'jellyfin',
 		configured: true,
 		credentialSource: 'ENV_OVERRIDE',
+		envManaged: true,
+		envKey: 'JELLYFIN',
 		machineId: 'jf-mid',
 		baseUrl: 'http://jellyfin.local:8096',
 		reachable: true,
@@ -113,16 +117,9 @@ function mockAdminApi(linkedMediaUserIds: string[], users: UserSummaryDto[] = MU
 		if (url === '/readyz') {
 			return { data: { status: 'ready', checks: {} }, response: new Response(null, { status: 200 }) };
 		}
-		if (url === '/api/v1/admin/servers') return { data: { servers: ADMIN_SERVERS }, response: new Response(null, { status: 200 }) };
-		if (url === '/api/v1/admin/plex/status') {
+		if (url === '/api/v1/admin/servers') {
 			return {
-				data: { configured: true, credentialSource: 'ENV_OVERRIDE', encryptionKeyConfigured: true, reachable: true },
-				response: new Response(null, { status: 200 })
-			};
-		}
-		if (url === '/api/v1/admin/jellyfin/status') {
-			return {
-				data: { configured: true, credentialSource: 'ENV_OVERRIDE', encryptionKeyConfigured: true, reachable: true },
+				data: { servers: ADMIN_SERVERS, maxServers: 10, activeCount: 2, encryptionKeyConfigured: true },
 				response: new Response(null, { status: 200 })
 			};
 		}

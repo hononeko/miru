@@ -296,11 +296,11 @@ class PlexRuntimeManagerTest :
                 staticManager.isConfigured() shouldBe true
                 staticManager.currentCredentialSource() shouldBe CredentialSource.ENV_OVERRIDE
                 staticManager.reloadFromStoredCredentials().shouldBeRight() shouldBe false
-                // machineId=null matches baseUrl first, then unmatched baseUrl falls back to oldest plex serverType row
+                // machineId=null matches baseUrl strictly; unmatched baseUrl does not fall back to another server row
                 staticManager.reload(baseUrl = "http://plex.local:32400", secret = "tok-p", machineId = null)
                 staticManager.currentServerName() shouldBe "Plex 1"
                 staticManager.reload(baseUrl = "http://other.local:32400", secret = "tok-o", machineId = null)
-                staticManager.currentServerName() shouldBe "Stored Plex"
+                staticManager.currentServerName().shouldBeNull()
                 staticManager.stop()
 
                 handle.close()
@@ -436,20 +436,8 @@ class PlexRuntimeManagerTest :
                 manager.currentMachineId() shouldBe "mach-b"
                 manager.stop()
 
-                // Also verify exclusive credential upsert leaves only B with a stored token
-                serverRepo.upsertExclusiveStoredCredentials(
-                    MediaServerRecord(
-                        id = "srv-b",
-                        name = "Plex B",
-                        serverType = "plex",
-                        machineId = "mach-b",
-                        baseUrl = "http://plex-b.local:32400",
-                        encryptedToken = encB,
-                        clientIdentifier = "cid-1",
-                        createdAtMs = 2_000L,
-                        updatedAtMs = 3_000L,
-                    ),
-                ).shouldBeRight()
+                // Also verify clearing srv-a credentials leaves only B with a stored token
+                serverRepo.clearCredentials("srv-a", 3_000L).shouldBeRight()
                 serverRepo.findById("srv-a").shouldBeRight()?.encryptedToken.shouldBeNull()
 
                 val restarted =

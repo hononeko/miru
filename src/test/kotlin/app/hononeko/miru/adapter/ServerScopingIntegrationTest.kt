@@ -174,8 +174,6 @@ class ServerScopingIntegrationTest :
                     AppConfig(
                         server = ServerConfig(host = "127.0.0.1", port = 8080),
                         database = dbConfig,
-                        plex = plexConfig,
-                        jellyfin = jfConfig,
                         session = SessionConfig(),
                         auth = authConfig,
                     )

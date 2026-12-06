@@ -20,8 +20,6 @@ class AppConfigLoaderTest :
 
         fun baseSqliteEnv(overrides: Map<String, String> = emptyMap()): Map<String, String> =
             mapOf(
-                "PLEX_URL" to "http://plex.local:32400/",
-                "PLEX_TOKEN" to "super-secret-plex-token",
                 "AUTH_SESSION_SECRET" to validSecret,
             ) + overrides
 
@@ -48,12 +46,11 @@ class AppConfigLoaderTest :
                     Bound("METRICS_PORT", listOf("1", "65535"), listOf("0", "65536")),
                     Bound("SQLITE_READ_POOL_SIZE", listOf("1"), listOf("0", "-1")),
                     Bound("DATABASE_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
-                    Bound("PLEX_POLL_INTERVAL_SECONDS", listOf("5", "${Int.MAX_VALUE}"), listOf("4", "0", "2147483648")),
+                    Bound("MEDIA_SERVERS_POLL_INTERVAL_SECONDS", listOf("5", "${Int.MAX_VALUE}"), listOf("4", "0", "2147483648")),
                     Bound(
-                        "JELLYFIN_POLL_INTERVAL_SECONDS",
-                        listOf("5"),
-                        listOf("4"),
-                        with = mapOf("JELLYFIN_URL" to "http://jellyfin.local:8096", "JELLYFIN_API_KEY" to "jellyfin-key"),
+                        "MIRU_MAX_MEDIA_SERVERS",
+                        listOf("${MediaServersConfig.MIN_MAX_SERVERS}", "${MediaServersConfig.MAX_MAX_SERVERS}"),
+                        listOf("0", "-1", "${MediaServersConfig.MAX_MAX_SERVERS + 1}", "ten"),
                     ),
                     Bound(
                         "STATS_CACHE_MAX_MB",
@@ -146,10 +143,11 @@ class AppConfigLoaderTest :
             config.server.host shouldBe "0.0.0.0"
             config.server.port shouldBe 8080
             config.database shouldBe DatabaseConfig.Sqlite("./data/miru.db")
-            config.plex.baseUrl shouldBe "http://plex.local:32400"
-            config.plex.plexTvBaseUrl shouldBe "https://plex.tv"
-            config.plex.pollIntervalSeconds shouldBe 20
-            config.plex.websocketEnabled shouldBe true
+            config.mediaServers.plexTvBaseUrl shouldBe "https://plex.tv"
+            config.mediaServers.pollIntervalSeconds shouldBe 20
+            config.mediaServers.websocketEnabled shouldBe true
+            config.mediaServers.maxServers shouldBe 10
+            config.mediaServers.servers shouldBe emptyList()
             config.session.minPlayDurationSeconds shouldBe 120
             config.session.resumeMergeWindowSeconds shouldBe 120
             config.session.watchedThresholdPercent shouldBe 85
@@ -165,6 +163,9 @@ class AppConfigLoaderTest :
                         "DATABASE_USER" to "miru_app",
                         "DATABASE_PASSWORD" to "db-super-secret",
                         "DATABASE_MAX_POOL_SIZE" to "15",
+                        "MEDIA_SERVER_HOME_TYPE" to "plex",
+                        "MEDIA_SERVER_HOME_URL" to "http://plex.local:32400/",
+                        "MEDIA_SERVER_HOME_TOKEN" to "super-secret-plex-token",
                         "MIRU_ADMIN_USERNAME" to "admin",
                         "MIRU_ADMIN_PASSWORD" to "Very-strong-password-123",
                         "MIRU_CORS_ALLOWED_ORIGINS" to "http://localhost:5173, https://miru.hononeko.app",
@@ -176,6 +177,7 @@ class AppConfigLoaderTest :
             pg.url shouldBe "jdbc:postgresql://10.10.1.218:5432/miru"
             pg.maxPoolSize shouldBe 15
             config.server.corsAllowedOrigins shouldBe listOf("http://localhost:5173", "https://miru.hononeko.app")
+            config.mediaServers.servers.single().baseUrl shouldBe "http://plex.local:32400"
 
             val rendered = config.toString()
             rendered shouldNotContain "super-secret-plex-token"
@@ -188,8 +190,9 @@ class AppConfigLoaderTest :
             val hocon =
                 MapApplicationConfig(
                     "miru.server.port" to "9090",
-                    "miru.plex.url" to "https://plex.example.com",
-                    "miru.plex.token" to "hocon-token",
+                    "miru.mediaServers.pollIntervalSeconds" to "35",
+                    "miru.mediaServers.websocketEnabled" to "false",
+                    "miru.mediaServers.maxServers" to "12",
                     "miru.auth.mode" to "none",
                     "miru.auth.rateLimit.loginMaxAttempts" to "31",
                     "miru.auth.rateLimit.accountMaxFailures" to "6",
@@ -198,7 +201,9 @@ class AppConfigLoaderTest :
 
             val config = AppConfigLoader.load(env = emptyMap(), hocon = hocon).shouldBeRight()
             config.server.port shouldBe 9090
-            config.plex.baseUrl shouldBe "https://plex.example.com"
+            config.mediaServers.pollIntervalSeconds shouldBe 35
+            config.mediaServers.websocketEnabled shouldBe false
+            config.mediaServers.maxServers shouldBe 12
             config.auth.mode shouldBe AuthMode.NONE
             config.auth.rateLimit.loginMaxPerIp shouldBe 31
             config.auth.rateLimit.loginMaxFailuresPerAccount shouldBe 6
@@ -212,10 +217,9 @@ class AppConfigLoaderTest :
                     "DB_ENGINE" to "postgres",
                     "DATABASE_URL" to "mysql://wrong",
                     "DATABASE_MAX_POOL_SIZE" to "0",
-                    "PLEX_URL" to "ftp://not-http",
-                    "PLEX_TOKEN" to "   ",
-                    "PLEX_POLL_INTERVAL_SECONDS" to "2",
-                    "PLEX_WEBSOCKET_ENABLED" to "maybe",
+                    "MEDIA_SERVERS_POLL_INTERVAL_SECONDS" to "2",
+                    "MEDIA_SERVERS_WEBSOCKET_ENABLED" to "maybe",
+                    "MIRU_MAX_MEDIA_SERVERS" to "99",
                     "MIN_PLAY_DURATION_SECONDS" to "-1",
                     "RESUME_MERGE_WINDOW_SECONDS" to "-5",
                     "WATCHED_THRESHOLD_PERCENT" to "101",
@@ -232,10 +236,9 @@ class AppConfigLoaderTest :
                     "DATABASE_USER",
                     "DATABASE_PASSWORD",
                     "DATABASE_MAX_POOL_SIZE",
-                    "PLEX_URL",
-                    "PLEX_TOKEN",
-                    "PLEX_POLL_INTERVAL_SECONDS",
-                    "PLEX_WEBSOCKET_ENABLED",
+                    "MEDIA_SERVERS_POLL_INTERVAL_SECONDS",
+                    "MEDIA_SERVERS_WEBSOCKET_ENABLED",
+                    "MIRU_MAX_MEDIA_SERVERS",
                     "MIN_PLAY_DURATION_SECONDS",
                     "RESUME_MERGE_WINDOW_SECONDS",
                     "WATCHED_THRESHOLD_PERCENT",
@@ -371,42 +374,44 @@ class AppConfigLoaderTest :
             disabledErr.fieldErrors shouldContainKey "OIDC_ENABLED"
         }
 
-        test("allows zero-config startup when both PLEX_URL and PLEX_TOKEN are omitted") {
+        test("allows zero-config startup with no MEDIA_SERVER_* variables") {
             val config =
                 AppConfigLoader
                     .load(env = mapOf("AUTH_SESSION_SECRET" to validSecret))
                     .shouldBeRight()
 
-            config.plex.baseUrl shouldBe ""
-            config.plex.token shouldBe ""
-            config.plex.isStaticConfigured shouldBe false
+            config.mediaServers.servers shouldBe emptyList()
+            config.mediaServers.pollIntervalSeconds shouldBe 20
+            config.mediaServers.websocketEnabled shouldBe true
+            config.mediaServers.maxServers shouldBe 10
         }
 
-        test("rejects partial Plex configuration when only one of PLEX_URL or PLEX_TOKEN is set") {
-            val urlOnly =
-                AppConfigLoader
-                    .load(
-                        env =
-                            mapOf(
-                                "PLEX_URL" to "http://plex.local:32400",
-                                "AUTH_SESSION_SECRET" to validSecret,
-                            ),
-                    ).shouldBeLeft()
-            urlOnly.fieldErrors.keys shouldBe setOf("PLEX_TOKEN")
+        test("fails fast with migration guidance when any removed 1.x PLEX_* or JELLYFIN_* env var is set") {
+            val removedVars =
+                listOf(
+                    "PLEX_URL" to "http://plex:32400",
+                    "PLEX_TOKEN" to "tok",
+                    "PLEX_POLL_INTERVAL_SECONDS" to "20",
+                    "PLEX_WEBSOCKET_ENABLED" to "true",
+                    "PLEX_CLIENT_IDENTIFIER" to "miru-1",
+                    "JELLYFIN_URL" to "http://jellyfin:8096",
+                    "JELLYFIN_API_KEY" to "key",
+                    "JELLYFIN_POLL_INTERVAL_SECONDS" to "20",
+                    "JELLYFIN_WEBSOCKET_ENABLED" to "true",
+                    "JELLYFIN_CLIENT_IDENTIFIER" to "miru-jf",
+                )
+            for ((name, value) in removedVars) {
+                val err = AppConfigLoader.load(env = baseSqliteEnv(mapOf(name to value))).shouldBeLeft()
+                err.fieldErrors.keys shouldBe setOf(name)
+                err.fieldErrors.getValue(name) shouldContain "removed in Miru 2.0"
+                err.fieldErrors.getValue(name) shouldContain "docs/upgrading/2.0.md"
+            }
 
-            val tokenOnly =
-                AppConfigLoader
-                    .load(
-                        env =
-                            mapOf(
-                                "PLEX_TOKEN" to "some-token",
-                                "AUTH_SESSION_SECRET" to validSecret,
-                            ),
-                    ).shouldBeLeft()
-            tokenOnly.fieldErrors.keys shouldBe setOf("PLEX_URL")
+            // Blank legacy env vars count as unset and do not fail startup
+            AppConfigLoader.load(env = baseSqliteEnv(mapOf("PLEX_URL" to "   ", "JELLYFIN_API_KEY" to ""))).shouldBeRight()
         }
 
-        test("validates MIRU_ENCRYPTION_KEY length, loads PLEX_CLIENT_IDENTIFIER, and redacts encryptionKey") {
+        test("validates MIRU_ENCRYPTION_KEY length and redacts encryptionKey") {
             val shortKeyErr =
                 AppConfigLoader
                     .load(
@@ -426,11 +431,9 @@ class AppConfigLoaderTest :
                             mapOf(
                                 "AUTH_SESSION_SECRET" to validSecret,
                                 "MIRU_ENCRYPTION_KEY" to encKey,
-                                "PLEX_CLIENT_IDENTIFIER" to "miru-custom-client-id",
                             ),
                     ).shouldBeRight()
             config.security.encryptionKey shouldBe encKey
-            config.plex.clientIdentifier shouldBe "miru-custom-client-id"
             config.toString() shouldNotContain encKey
         }
 
@@ -443,16 +446,15 @@ class AppConfigLoaderTest :
                                 mapOf("PLEX_TV_BASE_URL" to "http://127.0.0.1:19876/"),
                             ),
                     ).shouldBeRight()
-            fromEnv.plex.plexTvBaseUrl shouldBe "http://127.0.0.1:19876"
-            fromEnv.plex.toString() shouldNotContain "super-secret-plex-token"
+            fromEnv.mediaServers.plexTvBaseUrl shouldBe "http://127.0.0.1:19876"
 
             val fromHocon =
                 AppConfigLoader
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
-                        hocon = MapApplicationConfig("miru.plex.plexTvBaseUrl" to "http://plex-tv.internal:8080/"),
+                        hocon = MapApplicationConfig("miru.mediaServers.plexTvBaseUrl" to "http://plex-tv.internal:8080/"),
                     ).shouldBeRight()
-            fromHocon.plex.plexTvBaseUrl shouldBe "http://plex-tv.internal:8080"
+            fromHocon.mediaServers.plexTvBaseUrl shouldBe "http://plex-tv.internal:8080"
 
             val invalid =
                 AppConfigLoader
@@ -745,60 +747,121 @@ class AppConfigLoaderTest :
             tooLarge.fieldErrors.keys shouldBe setOf("STATS_CACHE_MAX_MB", "STATS_CACHE_TTL_SECONDS")
         }
 
-        test("loads, validates, and redacts Jellyfin configuration from env and HOCON") {
+        test("parses, validates, and redacts keyed MEDIA_SERVER_<KEY>_* multi-server configuration") {
             val env =
                 baseSqliteEnv(
                     mapOf(
-                        "JELLYFIN_URL" to "https://jellyfin.local:8920/",
-                        "JELLYFIN_API_KEY" to "super-secret-jf-api-key",
-                        "JELLYFIN_POLL_INTERVAL_SECONDS" to "15",
-                        "JELLYFIN_WEBSOCKET_ENABLED" to "false",
-                        "JELLYFIN_CLIENT_IDENTIFIER" to "miru-jf-prod",
+                        "MEDIA_SERVERS_POLL_INTERVAL_SECONDS" to "30",
+                        "MEDIA_SERVERS_WEBSOCKET_ENABLED" to "false",
+                        "MIRU_MAX_MEDIA_SERVERS" to "5",
+                        "MEDIA_SERVER_HOME_TYPE" to "PLEX",
+                        "MEDIA_SERVER_HOME_URL" to "http://plex-home:32400/",
+                        "MEDIA_SERVER_HOME_TOKEN" to "secret-plex-home-token",
+                        "MEDIA_SERVER_HOME_NAME" to "Home Plex",
+                        "MEDIA_SERVER_HOME_SLUG" to "Home-Plex",
+                        "MEDIA_SERVER_HOME_EXTERNAL_URL" to "https://app.plex.tv/",
+                        "MEDIA_SERVER_HOME_POLL_INTERVAL_SECONDS" to "15",
+                        "MEDIA_SERVER_HOME_WEBSOCKET_ENABLED" to "true",
+                        "MEDIA_SERVER_HOME_CLIENT_IDENTIFIER" to "miru-home",
+                        "MEDIA_SERVER_PLEX_4K_TYPE" to "plex",
+                        "MEDIA_SERVER_PLEX_4K_URL" to "http://plex-4k:32400",
+                        "MEDIA_SERVER_PLEX_4K_TOKEN" to "secret-plex-4k-token",
+                        "MEDIA_SERVER_STUDIO_TYPE" to "jellyfin",
+                        "MEDIA_SERVER_STUDIO_URL" to "https://jellyfin.local:8920/",
+                        "MEDIA_SERVER_STUDIO_TOKEN" to "secret-jf-studio-key",
+                        "MEDIA_SERVER_STUDIO_POLL_INTERVAL_SECONDS" to "25",
+                        "MEDIA_SERVER_STUDIO_WEBSOCKET_ENABLED" to "false",
+                        "MEDIA_SERVER_STUDIO_CLIENT_IDENTIFIER" to "miru-jf-prod",
                     ),
                 )
 
             val loaded = AppConfigLoader.load(env = env).shouldBeRight()
-            loaded.jellyfin.isConfigured shouldBe true
-            loaded.jellyfin.baseUrl shouldBe "https://jellyfin.local:8920"
-            loaded.jellyfin.pollIntervalSeconds shouldBe 15
-            loaded.jellyfin.websocketEnabled shouldBe false
-            loaded.jellyfin.clientIdentifier shouldBe "miru-jf-prod"
-            loaded.toString() shouldNotContain "super-secret-jf-api-key"
+            loaded.mediaServers.pollIntervalSeconds shouldBe 30
+            loaded.mediaServers.websocketEnabled shouldBe false
+            loaded.mediaServers.maxServers shouldBe 5
+            loaded.mediaServers.servers.map { it.key } shouldBe listOf("HOME", "PLEX_4K", "STUDIO")
 
-            val hocon =
-                MapApplicationConfig(
-                    "miru.jellyfin.url" to "http://jf-hocon:8096/",
-                    "miru.jellyfin.apiKey" to "hocon-jf-key",
-                    "miru.jellyfin.pollIntervalSeconds" to "25",
-                    "miru.jellyfin.websocketEnabled" to "true",
-                    "miru.auth.mode" to "none",
-                )
-            val fromHocon = AppConfigLoader.load(env = emptyMap(), hocon = hocon).shouldBeRight()
-            fromHocon.jellyfin.isConfigured shouldBe true
-            fromHocon.jellyfin.baseUrl shouldBe "http://jf-hocon:8096"
-            fromHocon.jellyfin.pollIntervalSeconds shouldBe 25
-            fromHocon.toString() shouldNotContain "hocon-jf-key"
+            val home = loaded.mediaServers.servers.first { it.key == "HOME" }
+            home.serverType shouldBe "plex"
+            home.baseUrl shouldBe "http://plex-home:32400"
+            home.token shouldBe "secret-plex-home-token"
+            home.name shouldBe "Home Plex"
+            home.slug shouldBe "home-plex"
+            home.externalUrl shouldBe "https://app.plex.tv"
+            home.pollIntervalSeconds shouldBe 15
+            home.websocketEnabled shouldBe true
+            home.clientIdentifier shouldBe "miru-home"
 
+            val studio = loaded.mediaServers.servers.first { it.key == "STUDIO" }
+            studio.serverType shouldBe "jellyfin"
+            studio.baseUrl shouldBe "https://jellyfin.local:8920"
+            studio.pollIntervalSeconds shouldBe 25
+            studio.websocketEnabled shouldBe false
+            studio.clientIdentifier shouldBe "miru-jf-prod"
+
+            val rendered = loaded.toString()
+            rendered shouldNotContain "secret-plex-home-token"
+            rendered shouldNotContain "secret-plex-4k-token"
+            rendered shouldNotContain "secret-jf-studio-key"
+
+            // Rejects unknown suffix, invalid key, bad field values, duplicate slug/URL, and maxServers overflow
             val invalid =
                 AppConfigLoader
                     .load(
                         env =
                             baseSqliteEnv(
                                 mapOf(
-                                    "JELLYFIN_URL" to "ftp://bad-jellyfin",
-                                    "JELLYFIN_API_KEY" to "   ",
-                                    "JELLYFIN_POLL_INTERVAL_SECONDS" to "2",
-                                    "JELLYFIN_WEBSOCKET_ENABLED" to "nah",
+                                    "MEDIA_SERVER_HOME_UNKNOWN" to "foo",
+                                    "MEDIA_SERVER_bad-key_URL" to "http://plex:32400",
+                                    "MEDIA_SERVER_BROKEN_TYPE" to "emby",
+                                    "MEDIA_SERVER_BROKEN_URL" to "ftp://bad",
+                                    "MEDIA_SERVER_BROKEN_TOKEN" to "line1\nline2",
+                                    "MEDIA_SERVER_BROKEN_NAME" to "x".repeat(129),
+                                    "MEDIA_SERVER_BROKEN_SLUG" to "bad slug!",
+                                    "MEDIA_SERVER_BROKEN_EXTERNAL_URL" to "ftp://bad.example.com",
+                                    "MEDIA_SERVER_BROKEN_POLL_INTERVAL_SECONDS" to "2",
+                                    "MEDIA_SERVER_BROKEN_WEBSOCKET_ENABLED" to "maybe",
                                 ),
                             ),
                     ).shouldBeLeft()
             invalid.fieldErrors.keys shouldBe
                 setOf(
-                    "JELLYFIN_URL",
-                    "JELLYFIN_API_KEY",
-                    "JELLYFIN_POLL_INTERVAL_SECONDS",
-                    "JELLYFIN_WEBSOCKET_ENABLED",
+                    "MEDIA_SERVER_HOME_UNKNOWN",
+                    "MEDIA_SERVER_bad-key_URL",
+                    "MEDIA_SERVER_BROKEN_TYPE",
+                    "MEDIA_SERVER_BROKEN_URL",
+                    "MEDIA_SERVER_BROKEN_TOKEN",
+                    "MEDIA_SERVER_BROKEN_NAME",
+                    "MEDIA_SERVER_BROKEN_SLUG",
+                    "MEDIA_SERVER_BROKEN_EXTERNAL_URL",
+                    "MEDIA_SERVER_BROKEN_POLL_INTERVAL_SECONDS",
+                    "MEDIA_SERVER_BROKEN_WEBSOCKET_ENABLED",
                 )
+
+            val dupAndCap =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "MIRU_MAX_MEDIA_SERVERS" to "1",
+                                    "MEDIA_SERVER_A_TYPE" to "plex",
+                                    "MEDIA_SERVER_A_URL" to "http://plex:32400",
+                                    "MEDIA_SERVER_A_TOKEN" to "tok-a",
+                                    "MEDIA_SERVER_A_SLUG" to "shared-slug",
+                                    "MEDIA_SERVER_B_TYPE" to "plex",
+                                    "MEDIA_SERVER_B_URL" to "http://plex:32400/",
+                                    "MEDIA_SERVER_B_TOKEN" to "tok-b",
+                                    "MEDIA_SERVER_B_SLUG" to "shared-slug",
+                                    "MEDIA_SERVER_C_TYPE" to "jellyfin",
+                                    "MEDIA_SERVER_C_URL" to "http://jf:8096",
+                                    "MEDIA_SERVER_C_TOKEN" to "tok-c",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            dupAndCap.fieldErrors shouldContainKey "MEDIA_SERVER_B_SLUG"
+            dupAndCap.fieldErrors shouldContainKey "MEDIA_SERVER_B_URL"
+            dupAndCap.fieldErrors shouldContainKey "MIRU_MAX_MEDIA_SERVERS"
         }
 
         test("loads and validates SQLITE_READ_POOL_SIZE from env and HOCON") {
@@ -1084,6 +1147,28 @@ class AppConfigLoaderTest :
                     .toSet()
             withClue(".env.example must list every AppConfig and logback env var") {
                 envExampleVars shouldBe expectedVars
+            }
+
+            // Also verify every keyed MEDIA_SERVER_<KEY>_* suffix is documented in both docs and .env.example
+            val expectedDeclaredTemplates =
+                listOf(
+                    "MEDIA_SERVER_<KEY>_TYPE",
+                    "MEDIA_SERVER_<KEY>_URL",
+                    "MEDIA_SERVER_<KEY>_TOKEN",
+                    "MEDIA_SERVER_<KEY>_NAME",
+                    "MEDIA_SERVER_<KEY>_SLUG",
+                    "MEDIA_SERVER_<KEY>_EXTERNAL_URL",
+                    "MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS",
+                    "MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED",
+                    "MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER",
+                )
+            for (template in expectedDeclaredTemplates) {
+                withClue("docs/environment-variables.md must document $template") {
+                    docsText shouldContain "`$template`"
+                }
+                withClue(".env.example must list $template") {
+                    envExampleText shouldContain "$template="
+                }
             }
         }
     })

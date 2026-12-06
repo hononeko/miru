@@ -46,15 +46,23 @@ data class ServerInstanceConnectionConfig(
 }
 
 /**
- * Optional static environment-configured server credentials (1.x compatibility; removed in 2.0).
+ * Declarative environment-configured server credentials (`MEDIA_SERVER_<KEY>_*`).
  */
 data class StaticServerConfig(
     val baseUrl: String,
     val secret: String,
     val clientIdentifier: String? = null,
+    val envKey: String? = null,
+    val name: String? = null,
+    val slug: String? = null,
+    val externalUrl: String? = null,
+    val pollIntervalOverrideSeconds: Int? = null,
+    val websocketEnabledOverride: Boolean? = null,
 ) {
     override fun toString(): String =
-        "StaticServerConfig(baseUrl=$baseUrl, secret=***, clientIdentifier=$clientIdentifier)"
+        "StaticServerConfig(envKey=$envKey, baseUrl=$baseUrl, secret=***, " +
+            "name=$name, slug=$slug, externalUrl=$externalUrl, clientIdentifier=$clientIdentifier, " +
+            "pollIntervalOverrideSeconds=$pollIntervalOverrideSeconds, websocketEnabledOverride=$websocketEnabledOverride)"
 }
 
 /**

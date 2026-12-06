@@ -60,10 +60,6 @@ class CachingMediaServerRepository(
     override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> =
         invalidatingAfter { delegate.upsert(server) }
 
-    override suspend fun upsertExclusiveStoredCredentials(
-        server: MediaServerRecord,
-    ): Either<MiruError.PersistenceError, MediaServerRecord> = invalidatingAfter { delegate.upsertExclusiveStoredCredentials(server) }
-
     override suspend fun updateCredentials(
         id: String,
         name: String,

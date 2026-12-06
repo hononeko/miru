@@ -12,11 +12,14 @@ data class MediaServerRecord(
     val updatedAtMs: Long,
     val externalUrl: String? = null,
     val slug: String = "",
+    val pollIntervalSeconds: Int? = null,
+    val websocketEnabled: Boolean? = null,
 ) {
     override fun toString(): String =
         "MediaServerRecord(id=$id, slug=$slug, name=$name, serverType=$serverType, machineId=$machineId, baseUrl=$baseUrl, " +
             "externalUrl=$externalUrl, encryptedToken=${if (encryptedToken != null) "***" else "null"}, " +
-            "clientIdentifier=$clientIdentifier, createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+            "clientIdentifier=$clientIdentifier, pollIntervalSeconds=$pollIntervalSeconds, " +
+            "websocketEnabled=$websocketEnabled, createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
 }
 
 sealed interface ExternalUrlUpdate {

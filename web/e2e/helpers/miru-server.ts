@@ -139,24 +139,24 @@ export async function startMiruServer(options: MiruServerOptions = {}): Promise<
 		MIRU_ENCRYPTION_KEY: ENCRYPTION_KEY,
 		MIN_PLAY_DURATION_SECONDS: '0',
 		RESUME_MERGE_WINDOW_SECONDS: '0',
-		PLEX_POLL_INTERVAL_SECONDS: '5',
-		PLEX_WEBSOCKET_ENABLED: 'true',
+		MEDIA_SERVERS_POLL_INTERVAL_SECONDS: '5',
+		MEDIA_SERVERS_WEBSOCKET_ENABLED: 'true',
 		UPDATE_CHECK_ENABLED: 'false'
 	};
 
 	if (options.mockPlex) {
 		env.PLEX_TV_BASE_URL = options.mockPlex.baseUrl;
 		if (options.connectStaticPlex !== false) {
-			env.PLEX_URL = options.mockPlex.baseUrl;
-			env.PLEX_TOKEN = options.mockPlex.token;
+			env.MEDIA_SERVER_PLEX_TYPE = 'plex';
+			env.MEDIA_SERVER_PLEX_URL = options.mockPlex.baseUrl;
+			env.MEDIA_SERVER_PLEX_TOKEN = options.mockPlex.token;
 		}
 	}
 
 	if (options.mockJellyfin) {
-		env.JELLYFIN_URL = options.mockJellyfin.baseUrl;
-		env.JELLYFIN_API_KEY = options.mockJellyfin.apiKey;
-		env.JELLYFIN_POLL_INTERVAL_SECONDS = '5';
-		env.JELLYFIN_WEBSOCKET_ENABLED = 'true';
+		env.MEDIA_SERVER_JELLYFIN_TYPE = 'jellyfin';
+		env.MEDIA_SERVER_JELLYFIN_URL = options.mockJellyfin.baseUrl;
+		env.MEDIA_SERVER_JELLYFIN_TOKEN = options.mockJellyfin.apiKey;
 	}
 
 	if (options.bootstrapAdmin !== false) {

@@ -243,9 +243,9 @@ persistence:
   dataSource: {}
 
 # -- Name of a pre-existing Secret (External Secrets, Sealed Secrets, SOPS, etc.) containing Miru secret env vars:
-# AUTH_SESSION_SECRET, MIRU_ENCRYPTION_KEY, PLEX_TOKEN, JELLYFIN_API_KEY, DATABASE_PASSWORD, OIDC_CLIENT_SECRET and
+# AUTH_SESSION_SECRET, MIRU_ENCRYPTION_KEY, MEDIA_SERVER_<KEY>_TOKEN, DATABASE_PASSWORD, OIDC_CLIENT_SECRET and
 # MIRU_ADMIN_PASSWORD. When set, the chart creates no Secret and refuses to render if any of those values is also
-# set here. Settings that are not secret (database.postgres.url/user, auth.adminUsername) still come from these values.
+# set here. Settings that are not secret (database.postgres.url/user, auth.adminUsername, mediaServers.servers[].url) still come from these values.
 existingSecret: ""
 
 # -- Server configuration (MIRU_*).
@@ -280,22 +280,30 @@ security:
   # the credentials saved with the old one.
   encryptionKey: ""
 
-# -- Plex server configuration. Leave url & token unset to sign in via the Admin UI.
-plex:
-  url: ""
-  token: ""
+# -- Media server defaults, server limit, and optional declarative server definitions.
+# Leave mediaServers.servers empty to connect servers via the Admin UI (credentials encrypted with MIRU_ENCRYPTION_KEY).
+mediaServers:
+  # -- Global default session poll interval in seconds when a server does not set its own override (>= 5).
   pollIntervalSeconds: 20
+  # -- Global default for real-time WebSocket listeners when a server does not set its own override.
   websocketEnabled: true
-  clientIdentifier: ""
-  tvBaseUrl: ""
-
-# -- Jellyfin server configuration.
-jellyfin:
-  url: ""
-  apiKey: ""
-  pollIntervalSeconds: 20
-  websocketEnabled: true
-  clientIdentifier: ""
+  # -- Maximum number of simultaneously monitored media servers (1..50).
+  maxServers: 10
+  # -- Optional override for plex.tv OAuth / discovery base URL.
+  plexTvBaseUrl: ""
+  # -- Optional declarative media servers rendered as MEDIA_SERVER_<KEY>_* env vars (read-only in Admin UI).
+  # Non-secret fields go into the ConfigMap; `token` goes into the chart Secret (or put MEDIA_SERVER_<KEY>_TOKEN in existingSecret).
+  servers: []
+  #   - key: home
+  #     type: plex
+  #     url: "http://plex:32400"
+  #     token: ""
+  #     name: "Home Plex"
+  #     slug: "home"
+  #     externalUrl: ""
+  #     # pollIntervalSeconds: 20
+  #     # websocketEnabled: true
+  #     # clientIdentifier: ""
 
 # -- Playback history settings.
 session:

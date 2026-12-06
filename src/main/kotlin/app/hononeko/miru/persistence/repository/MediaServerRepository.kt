@@ -16,13 +16,9 @@ import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.SortOrder
-import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.coalesce
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.isNotNull
-import org.jetbrains.exposed.v1.core.lowerCase
-import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
@@ -41,12 +37,6 @@ data class ServerDataCounts(
 
 interface MediaServerRepository {
     suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord>
-
-    /**
-     * Atomically clears stored [MediaServerRecord.encryptedToken] values on all other rows sharing
-     * [server]'s server type while preserving their rows and historical data, then upserts [server].
-     */
-    suspend fun upsertExclusiveStoredCredentials(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord>
 
     suspend fun updateCredentials(
         id: String,
@@ -116,21 +106,6 @@ class ExposedMediaServerRepository(
             upsertLocked(server)
         }
 
-    override suspend fun upsertExclusiveStoredCredentials(
-        server: MediaServerRecord,
-    ): Either<MiruError.PersistenceError, MediaServerRecord> =
-        database.exposedQuery("media_server_upsert_exclusive_credentials") {
-            MediaServersTable.update({
-                (MediaServersTable.serverType.lowerCase() eq server.serverType.lowercase()) and
-                    (MediaServersTable.machineId neq server.machineId) and
-                    MediaServersTable.encryptedToken.isNotNull()
-            }) {
-                it[encryptedToken] = null
-                it[updatedAtMs] = server.updatedAtMs
-            }
-            upsertLocked(server)
-        }
-
     private fun upsertLocked(server: MediaServerRecord): MediaServerRecord {
         updateExistingServerById(server)?.let { return it }
         updateExistingServerByMachineId(server)?.let { return it }
@@ -148,6 +123,10 @@ class ExposedMediaServerRepository(
                     coalesce(insertValue(MediaServersTable.encryptedToken), MediaServersTable.encryptedToken)
                 it[MediaServersTable.clientIdentifier] =
                     coalesce(insertValue(MediaServersTable.clientIdentifier), MediaServersTable.clientIdentifier)
+                it[MediaServersTable.pollIntervalSeconds] =
+                    coalesce(insertValue(MediaServersTable.pollIntervalSeconds), MediaServersTable.pollIntervalSeconds)
+                it[MediaServersTable.websocketEnabled] =
+                    coalesce(insertValue(MediaServersTable.websocketEnabled), MediaServersTable.websocketEnabled)
                 it[MediaServersTable.updatedAtMs] = insertValue(MediaServersTable.updatedAtMs)
             },
         ) {
@@ -160,6 +139,8 @@ class ExposedMediaServerRepository(
             it[externalUrl] = server.externalUrl
             it[encryptedToken] = server.encryptedToken
             it[clientIdentifier] = server.clientIdentifier
+            it[pollIntervalSeconds] = server.pollIntervalSeconds
+            it[websocketEnabled] = server.websocketEnabled
             it[createdAtMs] = server.createdAtMs
             it[updatedAtMs] = server.updatedAtMs
         }
@@ -186,6 +167,12 @@ class ExposedMediaServerRepository(
                 }
                 if (server.clientIdentifier != null) {
                     it[clientIdentifier] = server.clientIdentifier
+                }
+                if (server.pollIntervalSeconds != null) {
+                    it[pollIntervalSeconds] = server.pollIntervalSeconds
+                }
+                if (server.websocketEnabled != null) {
+                    it[websocketEnabled] = server.websocketEnabled
                 }
                 it[updatedAtMs] = server.updatedAtMs
             }
@@ -214,6 +201,12 @@ class ExposedMediaServerRepository(
                 }
                 if (server.clientIdentifier != null) {
                     it[clientIdentifier] = server.clientIdentifier
+                }
+                if (server.pollIntervalSeconds != null) {
+                    it[pollIntervalSeconds] = server.pollIntervalSeconds
+                }
+                if (server.websocketEnabled != null) {
+                    it[websocketEnabled] = server.websocketEnabled
                 }
                 it[updatedAtMs] = server.updatedAtMs
             }

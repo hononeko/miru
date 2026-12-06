@@ -1,6 +1,6 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.ManagedMediaServerRuntime
+import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -13,6 +13,7 @@ import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -32,15 +33,18 @@ internal fun createTautulliCompatService(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
     libraryRepository: LibraryRepository,
-    plexRuntimeManager: ManagedMediaServerRuntime,
+    mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository?,
 ): TautulliCompatService =
     TautulliCompatService(
         playbackHistoryRepository = playbackHistoryRepository,
         userRepository = userRepository,
         libraryRepository = libraryRepository,
-        serverIdProvider = plexRuntimeManager.serverIdProvider,
-        plexAdapter = { plexRuntimeManager.adapter.currentDelegate() },
+        serverIdProvider = {
+            mediaServerRegistry.runtimeForServerType("plex")?.serverIdProvider?.invoke()
+                ?: arrow.core.Either.Left(MiruError.UpstreamUnavailable("plex", "No Plex server configured"))
+        },
+        plexAdapter = { mediaServerRegistry.runtimeForServerType("plex")?.adapter?.currentDelegate() },
         authAccountRepository = authAccountRepository,
     )
 
@@ -132,7 +136,6 @@ internal fun createTautulliImporterService(
         mediaServerRepository = mediaServerRepository,
         userRepository = userRepository,
         playbackHistoryRepository = playbackHistoryRepository,
-        fallbackBaseUrl = appConfig.plex.baseUrl,
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         authAccountRepository = authAccountRepository,
         onAccountProfileChanged = onAccountProfileChanged,

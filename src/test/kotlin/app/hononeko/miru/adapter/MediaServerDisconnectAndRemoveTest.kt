@@ -235,7 +235,7 @@ internal class DisconnectHarness(
             mediaServerRepository = serverRepo,
             mediaServerStatusService = statusService,
             encryptionKey = MGMT_ENCRYPTION_KEY,
-            onServerDisconnected = { metricsService.onServerDisconnected() },
+            onServerDisconnected = { id -> metricsService.onServerDisconnected(id) },
             onServerRemoved = { id -> metricsService.onServerRemoved(id) },
             clock = { nowMs.get() },
         )
@@ -244,8 +244,6 @@ internal class DisconnectHarness(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = DatabaseConfig.Sqlite(":memory:"),
-            plex = plexConfig,
-            jellyfin = jfConfig,
             session = sessionConfig,
             auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = MGMT_SESSION_SECRET),
             security = SecurityConfig(encryptionKey = MGMT_ENCRYPTION_KEY),
@@ -532,7 +530,7 @@ class MediaServerDisconnectAndRemoveTest :
                             .shouldBeRight()
                     val reSaved =
                         harness.serverRepo
-                            .upsertExclusiveStoredCredentials(
+                            .upsert(
                                 MediaServerRecord(
                                     id = "ignored-new-id",
                                     name = "Studio Jellyfin",

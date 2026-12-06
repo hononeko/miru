@@ -1,7 +1,6 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
-import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.MediaServerRegistry
@@ -51,19 +50,16 @@ internal data class PersistServerCommand(
     val explicitSlug: String? = null,
     val plaintextToken: String,
     val clientIdentifier: String? = null,
-    val runtime: ManagedMediaServerRuntime? = null,
-    val envOverrideActive: Boolean = false,
 ) {
     override fun toString(): String =
         "PersistServerCommand(serverType=$serverType, machineId=$machineId, serverName=$serverName, " +
             "baseUrl=$baseUrl, externalUrl=$externalUrl, explicitSlug=$explicitSlug, plaintextToken=***, " +
-            "clientIdentifier=$clientIdentifier, envOverrideActive=$envOverrideActive)"
+            "clientIdentifier=$clientIdentifier)"
 }
 
 internal data class ActivatedMediaServer(
     val record: MediaServerRecord,
     val hotReloaded: Boolean,
-    val envOverrideActive: Boolean,
     val credentialSource: CredentialSource,
 )
 
@@ -128,6 +124,45 @@ class MediaServerOnboardingService(
         persistMutex.withLock {
             either {
                 val validEncryptionKey = validateEncryptionKey().bind()
+
+                val allServers = mediaServerRepository.findAll().bind()
+                val existing = allServers.firstOrNull { it.machineId == command.machineId }
+                val envKey =
+                    existing?.let { mediaServerRegistry.envKeyForRecord(it) }
+                        ?: mediaServerRegistry.envKeyForMachineId(
+                            machineId = command.machineId,
+                            serverType = command.serverType,
+                            baseUrl = command.baseUrl,
+                        )
+                ensure(envKey == null) {
+                    val varHint = if (envKey == "ENV") "" else " (MEDIA_SERVER_${envKey}_*)"
+                    MiruError.Conflict(
+                        "Server '${existing?.name ?: command.serverName}' is managed via environment variables$varHint " +
+                            "and cannot be overwritten from the Admin UI.",
+                    )
+                }
+
+                val activeCountExcludingTarget =
+                    mediaServerRegistry.activeServerCount(
+                        dbServers = allServers,
+                        excludingMachineId = command.machineId,
+                    )
+                val maxServers = mediaServerRegistry.maxServers
+                ensure(activeCountExcludingTarget < maxServers) {
+                    MiruError.Conflict(
+                        "Maximum number of monitored media servers ($maxServers) reached. " +
+                            "Disconnect a server or increase MIRU_MAX_MEDIA_SERVERS.",
+                    )
+                }
+
+                val explicitSlug = command.explicitSlug
+                if (explicitSlug != null) {
+                    val conflicting = allServers.firstOrNull { it.slug == explicitSlug }
+                    ensure(conflicting == null || conflicting.id == existing?.id) {
+                        MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
+                    }
+                }
+
                 val encryptedToken =
                     CredentialCrypto
                         .encrypt(
@@ -137,19 +172,10 @@ class MediaServerOnboardingService(
                             recordId = command.machineId,
                         ).bind()
 
-                val existing = mediaServerRepository.findByMachineId(command.machineId).bind()
-                val explicitSlug = command.explicitSlug
-                if (explicitSlug != null) {
-                    val conflicting = mediaServerRepository.findBySlug(explicitSlug).bind()
-                    ensure(conflicting == null || conflicting.id == existing?.id) {
-                        MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
-                    }
-                }
-
                 val nowMs = clock()
                 val savedRecord =
                     mediaServerRepository
-                        .upsertExclusiveStoredCredentials(
+                        .upsert(
                             MediaServerRecord(
                                 id = existing?.id ?: idGenerator(),
                                 slug = explicitSlug.orEmpty(),
@@ -160,6 +186,8 @@ class MediaServerOnboardingService(
                                 externalUrl = command.externalUrl,
                                 encryptedToken = encryptedToken,
                                 clientIdentifier = command.clientIdentifier,
+                                pollIntervalSeconds = existing?.pollIntervalSeconds,
+                                websocketEnabled = existing?.websocketEnabled,
                                 createdAtMs = existing?.createdAtMs ?: nowMs,
                                 updatedAtMs = nowMs,
                             ),
@@ -186,28 +214,13 @@ class MediaServerOnboardingService(
                         savedRecord
                     }
 
-                val runtime = command.runtime ?: mediaServerRegistry.runtimeForServerType(command.serverType)
-                val envOverrideActive = command.envOverrideActive || runtime?.isEnvConfigured() == true
-                val hotReloaded =
-                    if (envOverrideActive || runtime == null) {
-                        false
-                    } else {
-                        runtime.reloadFromStoredCredentials().bind()
-                    }
-                val credentialSource =
-                    if (envOverrideActive) {
-                        CredentialSource.ENV_OVERRIDE
-                    } else {
-                        CredentialSource.STORED_ENCRYPTED
-                    }
-
+                val hotReloaded = mediaServerRegistry.activateStoredServer(finalRecord).bind()
                 mediaServerRegistry.notifyServerStatusChanged()
 
                 ActivatedMediaServer(
                     record = finalRecord,
                     hotReloaded = hotReloaded,
-                    envOverrideActive = envOverrideActive,
-                    credentialSource = credentialSource,
+                    credentialSource = CredentialSource.STORED_ENCRYPTED,
                 )
             }
         }
@@ -230,19 +243,17 @@ class MediaServerOnboardingService(
                         dnsResolver = dnsResolver,
                     ).bind()
 
-            val runtime =
-                mediaServerRegistry.runtimeForServerType(validated.serverType)
+            val provider =
+                mediaServerRegistry.providerForType(validated.serverType)
                     ?: raise(
                         MiruError.ValidationError(
                             message = "Unsupported media server type '${validated.serverType}'",
                             fieldErrors = mapOf("serverType" to "unsupported media server type"),
                         ),
                     )
-            val provider =
-                runtime.provider
-                    ?: raise(MiruError.InternalError("Media server provider '${validated.serverType}' is not configured"))
 
-            val clientIdentifier = resolveClientIdentifier(validated.serverType, runtime.defaultClientIdentifier()).bind()
+            val defaultClientId = mediaServerRegistry.runtimeForServerType(validated.serverType)?.defaultClientIdentifier()
+            val clientIdentifier = resolveClientIdentifier(validated.serverType, defaultClientId).bind()
             val identity =
                 probeServerIdentity(
                     provider = provider,
@@ -275,8 +286,6 @@ class MediaServerOnboardingService(
                         explicitSlug = validated.slug,
                         plaintextToken = validated.token,
                         clientIdentifier = clientIdentifier,
-                        runtime = runtime,
-                        envOverrideActive = runtime.isEnvConfigured(),
                     ),
                 ).bind()
 
@@ -309,10 +318,7 @@ class MediaServerOnboardingService(
     private fun validateConnectRequest(request: ConnectMediaServerRequest): Either<MiruError.ValidationError, ValidatedConnectInput> =
         either {
             val errors = linkedMapOf<String, String>()
-            val supportedTypes =
-                mediaServerRegistry.runtimes
-                    .mapNotNull { it.provider?.serverType?.lowercase(Locale.ROOT) }
-                    .distinct()
+            val supportedTypes = mediaServerRegistry.supportedServerTypes()
             val normalizedType = request.serverType.trim().lowercase(Locale.ROOT)
             if (normalizedType.isEmpty() || normalizedType !in supportedTypes) {
                 val allowed = supportedTypes.ifEmpty { listOf("plex", "jellyfin") }.joinToString(", ")

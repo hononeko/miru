@@ -79,9 +79,6 @@ object TautulliCli {
                 )
 
         return dbHandle.use { handle ->
-            val fallbackBaseUrl =
-                env["PLEX_URL"]?.trim()?.trimEnd('/')?.takeIf { it.isNotBlank() }
-                    ?: "http://localhost:32400"
             val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
             val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
             val importer =
@@ -89,7 +86,6 @@ object TautulliCli {
                     mediaServerRepository = ExposedMediaServerRepository(handle),
                     userRepository = ExposedUserRepository(handle),
                     playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
-                    fallbackBaseUrl = fallbackBaseUrl,
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
                     onHistoryImported = {
                         wrappedSnapshotRepository.deleteAll()

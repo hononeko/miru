@@ -119,8 +119,9 @@ jobs:
           timeout: "20"
           max-memory-mib: "384"
           env: |
-            PLEX_URL=http://plex.local:32400
-            PLEX_TOKEN=smoke-token
+            MEDIA_SERVER_HOME_TYPE=plex
+            MEDIA_SERVER_HOME_URL=http://plex.local:32400
+            MEDIA_SERVER_HOME_TOKEN=smoke-token
             AUTH_MODE=none
             DB_ENGINE=sqlite
             SQLITE_PATH=/data/miru.db

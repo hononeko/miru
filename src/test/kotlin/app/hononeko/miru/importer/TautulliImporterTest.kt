@@ -62,7 +62,6 @@ private fun createImporterHarness(): ImporterTestHarness {
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
             playbackHistoryRepository = historyRepo,
-            fallbackBaseUrl = "http://plex.local:32400",
             authAccountRepository = accountRepo,
             onAccountProfileChanged = { renamedAccounts += it },
         )
@@ -1096,6 +1095,66 @@ class TautulliImporterTest :
                     trk2.isWatched shouldBe true
                     trk2.completionPercent shouldBe 90.0
                 }
+            }
+        }
+
+        test("rejects omitted serverId with 400 ValidationError when multiple Plex servers exist and succeeds with explicit serverId") {
+            createImporterHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-1",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex-1:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-2",
+                            name = "Plex 4K",
+                            serverType = "plex",
+                            machineId = "mach-2",
+                            baseUrl = "http://plex-2:32400",
+                            createdAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val dbFile = harness.tempDir.resolve("tautulli-multi-plex.db")
+                DriverManager.getConnection("jdbc:sqlite:${dbFile.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, location, media_type, view_offset, section_id) " +
+                                "VALUES (1, 1, 1700000000, 1700003600, 'rk-1', 101, 'alice', 0, 'Web', 'Plex Web', 'Web', " +
+                                "'lan', 'movie', 3600000, '1')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_metadata VALUES " +
+                                "(1, 'rk-1', 'Dune', 'Dune', NULL, NULL, NULL, NULL, 2021, NULL, 3600000)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info VALUES (1, 'direct play', NULL, 'direct play', 0, 0, " +
+                                "'h264', 'aac', '1080p', 'h264', 'aac', '1080p', 8000, 8000, 'mkv', 'mkv', NULL, NULL, NULL)",
+                        )
+                    }
+                }
+
+                // Omitted serverId with 2 Plex servers -> ValidationError
+                val ambiguousErr = harness.service.import(dbFile, TautulliImportOptions(serverId = null)).shouldBeLeft()
+                ambiguousErr.shouldBeInstanceOf<MiruError.ValidationError>().fieldErrors.keys shouldBe setOf("serverId")
+
+                // Explicit serverId succeeds and imports into the selected Plex server
+                val report = harness.service.import(dbFile, TautulliImportOptions(serverId = "srv-plex-2")).shouldBeRight()
+                report.serverId shouldBe "srv-plex-2"
+                report.historyImported shouldBe 1
             }
         }
     })

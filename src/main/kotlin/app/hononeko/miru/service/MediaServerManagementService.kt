@@ -32,7 +32,7 @@ class MediaServerManagementService(
     private val mediaServerStatusService: MediaServerStatusService =
         MediaServerStatusService(mediaServerRegistry, mediaServerRepository),
     private val encryptionKey: String? = null,
-    private val onServerDisconnected: suspend () -> Unit = {},
+    private val onServerDisconnected: suspend (String) -> Unit = {},
     private val onServerRemoved: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -48,9 +48,11 @@ class MediaServerManagementService(
                 mediaServerRepository.findById(trimmedId).bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
 
-            ensure(!mediaServerRegistry.isEnvManaged(record)) {
+            val envKey = mediaServerRegistry.envKeyForRecord(record)
+            ensure(envKey == null) {
                 MiruError.Conflict(
-                    "Server '${record.name}' is managed via environment variables and cannot be disconnected from the Admin UI.",
+                    "Server '${record.name}' is managed via environment variables${formatEnvKeyHint(envKey)} " +
+                        "and cannot be disconnected from the Admin UI.",
                 )
             }
 
@@ -75,17 +77,11 @@ class MediaServerManagementService(
                     null
                 }
 
-            val runtime = mediaServerRegistry.runtimeForServerType(record.serverType)
-            val closedSessions =
-                when {
-                    runtimeActive && runtime != null -> runtime.disconnect(record.id).bind()
-                    runtime != null -> runtime.sessionEngine.closeAllSessionsForServer(record.id).bind().size
-                    else -> 0
-                }
+            val closedSessions = mediaServerRegistry.disconnectServer(record.id).bind()
 
             mediaServerRepository.clearCredentials(record.id, clock()).bind()
             mediaServerRegistry.notifyServerStatusChanged()
-            onServerDisconnected()
+            onServerDisconnected(record.id)
 
             val revocation =
                 mediaServerRegistry.providerForType(record.serverType)?.revokeCredentials(record, plainSecret)
@@ -122,9 +118,10 @@ class MediaServerManagementService(
                 mediaServerRepository.findById(trimmedId).bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
 
-            ensure(!mediaServerRegistry.isEnvManaged(record)) {
+            val envKey = mediaServerRegistry.envKeyForRecord(record)
+            ensure(envKey == null) {
                 MiruError.Conflict(
-                    "Server '${record.name}' is managed via environment variables and cannot be removed.",
+                    "Server '${record.name}' is managed via environment variables${formatEnvKeyHint(envKey)} and cannot be removed.",
                 )
             }
 
@@ -199,6 +196,14 @@ class MediaServerManagementService(
             val existing =
                 mediaServerRepository.findById(trimmedId).bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+
+            val envKey = mediaServerRegistry.envKeyForRecord(existing)
+            ensure(envKey == null) {
+                MiruError.Conflict(
+                    "Server '${existing.name}' is managed via environment variables${formatEnvKeyHint(envKey)} " +
+                        "and cannot be modified from the Admin UI.",
+                )
+            }
 
             if (validatedSlug is SlugUpdate.Set) {
                 val conflicting = mediaServerRepository.findBySlug(validatedSlug.value).bind()
@@ -280,6 +285,9 @@ class MediaServerManagementService(
             else -> Unit
         }
     }
+
+    private fun formatEnvKeyHint(envKey: String?): String =
+        if (envKey == null || envKey == "ENV") "" else " (MEDIA_SERVER_${envKey}_*)"
 
     private fun validateServerId(serverId: String): Either<MiruError.ValidationError, String> =
         either {

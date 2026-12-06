@@ -1,9 +1,9 @@
 name: Release Upgrade Notes & Artifacts
 description: >-
-  Auto-detects Flyway database migrations, newly added environment variables, and Helm chart values.yaml changes
-  since the previous release, and inserts an Upgrade Notes section (plus Upgrade commands and a collapsed Digests &
-  Provenance Verification block when image and chart digests are provided) into release-notes.md before Full
-  Changelog.
+  Auto-detects Flyway database migrations, newly added/removed environment variables, Helm chart values.yaml changes,
+  and version-specific upgrade guides (docs/upgrading/<major>.<minor>.md) since the previous release, and inserts
+  Breaking Changes & Upgrade Guide, Upgrade Notes, Upgrade commands, and Digests & Provenance Verification blocks
+  into release-notes.md before Full Changelog.
 
 inputs:
   notes-file:
@@ -71,6 +71,54 @@ runs:
           target_ref="$VERSION_TAG"
         fi
 
+        version_core="${VERSION%%-*}"
+        major="${version_core%%.*}"
+        rest="${version_core#*.}"
+        minor="${rest%%.*}"
+        is_major_upgrade=false
+        last_major=""
+        if [ -n "$LAST_TAG" ]; then
+          last_clean="${LAST_TAG#v}"
+          last_clean="${last_clean%%-*}"
+          last_major="${last_clean%%.*}"
+          if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$last_major" =~ ^[0-9]+$ ]] && [ "$major" -gt "$last_major" ]; then
+            is_major_upgrade=true
+          fi
+        fi
+
+        # Embed matching upgrade guide from docs/upgrading/ when present (e.g. docs/upgrading/2.0.md).
+        guide_candidates=()
+        if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]]; then
+          guide_candidates+=("docs/upgrading/${major}.${minor}.md")
+        fi
+        if [ "$is_major_upgrade" = true ] && [ "${minor:-0}" != "0" ]; then
+          guide_candidates+=("docs/upgrading/${major}.0.md")
+        fi
+        guide_path=""
+        for candidate in "${guide_candidates[@]}"; do
+          if git cat-file -e "$REF:$candidate" 2>/dev/null; then
+            guide_path="$candidate"
+            break
+          fi
+        done
+
+        if [ -n "$guide_path" ]; then
+          {
+            echo "## 🚨 Breaking Changes & Upgrade Guide"
+            echo
+            echo "> Full guide: [\`$guide_path\`](https://github.com/$GITHUB_REPOSITORY/blob/$target_ref/$guide_path)"
+            echo
+            git show "$REF:$guide_path" | awk '
+              BEGIN { in_code = 0; skipped_h1 = 0 }
+              /^```/ { in_code = !in_code; print; next }
+              !in_code && !skipped_h1 && /^# / { skipped_h1 = 1; next }
+              !in_code && /^##+ / { print "#" $0; next }
+              { print }
+            ' | sed '/./,$!d'
+            echo
+          } >> "$extra"
+        fi
+
         if [ -n "$LAST_TAG" ]; then
           upgrade_bullets=()
 
@@ -90,16 +138,30 @@ runs:
 
           added_vars=$(git diff -U0 "$LAST_TAG..$REF" -- docs/environment-variables.md \
             | tr -d '\140' \
-            | sed -n -E 's/^\+\|[[:space:]]*([A-Z][A-Z0-9_]*)[[:space:]]*\|.*/\1/p' \
+            | sed -n -E 's/^\+\|[[:space:]]*([A-Z][A-Z0-9_<>]*)[[:space:]]*([^A-Za-z0-9_|][^|]*)?\|.*/\1/p' \
             | sort -u)
           removed_vars=$(git diff -U0 "$LAST_TAG..$REF" -- docs/environment-variables.md \
             | tr -d '\140' \
-            | sed -n -E 's/^-\|[[:space:]]*([A-Z][A-Z0-9_]*)[[:space:]]*\|.*/\1/p' \
+            | sed -n -E 's/^-\|[[:space:]]*([A-Z][A-Z0-9_<>]*)[[:space:]]*([^A-Za-z0-9_|][^|]*)?\|.*/\1/p' \
             | sort -u)
           new_vars=()
           while IFS= read -r var; do
             [ -n "$var" ] && new_vars+=("$var")
           done < <(comm -23 <(printf '%s\n' "$added_vars" | sed '/^$/d') <(printf '%s\n' "$removed_vars" | sed '/^$/d'))
+
+          dropped_vars=()
+          while IFS= read -r var; do
+            [ -n "$var" ] && dropped_vars+=("$var")
+          done < <(comm -13 <(printf '%s\n' "$added_vars" | sed '/^$/d') <(printf '%s\n' "$removed_vars" | sed '/^$/d'))
+
+          if [ "${#dropped_vars[@]}" -gt 0 ]; then
+            dropped_list=""
+            for v in "${dropped_vars[@]}"; do
+              if [ -n "$dropped_list" ]; then dropped_list+=", "; fi
+              dropped_list+="\`$v\`"
+            done
+            upgrade_bullets+=("- **Removed environment variables:** $dropped_list — see [\`docs/environment-variables.md\`](https://github.com/$GITHUB_REPOSITORY/blob/$target_ref/docs/environment-variables.md).")
+          fi
 
           if [ "${#new_vars[@]}" -gt 0 ]; then
             var_list=""
@@ -125,7 +187,6 @@ runs:
         fi
 
         if [ -n "$IMAGE_DIGEST" ] && [ -n "$CHART_DIGEST" ]; then
-          major="${VERSION%%.*}"
           if [[ "$major" =~ ^[0-9]+$ ]] && [ "$major" -ge 1 ]; then
             compose_track=":$major"
           else
@@ -142,8 +203,13 @@ runs:
           {
             echo "## ⬆️ Upgrade"
             echo
-            echo "- **Docker Compose (\`$compose_track\`):** \`docker compose pull && docker compose up -d\` (or download pinned [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml))"
-            echo "- **Helm:** \`helm upgrade miru $CHART_REF --version $VERSION --namespace miru --reuse-values\`"
+            if [ "$is_major_upgrade" = true ]; then
+              echo "- **Docker Compose (\`:$last_major\` → \`$compose_track\`):** Update your image tag to \`$IMAGE$compose_track\` (after reviewing breaking changes above), then run \`docker compose pull && docker compose up -d\` (or download pinned [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml))"
+              echo "- **Helm (major upgrade — do not use \`--reuse-values\`):** Update your \`values.yaml\` for breaking changes, then run \`helm upgrade miru $CHART_REF --version $VERSION --namespace miru -f values.yaml\`"
+            else
+              echo "- **Docker Compose (\`$compose_track\`):** \`docker compose pull && docker compose up -d\` (or download pinned [\`docker-compose.yml\`](https://github.com/$GITHUB_REPOSITORY/releases/download/$VERSION_TAG/docker-compose.yml))"
+              echo "- **Helm:** \`helm upgrade miru $CHART_REF --version $VERSION --namespace miru --reuse-values\`"
+            fi
             echo
             echo "<details>"
             echo "<summary>Digests & Provenance Verification</summary>"

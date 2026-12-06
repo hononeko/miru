@@ -14,9 +14,9 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.DeclaredMediaServerConfig
+import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.MetricsConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.createCoreServiceWiring
@@ -148,21 +148,27 @@ private fun createPipelineItEnv(
         AppConfig(
             server = ServerConfig(host = "127.0.0.1", port = 8080),
             database = dbConfig,
-            plex =
-                PlexConfig(
-                    baseUrl = plexServer.baseUrl,
-                    token = plexServer.token,
+            mediaServers =
+                MediaServersConfig(
+                    pollIntervalSeconds = 5,
+                    websocketEnabled = true,
                     plexTvBaseUrl = plexServer.baseUrl,
-                    pollIntervalSeconds = 5,
-                    websocketEnabled = true,
-                ),
-            jellyfin =
-                JellyfinConfig(
-                    baseUrl = jfServer.baseUrl,
-                    apiKey = jfServer.apiKey,
-                    clientIdentifier = "miru-it-jf",
-                    pollIntervalSeconds = 5,
-                    websocketEnabled = true,
+                    servers =
+                        listOf(
+                            DeclaredMediaServerConfig(
+                                key = "PLEX",
+                                serverType = "plex",
+                                baseUrl = plexServer.baseUrl,
+                                token = plexServer.token,
+                            ),
+                            DeclaredMediaServerConfig(
+                                key = "JELLYFIN",
+                                serverType = "jellyfin",
+                                baseUrl = jfServer.baseUrl,
+                                token = jfServer.apiKey,
+                                clientIdentifier = "miru-it-jf",
+                            ),
+                        ),
                 ),
             session = SessionConfig(minPlayDurationSeconds = 0, resumeMergeWindowSeconds = 0, watchedThresholdPercent = 85),
             auth = authConfig,
@@ -197,7 +203,6 @@ private fun createPipelineItEnv(
             libraryRepository = wiring.libraryRepository,
             mediaServerRepository = serverRepo,
             mediaServerRegistry = wiring.mediaServerRegistry,
-            primaryRuntime = wiring.plexRuntimeManager,
             librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
         )!!
     return PipelineItEnv(
@@ -222,7 +227,8 @@ private suspend fun bootstrapAndSync(env: PipelineItEnv): PipelineItSessionConte
     env.jfServer.waitForWsConnected(1)
     pollUntil { env.jfServer.sessionsStartCount.get() >= 1 && env.jfServer.keepAliveAckCount.get() >= 1 }
 
-    val plexSid = env.wiring.plexRuntimeManager.serverIdProvider().shouldBeRight()
+    val plexRuntime = env.wiring.mediaServerRegistry.runtimes.first { it.serverType == "plex" }
+    val plexSid = plexRuntime.serverIdProvider().shouldBeRight()
     val jfRuntime = env.wiring.mediaServerRegistry.runtimes.first { it.serverType == "jellyfin" }
     val jfSid = jfRuntime.serverIdProvider().shouldBeRight()
 

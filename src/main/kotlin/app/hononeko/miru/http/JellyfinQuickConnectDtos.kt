@@ -13,23 +13,10 @@ enum class JellyfinQuickConnectStatus {
 }
 
 @Serializable
-data class JellyfinConnectionStatus(
-    val configured: Boolean,
-    val credentialSource: CredentialSource,
-    val encryptionKeyConfigured: Boolean,
-    val serverName: String? = null,
-    val machineId: String? = null,
-    val baseUrl: String? = null,
-    val externalUrl: String? = null,
-    val version: String? = null,
-    val reachable: Boolean,
-    val statusMessage: String? = null,
-)
-
-@Serializable
 data class JellyfinQuickConnectStartRequest(
     val baseUrl: String,
     val externalUrl: String? = null,
+    val slug: String? = null,
 )
 
 @Serializable
@@ -51,11 +38,12 @@ data class JellyfinQuickConnectPollResponse(
     val status: JellyfinQuickConnectStatus,
     val expiresAtMs: Long,
     val message: String? = null,
+    val serverId: String? = null,
+    val slug: String? = null,
     val serverName: String? = null,
     val serverVersion: String? = null,
     val machineId: String? = null,
     val baseUrl: String? = null,
     val hotReloaded: Boolean? = null,
-    val envOverrideActive: Boolean? = null,
     val credentialSource: CredentialSource? = null,
 )

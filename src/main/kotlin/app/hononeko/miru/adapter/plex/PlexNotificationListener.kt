@@ -215,7 +215,7 @@ class PlexNotificationListener(
             val delay = if (authFailure) backoff.max else backoff.delayFor(failures, random)
             val reason =
                 when {
-                    authFailure -> "auth rejected by Plex (check PLEX_TOKEN)"
+                    authFailure -> "auth rejected by Plex (check server token)"
                     failure != null -> sanitize(failure.message ?: failure::class.simpleName)
                     else -> "socket closed"
                 }

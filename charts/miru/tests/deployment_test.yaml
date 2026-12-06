@@ -282,3 +282,70 @@ tests:
       - template: templates/deployment.yaml
         isNull:
           path: spec.template.spec.containers[0].lifecycle
+
+  - it: renders declarative mediaServers ConfigMap and Secret entries across multiple servers
+    set:
+      mediaServers:
+        pollIntervalSeconds: 15
+        websocketEnabled: true
+        maxServers: 8
+        plexTvBaseUrl: https://plex.tv
+        servers:
+          - key: home
+            type: plex
+            url: http://plex-home:32400
+            token: plex-home-secret
+            name: Home Plex
+            slug: home
+            pollIntervalSeconds: 10
+          - key: studio
+            type: jellyfin
+            url: http://jellyfin:8096
+            token: jf-studio-secret
+            websocketEnabled: false
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVERS_POLL_INTERVAL_SECONDS
+          value: "15"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MIRU_MAX_MEDIA_SERVERS
+          value: "8"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_TYPE
+          value: "plex"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_URL
+          value: "http://plex-home:32400"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_NAME
+          value: "Home Plex"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_SLUG
+          value: "home"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_POLL_INTERVAL_SECONDS
+          value: "10"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_STUDIO_TYPE
+          value: "jellyfin"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_STUDIO_WEBSOCKET_ENABLED
+          value: "false"
+      - template: templates/configmap.yaml
+        isNull:
+          path: data.MEDIA_SERVER_HOME_TOKEN
+      - template: templates/secret.yaml
+        isNotNull:
+          path: data.MEDIA_SERVER_HOME_TOKEN
+      - template: templates/secret.yaml
+        isNotNull:
+          path: data.MEDIA_SERVER_STUDIO_TOKEN

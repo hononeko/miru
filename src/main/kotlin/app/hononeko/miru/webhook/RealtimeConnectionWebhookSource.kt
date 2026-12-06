@@ -101,6 +101,16 @@ class RealtimeConnectionWebhookSource(
         timerToCancel?.cancel()
     }
 
+    suspend fun clearServerState(serverId: String) {
+        val normalized = serverId.trim()
+        if (normalized.isEmpty()) return
+        val timerToCancel =
+            mutex.withLock {
+                stateByServer.remove(normalized)?.pendingTimer
+            }
+        timerToCancel?.cancelAndJoin()
+    }
+
     suspend fun stop() {
         val timers =
             mutex.withLock {

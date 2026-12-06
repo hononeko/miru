@@ -42,7 +42,7 @@ Compared to Tautulli and Tracearr on the same 10,000-play dataset, Miru delivers
 Miru isolates media server credentials, sessions, and outbound fetches behind a hardened Ktor API boundary:
 
 - **Auth, rate limiting & RBAC:** BouncyCastle **Argon2id** (`Semaphore(4)` concurrency cap, zeroized `CharArray`, constant-time timing parity), bounded per-IP/per-account rate limiting (`429` + `Retry-After`), proxy-aware `Secure` + `HttpOnly; SameSite=Lax` HMAC-SHA256 session cookies, native **OIDC (PKCE `S256`)** with asymmetric JWS allowlists and verified-email linking, SHA-256 hashed API keys, and fail-closed per-user & library-section RBAC across history, stats, SSE, metadata, and artwork.
-- **Zero credential exposure:** Plex OAuth tokens, Jellyfin API keys, and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); `PLEX_TOKEN` and `JELLYFIN_API_KEY` stay server-side, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
+- **Zero credential exposure:** Stored Plex tokens, Jellyfin API keys, and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); declarative `MEDIA_SERVER_<KEY>_TOKEN` values stay server-side in memory, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
 - **Headers, SSRF & parser hardening:** Global HTTP security headers (`nosniff`, `DENY`, strict API/SPA **CSP** with startup SHA-256 script hashes), DNS public-IP validation + socket-pinned HTTPS avatar proxy (blocking private/metadata IPs & DNS rebinding), SSRF-filtered **HMAC-SHA256** outbound webhooks, XXE-disabled XML parsers, and read-only Tautulli SQLite imports (chunked/compressed up to 1 GiB by default, plus 256 MiB legacy single-request cap).
 - **Distroless & supply-chain gates:** Digest-pinned shell-less **`distroless/base-nossl-debian13:nonroot`** + 14-module `jlink` JRE (`UID 10001`), read-only rootfs with `--tmpfs /tmp:noexec,nosuid,nodev`, Kubernetes `restricted` PSS + `NetworkPolicy`, blocking **Trivy** `CRITICAL,HIGH` CVE gate, CodeQL `security-extended`, SHA-pinned Actions, and **GitHub Artifact Attestations**.
 
@@ -54,7 +54,7 @@ Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](
 
 ### Docker Compose
 
-Download the version-pinned `docker-compose.yml` from the [latest GitHub Release](https://github.com/hononeko/miru/releases/latest) (or copy [`docs/docker-compose.yml`](docs/docker-compose.yml) to track compatible `1.x` releases via `:1`), generate two 32+ char secrets, and start:
+Download the version-pinned `docker-compose.yml` from the [latest GitHub Release](https://github.com/hononeko/miru/releases/latest) (or copy [`docs/docker-compose.yml`](docs/docker-compose.yml) to track compatible `2.x` releases via `:2`), generate two 32+ char secrets, and start:
 
 ```sh
 curl -fsSLO https://github.com/hononeko/miru/releases/latest/download/docker-compose.yml
@@ -65,13 +65,13 @@ EOF
 docker compose up -d
 ```
 
-Open <http://localhost:8080>, complete first-run admin setup, and connect Plex or Jellyfin from **Admin** (or set `PLEX_URL` + `PLEX_TOKEN` / `JELLYFIN_URL` + `JELLYFIN_API_KEY`).
+Open <http://localhost:8080>, complete first-run admin setup, and connect one or more Plex or Jellyfin servers from **Admin** (or declare them via `MEDIA_SERVER_<KEY>_TYPE`, `MEDIA_SERVER_<KEY>_URL`, and `MEDIA_SERVER_<KEY>_TOKEN`).
 
 ### Kubernetes & Configuration
 
 - **Kubernetes:** `helm install miru oci://ghcr.io/hononeko/charts/miru` installs the [Helm chart](charts/miru/README.md), published with every release, with `restricted` PSS defaults and optional Gateway API `HTTPRoute`, Ingress, `NetworkPolicy`, `ServiceMonitor`, and Grafana dashboard.
 - **Configuration:** Every setting is documented with defaults and validation rules in [`docs/environment-variables.md`](docs/environment-variables.md).
-- **Real-time media server sync:** Subscribes to Plex and Jellyfin WebSocket streams (`PLEX_WEBSOCKET_ENABLED=true`, `JELLYFIN_WEBSOCKET_ENABLED=true`) with debounced updates, jittered reconnect backoff, and a fallback reconciler (`20s` default poll), pushing live updates to browsers over SSE.
+- **Real-time media server sync:** Subscribes to Plex and Jellyfin WebSocket streams (`MEDIA_SERVERS_WEBSOCKET_ENABLED=true`) with debounced updates, jittered reconnect backoff, and a fallback reconciler (`20s` default poll), pushing live updates to browsers over SSE.
 - **API & webhooks:** [`docs/compatibility.md`](docs/compatibility.md) lists what stays compatible between releases, and [`docs/webhooks.md`](docs/webhooks.md) describes the webhook payloads and signature.
 - **Playback History filtering:** [`docs/history-filtering.md`](docs/history-filtering.md) documents multi-select facet pills, search-bar `key:value` shorthand, and repeated `/api/v1/history` query parameters.
 - **Kometa, Seerr & Tautulli API:** Kometa, Seerr and similar tools can read from Miru instead of Tautulli, see [`docs/tautulli-api.md`](docs/tautulli-api.md).
@@ -101,8 +101,9 @@ Build and smoke-test the container locally:
 ```sh
 docker build -t miru:local .
 docker run --rm -p 8080:8080 --read-only --tmpfs /tmp:noexec,nosuid,nodev \
-  -e PLEX_URL=http://host.docker.internal:32400 \
-  -e PLEX_TOKEN=your-plex-token \
+  -e MEDIA_SERVER_HOME_TYPE=plex \
+  -e MEDIA_SERVER_HOME_URL=http://host.docker.internal:32400 \
+  -e MEDIA_SERVER_HOME_TOKEN=your-plex-token \
   -e AUTH_MODE=none \
   miru:local
 ```

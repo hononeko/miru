@@ -58,10 +58,10 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 | `.github/workflows/codeql.yml` | Push, PR, weekly | Path-filtered on PRs and `main` pushes (all three languages on weekly schedule or fallback): CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
 | `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |
 | `.github/actions/rc-target/action.yml` | Composite action | Resolves the latest releasable commit SHA/tag in the current release range for `main.yml` RC reuse/rescue and `cd.yml` promotion |
-| `.github/actions/release-upgrade-notes/action.yml` | Composite action | Auto-detects Flyway migrations, new env vars, and Helm values changes for Upgrade Notes, plus inserts Upgrade commands and collapsed Digests & Provenance Verification before Full Changelog |
+| `.github/actions/release-upgrade-notes/action.yml` | Composite action | Auto-detects Flyway migrations, new/removed env vars, Helm values changes, and `docs/upgrading/<major>.<minor>.md` upgrade guides for GitHub Release notes, plus inserts Upgrade commands and collapsed Digests & Provenance Verification before Full Changelog |
 
 ## Docs
 
 - Root design/product guides: `PRODUCT.md`, `DESIGN.md`, `README.md`, `SECURITY.md`.
-- Technical references: `docs/environment-variables.md`, `docs/security.md`, `docs/compatibility.md`, `docs/history-filtering.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/benchmarks.md`, `docs/docker-compose.yml`, `charts/miru/README.md`.
+- Technical references: `docs/environment-variables.md`, `docs/security.md`, `docs/compatibility.md`, `docs/history-filtering.md`, `docs/webhooks.md`, `docs/tautulli-api.md`, `docs/benchmarks.md`, `docs/docker-compose.yml`, `docs/upgrading/2.0.md`, `charts/miru/README.md`.
 - Reproducible benchmark harness: `benchmarks/` (`run.mjs`, `compare.mjs`, `frontend-bench.mjs`, `mock-plex.mjs`, `seed-tautulli-db.mjs`, `lib/`, `targets/`).

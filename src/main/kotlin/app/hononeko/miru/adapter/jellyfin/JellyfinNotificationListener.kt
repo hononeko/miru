@@ -254,7 +254,7 @@ class JellyfinNotificationListener(
             val delay = if (authFailure) backoff.max else backoff.delayFor(failures, random)
             val reason =
                 when {
-                    authFailure -> "auth rejected by Jellyfin (check JELLYFIN_API_KEY)"
+                    authFailure -> "auth rejected by Jellyfin (check server API key)"
                     failure != null -> redactJellyfinSecrets(failure.message ?: failure::class.simpleName, secretToRedact)
                     else -> "socket closed"
                 }

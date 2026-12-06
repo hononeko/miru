@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AdminServerStatusDto
@@ -26,6 +27,7 @@ class MediaServerStatusService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository? = null,
+    private val encryptionKey: String? = null,
 ) {
     suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersResponse> {
         if (principal.isAdmin()) {
@@ -75,9 +77,9 @@ class MediaServerStatusService(
                 }
             summaries +=
                 MediaServerSummaryDto(
-                    id = resolvedId ?: runtime.serverType,
-                    slug = matchedRecord?.slug?.takeIf { it.isNotBlank() },
-                    name = matchedRecord?.name ?: runtime.displayName,
+                    id = resolvedId ?: runtime.runtimeKey,
+                    slug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug(),
+                    name = matchedRecord?.name ?: runtime.configuredEnvName() ?: runtime.displayName,
                     serverType = runtime.serverType,
                     configured = configured,
                     reachable = reachable,
@@ -130,7 +132,13 @@ class MediaServerStatusService(
             }
         }
 
-        return AdminServersResponse(servers = items)
+        val activeCount = mediaServerRegistry.activeServerCount(dbServers)
+        return AdminServersResponse(
+            servers = items,
+            maxServers = mediaServerRegistry.maxServers,
+            activeCount = activeCount,
+            encryptionKeyConfigured = CredentialCrypto.isValidKey(encryptionKey),
+        )
     }
 
     suspend fun adminServerStatus(serverId: String): AdminServerStatusDto? {
@@ -168,20 +176,14 @@ class MediaServerStatusService(
         val lastHealth = runtime.lastReconcileHealth()
 
         val reachable = healthResult?.isRight() ?: false
-        val statusMessage =
-            when {
-                !configured -> unconfiguredStatusMessage(runtime.displayName, matchedRecord)
-                healthResult is Either.Left -> healthResult.value.message
-                lastHealth != null && !lastHealth.reachable -> lastHealth.errorMessage
-                else -> null
-            }
-        val serverName =
-            matchedRecord?.name?.takeIf { it.isNotBlank() }
-                ?: healthResult?.getOrNull()?.friendlyName?.takeIf { it.isNotBlank() }
-                ?: runtime.displayName
-
+        val statusMessage = resolveRuntimeStatusMessage(configured, runtime.displayName, matchedRecord, healthResult, lastHealth)
+        val serverName = resolveRuntimeServerName(runtime, matchedRecord, healthResult)
+        val envKey =
+            runtime.envKey()
+                ?: matchedRecord?.let { mediaServerRegistry.envKeyForRecord(it) }?.takeUnless { it == "ENV" }
         val envManaged =
-            (matchedRecord != null && mediaServerRegistry.isEnvManaged(matchedRecord)) ||
+            runtime.isEnvConfigured() ||
+                (matchedRecord != null && mediaServerRegistry.isEnvManaged(matchedRecord)) ||
                 credentialSource == CredentialSource.ENV_OVERRIDE
         val hasStoredToken = matchedRecord != null && !matchedRecord.encryptedToken.isNullOrBlank()
         val canDisconnect = matchedRecord != null && !envManaged && (configured || hasStoredToken)
@@ -189,14 +191,17 @@ class MediaServerStatusService(
 
         return AdminServerStatusDto(
             id = resolvedId,
-            slug = matchedRecord?.slug?.takeIf { it.isNotBlank() },
+            slug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug(),
             name = serverName,
             serverType = runtime.serverType,
             configured = configured,
             credentialSource = credentialSource,
+            envManaged = envManaged,
+            envKey = envKey,
             machineId = machineId,
             baseUrl = baseUrl,
             externalUrl = matchedRecord?.externalUrl,
+            pollIntervalSeconds = if (configured) runtime.pollIntervalSeconds() else matchedRecord?.pollIntervalSeconds,
             reachable = reachable,
             websocketEnabled = if (configured) runtime.websocketEnabled() else false,
             websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
@@ -208,11 +213,37 @@ class MediaServerStatusService(
         )
     }
 
+    private fun resolveRuntimeStatusMessage(
+        configured: Boolean,
+        displayName: String,
+        matchedRecord: MediaServerRecord?,
+        healthResult: Either<MiruError, app.hononeko.miru.adapter.ServerIdentity>?,
+        lastHealth: app.hononeko.miru.adapter.ReconcileHealthSignal?,
+    ): String? =
+        when {
+            !configured -> unconfiguredStatusMessage(displayName, matchedRecord)
+            healthResult is Either.Left -> healthResult.value.message
+            lastHealth != null && !lastHealth.reachable -> lastHealth.errorMessage
+            else -> null
+        }
+
+    private fun resolveRuntimeServerName(
+        runtime: ManagedMediaServerRuntime,
+        matchedRecord: MediaServerRecord?,
+        healthResult: Either<MiruError, app.hononeko.miru.adapter.ServerIdentity>?,
+    ): String =
+        matchedRecord?.name?.takeIf { it.isNotBlank() }
+            ?: runtime.configuredEnvName()?.takeIf { it.isNotBlank() }
+            ?: healthResult?.getOrNull()?.friendlyName?.takeIf { it.isNotBlank() }
+            ?: runtime.displayName
+
     private fun buildUnmatchedAdminStatus(
         record: MediaServerRecord,
         dataCounts: Map<String, ServerDataCounts>,
     ): AdminServerStatusDto {
-        val envManaged = mediaServerRegistry.isEnvManaged(record)
+        val rawEnvKey = mediaServerRegistry.envKeyForRecord(record)
+        val envManaged = rawEnvKey != null
+        val envKey = rawEnvKey?.takeUnless { it == "ENV" }
         val hasStoredToken = !record.encryptedToken.isNullOrBlank()
         return AdminServerStatusDto(
             id = record.id,
@@ -226,9 +257,12 @@ class MediaServerStatusService(
                     hasStoredToken -> CredentialSource.STORED_ENCRYPTED
                     else -> CredentialSource.NOT_CONFIGURED
                 },
+            envManaged = envManaged,
+            envKey = envKey,
             machineId = record.machineId,
             baseUrl = record.baseUrl,
             externalUrl = record.externalUrl,
+            pollIntervalSeconds = record.pollIntervalSeconds,
             reachable = false,
             websocketEnabled = false,
             websocketState = "DISCONNECTED",

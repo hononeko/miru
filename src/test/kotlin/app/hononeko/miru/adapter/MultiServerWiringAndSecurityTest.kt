@@ -395,8 +395,6 @@ class MultiServerWiringAndSecurityTest :
                 AppConfig(
                     server = ServerConfig("127.0.0.1", 8080),
                     database = DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()),
-                    plex = plexConfig,
-                    jellyfin = jfConfig,
                     session = SessionConfig(),
                     auth = AuthConfig(mode = AuthMode.NONE),
                     metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 8080),
@@ -407,7 +405,6 @@ class MultiServerWiringAndSecurityTest :
                     libraryRepository = libraryRepo,
                     mediaServerRepository = serverRepo,
                     mediaServerRegistry = registry,
-                    primaryRuntime = plexRuntime,
                 ).shouldNotBeNull()
 
             try {
@@ -539,8 +536,6 @@ class MultiServerWiringAndSecurityTest :
                 AppConfig(
                     server = ServerConfig("127.0.0.1", 8080),
                     database = DatabaseConfig.Sqlite(dbPath),
-                    plex = PlexConfig("", ""),
-                    jellyfin = JellyfinConfig("", ""),
                     session = SessionConfig(),
                     auth = authConfig,
                     metrics = MetricsConfig(enabled = false),
@@ -599,7 +594,7 @@ class MultiServerWiringAndSecurityTest :
                     val servers = MiruJson.decodeFromString<MediaServersResponse>(serversBody)
                     servers.servers shouldHaveSize 0
                     wiring.libraryRepository.findAllSections().shouldBeRight() shouldHaveSize 0
-                    wiring.plexRuntimeManager.currentBaseUrl().shouldBeNull()
+                    wiring.mediaServerRegistry.runtimes shouldHaveSize 0
                 }
             } finally {
                 cleanupOnStartupFailure(

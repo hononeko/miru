@@ -185,7 +185,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         }
 
         mediaServerTests { ctx }
-        mediaServerExclusiveCredentialTests { ctx }
+        mediaServerMultiInstanceCredentialTests { ctx }
         mediaServerExternalUrlTests { ctx }
         mediaServerSlugGenerationTests { ctx }
         mediaServerSlugUpdateTests { ctx }
@@ -399,13 +399,13 @@ private fun FunSpecRootScope.mediaServerExternalUrlTests(ctxProvider: () -> Cont
             byMachine.id shouldBe "srv-ext"
             byMachine.externalUrl shouldBe "https://media.example.com/plex"
 
-            // upsertExclusiveStoredCredentials with null externalUrl preserves existing externalUrl
-            val afterExclusive =
+            // upsert with null externalUrl preserves existing externalUrl
+            val afterReUpsert =
                 ctx.servers
-                    .upsertExclusiveStoredCredentials(
+                    .upsert(
                         initial.copy(id = "srv-ignored", encryptedToken = "v1:iv2.ct2", externalUrl = null, updatedAtMs = 350L),
                     ).shouldBeRight()
-            afterExclusive.externalUrl shouldBe "https://media.example.com/plex"
+            afterReUpsert.externalUrl shouldBe "https://media.example.com/plex"
 
             // updateCredentials preserves existing externalUrl
             val afterCredUpdate =
@@ -502,12 +502,12 @@ private fun FunSpecRootScope.mediaServerSlugGenerationTests(ctxProvider: () -> C
             first.toString() shouldBe
                 "MediaServerRecord(id=srv-a, slug=living-room-plex, name=Living Room Plex, serverType=PLEX, " +
                 "machineId=m-a, baseUrl=http://plex.local:32400, externalUrl=null, encryptedToken=null, " +
-                "clientIdentifier=null, createdAtMs=100, updatedAtMs=100)"
+                "clientIdentifier=null, pollIntervalSeconds=null, websocketEnabled=null, createdAtMs=100, updatedAtMs=100)"
 
             // Reconnect by machineId with new id and renamed display name preserves both id and slug.
             val reconnected =
                 ctx.servers
-                    .upsertExclusiveStoredCredentials(
+                    .upsert(
                         sampleServer(id = "srv-ignored", name = "Brand New Name", machineId = "m-a", createdAtMs = 999L, updatedAtMs = 500L)
                             .copy(slug = "should-not-overwrite", encryptedToken = "enc-tok"),
                     ).shouldBeRight()
@@ -608,9 +608,9 @@ private fun FunSpecRootScope.mediaServerSlugUpdateTests(ctxProvider: () -> Contr
     }
 }
 
-private fun FunSpecRootScope.mediaServerExclusiveCredentialTests(ctxProvider: () -> ContractContext) {
-    context("MediaServerRepository exclusive stored credentials") {
-        test("upsertExclusiveStoredCredentials clears prior same-type tokens while preserving rows and child data") {
+private fun FunSpecRootScope.mediaServerMultiInstanceCredentialTests(ctxProvider: () -> ContractContext) {
+    context("MediaServerRepository multi-instance stored credentials and V42 runtime settings") {
+        test("additive upsert keeps multiple same-type stored credentials active and persists poll/ws overrides") {
             val ctx = ctxProvider()
             val plexA =
                 sampleServer(
@@ -623,7 +623,9 @@ private fun FunSpecRootScope.mediaServerExclusiveCredentialTests(ctxProvider: ()
                     serverType = "plex",
                     baseUrl = "http://plex-a.local:32400",
                     encryptedToken = "v1:iv-a.ct-a",
-                    clientIdentifier = "cid-miru",
+                    clientIdentifier = "cid-miru-a",
+                    pollIntervalSeconds = 15,
+                    websocketEnabled = false,
                 )
             val jellyfin =
                 sampleServer(
@@ -639,8 +641,12 @@ private fun FunSpecRootScope.mediaServerExclusiveCredentialTests(ctxProvider: ()
                     clientIdentifier = "cid-jf",
                 )
 
-            ctx.servers.upsertExclusiveStoredCredentials(plexA).shouldBeRight()
-            ctx.servers.upsertExclusiveStoredCredentials(jellyfin).shouldBeRight()
+            val savedA = ctx.servers.upsert(plexA).shouldBeRight()
+            savedA.pollIntervalSeconds shouldBe 15
+            savedA.websocketEnabled shouldBe false
+            val savedJf = ctx.servers.upsert(jellyfin).shouldBeRight()
+            savedJf.pollIntervalSeconds.shouldBeNull()
+            savedJf.websocketEnabled.shouldBeNull()
 
             val userA = sampleUser(id = "u-plex-a", serverId = "srv-plex-a", externalUserId = "1", username = "alice")
             ctx.users.upsert(userA).shouldBeRight()
@@ -675,29 +681,37 @@ private fun FunSpecRootScope.mediaServerExclusiveCredentialTests(ctxProvider: ()
                     serverType = "plex",
                     baseUrl = "http://plex-b.local:32400",
                     encryptedToken = "v1:iv-b.ct-b",
-                    clientIdentifier = "cid-miru",
+                    clientIdentifier = "cid-miru-b",
+                    pollIntervalSeconds = 45,
+                    websocketEnabled = true,
                 )
-            val savedB = ctx.servers.upsertExclusiveStoredCredentials(plexB).shouldBeRight()
+            val savedB = ctx.servers.upsert(plexB).shouldBeRight()
             savedB.id shouldBe "srv-plex-b"
             savedB.encryptedToken shouldBe "v1:iv-b.ct-b"
+            savedB.pollIntervalSeconds shouldBe 45
+            savedB.websocketEnabled shouldBe true
 
-            // Prior Plex A row is preserved with null encryptedToken; Jellyfin token and Plex A child data stay intact
+            // Both Plex servers and Jellyfin retain their stored credentials and runtime settings concurrently
             val reloadedA = ctx.servers.findById("srv-plex-a").shouldBeRight().shouldNotBeNull()
-            reloadedA.encryptedToken.shouldBeNull()
-            reloadedA.clientIdentifier shouldBe "cid-miru"
+            reloadedA.encryptedToken shouldBe "v1:iv-a.ct-a"
+            reloadedA.clientIdentifier shouldBe "cid-miru-a"
+            reloadedA.pollIntervalSeconds shouldBe 15
+            reloadedA.websocketEnabled shouldBe false
             ctx.servers.findById("srv-jf").shouldBeRight().shouldNotBeNull().encryptedToken shouldBe "v1:iv-jf.ct-jf"
             ctx.users.findByServer("srv-plex-a").shouldBeRight() shouldHaveSize 1
             ctx.library.findSectionsByServer("srv-plex-a").shouldBeRight() shouldHaveSize 1
             ctx.history.query(HistoryFilter(serverId = "srv-plex-a")).shouldBeRight().totalCount shouldBe 1L
 
-            // Switching back to Plex A by machineId reuses original id and createdAtMs and clears Plex B token
+            // Re-upserting Plex A by machineId with null poll/ws preserves existing runtime settings and original id/createdAtMs
             val reactivatedA =
-                ctx.servers.upsertExclusiveStoredCredentials(
+                ctx.servers.upsert(
                     plexA.copy(
                         id = "ignored-new-id",
                         name = "Plex A Returned",
                         baseUrl = "https://plex-a.example.com:32400",
                         encryptedToken = "v1:iv-a2.ct-a2",
+                        pollIntervalSeconds = null,
+                        websocketEnabled = null,
                         createdAtMs = 999L,
                         updatedAtMs = 300L,
                     ),
@@ -705,7 +719,10 @@ private fun FunSpecRootScope.mediaServerExclusiveCredentialTests(ctxProvider: ()
             reactivatedA.id shouldBe "srv-plex-a"
             reactivatedA.createdAtMs shouldBe 100L
             reactivatedA.encryptedToken shouldBe "v1:iv-a2.ct-a2"
-            ctx.servers.findById("srv-plex-b").shouldBeRight().shouldNotBeNull().encryptedToken.shouldBeNull()
+            reactivatedA.pollIntervalSeconds shouldBe 15
+            reactivatedA.websocketEnabled shouldBe false
+            // Plex B remains untouched and active
+            ctx.servers.findById("srv-plex-b").shouldBeRight().shouldNotBeNull().encryptedToken shouldBe "v1:iv-b.ct-b"
         }
     }
 }

@@ -114,7 +114,7 @@ Miru caches proxied and locally compressed artwork thumbnails in a bounded in-me
 | `ARTWORK_CACHE_NEGATIVE_TTL_SECONDS` | `300` | Short TTL in seconds for negative-caching upstream `404 Not Found` artwork misses (0 to 3600; `0` disables negative caching). |
 | `ARTWORK_CACHE_DISK_MAX_MB` | `128` | On-disk L2 artwork cache budget in MiB (0 to 4096; `0` disables disk caching). |
 | `ARTWORK_CACHE_DISK_TTL_SECONDS` | `604800` | On-disk L2 artwork cache TTL in seconds (60 to 2592000; default 7 days). |
-| `ARTWORK_CACHE_DISK_DIR` | *(auto)* | Optional directory for the L2 disk cache. Defaults to `<sqlite-dir>/cache/artwork` on SQLite (persistent on `/data`), or a writable non-`tmpfs` `/data/cache/artwork` (or temp dir) on PostgreSQL. Never auto-defaults to `tmpfs`. |
+| `ARTWORK_CACHE_DISK_DIR` | *(auto)* | Optional directory for the L2 disk cache. Defaults to `<sqlite-dir>/cache/artwork` on SQLite (persistent on `/data`), or a writable non-`tmpfs` `/data/cache/artwork` on PostgreSQL. Never auto-defaults to `tmpfs` or the system temp directory. |
 
 ## Tautulli API
 

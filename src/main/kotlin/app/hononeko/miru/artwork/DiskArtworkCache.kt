@@ -42,6 +42,9 @@ private const val WALK_MAX_DEPTH = 2
 private val ENVELOPE_MAGIC = byteArrayOf('M'.code.toByte(), 'A'.code.toByte(), 'C'.code.toByte(), 1)
 private val OWNER_DIR_PERMS = PosixFilePermissions.fromString("rwx------")
 private val OWNER_FILE_PERMS = PosixFilePermissions.fromString("rw-------")
+private val OWNER_DIR_ATTR = PosixFilePermissions.asFileAttribute(OWNER_DIR_PERMS)
+private val OWNER_FILE_ATTR = PosixFilePermissions.asFileAttribute(OWNER_FILE_PERMS)
+private val CREATE_NEW_WRITE_OPTIONS = setOf(StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
 
 /**
  * Bounded local disk LRU artwork cache implementing [ArtworkCacheStore].
@@ -186,8 +189,7 @@ class DiskArtworkCache private constructor(
     }
 
     private fun initializeFromDisk() {
-        Files.createDirectories(rootDir)
-        applyPosixPermissionsBestEffort(rootDir, OWNER_DIR_PERMS)
+        createOwnerOnlyDirectories(rootDir)
 
         val now = clock()
         val discovered = mutableListOf<Triple<String, DiskEntryMeta, Long>>()
@@ -265,12 +267,10 @@ class DiskArtworkCache private constructor(
         return try {
             val parent = targetPath.parent
             if (parent != null && !Files.exists(parent)) {
-                Files.createDirectories(parent)
-                applyPosixPermissionsBestEffort(parent, OWNER_DIR_PERMS)
+                createOwnerOnlyDirectories(parent)
             }
             tmpPath = targetPath.resolveSibling("${targetPath.fileName}.${UUID.randomUUID()}$TEMP_FILE_SUFFIX")
-            Files.write(tmpPath, data, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
-            applyPosixPermissionsBestEffort(tmpPath, OWNER_FILE_PERMS)
+            writeOwnerOnlyFile(tmpPath, data)
             try {
                 Files.move(tmpPath, targetPath, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
             } catch (_: AtomicMoveNotSupportedException) {
@@ -465,6 +465,32 @@ class DiskArtworkCache private constructor(
             } catch (_: IOException) {
                 null
             }
+
+        private fun createOwnerOnlyDirectories(dir: Path) {
+            try {
+                Files.createDirectories(dir, OWNER_DIR_ATTR)
+            } catch (_: UnsupportedOperationException) {
+                Files.createDirectories(dir)
+            }
+            applyPosixPermissionsBestEffort(dir, OWNER_DIR_PERMS)
+        }
+
+        private fun writeOwnerOnlyFile(
+            path: Path,
+            data: ByteArray,
+        ) {
+            try {
+                Files.newByteChannel(path, CREATE_NEW_WRITE_OPTIONS, OWNER_FILE_ATTR).use { channel ->
+                    val buffer = ByteBuffer.wrap(data)
+                    while (buffer.hasRemaining()) {
+                        channel.write(buffer)
+                    }
+                }
+            } catch (_: UnsupportedOperationException) {
+                Files.write(path, data, StandardOpenOption.CREATE_NEW, StandardOpenOption.WRITE)
+                applyPosixPermissionsBestEffort(path, OWNER_FILE_PERMS)
+            }
+        }
 
         private fun applyPosixPermissionsBestEffort(
             path: Path,

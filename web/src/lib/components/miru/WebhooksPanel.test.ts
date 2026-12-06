@@ -31,6 +31,7 @@ function makeTargets(): WebhookTargetDto[] {
 			transcodeSwOnly: false,
 			bandwidthThresholdMbps: 50,
 			bandwidthWanOnly: true,
+			staleMediaUnwatchedDays: 180,
 			serverScope: 'ALL',
 			serverIds: [],
 			createdAtMs: 1_700_000_000_000,
@@ -164,6 +165,7 @@ describe('WebhooksPanel', () => {
 				transcodeSwOnly: false,
 				bandwidthThresholdMbps: 50,
 				bandwidthWanOnly: true,
+				staleMediaUnwatchedDays: 180,
 				serverScope: 'ALL',
 				serverIds: [],
 				createdAtMs: Date.now(),
@@ -1286,5 +1288,89 @@ describe('WebhooksPanel', () => {
 		} finally {
 			vi.useRealTimers();
 		}
+	});
+
+	it('configures library.stale_media_detected with inline staleMediaUnwatchedDays validation and summary', async () => {
+		const staleTarget: WebhookTargetDto = {
+			...makeTargets()[0],
+			id: 'wh-hygiene',
+			name: 'Hygiene Digest',
+			subscribedEvents: ['library.stale_media_detected'],
+			staleMediaUnwatchedDays: 90
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/webhooks') {
+				return {
+					data: { targets: [staleTarget], encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/webhooks/deliveries') {
+				return {
+					data: { items: [], totalCount: 0, limit: 20, offset: 0 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			data: {
+				...staleTarget,
+				id: 'wh-hygiene-new',
+				name: 'Cleanup Automation',
+				staleMediaUnwatchedDays: 120
+			},
+			response: new Response(null, { status: 201 })
+		} as never);
+
+		render(WebhooksPanel, { props: { servers: makeServers() } });
+
+		await waitFor(() => {
+			expect(screen.getByText('Hygiene Digest')).toBeTruthy();
+			expect(screen.getByText('Unwatched ≥ 90d')).toBeTruthy();
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /Add Webhook/i }));
+		await waitFor(() => expect(screen.getByRole('heading', { name: 'Add Outbound Webhook' })).toBeTruthy());
+
+		await fireEvent.input(screen.getByLabelText('Target Name'), {
+			target: { value: 'Cleanup Automation' }
+		});
+		await fireEvent.input(screen.getByLabelText('Destination URL'), {
+			target: { value: 'http://192.168.1.50:9000/cleanup' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await waitFor(() => expect(screen.getByLabelText('Search webhook events')).toBeTruthy());
+
+		const categoryNav = screen.getAllByRole('navigation', { name: 'Webhook event categories' })[1];
+		await fireEvent.click(within(categoryNav).getByRole('button', { name: /Library & Imports/i }));
+		await fireEvent.click(screen.getByLabelText(/Stale Media Digest/i));
+
+		const daysInput = screen.getByLabelText(/Unwatched Threshold \(days\)/i) as HTMLInputElement;
+		expect(daysInput.value).toBe('180');
+
+		// Invalid threshold (0) triggers inline validation error
+		await fireEvent.input(daysInput, { target: { value: '0' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await waitFor(() => {
+			expect(screen.getByRole('alert').textContent).toContain('between 1 and 3650');
+		});
+
+		// Valid threshold submits staleMediaUnwatchedDays
+		await fireEvent.input(daysInput, { target: { value: '120' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Continue/i }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Create Webhook' }));
+
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks', {
+				body: expect.objectContaining({
+					name: 'Cleanup Automation',
+					subscribedEvents: ['library.stale_media_detected'],
+					staleMediaUnwatchedDays: 120
+				})
+			});
+		});
 	});
 });

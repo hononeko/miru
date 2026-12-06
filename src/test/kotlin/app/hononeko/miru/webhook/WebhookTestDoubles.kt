@@ -123,6 +123,7 @@ fun testWebhookTarget(
     transcodeSwOnly: Boolean = false,
     bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
     bandwidthWanOnly: Boolean = true,
+    staleMediaUnwatchedDays: Int = WebhookTargetRecord.DEFAULT_STALE_MEDIA_UNWATCHED_DAYS,
     serverScope: WebhookServerScope = WebhookServerScope.ALL,
     serverIds: List<String> = emptyList(),
 ): WebhookTargetRecord =
@@ -140,6 +141,7 @@ fun testWebhookTarget(
         transcodeSwOnly = transcodeSwOnly,
         bandwidthThresholdMbps = bandwidthThresholdMbps,
         bandwidthWanOnly = bandwidthWanOnly,
+        staleMediaUnwatchedDays = staleMediaUnwatchedDays,
         serverScope = serverScope,
         serverIds = serverIds,
         createdAtMs = 1_000L,

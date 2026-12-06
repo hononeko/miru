@@ -28,8 +28,10 @@ import kotlinx.serialization.json.booleanOrNull
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.encodeToJsonElement
 import kotlinx.serialization.json.int
+import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import kotlinx.serialization.json.long
 import kotlinx.serialization.json.longOrNull
 import java.io.File
 import java.util.concurrent.atomic.AtomicInteger
@@ -521,6 +523,95 @@ class WebhookRailTest :
             rateLimited[0].payload.server shouldBe null
             MiruJson.encodeToJsonElement(rateLimited[0].payload).jsonObject shouldNotContainKey "server"
         }
+
+        test("routes library.stale_media_detected by per-target unwatchedDays threshold and server scope") {
+            val target90 =
+                testWebhookTarget(
+                    id = "wh-90",
+                    events = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
+                    staleMediaUnwatchedDays = 90,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-1"),
+                    cooldownSeconds = 0,
+                )
+            val target180 =
+                testWebhookTarget(
+                    id = "wh-180",
+                    events = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
+                    staleMediaUnwatchedDays = 180,
+                    serverScope = WebhookServerScope.ALL,
+                    cooldownSeconds = 0,
+                )
+            val targetOtherServer =
+                testWebhookTarget(
+                    id = "wh-srv2",
+                    events = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
+                    staleMediaUnwatchedDays = 90,
+                    serverScope = WebhookServerScope.SELECTED,
+                    serverIds = listOf("srv-2"),
+                    cooldownSeconds = 0,
+                )
+            val resolver =
+                FakeWebhookContextResolver(
+                    servers = mapOf("srv-1" to defaultTestServer),
+                    defaultServer = defaultTestServer,
+                    users = mapOf("u-1" to defaultTestUser),
+                )
+            val (rail, _) =
+                createInMemoryWebhookRail(
+                    targets = listOf(target90, target180, targetOtherServer),
+                    resolver = resolver,
+                )
+
+            val event90 =
+                WebhookEvent.LibraryStaleMediaDetected(
+                    serverId = "srv-1",
+                    sectionKey = "1",
+                    sectionTitle = "Movies",
+                    sectionType = "movie",
+                    unwatchedDays = 90,
+                    totalStaleCount = 52L,
+                    totalReclaimableBytes = 500_000_000_000L,
+                    neverPlayedCount = 20L,
+                    truncated = true,
+                    items =
+                        listOf(
+                            StaleMediaWebhookItem(
+                                ratingKey = "m-1",
+                                mediaType = "movie",
+                                title = "Big Movie",
+                                year = 2020,
+                                fileSizeBytes = 25_000_000_000L,
+                                videoResolution = "4k",
+                                addedAtMs = 1_000L,
+                                lastPlayedAtMs = null,
+                                daysSinceAdded = 200L,
+                                daysSinceLastPlayed = null,
+                                playCount = 0L,
+                            ),
+                        ),
+                    timestampMs = 10_000L,
+                )
+
+            val delivered = rail.process(event90)
+            delivered.map { it.target.id } shouldBe listOf("wh-90")
+            val details = delivered.single().payload.details
+            details["sectionKey"]?.jsonPrimitive?.content shouldBe "1"
+            details["sectionTitle"]?.jsonPrimitive?.content shouldBe "Movies"
+            details["sectionType"]?.jsonPrimitive?.content shouldBe "movie"
+            details["unwatchedDays"]?.jsonPrimitive?.int shouldBe 90
+            details["totalStaleCount"]?.jsonPrimitive?.long shouldBe 52L
+            details["totalReclaimableBytes"]?.jsonPrimitive?.long shouldBe 500_000_000_000L
+            details["neverPlayedCount"]?.jsonPrimitive?.long shouldBe 20L
+            details["truncated"]?.jsonPrimitive?.boolean shouldBe true
+            val firstItem = details["items"]!!.jsonArray.single().jsonObject
+            firstItem["ratingKey"]?.jsonPrimitive?.content shouldBe "m-1"
+            firstItem["title"]?.jsonPrimitive?.content shouldBe "Big Movie"
+            firstItem["daysSinceAdded"]?.jsonPrimitive?.long shouldBe 200L
+            firstItem shouldNotContainKey "grandparentTitle"
+            firstItem shouldNotContainKey "lastPlayedAtMs"
+            firstItem shouldNotContainKey "daysSinceLastPlayed"
+        }
     })
 
 private fun sw4kSession() =
@@ -696,6 +787,36 @@ private fun emitSampleOperationalEvents(
     )
     emitted.emit(WebhookEvent.LibrarySyncCompleted("srv-1", "DEEP", 2, 150, 2, 1, 84_000L))
     emitted.emit(WebhookEvent.LibrarySyncFailed("srv-1", "DEEP", 1, 1, "timeout", 85_000L))
+    emitted.emit(
+        WebhookEvent.LibraryStaleMediaDetected(
+            serverId = "srv-1",
+            sectionKey = "1",
+            sectionTitle = "Movies",
+            sectionType = "movie",
+            unwatchedDays = 180,
+            totalStaleCount = 2L,
+            totalReclaimableBytes = 30_000_000_000L,
+            neverPlayedCount = 1L,
+            truncated = false,
+            items =
+                listOf(
+                    StaleMediaWebhookItem(
+                        ratingKey = "m-10",
+                        mediaType = "movie",
+                        title = "Old Sci-Fi",
+                        year = 2019,
+                        fileSizeBytes = 20_000_000_000L,
+                        videoResolution = "4k",
+                        addedAtMs = 1_000L,
+                        lastPlayedAtMs = 2_000L,
+                        daysSinceAdded = 365L,
+                        daysSinceLastPlayed = 200L,
+                        playCount = 1L,
+                    ),
+                ),
+            timestampMs = 85_500L,
+        ),
+    )
     emitted.emit(WebhookEvent.UserAdded("srv-1", "u-1", "ext-1", "alice", false, 86_000L))
     emitted.emit(WebhookEvent.UserAccessRevoked("srv-1", "u-1", "ext-1", "alice", 87_000L))
     emitted.emit(WebhookEvent.AuthUnlinkedUserLogin("acc-1", "carol", "OIDC", "carol@example.com", true, 88_000L))

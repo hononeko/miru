@@ -79,6 +79,7 @@
 	const historyError = $derived(historyQuery.error);
 
 	const CRON_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
+	const CRON_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
 
 	function describeCron(cron: string): string {
 		const parts = cron.trim().split(/\s+/);
@@ -106,6 +107,14 @@
 			}
 			if (/^\d+$/.test(min) && /^\d+$/.test(hour)) {
 				return `Daily at ${String(Number(hour)).padStart(2, '0')}:${String(Number(min)).padStart(2, '0')} UTC`;
+			}
+		}
+		if (/^\d+$/.test(min) && /^\d+$/.test(hour) && dom === '*' && month === '*' && /^[0-7]$/.test(dow)) {
+			const d = Number(dow) % 7;
+			const h = Number(hour);
+			const mi = Number(min);
+			if (h >= 0 && h <= 23 && mi >= 0 && mi <= 59) {
+				return `Weekly on ${CRON_DAY_NAMES[d]} at ${String(h).padStart(2, '0')}:${String(mi).padStart(2, '0')} UTC`;
 			}
 		}
 		if (/^\d+$/.test(min) && /^\d+$/.test(hour) && /^\d+$/.test(dom) && /^\d+$/.test(month) && dow === '*') {

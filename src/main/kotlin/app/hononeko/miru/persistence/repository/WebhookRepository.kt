@@ -126,6 +126,7 @@ class ExposedWebhookTargetRepository(
                 it[transcodeSwOnly] = record.transcodeSwOnly
                 it[bandwidthThresholdMbps] = record.bandwidthThresholdMbps
                 it[bandwidthWanOnly] = record.bandwidthWanOnly
+                it[staleMediaUnwatchedDays] = record.staleMediaUnwatchedDays
                 it[serverScope] = record.serverScope.name
                 it[createdAtMs] = record.createdAtMs
                 it[updatedAtMs] = record.updatedAtMs
@@ -154,6 +155,7 @@ class ExposedWebhookTargetRepository(
                     it[transcodeSwOnly] = record.transcodeSwOnly
                     it[bandwidthThresholdMbps] = record.bandwidthThresholdMbps
                     it[bandwidthWanOnly] = record.bandwidthWanOnly
+                    it[staleMediaUnwatchedDays] = record.staleMediaUnwatchedDays
                     it[serverScope] = record.serverScope.name
                     it[updatedAtMs] = record.updatedAtMs
                 }
@@ -356,6 +358,7 @@ private fun ResultRow.toWebhookTargetRecord(serverIds: List<String>): WebhookTar
         transcodeSwOnly = this[WebhookTargetsTable.transcodeSwOnly],
         bandwidthThresholdMbps = this[WebhookTargetsTable.bandwidthThresholdMbps],
         bandwidthWanOnly = this[WebhookTargetsTable.bandwidthWanOnly],
+        staleMediaUnwatchedDays = this[WebhookTargetsTable.staleMediaUnwatchedDays],
         serverScope = parseServerScope(this[WebhookTargetsTable.serverScope]),
         serverIds = serverIds,
         createdAtMs = this[WebhookTargetsTable.createdAtMs],

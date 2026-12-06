@@ -25,6 +25,7 @@ data class WebhookTargetDto(
     val transcodeSwOnly: Boolean = false,
     val bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
     val bandwidthWanOnly: Boolean = true,
+    val staleMediaUnwatchedDays: Int = WebhookTargetRecord.DEFAULT_STALE_MEDIA_UNWATCHED_DAYS,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
@@ -55,6 +56,7 @@ data class CreateWebhookTargetRequest(
     val transcodeSwOnly: Boolean = false,
     val bandwidthThresholdMbps: Int = WebhookTargetRecord.DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
     val bandwidthWanOnly: Boolean = true,
+    val staleMediaUnwatchedDays: Int = WebhookTargetRecord.DEFAULT_STALE_MEDIA_UNWATCHED_DAYS,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
 ) {
@@ -66,6 +68,7 @@ data class CreateWebhookTargetRequest(
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
             "transcode4kOnly=$transcode4kOnly, transcodeSwOnly=$transcodeSwOnly, " +
             "bandwidthThresholdMbps=$bandwidthThresholdMbps, bandwidthWanOnly=$bandwidthWanOnly, " +
+            "staleMediaUnwatchedDays=$staleMediaUnwatchedDays, " +
             "serverScope=$serverScope, serverIds=$serverIds)"
 }
 
@@ -89,6 +92,7 @@ data class UpdateWebhookTargetRequest(
     val transcodeSwOnly: Boolean? = null,
     val bandwidthThresholdMbps: Int? = null,
     val bandwidthWanOnly: Boolean? = null,
+    val staleMediaUnwatchedDays: Int? = null,
     val serverScope: WebhookServerScope? = null,
     val serverIds: List<String>? = null,
 ) {
@@ -101,6 +105,7 @@ data class UpdateWebhookTargetRequest(
             "bufferingSpikeThreshold=$bufferingSpikeThreshold, bufferingWindowSeconds=$bufferingWindowSeconds, " +
             "transcode4kOnly=$transcode4kOnly, transcodeSwOnly=$transcodeSwOnly, " +
             "bandwidthThresholdMbps=$bandwidthThresholdMbps, bandwidthWanOnly=$bandwidthWanOnly, " +
+            "staleMediaUnwatchedDays=$staleMediaUnwatchedDays, " +
             "serverScope=$serverScope, serverIds=$serverIds)"
 }
 

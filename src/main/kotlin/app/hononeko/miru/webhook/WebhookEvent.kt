@@ -32,6 +32,38 @@ fun interface WebhookEmitter {
     }
 }
 
+@Suppress("LongParameterList")
+data class StaleMediaWebhookItem(
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val grandparentTitle: String? = null,
+    val year: Int? = null,
+    val fileSizeBytes: Long? = null,
+    val videoResolution: String? = null,
+    val addedAtMs: Long,
+    val lastPlayedAtMs: Long? = null,
+    val daysSinceAdded: Long,
+    val daysSinceLastPlayed: Long? = null,
+    val playCount: Long = 0,
+) {
+    fun toJsonObject(): JsonObject =
+        buildJsonObject {
+            put("ratingKey", ratingKey)
+            put("mediaType", mediaType)
+            put("title", title)
+            grandparentTitle?.takeIf { it.isNotBlank() }?.let { put("grandparentTitle", it) }
+            year?.let { put("year", it) }
+            fileSizeBytes?.let { put("fileSizeBytes", it) }
+            videoResolution?.takeIf { it.isNotBlank() }?.let { put("videoResolution", it) }
+            put("addedAtMs", addedAtMs)
+            lastPlayedAtMs?.let { put("lastPlayedAtMs", it) }
+            put("daysSinceAdded", daysSinceAdded)
+            daysSinceLastPlayed?.let { put("daysSinceLastPlayed", it) }
+            put("playCount", playCount)
+        }
+}
+
 /**
  * Typed domain events that flow across [WebhookRail]. Each variant declares its [eventType],
  * [cooldownScope], optional target-specific matching, and `details` JSON payload.
@@ -595,6 +627,41 @@ sealed interface WebhookEvent {
                 put("failedSections", failedSections)
                 put("reason", WebhookUrlSafety.sanitizeErrorMessage(reason))
             }
+    }
+
+    @Suppress("LongParameterList")
+    data class LibraryStaleMediaDetected(
+        override val serverId: String,
+        val sectionKey: String,
+        val sectionTitle: String,
+        val sectionType: String,
+        val unwatchedDays: Int,
+        val totalStaleCount: Long,
+        val totalReclaimableBytes: Long,
+        val neverPlayedCount: Long,
+        val truncated: Boolean,
+        val items: List<StaleMediaWebhookItem>,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED
+        override val userId: String? = null
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = "$serverId:$sectionKey"
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject? {
+            if (target.staleMediaUnwatchedDays != unwatchedDays) return null
+            return buildJsonObject {
+                put("sectionKey", sectionKey)
+                put("sectionTitle", sectionTitle)
+                put("sectionType", sectionType)
+                put("unwatchedDays", unwatchedDays)
+                put("totalStaleCount", totalStaleCount)
+                put("totalReclaimableBytes", totalReclaimableBytes)
+                put("neverPlayedCount", neverPlayedCount)
+                put("truncated", truncated)
+                put("items", JsonArray(items.map { it.toJsonObject() }))
+            }
+        }
     }
 
     data class UserNewDevice(

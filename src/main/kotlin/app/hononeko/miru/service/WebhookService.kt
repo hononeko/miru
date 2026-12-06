@@ -78,6 +78,7 @@ class WebhookService(
                 bufferingSpikeThreshold = request.bufferingSpikeThreshold,
                 bufferingWindowSeconds = request.bufferingWindowSeconds,
                 bandwidthThresholdMbps = request.bandwidthThresholdMbps,
+                staleMediaUnwatchedDays = request.staleMediaUnwatchedDays,
             ).bind()
 
             val (serverScope, serverIds) = resolveCreateServerScope(request.serverScope, request.serverIds).bind()
@@ -104,6 +105,7 @@ class WebhookService(
                     transcodeSwOnly = request.transcodeSwOnly,
                     bandwidthThresholdMbps = request.bandwidthThresholdMbps,
                     bandwidthWanOnly = request.bandwidthWanOnly,
+                    staleMediaUnwatchedDays = request.staleMediaUnwatchedDays,
                     serverScope = serverScope,
                     serverIds = serverIds,
                     createdAtMs = nowMs,
@@ -139,12 +141,14 @@ class WebhookService(
             val bufferingSpikeThreshold = request.bufferingSpikeThreshold ?: existing.bufferingSpikeThreshold
             val bufferingWindowSeconds = request.bufferingWindowSeconds ?: existing.bufferingWindowSeconds
             val bandwidthThresholdMbps = request.bandwidthThresholdMbps ?: existing.bandwidthThresholdMbps
+            val staleMediaUnwatchedDays = request.staleMediaUnwatchedDays ?: existing.staleMediaUnwatchedDays
             validateThresholds(
                 cooldownSeconds = cooldownSeconds,
                 concurrentStreamThreshold = concurrentStreamThreshold,
                 bufferingSpikeThreshold = bufferingSpikeThreshold,
                 bufferingWindowSeconds = bufferingWindowSeconds,
                 bandwidthThresholdMbps = bandwidthThresholdMbps,
+                staleMediaUnwatchedDays = staleMediaUnwatchedDays,
             ).bind()
 
             val (serverScope, serverIds) = resolveUpdatedServerScope(existing, request).bind()
@@ -168,6 +172,7 @@ class WebhookService(
                     transcodeSwOnly = request.transcodeSwOnly ?: existing.transcodeSwOnly,
                     bandwidthThresholdMbps = bandwidthThresholdMbps,
                     bandwidthWanOnly = request.bandwidthWanOnly ?: existing.bandwidthWanOnly,
+                    staleMediaUnwatchedDays = staleMediaUnwatchedDays,
                     serverScope = serverScope,
                     serverIds = serverIds,
                     updatedAtMs = clock(),
@@ -429,12 +434,14 @@ class WebhookService(
             WebhookEventType.entries.filter { it in resolved }
         }
 
+    @Suppress("LongParameterList")
     private fun validateThresholds(
         cooldownSeconds: Int,
         concurrentStreamThreshold: Int,
         bufferingSpikeThreshold: Int,
         bufferingWindowSeconds: Int,
         bandwidthThresholdMbps: Int,
+        staleMediaUnwatchedDays: Int,
     ): Either<MiruError.ValidationError, Unit> =
         either {
             val fieldErrors = linkedMapOf<String, String>()
@@ -473,6 +480,14 @@ class WebhookService(
                 fieldErrors["bandwidthThresholdMbps"] =
                     "must be between ${WebhookTargetRecord.MIN_BANDWIDTH_THRESHOLD_MBPS} " +
                     "and ${WebhookTargetRecord.MAX_BANDWIDTH_THRESHOLD_MBPS}"
+            }
+            if (
+                staleMediaUnwatchedDays !in
+                WebhookTargetRecord.MIN_STALE_MEDIA_UNWATCHED_DAYS..WebhookTargetRecord.MAX_STALE_MEDIA_UNWATCHED_DAYS
+            ) {
+                fieldErrors["staleMediaUnwatchedDays"] =
+                    "must be between ${WebhookTargetRecord.MIN_STALE_MEDIA_UNWATCHED_DAYS} " +
+                    "and ${WebhookTargetRecord.MAX_STALE_MEDIA_UNWATCHED_DAYS}"
             }
             ensure(fieldErrors.isEmpty()) {
                 MiruError.ValidationError(
@@ -760,6 +775,7 @@ class WebhookService(
             transcodeSwOnly = transcodeSwOnly,
             bandwidthThresholdMbps = bandwidthThresholdMbps,
             bandwidthWanOnly = bandwidthWanOnly,
+            staleMediaUnwatchedDays = staleMediaUnwatchedDays,
             serverScope = serverScope,
             serverIds = serverIds,
             createdAtMs = createdAtMs,

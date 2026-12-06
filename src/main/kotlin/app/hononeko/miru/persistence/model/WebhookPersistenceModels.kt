@@ -68,6 +68,9 @@ enum class WebhookEventType(
     @SerialName("library.sync_failed")
     LIBRARY_SYNC_FAILED("library.sync_failed"),
 
+    @SerialName("library.stale_media_detected")
+    LIBRARY_STALE_MEDIA_DETECTED("library.stale_media_detected"),
+
     @SerialName("user.new_device")
     USER_NEW_DEVICE("user.new_device"),
 
@@ -132,6 +135,7 @@ data class WebhookTargetRecord(
     val transcodeSwOnly: Boolean = false,
     val bandwidthThresholdMbps: Int = DEFAULT_BANDWIDTH_THRESHOLD_MBPS,
     val bandwidthWanOnly: Boolean = true,
+    val staleMediaUnwatchedDays: Int = DEFAULT_STALE_MEDIA_UNWATCHED_DAYS,
     val serverScope: WebhookServerScope = WebhookServerScope.ALL,
     val serverIds: List<String> = emptyList(),
     val createdAtMs: Long,
@@ -151,7 +155,8 @@ data class WebhookTargetRecord(
             "concurrentStreamThreshold=$concurrentStreamThreshold, bufferingSpikeThreshold=$bufferingSpikeThreshold, " +
             "bufferingWindowSeconds=$bufferingWindowSeconds, transcode4kOnly=$transcode4kOnly, " +
             "transcodeSwOnly=$transcodeSwOnly, bandwidthThresholdMbps=$bandwidthThresholdMbps, " +
-            "bandwidthWanOnly=$bandwidthWanOnly, serverScope=$serverScope, serverIds=$serverIds, " +
+            "bandwidthWanOnly=$bandwidthWanOnly, staleMediaUnwatchedDays=$staleMediaUnwatchedDays, " +
+            "serverScope=$serverScope, serverIds=$serverIds, " +
             "createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
 
     companion object {
@@ -174,6 +179,10 @@ data class WebhookTargetRecord(
         const val DEFAULT_BANDWIDTH_THRESHOLD_MBPS = 50
         const val MIN_BANDWIDTH_THRESHOLD_MBPS = 1
         const val MAX_BANDWIDTH_THRESHOLD_MBPS = 10_000
+
+        const val DEFAULT_STALE_MEDIA_UNWATCHED_DAYS = 180
+        const val MIN_STALE_MEDIA_UNWATCHED_DAYS = 1
+        const val MAX_STALE_MEDIA_UNWATCHED_DAYS = 3_650
     }
 }
 

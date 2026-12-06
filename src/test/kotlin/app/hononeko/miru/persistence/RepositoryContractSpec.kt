@@ -6296,21 +6296,26 @@ private fun FunSpecRootScope.webhookServerScopeTests(ctxProvider: () -> Contract
                 afterServerDelete.matchesServer(null) shouldBe false
             }
 
-            // V24 target fields: transcodeSwOnly, bandwidthThresholdMbps, bandwidthWanOnly
+            // V24 & V40 target fields: transcodeSwOnly, bandwidthThresholdMbps, bandwidthWanOnly, staleMediaUnwatchedDays
+            singleScoped.staleMediaUnwatchedDays shouldBe WebhookTargetRecord.DEFAULT_STALE_MEDIA_UNWATCHED_DAYS
             val withFilters =
                 singleScoped.copy(
                     serverScope = WebhookServerScope.ALL,
                     serverIds = emptyList(),
+                    subscribedEvents = listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED),
                     transcodeSwOnly = true,
                     bandwidthThresholdMbps = 125,
                     bandwidthWanOnly = false,
+                    staleMediaUnwatchedDays = 90,
                     updatedAtMs = 4_000L,
                 )
             ctx.webhookTargets.update(withFilters).shouldBeRight() shouldBe true
             ctx.webhookTargets.findById("wh-scoped").shouldBeRight().shouldNotBeNull().let { reloaded ->
+                reloaded.subscribedEvents shouldBe listOf(WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED)
                 reloaded.transcodeSwOnly shouldBe true
                 reloaded.bandwidthThresholdMbps shouldBe 125
                 reloaded.bandwidthWanOnly shouldBe false
+                reloaded.staleMediaUnwatchedDays shouldBe 90
             }
         }
 

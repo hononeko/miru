@@ -25,6 +25,7 @@
 		| 'bufferingSpikes'
 		| 'bufferingWindow'
 		| 'bandwidth'
+		| 'staleMediaDays'
 		| null;
 
 	type Props = {
@@ -36,6 +37,7 @@
 		bufferingWindowSeconds: string;
 		bandwidthThresholdMbps: string;
 		bandwidthWanOnly: boolean;
+		staleMediaUnwatchedDays?: string;
 		initialCategory?: 'all' | 'selected' | string;
 		showPresets?: boolean;
 		invalidField?: EventPickerInvalidField;
@@ -51,6 +53,7 @@
 		bufferingWindowSeconds = $bindable('120'),
 		bandwidthThresholdMbps = $bindable('50'),
 		bandwidthWanOnly = $bindable(true),
+		staleMediaUnwatchedDays = $bindable('180'),
 		initialCategory = 'all',
 		showPresets = false,
 		invalidField = null,
@@ -66,6 +69,7 @@
 	let bufferingSpikesInputEl: HTMLInputElement | undefined = $state();
 	let bufferingWindowInputEl: HTMLInputElement | undefined = $state();
 	let bandwidthInputEl: HTMLInputElement | undefined = $state();
+	let staleMediaDaysInputEl: HTMLInputElement | undefined = $state();
 
 	let initialized = false;
 	$effect(() => {
@@ -103,7 +107,7 @@
 
 	export async function revealInvalidField(field: NonNullable<EventPickerInvalidField>) {
 		searchQuery = '';
-		selectCategory('streams');
+		selectCategory(field === 'staleMediaDays' ? 'library' : 'streams');
 		await tick();
 		const targetEl =
 			field === 'concurrent'
@@ -112,7 +116,9 @@
 					? bufferingSpikesInputEl
 					: field === 'bufferingWindow'
 						? bufferingWindowInputEl
-						: bandwidthInputEl;
+						: field === 'staleMediaDays'
+							? staleMediaDaysInputEl
+							: bandwidthInputEl;
 		targetEl?.focus();
 		targetEl?.scrollIntoView?.({ block: 'nearest' });
 	}
@@ -371,6 +377,41 @@
 										<span class="font-heading font-semibold">WAN Only</span>
 									</label>
 								</div>
+							{:else if ev.key === 'library.stale_media_detected'}
+								<div class="flex flex-wrap items-center gap-2 py-1">
+									<label class="flex flex-wrap items-center gap-2 text-xs text-fg-primary">
+										<span class="font-heading font-semibold">Unwatched Threshold (days)</span>
+										<span class="text-fg-muted">Flag items unwatched for at least</span>
+										<input
+											bind:this={staleMediaDaysInputEl}
+											type="text"
+											inputmode="numeric"
+											autocomplete="off"
+											spellcheck={false}
+											maxlength={4}
+											required
+											aria-invalid={invalidField === 'staleMediaDays' ? 'true' : undefined}
+											aria-describedby={invalidField === 'staleMediaDays' ? 'webhook-form-error' : undefined}
+											value={staleMediaUnwatchedDays}
+											onkeydown={preventNonDigitKeydown}
+											onpaste={preventNonDigitPaste}
+											oninput={(e) => {
+												const clean = digitsOnly(e.currentTarget.value);
+												staleMediaUnwatchedDays = clean;
+												e.currentTarget.value = clean;
+											}}
+											class={cn(
+												'h-9 w-24 rounded-lg border bg-canvas px-2.5 py-1 font-mono text-xs tabular-nums text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring md:h-8',
+												invalidField === 'staleMediaDays' ? 'border-danger' : 'border-input-border'
+											)}
+										/>
+										<span class="text-fg-muted">days</span>
+										<span class="font-mono text-xs text-fg-muted tabular-nums">(1–3650)</span>
+									</label>
+								</div>
+								<p class="mt-1 text-xs text-fg-muted text-pretty">
+									Emits one digest per library (top 50 heaviest items). Enable <span class="font-semibold text-fg-secondary">Library Hygiene Alerts</span> in <span class="font-semibold text-fg-secondary">Admin → Tasks</span> to schedule automatic runs.
+								</p>
 							{/if}
 						</div>
 					</div>

@@ -103,6 +103,21 @@ describe('ScheduledTasksPanel', () => {
 				cronExpression: '0 12 30 11 *',
 				defaultCronExpression: '0 12 30 11 *',
 				lastSummary: 'Refreshed 2 personal wrapped snapshots'
+			},
+			{
+				...makeJobs()[0],
+				id: 'library_hygiene_alerts',
+				name: 'Library Hygiene Alerts',
+				description: 'Emits stale media digests per library.',
+				category: 'library',
+				enabled: false,
+				cronExpression: '0 5 * * 1',
+				defaultCronExpression: '0 5 * * 1',
+				lastRunAtMs: null,
+				lastStatus: null,
+				lastDurationMs: null,
+				lastSummary: null,
+				nextRunAtMs: null
 			}
 		];
 		getSpy.mockResolvedValue({
@@ -121,10 +136,13 @@ describe('ScheduledTasksPanel', () => {
 		expect(screen.getByText('Daily at 04:00 UTC')).toBeTruthy();
 		expect(screen.getByText('Yearly on Nov 30 at 12:00 UTC')).toBeTruthy();
 		expect(screen.getByText('0 12 30 11 *')).toBeTruthy();
+		expect(screen.getByText('Library Hygiene Alerts')).toBeTruthy();
+		expect(screen.getByText('Weekly on Mon at 05:00 UTC')).toBeTruthy();
+		expect(screen.getByText('0 5 * * 1')).toBeTruthy();
 		expect(screen.getByText('Removed 3 expired sessions')).toBeTruthy();
 		expect(screen.getByText('Upstream server unreachable')).toBeTruthy();
 		expect(screen.getAllByText('Succeeded').length).toBe(2);
-		expect(screen.getByText('Paused')).toBeTruthy();
+		expect(screen.getAllByText('Paused').length).toBe(2);
 	});
 
 	it('toggles job enabled state via PATCH /api/v1/admin/jobs/{id}', async () => {

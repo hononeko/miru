@@ -377,6 +377,71 @@ class ScheduledJobServiceTest :
             }
         }
 
+        test("seeds defaultEnabled = false jobs disabled with null nextRunAtMs and preserves state across manual runs") {
+            val (repo, cleanup) = createTempRepo()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val nowMs = AtomicLong(Instant.parse("2026-04-06T04:00:00Z").toEpochMilli())
+            val runs = AtomicInteger(0)
+            try {
+                val service =
+                    ScheduledJobService(
+                        repository = repo,
+                        definitions =
+                            listOf(
+                                ScheduledJobDefinition(
+                                    id = "opt_in_job",
+                                    name = "Opt-In Job",
+                                    description = "Disabled until explicitly enabled by an admin",
+                                    category = "library",
+                                    defaultCron = "0 5 * * 1",
+                                    defaultEnabled = false,
+                                    action = {
+                                        runs.incrementAndGet()
+                                        "Ran opt-in".right()
+                                    },
+                                ),
+                            ),
+                        scope = scope,
+                        clock = { nowMs.get() },
+                    )
+
+                // Before seeding: view reflects defaultEnabled = false and nextRunAtMs = null
+                val initial = service.listJobs().shouldBeRight().single()
+                initial.enabled shouldBe false
+                initial.nextRunAtMs shouldBe null
+
+                // Starting scheduler seeds the row disabled and does NOT execute it when cron time passes
+                service.start()
+                delay(100L)
+                val seeded = repo.findJobById("opt_in_job").shouldBeRight().shouldNotBeNull()
+                seeded.enabled shouldBe false
+                seeded.nextRunAtMs shouldBe null
+
+                // Updating cron without specifying enabled keeps it disabled
+                val cronUpdated = service.updateJob("opt_in_job", cronExpression = "0 6 * * 1").shouldBeRight()
+                cronUpdated.enabled shouldBe false
+                cronUpdated.nextRunAtMs shouldBe null
+
+                // Manual run executes once and preserves enabled = false afterwards
+                val manual = service.triggerManualRun("opt_in_job").shouldBeRight()
+                manual.status shouldBe ScheduledJobRunStatus.SUCCEEDED
+                runs.get() shouldBe 1
+                val afterManual = service.listJobs().shouldBeRight().single()
+                afterManual.enabled shouldBe false
+                afterManual.nextRunAtMs shouldBe null
+
+                // Admin explicitly enables it -> nextRunAtMs is scheduled
+                val enabledView = service.updateJob("opt_in_job", enabled = true).shouldBeRight()
+                enabledView.enabled shouldBe true
+                enabledView.nextRunAtMs.shouldNotBeNull()
+
+                service.stop()
+            } finally {
+                scope.cancel()
+                cleanup()
+            }
+        }
+
         test("reconciles stale persisted nextRunAtMs when a built-in job defaultCron changes") {
             val (repo, cleanup) = createTempRepo()
             val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)

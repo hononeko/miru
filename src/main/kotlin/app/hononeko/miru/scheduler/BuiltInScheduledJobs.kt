@@ -6,27 +6,44 @@ import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
+import app.hononeko.miru.persistence.model.StaleMediaItemRecord
+import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.WebhookEventType
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.PlexUserSyncService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.webhook.StaleMediaWebhookItem
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
+import arrow.core.raise.either
+
+private const val MILLIS_PER_DAY = 86_400_000L
+internal const val STALE_MEDIA_WEBHOOK_MAX_ITEMS = 50
 
 object BuiltInScheduledJobs {
     const val SESSION_CLEANUP = "session_cleanup"
     const val LIBRARY_DEEP_SCAN = "library_deep_scan"
     const val LIBRARY_METADATA_ENRICH = "library_metadata_enrich"
     const val LIBRARY_ACCESS_SYNC = "library_access_sync"
+    const val LIBRARY_HYGIENE_ALERTS = "library_hygiene_alerts"
     const val USER_SYNC = "user_sync"
     const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
     const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
     const val RELEASE_UPDATE_CHECK = "release_update_check"
 }
 
+@Suppress("LongParameterList", "LongMethod")
 internal fun createBuiltInScheduledJobDefinitions(
     sessionCleanupService: SessionCleanupService?,
     mediaServerRegistry: MediaServerRegistry?,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    libraryRepository: LibraryRepository? = null,
+    webhookTargetRepository: WebhookTargetRepository? = null,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -88,6 +105,15 @@ internal fun createBuiltInScheduledJobDefinitions(
                     action = { mediaServerRegistry.runLibraryAccessSyncAll() },
                 ),
             )
+            if (libraryRepository != null && webhookTargetRepository != null) {
+                add(
+                    createLibraryHygieneAlertsJobDefinition(
+                        libraryRepository = libraryRepository,
+                        webhookTargetRepository = webhookTargetRepository,
+                        webhookEmitter = webhookEmitter,
+                    ),
+                )
+            }
             add(
                 ScheduledJobDefinition(
                     id = BuiltInScheduledJobs.USER_SYNC,
@@ -292,6 +318,122 @@ internal suspend fun runUserSyncAcrossServers(
             "across $succeededServers ${plural(succeededServers, "server", "servers")}"
     return Either.Right(if (failedServers > 0) "$base; $failedServers failed" else base)
 }
+
+private fun createLibraryHygieneAlertsJobDefinition(
+    libraryRepository: LibraryRepository,
+    webhookTargetRepository: WebhookTargetRepository,
+    webhookEmitter: WebhookEmitter,
+): ScheduledJobDefinition =
+    ScheduledJobDefinition(
+        id = BuiltInScheduledJobs.LIBRARY_HYGIENE_ALERTS,
+        name = "Library Hygiene Alerts",
+        description =
+            "Scans library sections for stale or unwatched media and emits per-library digest webhooks " +
+                "to targets subscribed to library.stale_media_detected.",
+        category = "library",
+        defaultCron = "0 5 * * 1",
+        defaultEnabled = false,
+        supportsManualRun = true,
+        action = {
+            runLibraryHygieneAlerts(
+                libraryRepository = libraryRepository,
+                webhookTargetRepository = webhookTargetRepository,
+                webhookEmitter = webhookEmitter,
+            )
+        },
+    )
+
+internal suspend fun runLibraryHygieneAlerts(
+    libraryRepository: LibraryRepository,
+    webhookTargetRepository: WebhookTargetRepository,
+    webhookEmitter: WebhookEmitter,
+    clock: () -> Long = System::currentTimeMillis,
+): Either<MiruError, String> =
+    either {
+        val subscribedTargets =
+            webhookTargetRepository
+                .findEnabled()
+                .bind()
+                .filter { WebhookEventType.LIBRARY_STALE_MEDIA_DETECTED in it.subscribedEvents }
+        if (subscribedTargets.isEmpty()) {
+            return@either "No enabled webhook targets subscribed to library.stale_media_detected"
+        }
+
+        val sections = libraryRepository.findAllSections().bind()
+        if (sections.isEmpty()) {
+            return@either "No library sections available to scan"
+        }
+
+        val nowMs = clock()
+        val targetsByThreshold = subscribedTargets.groupBy { it.staleMediaUnwatchedDays }
+        var emittedDigests = 0
+        val affectedSections = linkedSetOf<Pair<String, String>>()
+
+        for ((unwatchedDays, targets) in targetsByThreshold) {
+            val cutoffMs = nowMs - unwatchedDays.toLong() * MILLIS_PER_DAY
+            val matchingSections =
+                sections.filter { section -> targets.any { it.matchesServer(section.serverId) } }
+            for (section in matchingSections) {
+                val report =
+                    libraryRepository
+                        .findStaleMedia(
+                            serverId = section.serverId,
+                            sectionKey = section.sectionKey,
+                            unwatchedCutoffMs = cutoffMs,
+                            neverPlayedOnly = false,
+                            sort = StaleMediaSort.SIZE_DESC,
+                            limit = STALE_MEDIA_WEBHOOK_MAX_ITEMS,
+                            offset = 0,
+                        ).bind()
+                if (report.totalStaleCount <= 0) continue
+
+                val payloadItems = report.items.map { it.toStaleMediaWebhookItem(nowMs) }
+                val emitted =
+                    webhookEmitter.emit(
+                        WebhookEvent.LibraryStaleMediaDetected(
+                            serverId = section.serverId,
+                            sectionKey = section.sectionKey,
+                            sectionTitle = section.title,
+                            sectionType = section.sectionType,
+                            unwatchedDays = unwatchedDays,
+                            totalStaleCount = report.totalStaleCount.toLong(),
+                            totalReclaimableBytes = report.totalReclaimableBytes,
+                            neverPlayedCount = report.neverPlayedCount.toLong(),
+                            truncated = report.totalStaleCount > payloadItems.size,
+                            items = payloadItems,
+                            timestampMs = nowMs,
+                        ),
+                    )
+                if (emitted) {
+                    emittedDigests++
+                    affectedSections += section.serverId to section.sectionKey
+                }
+            }
+        }
+
+        if (emittedDigests == 0) {
+            "No stale media detected across checked sections"
+        } else {
+            "Emitted $emittedDigests stale media ${plural(emittedDigests, "digest", "digests")} " +
+                "across ${affectedSections.size} ${plural(affectedSections.size, "section", "sections")}"
+        }
+    }
+
+private fun StaleMediaItemRecord.toStaleMediaWebhookItem(nowMs: Long): StaleMediaWebhookItem =
+    StaleMediaWebhookItem(
+        ratingKey = item.ratingKey,
+        mediaType = item.mediaType,
+        title = item.title,
+        grandparentTitle = item.grandparentTitle,
+        year = item.year,
+        fileSizeBytes = item.tech.fileSizeBytes,
+        videoResolution = item.tech.videoResolution,
+        addedAtMs = item.addedAtMs,
+        lastPlayedAtMs = lastPlayedAtMs,
+        daysSinceAdded = ((nowMs - item.addedAtMs).coerceAtLeast(0L)) / MILLIS_PER_DAY,
+        daysSinceLastPlayed = lastPlayedAtMs?.let { ((nowMs - it).coerceAtLeast(0L)) / MILLIS_PER_DAY },
+        playCount = playCount,
+    )
 
 private fun plural(
     count: Int,

@@ -4,6 +4,7 @@ import { api } from '$api/client';
 import type {
 	LibraryHygieneSummaryResponse,
 	LibrarySectionResponse,
+	LibraryStorageRoiResponse,
 	RecentMediaItemResponse
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
@@ -117,6 +118,28 @@ describe('Libraries page', () => {
 					response: new Response(null, { status: 200 })
 				});
 			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
 			const sid = opts?.params?.query?.serverId;
 			if (sid === 'srv-plex') {
 				return new Promise((resolve) => {
@@ -217,7 +240,114 @@ describe('Libraries page', () => {
 			]
 		};
 
-		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+		const storageRoiSummary: LibraryStorageRoiResponse = {
+			range: '90d',
+			totalSizeBytes: 800 * 1024 ** 3,
+			itemCount: 4_920,
+			watchDurationSec: 54_000,
+			playCount: 30,
+			watchHoursPerTiB: 19.2,
+			activeSizeBytes: 320 * 1024 ** 3,
+			archiveSizeBytes: 160 * 1024 ** 3,
+			neverPlayedSizeBytes: 320 * 1024 ** 3,
+			dormantSizeBytes: 480 * 1024 ** 3,
+			activePercent: 40,
+			archivePercent: 20,
+			neverPlayedPercent: 40,
+			sections: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Movies',
+					sectionType: 'movie',
+					itemCount: 120,
+					totalSizeBytes: moviesLib.totalSizeBytes,
+					watchDurationSec: 18_000,
+					playCount: 10,
+					watchHoursPerTiB: 8.5,
+					activeSizeBytes: 180 * 1024 ** 3,
+					archiveSizeBytes: 120 * 1024 ** 3,
+					neverPlayedSizeBytes: 300 * 1024 ** 3,
+					dormantSizeBytes: 420 * 1024 ** 3,
+					activePercent: 30,
+					archivePercent: 20,
+					neverPlayedPercent: 50
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: '2',
+					title: 'Anime',
+					sectionType: 'show',
+					itemCount: 4_800,
+					totalSizeBytes: showsLib.totalSizeBytes,
+					watchDurationSec: 36_000,
+					playCount: 20,
+					watchHoursPerTiB: 51.2,
+					activeSizeBytes: 140 * 1024 ** 3,
+					archiveSizeBytes: 40 * 1024 ** 3,
+					neverPlayedSizeBytes: 20 * 1024 ** 3,
+					dormantSizeBytes: 60 * 1024 ** 3,
+					activePercent: 70,
+					archivePercent: 20,
+					neverPlayedPercent: 10
+				}
+			],
+			qualityTiers: [
+				{
+					tier: '4K',
+					itemCount: 40,
+					sizeBytes: 500 * 1024 ** 3,
+					sizeSharePercent: 62.5,
+					watchDurationSec: 10_800,
+					watchSharePercent: 20,
+					playCount: 5,
+					watchHoursPerTiB: 6.1,
+					activeSizeBytes: 100 * 1024 ** 3,
+					archiveSizeBytes: 100 * 1024 ** 3,
+					neverPlayedSizeBytes: 300 * 1024 ** 3,
+					dormantSizeBytes: 400 * 1024 ** 3,
+					activePercent: 20,
+					archivePercent: 20,
+					neverPlayedPercent: 60,
+					directVideoPlayCount: 2,
+					videoTranscodePlayCount: 3,
+					downscaledPlayCount: 2,
+					videoTranscodePercent: 60,
+					downscaledPercent: 40
+				},
+				{
+					tier: '1080p',
+					itemCount: 4_880,
+					sizeBytes: 300 * 1024 ** 3,
+					sizeSharePercent: 37.5,
+					watchDurationSec: 43_200,
+					watchSharePercent: 80,
+					playCount: 25,
+					watchHoursPerTiB: 41.0,
+					activeSizeBytes: 220 * 1024 ** 3,
+					archiveSizeBytes: 60 * 1024 ** 3,
+					neverPlayedSizeBytes: 20 * 1024 ** 3,
+					dormantSizeBytes: 80 * 1024 ** 3,
+					activePercent: 73.3,
+					archivePercent: 20,
+					neverPlayedPercent: 6.7,
+					directVideoPlayCount: 25,
+					videoTranscodePlayCount: 0,
+					downscaledPlayCount: 0,
+					videoTranscodePercent: 0,
+					downscaledPercent: 0
+				}
+			]
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((
+			url: string,
+			opts?: { params?: { query?: { range?: '30d' | '90d' | '365d' | 'all' } } }
+		) => {
 			if (url === '/api/v1/admin/plex/status') {
 				return Promise.resolve({
 					data: { configured: true, connected: true, credentialSource: 'OAUTH' },
@@ -229,6 +359,13 @@ describe('Libraries page', () => {
 			}
 			if (url === '/api/v1/libraries/hygiene') {
 				return Promise.resolve({ data: hygieneSummary, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				const range = opts?.params?.query?.range ?? '90d';
+				return Promise.resolve({
+					data: { ...storageRoiSummary, range },
+					response: new Response(null, { status: 200 })
+				});
 			}
 			return Promise.resolve({
 				data: { libraries: [showsLib, moviesLib] },
@@ -255,16 +392,51 @@ describe('Libraries page', () => {
 		expect(inspectLink.getAttribute('href')).toBe('/libraries/1?serverId=srv-plex&tab=hygiene');
 
 		// TV section without stale bytes displays total runtime in the footer right slot (never "~X avg")
-		const animeCard = screen.getByRole('link', { name: /Anime/ });
+		const sectionsRegion = screen.getByRole('region', { name: 'Library sections' });
+		const animeCard = within(sectionsRegion).getByRole('link', { name: /Anime/ });
 		expect(animeCard.textContent).toContain('400 seasons · 4,800 episodes');
 		expect(animeCard.textContent).toContain('13,888d 21h runtime');
 		expect(animeCard.textContent).not.toContain('avg');
 
 		// Movies section with stale bytes displays runtime on the left and stale bytes on the right
-		const moviesCard = screen.getByRole('link', { name: /Movies/ });
+		const moviesCard = within(sectionsRegion).getByRole('link', { name: /Movies/ });
 		expect(moviesCard.textContent).toContain('10,416d 16h runtime');
 		expect(moviesCard.textContent).toContain('42.0 GB stale');
 		expect(moviesCard.textContent).not.toContain('avg');
+
+		// Admin Storage ROI overview section shows KPIs, sortable library table linking to Hygiene tab, and video tiers
+		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
+		expect(roiSection.textContent).toContain('19.2 hrs/TiB');
+		expect(roiSection.textContent).toContain('40%');
+		expect(roiSection.textContent).toContain('160 GB archive');
+		expect(roiSection.textContent).toContain('320 GB never played');
+		expect(roiSection.textContent).toContain('15h 0m');
+		expect(roiSection.textContent).toContain('Video Quality Tiers');
+		expect(roiSection.textContent).toContain('4K');
+		expect(roiSection.textContent).toContain('40% downscaled');
+		expect(roiSection.textContent).toContain('1080p');
+		expect(roiSection.textContent).toContain('100% native video');
+		const roiMoviesLink = within(roiSection).getByRole('link', { name: 'Movies' });
+		expect(roiMoviesLink.getAttribute('href')).toBe('/libraries/1?serverId=srv-plex&tab=hygiene');
+
+		// Sort Storage ROI table by ROI descending -> Anime (51.2) before Movies (8.5)
+		await fireEvent.click(within(roiSection).getByRole('columnheader', { name: 'ROI' }).querySelector('button')!);
+		const roiRowNames = Array.from(roiSection.querySelectorAll('tbody tr a'), (el) => el.textContent?.trim());
+		expect(roiRowNames).toEqual(['Anime', 'Movies']);
+
+		// Switch Storage ROI watch window to All -> re-queries API with range=all
+		const roiWindowGroup = within(roiSection).getByRole('radiogroup', { name: 'Storage ROI watch window' });
+		await fireEvent.click(within(roiWindowGroup).getByRole('radio', { name: 'All' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/libraries/storage-roi',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ range: 'all' })
+					})
+				})
+			);
+		});
 
 		// Default sort is Largest first: Movies (600 GB) before Anime (200 GB)
 		const cardTitles = () =>
@@ -325,7 +497,9 @@ describe('Libraries page', () => {
 		expect(overview.textContent).toContain('3d');
 		expect(overview.textContent).not.toContain('Storage Hygiene');
 		expect(overview.textContent).not.toContain('Click a segment to inspect');
+		expect(screen.queryByRole('region', { name: 'Storage ROI' })).toBeNull();
 		expect(getSpy.mock.calls.some((call) => (call as unknown[])[0] === '/api/v1/libraries/hygiene')).toBe(false);
+		expect(getSpy.mock.calls.some((call) => (call as unknown[])[0] === '/api/v1/libraries/storage-roi')).toBe(false);
 	});
 
 	it('omits avg file sizes across section types and shows runtime in TV and Music footers when no stale bytes exist', async () => {
@@ -370,6 +544,28 @@ describe('Libraries page', () => {
 						totalReclaimableBytes: 0,
 						neverPlayedCount: 0,
 						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
 					},
 					response: new Response(null, { status: 200 })
 				});

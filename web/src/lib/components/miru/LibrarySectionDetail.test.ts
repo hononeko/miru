@@ -1,7 +1,12 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { LibraryGrowthDayResponse, LibraryStatsResponse, RecentMediaItemResponse } from '$api/types';
+import type {
+	LibraryGrowthDayResponse,
+	LibraryStatsResponse,
+	RecentMediaItemResponse,
+	SectionStorageRoiResponse
+} from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import LibrarySectionDetail from './LibrarySectionDetail.svelte';
@@ -35,6 +40,77 @@ function makeStats(growth: LibraryGrowthDayResponse[], sectionType = 'movie'): L
 			totalDurationMs: 1_000
 		})),
 		growth
+	};
+}
+
+function makeSectionRoi(
+	overrides: Partial<SectionStorageRoiResponse> = {}
+): SectionStorageRoiResponse {
+	return {
+		range: '90d',
+		serverId: 'srv-1',
+		sectionKey: '1',
+		title: 'Movies',
+		sectionType: 'movie',
+		itemCount: 10,
+		totalSizeBytes: 500 * 1024 ** 3,
+		watchDurationSec: 36_000,
+		playCount: 12,
+		watchHoursPerTiB: 20.5,
+		activeSizeBytes: 250 * 1024 ** 3,
+		archiveSizeBytes: 100 * 1024 ** 3,
+		neverPlayedSizeBytes: 150 * 1024 ** 3,
+		dormantSizeBytes: 250 * 1024 ** 3,
+		activePercent: 50,
+		archivePercent: 20,
+		neverPlayedPercent: 30,
+		qualityTiers: [
+			{
+				tier: '4K',
+				itemCount: 4,
+				sizeBytes: 350 * 1024 ** 3,
+				sizeSharePercent: 70,
+				watchDurationSec: 9_000,
+				watchSharePercent: 25,
+				playCount: 3,
+				watchHoursPerTiB: 7.3,
+				activeSizeBytes: 100 * 1024 ** 3,
+				archiveSizeBytes: 100 * 1024 ** 3,
+				neverPlayedSizeBytes: 150 * 1024 ** 3,
+				dormantSizeBytes: 250 * 1024 ** 3,
+				activePercent: 28.6,
+				archivePercent: 28.6,
+				neverPlayedPercent: 42.9,
+				directVideoPlayCount: 1,
+				videoTranscodePlayCount: 2,
+				downscaledPlayCount: 1,
+				videoTranscodePercent: 66.7,
+				downscaledPercent: 33.3
+			},
+			{
+				tier: '1080p',
+				itemCount: 6,
+				sizeBytes: 150 * 1024 ** 3,
+				sizeSharePercent: 30,
+				watchDurationSec: 27_000,
+				watchSharePercent: 75,
+				playCount: 9,
+				watchHoursPerTiB: 51.2,
+				activeSizeBytes: 150 * 1024 ** 3,
+				archiveSizeBytes: 0,
+				neverPlayedSizeBytes: 0,
+				dormantSizeBytes: 0,
+				activePercent: 100,
+				archivePercent: 0,
+				neverPlayedPercent: 0,
+				directVideoPlayCount: 9,
+				videoTranscodePlayCount: 0,
+				downscaledPlayCount: 0,
+				videoTranscodePercent: 0,
+				downscaledPercent: 0
+			}
+		],
+		...overrides
 	};
 }
 
@@ -107,24 +183,52 @@ describe('LibrarySectionDetail', () => {
 		expect(screen.getByText('No additions or removals recorded yet')).toBeTruthy();
 	});
 
-	it('offers the hygiene report to admins only', async () => {
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue({
-			data: {
-				sectionKey: '1',
-				unwatchedDays: 180,
-				sort: 'size_desc',
-				totalStaleCount: 0,
-				totalReclaimableBytes: 0,
-				neverPlayedCount: 0,
-				items: []
-			},
-			response: new Response(null, { status: 200 })
-		} as never);
+	it('offers the hygiene report and section storage ROI to admins only', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return { data: makeSectionRoi(), response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					sectionKey: '1',
+					unwatchedDays: 180,
+					sort: 'size_desc',
+					totalStaleCount: 0,
+					totalReclaimableBytes: 0,
+					neverPlayedCount: 0,
+					items: []
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
 		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
 		expect(screen.getByText('Reclaimable Storage')).toBeTruthy();
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		const roiCard = await screen.findByRole('region', { name: 'Section storage ROI' });
+		expect(roiCard.textContent).toContain('20.5 hrs/TiB');
+		expect(roiCard.textContent).toContain('50%');
+		expect(roiCard.textContent).toContain('100 GB archive');
+		expect(roiCard.textContent).toContain('150 GB never played');
+		expect(roiCard.textContent).toContain('Video Quality Tiers');
+		expect(roiCard.textContent).toContain('4K');
+		expect(roiCard.textContent).toContain('33% downscaled');
+		expect(roiCard.textContent).toContain('1080p');
+		expect(roiCard.textContent).toContain('100% native video');
+
+		// Switching watch window re-queries section storage-roi
+		const roiWindowGroup = within(roiCard).getByRole('radiogroup', { name: 'Section storage ROI watch window' });
+		await fireEvent.click(within(roiWindowGroup).getByRole('radio', { name: 'All' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/libraries/{id}/storage-roi',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ range: 'all' })
+					})
+				})
+			);
+		});
 		cleanup();
 		getSpy.mockClear();
 
@@ -146,7 +250,10 @@ describe('LibrarySectionDetail', () => {
 		const page2 = [
 			{ ratingKey: 'rk-3', sectionKey: '1', mediaType: 'movie', title: 'Movie 3', addedAtMs: 3, playCount: 0, fileSizeBytes: 3_000 }
 		];
-		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (_path: string, init: { params?: { query?: { offset?: number } } }) => {
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string, init: { params?: { query?: { offset?: number } } }) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return { data: makeSectionRoi(), response: new Response(null, { status: 200 }) };
+			}
 			const offset = init?.params?.query?.offset ?? 0;
 			return {
 				data: {
@@ -184,8 +291,14 @@ describe('LibrarySectionDetail', () => {
 
 	it("drops the previous section's stale report when another section is selected, even if it answers last", async () => {
 		const answer = new Map<string, (report: unknown) => void>();
-		vi.spyOn(api, 'GET').mockImplementation(((_path: string, init: { params: { path: { id: string } } }) =>
-			new Promise((resolve) => {
+		vi.spyOn(api, 'GET').mockImplementation(((path: string, init: { params: { path: { id: string } } }) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return Promise.resolve({
+					data: makeSectionRoi({ sectionKey: init.params.path.id }),
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return new Promise((resolve) => {
 				answer.set(init.params.path.id, (items) =>
 					resolve({
 						data: {
@@ -200,7 +313,8 @@ describe('LibrarySectionDetail', () => {
 						response: new Response(null, { status: 200 })
 					})
 				);
-			})) as never);
+			});
+		}) as never);
 		const staleItem = (title: string) => [
 			{ ratingKey: title, sectionKey: '1', mediaType: 'movie', title, addedAtMs: 1, playCount: 0, fileSizeBytes: 1_000 }
 		];
@@ -313,20 +427,25 @@ describe('LibrarySectionDetail', () => {
 		];
 
 		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
-			_path: string,
+			path: string,
 			init?: { params?: { query?: { sort?: string } } }
-		) => ({
-			data: {
-				sectionKey: '1',
-				unwatchedDays: 180,
-				sort: init?.params?.query?.sort ?? 'size_desc',
-				totalStaleCount: 2,
-				totalReclaimableBytes: 15_000,
-				neverPlayedCount: 1,
-				items: staleItems
-			},
-			response: new Response(null, { status: 200 })
-		})) as never);
+		) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return { data: makeSectionRoi(), response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					sectionKey: '1',
+					unwatchedDays: 180,
+					sort: init?.params?.query?.sort ?? 'size_desc',
+					totalStaleCount: 2,
+					totalReclaimableBytes: 15_000,
+					neverPlayedCount: 1,
+					items: staleItems
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 
 		const { container } = render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
 		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
@@ -428,9 +547,12 @@ describe('LibrarySectionDetail', () => {
 		];
 
 		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (
-			_path: string,
+			path: string,
 			init?: { params?: { query?: { limit?: number; offset?: number } } }
 		) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return { data: makeSectionRoi(), response: new Response(null, { status: 200 }) };
+			}
 			const limit = init?.params?.query?.limit ?? 100;
 			return {
 				data: {
@@ -483,32 +605,37 @@ describe('LibrarySectionDetail', () => {
 	});
 
 	it('opens directly on Hygiene tab when initialTab="hygiene" and hides redundant Server column on single-server reports', async () => {
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: {
-				sectionKey: '1',
-				unwatchedDays: 180,
-				sort: 'size_desc',
-				totalStaleCount: 1,
-				totalReclaimableBytes: 8_000,
-				neverPlayedCount: 1,
-				items: [
-					{
-						ratingKey: 'rk-solo',
-						serverId: 'srv-1',
-						serverName: 'Home Plex',
-						serverType: 'plex',
-						sectionKey: '1',
-						mediaType: 'movie',
-						title: 'Untouched Film',
-						addedAtMs: Date.UTC(2025, 0, 1),
-						lastPlayedAtMs: null,
-						playCount: 0,
-						fileSizeBytes: 8_000
-					}
-				]
-			},
-			response: new Response(null, { status: 200 })
-		} as never);
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return { data: makeSectionRoi(), response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: {
+					sectionKey: '1',
+					unwatchedDays: 180,
+					sort: 'size_desc',
+					totalStaleCount: 1,
+					totalReclaimableBytes: 8_000,
+					neverPlayedCount: 1,
+					items: [
+						{
+							ratingKey: 'rk-solo',
+							serverId: 'srv-1',
+							serverName: 'Home Plex',
+							serverType: 'plex',
+							sectionKey: '1',
+							mediaType: 'movie',
+							title: 'Untouched Film',
+							addedAtMs: Date.UTC(2025, 0, 1),
+							lastPlayedAtMs: null,
+							playCount: 0,
+							fileSizeBytes: 8_000
+						}
+					]
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 
 		render(LibrarySectionDetail, {
 			props: { stats: makeStats([]), recentItems: [], initialTab: 'hygiene' }
@@ -550,36 +677,51 @@ describe('LibrarySectionDetail', () => {
 			}
 		];
 
-		vi.spyOn(api, 'GET').mockResolvedValue({
-			data: {
-				sectionKey: '3',
-				unwatchedDays: 180,
-				sort: 'size_desc',
-				totalStaleCount: 1,
-				totalReclaimableBytes: 25_000_000,
-				neverPlayedCount: 1,
-				items: [
-					{
-						ratingKey: 'trk-stale',
-						serverId: 'srv-1',
-						serverName: 'Home Plex',
-						serverType: 'plex',
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/libraries/{id}/storage-roi') {
+				return {
+					data: makeSectionRoi({
 						sectionKey: '3',
-						mediaType: 'track',
-						title: 'Aruarian Dance',
-						parentTitle: 'Samurai Champloo',
-						grandparentTitle: 'Nujabes',
-						year: 2004,
-						audioCodec: 'flac',
-						addedAtMs: Date.UTC(2025, 0, 1),
-						lastPlayedAtMs: null,
-						playCount: 0,
-						fileSizeBytes: 25_000_000
-					}
-				]
-			},
-			response: new Response(null, { status: 200 })
-		} as never);
+						title: 'Music',
+						sectionType: 'artist',
+						watchHoursPerTiB: 14.2,
+						activePercent: 60,
+						qualityTiers: []
+					}),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: {
+					sectionKey: '3',
+					unwatchedDays: 180,
+					sort: 'size_desc',
+					totalStaleCount: 1,
+					totalReclaimableBytes: 25_000_000,
+					neverPlayedCount: 1,
+					items: [
+						{
+							ratingKey: 'trk-stale',
+							serverId: 'srv-1',
+							serverName: 'Home Plex',
+							serverType: 'plex',
+							sectionKey: '3',
+							mediaType: 'track',
+							title: 'Aruarian Dance',
+							parentTitle: 'Samurai Champloo',
+							grandparentTitle: 'Nujabes',
+							year: 2004,
+							audioCodec: 'flac',
+							addedAtMs: Date.UTC(2025, 0, 1),
+							lastPlayedAtMs: null,
+							playCount: 0,
+							fileSizeBytes: 25_000_000
+						}
+					]
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
 
 		const { container } = render(LibrarySectionDetail, {
 			props: { stats: musicStats, recentItems: recentTracks }
@@ -595,9 +737,12 @@ describe('LibrarySectionDetail', () => {
 		expect(screen.getByText(/Nujabes/)).toBeTruthy();
 		expect(container.querySelector('.aspect-square')).toBeTruthy();
 
-		// Hygiene tab uses unplayed wording and shows album + audio codec
+		// Hygiene tab uses unplayed wording, shows section ROI KPIs, and omits video quality tiers for music
 		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
 		await screen.findByRole('button', { name: 'Nujabes · Aruarian Dance' });
+		const musicRoiCard = screen.getByRole('region', { name: 'Section storage ROI' });
+		expect(musicRoiCard.textContent).toContain('14.2 hrs/TiB');
+		expect(musicRoiCard.textContent).not.toContain('Video Quality Tiers');
 		expect(screen.getByText('Stale / Unplayed Items')).toBeTruthy();
 		expect(screen.getByText('Threshold: Unplayed ≥ 180 days')).toBeTruthy();
 		expect(screen.getByText('Samurai Champloo · 2004 · FLAC')).toBeTruthy();

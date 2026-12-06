@@ -1441,6 +1441,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/storage-roi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summarize storage footprint vs. watch hours and video quality-tier ROI across libraries (ADMIN only)
+         * @description Correlates cached media disk footprint with playback watch time over the selected window, returning aggregate totals, per-library ROI metrics, and video-only quality-tier breakdowns.
+         */
+        get: operations["getLibraryStorageRoi"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/{id}": {
         parameters: {
             query?: never;
@@ -1484,6 +1504,26 @@ export interface paths {
         };
         /** Get recently added media items for a library section */
         get: operations["getLibraryRecentlyAdded"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/{id}/storage-roi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get storage ROI and video-only quality-tier breakdown for a single library section (ADMIN only)
+         * @description Correlates cached media disk footprint with playback watch time for one library section. Video quality tiers are populated for video sections and omitted (empty array) for music or photo sections.
+         */
+        get: operations["getSectionStorageRoi"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2943,6 +2983,144 @@ export interface components {
             totalReclaimableBytes: number;
             neverPlayedCount: number;
             sections: components["schemas"]["SectionHygieneSummaryResponse"][];
+        };
+        /**
+         * @default 90d
+         * @enum {string}
+         */
+        StorageRoiRange: "30d" | "90d" | "365d" | "all";
+        StorageRoiQualityTierResponse: {
+            /** @enum {string} */
+            tier: "4K" | "1080p" | "720p" | "SD" | "Unknown";
+            itemCount: number;
+            /** Format: int64 */
+            sizeBytes: number;
+            /** Format: double */
+            sizeSharePercent: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            watchSharePercent: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+            /** Format: int64 */
+            directVideoPlayCount: number;
+            /** Format: int64 */
+            videoTranscodePlayCount: number;
+            /** Format: int64 */
+            downscaledPlayCount: number;
+            /** Format: double */
+            videoTranscodePercent?: number | null;
+            /** Format: double */
+            downscaledPercent?: number | null;
+        };
+        SectionStorageRoiSummaryResponse: {
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            sectionKey: string;
+            title: string;
+            sectionType: string;
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+        };
+        LibraryStorageRoiResponse: {
+            range: components["schemas"]["StorageRoiRange"];
+            /** Format: int64 */
+            totalSizeBytes: number;
+            itemCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+            sections: components["schemas"]["SectionStorageRoiSummaryResponse"][];
+            qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
+        };
+        SectionStorageRoiResponse: {
+            range: components["schemas"]["StorageRoiRange"];
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            sectionKey: string;
+            title: string;
+            sectionType: string;
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+            qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
         };
         StaleMediaItemResponse: {
             ratingKey: string;
@@ -8456,6 +8634,56 @@ export interface operations {
             };
         };
     };
+    getLibraryStorageRoi: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["StorageRoiRange"];
+                serverId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Aggregate, per-section, and video quality-tier storage ROI summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryStorageRoiResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     getLibrarySection: {
         parameters: {
             query?: {
@@ -8640,6 +8868,76 @@ export interface operations {
                 };
             };
             /** @description Access to the requested library section is forbidden */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Library section not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Ambiguous section key across multiple servers */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getSectionStorageRoi: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["StorageRoiRange"];
+                serverId?: string;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Section storage ROI and video quality-tier breakdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SectionStorageRoiResponse"];
+                };
+            };
+            /** @description Invalid query or path parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
             403: {
                 headers: {
                     [name: string]: unknown;

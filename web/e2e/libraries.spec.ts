@@ -54,33 +54,42 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 
 		// Initial fast-synced sections appear as links to detail pages
-		await expect(page.getByRole('link', { name: /Movies/ })).toBeVisible();
-		await expect(page.getByRole('link', { name: /TV Shows/ })).toBeVisible();
+		const sectionsRegion = page.getByRole('region', { name: 'Library sections' });
+		await expect(sectionsRegion.getByRole('link', { name: /Movies/ })).toBeVisible();
+		await expect(sectionsRegion.getByRole('link', { name: /TV Shows/ })).toBeVisible();
 
 		// Admin triggers deep sync
 		await page.getByRole('button', { name: 'Sync Libraries' }).click();
 		await expect(page.getByText(/Synced 2 sections \(5 items\)/)).toBeVisible();
-		await expect(page.getByRole('link', { name: /TV Shows/ })).toContainText('1 season · 2 episodes');
+		await expect(sectionsRegion.getByRole('link', { name: /TV Shows/ })).toContainText('1 season · 2 episodes');
 
-		// Overview hero card & cross-library Recently Added populate after deep sync
+		// Overview hero card, Storage ROI section & cross-library Recently Added populate after deep sync
 		const overview = page.getByRole('region', { name: 'Library overview' });
 		await expect(overview).toContainText('Total Storage');
 		await expect(overview).toContainText('Storage Footprint');
 		await expect(overview).not.toContainText('Click a segment to inspect');
 		await expect(overview).toContainText('Storage Hygiene');
+
+		const roiSection = page.getByRole('region', { name: 'Storage ROI' });
+		await expect(roiSection).toBeVisible();
+		await expect(roiSection).toContainText('Watch Efficiency');
+		await expect(roiSection).toContainText('Video Quality Tiers');
+		await expect(roiSection.getByRole('link', { name: 'Movies' })).toHaveAttribute('href', /\/libraries\/1\?.*tab=hygiene/);
+
 		const crossLibraryRecent = page.getByRole('region', { name: 'Recently added across libraries' });
 		await expect(crossLibraryRecent).toBeVisible();
 		await expect(crossLibraryRecent.getByRole('button', { name: /Spirited Away/ })).toBeVisible();
 
-		// 1-click Hygiene inspect link opens the largest stale section directly on its Hygiene tab
+		// 1-click Hygiene inspect link opens the largest stale section directly on its Hygiene tab with Section Storage ROI
 		await overview.getByRole('link', { name: /Inspect/i }).click();
 		await expect(page).toHaveURL(/\/libraries\/.+\?.*tab=hygiene/);
 		await expect(page.getByRole('tab', { name: 'Hygiene / Stale Media' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('region', { name: 'Section storage ROI' })).toBeVisible();
 		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 
 		// Open Movies section detail page -> breakdown, Growth History & Recently Added grid populated
-		await page.getByRole('link', { name: /Movies/ }).click();
+		await sectionsRegion.getByRole('link', { name: /Movies/ }).click();
 		await expect(page).toHaveURL(/\/libraries\/1/);
 		await expect(page.getByRole('heading', { name: 'Movies · Technical Breakdown' })).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Growth History' })).toBeVisible();
@@ -103,7 +112,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		// Return to Libraries overview, open TV Shows detail page, and verify grouped episode card + Media Details
 		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
-		await page.getByRole('link', { name: /TV Shows/ }).click();
+		await sectionsRegion.getByRole('link', { name: /TV Shows/ }).click();
 		await expect(page).toHaveURL(/\/libraries\/2/);
 		await expect(page.getByRole('heading', { name: 'TV Shows · Technical Breakdown' })).toBeVisible();
 		const severanceGroup = page.getByRole('button', { name: /Severance.*2 new episodes/i });
@@ -175,16 +184,21 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		const viewerOverview = page.getByRole('region', { name: 'Library overview' });
 		await expect(viewerOverview).toContainText('Total Runtime');
 		await expect(viewerOverview).not.toContainText('Storage Hygiene');
+		await expect(page.getByRole('region', { name: 'Storage ROI' })).toHaveCount(0);
 		const viewerRecent = page.getByRole('region', { name: 'Recently added across libraries' });
 		await expect(viewerRecent.getByRole('button', { name: /Spirited Away/ })).toBeVisible();
 		await expect(viewerRecent.getByRole('button', { name: /Severance/ })).toHaveCount(0);
 
-		// Open Movies detail page: the hygiene report is for admins only, in the UI and the API
+		// Open Movies detail page: the hygiene & storage ROI reports are for admins only, in the UI and the API
 		await page.getByRole('link', { name: /Movies/ }).click();
 		await expect(page.getByRole('heading', { name: 'Movies · Technical Breakdown' })).toBeVisible();
 		await expect(page.getByText('Hygiene / Stale Media')).toHaveCount(0);
 		const staleReport = await page.request.get(`${miru.baseUrl}/api/v1/libraries/1/stale`);
 		expect(staleReport.status()).toBe(403);
+		const roiOverview = await page.request.get(`${miru.baseUrl}/api/v1/libraries/storage-roi`);
+		expect(roiOverview.status()).toBe(403);
+		const roiSection = await page.request.get(`${miru.baseUrl}/api/v1/libraries/1/storage-roi`);
+		expect(roiSection.status()).toBe(403);
 
 		// Direct navigation to unshared section shows access unavailable instead of crashing
 		await page.goto(`${miru.baseUrl}/libraries/2`);

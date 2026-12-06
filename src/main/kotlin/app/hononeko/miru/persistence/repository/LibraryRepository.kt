@@ -20,6 +20,7 @@ import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
@@ -154,6 +155,12 @@ interface LibraryRepository {
         unwatchedCutoffMs: Long?,
         neverPlayedOnly: Boolean = false,
     ): Either<MiruError.PersistenceError, List<SectionStaleSummaryRecord>> = Either.Right(emptyList())
+
+    suspend fun summarizeStorageRoi(
+        serverId: String? = null,
+        sectionKey: String? = null,
+        fromMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> = Either.Right(emptyList())
 
     suspend fun deleteItemsNotIn(
         serverId: String,
@@ -820,6 +827,174 @@ class ExposedLibraryRepository(
                 summaries
             }.orEmpty()
         }
+
+    override suspend fun summarizeStorageRoi(
+        serverId: String?,
+        sectionKey: String?,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, List<StorageRoiBucketRecord>> =
+        readDatabase.exposedReadQuery("library_summarize_storage_roi") {
+            val (sql, args) = buildStorageRoiQuery(serverId, sectionKey, fromMs)
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                val buckets = mutableListOf<StorageRoiBucketRecord>()
+                while (rs.next()) {
+                    val archiveBytes = rs.getLong("archive_size_bytes")
+                    val neverPlayedBytes = rs.getLong("never_played_size_bytes")
+                    buckets +=
+                        StorageRoiBucketRecord(
+                            serverId = rs.getString("server_id"),
+                            sectionKey = rs.getString("section_key"),
+                            videoResolution = rs.getString("video_resolution"),
+                            itemCount = rs.getInt("item_count"),
+                            totalSizeBytes = rs.getLong("total_size_bytes"),
+                            activeSizeBytes = rs.getLong("active_size_bytes"),
+                            archiveSizeBytes = archiveBytes,
+                            neverPlayedSizeBytes = neverPlayedBytes,
+                            dormantSizeBytes = archiveBytes + neverPlayedBytes,
+                            playCount = rs.getLong("play_count"),
+                            watchDurationSec = rs.getLong("watch_duration_sec"),
+                            videoTranscodePlayCount = rs.getLong("video_transcode_play_count"),
+                            downscaledPlayCount = rs.getLong("downscaled_play_count"),
+                        )
+                }
+                buckets
+            }.orEmpty()
+        }
+
+    private fun buildStorageRoiQuery(
+        serverId: String?,
+        sectionKey: String?,
+        fromMs: Long?,
+    ): Pair<String, List<Pair<IColumnType<*>, Any?>>> {
+        val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedSectionKey = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
+
+        val videoTranscodeExpr = "LOWER(COALESCE(NULLIF(TRIM(video_decision), ''), stream_decision, '')) = 'transcode'"
+        val downscaledExpr =
+            "$videoTranscodeExpr AND (${resolutionRankSql("video_resolution")}) > (${resolutionRankSql("transcode_video_resolution")})"
+
+        val windowFilter = if (fromMs != null) "stopped_at_ms >= ? AND " else ""
+        val windowPlayExpr =
+            if (fromMs != null) {
+                args += LongColumnType() to fromMs
+                args += LongColumnType() to fromMs
+                args += LongColumnType() to fromMs
+                args += LongColumnType() to fromMs
+                "SUM(CASE WHEN stopped_at_ms >= ? THEN 1 ELSE 0 END)"
+            } else {
+                "COUNT(*)"
+            }
+        val watchDurationExpr = "COALESCE(SUM(CASE WHEN ${windowFilter}watched_duration_sec > 0 THEN watched_duration_sec ELSE 0 END), 0)"
+        val transcodePlayExpr = "SUM(CASE WHEN ${windowFilter}$videoTranscodeExpr THEN 1 ELSE 0 END)"
+        val downscaledPlayExpr = "SUM(CASE WHEN ${windowFilter}$downscaledExpr THEN 1 ELSE 0 END)"
+
+        val historyWhere =
+            if (normalizedServerId != null) {
+                args += TextColumnType() to normalizedServerId
+                "WHERE server_id = ?"
+            } else {
+                ""
+            }
+        val mediaPredicates = mutableListOf<String>()
+        if (normalizedServerId != null) {
+            args += TextColumnType() to normalizedServerId
+            mediaPredicates += "m.server_id = ?"
+        }
+        if (normalizedSectionKey != null) {
+            args += TextColumnType() to normalizedSectionKey
+            mediaPredicates += "m.section_key = ?"
+        }
+        val mediaWhere = if (mediaPredicates.isEmpty()) "" else "WHERE ${mediaPredicates.joinToString(" AND ")}"
+
+        val sql =
+            """
+            SELECT
+                m.server_id,
+                m.section_key,
+                m.video_resolution,
+                COUNT(*) AS item_count,
+                COALESCE(SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END), 0) AS total_size_bytes,
+                COALESCE(
+                    SUM(CASE WHEN COALESCE(p.window_play_count, 0) > 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
+                    0
+                ) AS active_size_bytes,
+                COALESCE(
+                    SUM(
+                        CASE
+                            WHEN COALESCE(p.window_play_count, 0) = 0
+                                AND COALESCE(p.all_time_play_count, 0) > 0
+                                AND m.file_size_bytes > 0
+                            THEN m.file_size_bytes
+                            ELSE 0
+                        END
+                    ),
+                    0
+                ) AS archive_size_bytes,
+                COALESCE(
+                    SUM(CASE WHEN COALESCE(p.all_time_play_count, 0) = 0 AND m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END),
+                    0
+                ) AS never_played_size_bytes,
+                COALESCE(SUM(COALESCE(p.window_play_count, 0)), 0) AS play_count,
+                COALESCE(SUM(COALESCE(p.watch_duration_sec, 0)), 0) AS watch_duration_sec,
+                COALESCE(SUM(COALESCE(p.video_transcode_play_count, 0)), 0) AS video_transcode_play_count,
+                COALESCE(SUM(COALESCE(p.downscaled_play_count, 0)), 0) AS downscaled_play_count
+            FROM media_items_cache m
+            LEFT JOIN (
+                SELECT
+                    server_id,
+                    rating_key,
+                    COUNT(*) AS all_time_play_count,
+                    $windowPlayExpr AS window_play_count,
+                    $watchDurationExpr AS watch_duration_sec,
+                    $transcodePlayExpr AS video_transcode_play_count,
+                    $downscaledPlayExpr AS downscaled_play_count
+                FROM playback_history
+                $historyWhere
+                GROUP BY server_id, rating_key
+            ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
+            $mediaWhere
+            GROUP BY m.server_id, m.section_key, m.video_resolution
+            ORDER BY m.server_id ASC, m.section_key ASC, COALESCE(m.video_resolution, '') ASC
+            """.trimIndent()
+        return sql to args
+    }
+
+    private fun resolutionRankSql(column: String): String =
+        """
+        CASE LOWER(TRIM(COALESCE($column, '')))
+            WHEN '8k' THEN 4320
+            WHEN '4320' THEN 4320
+            WHEN '4320p' THEN 4320
+            WHEN '4k' THEN 2160
+            WHEN 'uhd' THEN 2160
+            WHEN '2160' THEN 2160
+            WHEN '2160p' THEN 2160
+            WHEN '1440' THEN 1440
+            WHEN '1440p' THEN 1440
+            WHEN '2k' THEN 1440
+            WHEN '1080' THEN 1080
+            WHEN '1080p' THEN 1080
+            WHEN '1080i' THEN 1080
+            WHEN '720' THEN 720
+            WHEN '720p' THEN 720
+            WHEN '720i' THEN 720
+            WHEN '576' THEN 576
+            WHEN '576p' THEN 576
+            WHEN '576i' THEN 576
+            WHEN '540' THEN 540
+            WHEN '540p' THEN 540
+            WHEN '480' THEN 480
+            WHEN '480p' THEN 480
+            WHEN '480i' THEN 480
+            WHEN 'sd' THEN 480
+            WHEN '360' THEN 360
+            WHEN '360p' THEN 360
+            WHEN '240' THEN 240
+            WHEN '240p' THEN 240
+            ELSE NULL
+        END
+        """.trimIndent()
 
     override suspend fun findStaleMedia(
         serverId: String,

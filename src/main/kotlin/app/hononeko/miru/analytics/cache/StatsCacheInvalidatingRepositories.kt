@@ -4,12 +4,15 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -256,8 +259,30 @@ class StatsInvalidatingAuthAccountRepository(
         }
 }
 
+/** Library syncs: sections added/renamed, cached media items upserted, and removed items pruned. */
+class StatsInvalidatingLibraryRepository(
+    private val delegate: LibraryRepository,
+    private val invalidate: () -> Unit,
+) : LibraryRepository by delegate {
+    override suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit> =
+        invalidatingAfter(invalidate) { delegate.upsertSection(section) }
+
+    override suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int> =
+        invalidatingAfter(invalidate) { delegate.upsertMediaItems(items) }
+
+    override suspend fun deleteItemsNotIn(
+        serverId: String,
+        sectionKey: String,
+        activeRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Int> =
+        invalidatingAfter(invalidate) { delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys) }
+}
+
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =
     StatsInvalidatingPlaybackHistoryRepository(this, cache::invalidate)
+
+fun LibraryRepository.invalidatingStats(cache: StatsResultCache): LibraryRepository =
+    StatsInvalidatingLibraryRepository(this, cache::invalidate)
 
 fun UserRepository.invalidatingStats(cache: StatsResultCache): UserRepository = StatsInvalidatingUserRepository(this, cache::invalidate)
 

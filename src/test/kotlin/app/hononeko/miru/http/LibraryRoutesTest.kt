@@ -1,6 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -24,7 +27,11 @@ import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -32,9 +39,11 @@ import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.service.normalizeStorageRoiTier
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -1159,6 +1168,440 @@ class LibraryRoutesTest :
                             .get(badPath) { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
                             .shouldBeProblem(field = "unwatchedDays")
                     }
+                }
+            }
+        }
+
+        test("storage-roi endpoints enforce RBAC, compute video quality tiers, and cache/invalidate") {
+            createLibraryRouteHarness().use { harness ->
+                val dayMs = 86_400_000L
+                val nowMs = 1_750_000_000_000L
+                val statsCache = StatsResultCache()
+                val cacheEvents = mutableListOf<Pair<StatsCacheEndpoint<*>, Boolean>>()
+                statsCache.listener =
+                    app.hononeko.miru.analytics.cache.StatsCacheListener { endpoint, hit ->
+                        cacheEvents += endpoint to hit
+                    }
+                val cachingLibraryRepo = harness.libraryRepo.invalidatingStats(statsCache)
+                val cachingHistoryRepo = ExposedPlaybackHistoryRepository(harness.dbHandle).invalidatingStats(statsCache)
+                val roiQueryService =
+                    LibraryQueryService(
+                        libraryRepository = cachingLibraryRepo,
+                        clock = { nowMs },
+                        mediaServerRepository = harness.serverRepo,
+                        statsCache = statsCache,
+                    )
+
+                harness.serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-1",
+                        name = "Home Plex",
+                        serverType = "plex",
+                        baseUrl = SECRET_PLEX_URL,
+                        machineId = "mach-1",
+                        createdAtMs = 100L,
+                        updatedAtMs = 100L,
+                    ),
+                ).shouldBeRight()
+                harness.serverRepo.upsert(
+                    MediaServerRecord(
+                        id = "srv-2",
+                        name = "Studio Jellyfin",
+                        baseUrl = "http://jellyfin.lan:8096",
+                        machineId = "mach-2",
+                        serverType = "JELLYFIN",
+                        createdAtMs = 100L,
+                        updatedAtMs = 100L,
+                    ),
+                ).shouldBeRight()
+
+                val plexUser =
+                    harness.userRepo.upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "ext-1",
+                            username = "alice",
+                            createdAtMs = 100L,
+                            updatedAtMs = 100L,
+                        ),
+                    ).shouldBeRight()
+                val adminLogin =
+                    harness.authService.setupInitialAdmin("admin", "AdminPass123!").shouldBeRight()
+                harness.authService
+                    .createAccount("viewer", "ViewerPass123!", role = MiruRole.USER, linkedMediaUserIds = setOf(plexUser.id))
+                    .shouldBeRight()
+                val viewerLogin =
+                    harness.authService.login("viewer", "ViewerPass123!").shouldBeRight()
+
+                // Seed video, music, empty (0-byte), and duplicate-key sections across servers
+                val gib = 1_073_741_824L
+                val tib = 1_099_511_627_776L
+                cachingLibraryRepo.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-1",
+                        sectionKey = "1",
+                        title = "Movies",
+                        sectionType = "movie",
+                        itemCount = 3,
+                        leafCount = 3,
+                        totalSizeBytes = tib + 512L * gib,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+                cachingLibraryRepo.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-1",
+                        sectionKey = "2",
+                        title = "Music",
+                        sectionType = "artist",
+                        itemCount = 1,
+                        leafCount = 1,
+                        totalSizeBytes = 10L * gib,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+                cachingLibraryRepo.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-1",
+                        sectionKey = "3",
+                        title = "Empty Section",
+                        sectionType = "show",
+                        itemCount = 0,
+                        leafCount = 0,
+                        totalSizeBytes = 0L,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+                cachingLibraryRepo.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-2",
+                        sectionKey = "1",
+                        title = "Jellyfin Movies",
+                        sectionType = "movie",
+                        itemCount = 1,
+                        leafCount = 1,
+                        totalSizeBytes = 50L * gib,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+
+                cachingLibraryRepo.upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-4k",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "4K Active",
+                            tech = MediaItemTechRecord(fileSizeBytes = tib, videoResolution = "2160p"),
+                            addedAtMs = nowMs - 200L * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-1080",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "1080p Old Play",
+                            tech = MediaItemTechRecord(fileSizeBytes = 512L * gib, videoResolution = "1080"),
+                            addedAtMs = nowMs - 200L * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-sd",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "SD Unwatched",
+                            tech = MediaItemTechRecord(fileSizeBytes = 0L, videoResolution = "480"),
+                            addedAtMs = nowMs - 200L * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-track",
+                            sectionKey = "2",
+                            mediaType = "track",
+                            title = "FLAC Track",
+                            tech = MediaItemTechRecord(fileSizeBytes = 10L * gib, videoResolution = null, audioCodec = "flac"),
+                            addedAtMs = nowMs - 50L * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "rk-jf-720",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "JF 720p Unwatched",
+                            tech = MediaItemTechRecord(fileSizeBytes = 50L * gib, videoResolution = "720p"),
+                            addedAtMs = nowMs - 50L * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+                // 10h play on 1 TiB 4K movie within 30d -> 10.0 hrs/TiB (transcoded & downscaled 4K -> 1080p)
+                cachingHistoryRepo.insert(
+                    PlaybackHistoryRecord(
+                        id = "ph-1",
+                        serverId = "srv-1",
+                        userId = plexUser.id,
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-4k",
+                                mediaType = "movie",
+                                title = "4K Active",
+                                durationMs = 36_000_000L,
+                            ),
+                        viewOffsetMs = 36_000_000L,
+                        watchedDurationSec = 36_000,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech =
+                            StreamTechRecord(
+                                streamDecision = "transcode",
+                                videoDecision = "transcode",
+                                videoResolution = "4k",
+                                transcodeVideoResolution = "1080",
+                            ),
+                        player = PlayerRecord(),
+                        startedAtMs = nowMs - 10L * dayMs,
+                        stoppedAtMs = nowMs - 10L * dayMs + 36_000_000L,
+                    ),
+                ).shouldBeRight()
+                // 5h play on 0.5 TiB 1080p movie 120d ago (outside 90d, inside 365d)
+                cachingHistoryRepo.insert(
+                    PlaybackHistoryRecord(
+                        id = "ph-2",
+                        serverId = "srv-1",
+                        userId = plexUser.id,
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "rk-1080",
+                                mediaType = "movie",
+                                title = "1080p Old Play",
+                                durationMs = 18_000_000L,
+                            ),
+                        viewOffsetMs = 18_000_000L,
+                        watchedDurationSec = 18_000,
+                        completionPercent = 100.0,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "DIRECT_PLAY"),
+                        player = PlayerRecord(),
+                        startedAtMs = nowMs - 120L * dayMs,
+                        stoppedAtMs = nowMs - 120L * dayMs + 18_000_000L,
+                    ),
+                ).shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            libraryQueryService = roiQueryService,
+                        )
+                    }
+
+                    // 401 when unauthenticated
+                    client.get("/api/v1/libraries/storage-roi").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/libraries/1/storage-roi").status shouldBe HttpStatusCode.Unauthorized
+
+                    // 403 for non-admin viewers (even with invalid range)
+                    for (path in listOf(
+                        "/api/v1/libraries/storage-roi",
+                        "/api/v1/libraries/storage-roi?range=bogus",
+                        "/api/v1/libraries/1/storage-roi?serverId=srv-1",
+                        "/api/v1/libraries/1/storage-roi?range=bogus",
+                    )) {
+                        client
+                            .get(path) { cookie(SESSION_COOKIE_NAME, viewerLogin.signedToken) }
+                            .status shouldBe HttpStatusCode.Forbidden
+                    }
+
+                    // 400 validation errors on invalid range
+                    client
+                        .get("/api/v1/libraries/storage-roi?range=7d") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .shouldBeProblem(field = "range")
+                    client
+                        .get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=invalid") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.shouldBeProblem(field = "range")
+
+                    // 404 for missing section, 409 for ambiguous section key across servers
+                    client
+                        .get("/api/v1/libraries/999/storage-roi") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.NotFound
+                    client
+                        .get("/api/v1/libraries/1/storage-roi") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.Conflict
+
+                    // Default 90d cross-library Storage ROI (first call = cache miss, second = cache hit)
+                    cacheEvents.clear()
+                    val roiResp =
+                        client.get("/api/v1/libraries/storage-roi") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                    roiResp.status shouldBe HttpStatusCode.OK
+                    val roi90 = MiruJson.decodeFromString<LibraryStorageRoiResponse>(roiResp.bodyAsText())
+                    roi90.range shouldBe "90d"
+                    roi90.itemCount shouldBe 5
+                    roi90.playCount shouldBe 1L
+                    roi90.watchDurationSec shouldBe 36_000L
+                    roi90.activeSizeBytes shouldBe tib
+                    roi90.archiveSizeBytes shouldBe 512L * gib
+                    roi90.neverPlayedSizeBytes shouldBe 60L * gib
+                    roi90.sections.map { it.title } shouldContainExactly
+                        listOf("Movies", "Jellyfin Movies", "Music", "Empty Section")
+
+                    val emptySec = roi90.sections.first { it.sectionKey == "3" }
+                    emptySec.totalSizeBytes shouldBe 0L
+                    emptySec.watchHoursPerTiB shouldBe null
+                    emptySec.activePercent shouldBe null
+                    emptySec.archivePercent shouldBe null
+                    emptySec.neverPlayedPercent shouldBe null
+
+                    val jfSec = roi90.sections.first { it.serverId == "srv-2" }
+                    jfSec.totalSizeBytes shouldBe 50L * gib
+                    jfSec.watchHoursPerTiB shouldBe 0.0
+                    jfSec.activePercent shouldBe 0.0
+                    jfSec.archiveSizeBytes shouldBe 0L
+                    jfSec.neverPlayedSizeBytes shouldBe 50L * gib
+                    jfSec.neverPlayedPercent shouldBe 100.0
+
+                    // Quality tiers are video-only (exclude Music's 10 GiB null-resolution track)
+                    roi90.qualityTiers.map { it.tier } shouldContainExactly listOf("4K", "1080p", "720p", "SD")
+                    val tier4k = roi90.qualityTiers.first { it.tier == "4K" }
+                    tier4k.watchHoursPerTiB shouldBe 10.0
+                    tier4k.watchSharePercent shouldBe 100.0
+                    tier4k.activePercent shouldBe 100.0
+                    tier4k.directVideoPlayCount shouldBe 0L
+                    tier4k.videoTranscodePlayCount shouldBe 1L
+                    tier4k.downscaledPlayCount shouldBe 1L
+                    tier4k.videoTranscodePercent shouldBe 100.0
+                    tier4k.downscaledPercent shouldBe 100.0
+                    val tier1080 = roi90.qualityTiers.first { it.tier == "1080p" }
+                    tier1080.archiveSizeBytes shouldBe 512L * gib
+                    tier1080.archivePercent shouldBe 100.0
+                    tier1080.neverPlayedSizeBytes shouldBe 0L
+                    tier1080.videoTranscodePercent shouldBe null
+                    tier1080.downscaledPercent shouldBe null
+                    val tierSd = roi90.qualityTiers.first { it.tier == "SD" }
+                    tierSd.sizeBytes shouldBe 0L
+                    tierSd.watchHoursPerTiB shouldBe null
+                    tierSd.activePercent shouldBe null
+
+                    // Second identical call hits StatsResultCache
+                    client
+                        .get("/api/v1/libraries/storage-roi") { cookie(SESSION_COOKIE_NAME, adminLogin.signedToken) }
+                        .status shouldBe HttpStatusCode.OK
+                    cacheEvents shouldContainExactly
+                        listOf(
+                            StatsCacheEndpoint.LibraryStorageRoi to false,
+                            StatsCacheEndpoint.LibraryStorageRoi to true,
+                        )
+
+                    // 365d window picks up the 120d-old 1080p play
+                    val roi365 =
+                        MiruJson.decodeFromString<LibraryStorageRoiResponse>(
+                            client.get("/api/v1/libraries/storage-roi?range=365d&serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    roi365.range shouldBe "365d"
+                    roi365.playCount shouldBe 2L
+                    roi365.watchDurationSec shouldBe 54_000L
+                    roi365.qualityTiers.map { it.tier } shouldContainExactly listOf("4K", "1080p", "SD")
+                    roi365.qualityTiers.first { it.tier == "1080p" }.watchHoursPerTiB shouldBe 10.0
+
+                    // Per-section endpoint: video section has quality tiers; music section omits quality tiers
+                    val movieSectionRoi =
+                        MiruJson.decodeFromString<SectionStorageRoiResponse>(
+                            client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    movieSectionRoi.range shouldBe "all"
+                    movieSectionRoi.serverName shouldBe "Home Plex"
+                    movieSectionRoi.playCount shouldBe 2L
+                    movieSectionRoi.qualityTiers.map { it.tier } shouldContainExactly listOf("4K", "1080p", "SD")
+
+                    val musicSectionRoi =
+                        MiruJson.decodeFromString<SectionStorageRoiResponse>(
+                            client.get("/api/v1/libraries/2/storage-roi?serverId=srv-1&range=30d") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    musicSectionRoi.sectionType shouldBe "artist"
+                    musicSectionRoi.totalSizeBytes shouldBe 10L * gib
+                    musicSectionRoi.qualityTiers.shouldBeEmpty()
+
+                    // Unknown serverId returns empty aggregate cleanly
+                    val missingServerRoi =
+                        MiruJson.decodeFromString<LibraryStorageRoiResponse>(
+                            client.get("/api/v1/libraries/storage-roi?serverId=srv-missing") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    missingServerRoi.sections.shouldBeEmpty()
+                    missingServerRoi.qualityTiers.shouldBeEmpty()
+                    missingServerRoi.watchHoursPerTiB shouldBe null
+                    missingServerRoi.activePercent shouldBe null
+
+                    // Cache invalidation on library write (upsertMediaItems / deleteItemsNotIn) & playback history write
+                    cacheEvents.clear()
+                    client
+                        .get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    cachingLibraryRepo.deleteItemsNotIn("srv-1", "1", setOf("rk-4k", "rk-1080")).shouldBeRight()
+                    client
+                        .get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    cachingHistoryRepo.insert(
+                        PlaybackHistoryRecord(
+                            id = "ph-3",
+                            serverId = "srv-1",
+                            userId = plexUser.id,
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-4k",
+                                    mediaType = "movie",
+                                    title = "4K Active",
+                                    durationMs = 3_600_000L,
+                                ),
+                            viewOffsetMs = 3_600_000L,
+                            watchedDurationSec = 3_600,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "DIRECT_PLAY"),
+                            player = PlayerRecord(),
+                            startedAtMs = nowMs - 1L * dayMs,
+                            stoppedAtMs = nowMs - 1L * dayMs + 3_600_000L,
+                        ),
+                    ).shouldBeRight()
+                    val afterHistoryRoi =
+                        MiruJson.decodeFromString<SectionStorageRoiResponse>(
+                            client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    afterHistoryRoi.itemCount shouldBe 2
+                    afterHistoryRoi.playCount shouldBe 3L
+                    cacheEvents shouldContainExactly
+                        listOf(
+                            StatsCacheEndpoint.SectionStorageRoi to true,
+                            StatsCacheEndpoint.SectionStorageRoi to false,
+                            StatsCacheEndpoint.SectionStorageRoi to false,
+                        )
+
+                    // Quality tier normalization helper edge cases
+                    normalizeStorageRoiTier("uhd") shouldBe "4K"
+                    normalizeStorageRoiTier("4320p") shouldBe "4K"
+                    normalizeStorageRoiTier("1080i") shouldBe "1080p"
+                    normalizeStorageRoiTier("720") shouldBe "720p"
+                    normalizeStorageRoiTier("360p") shouldBe "SD"
+                    normalizeStorageRoiTier("weird") shouldBe "Unknown"
+                    normalizeStorageRoiTier(null) shouldBe "Unknown"
                 }
             }
         }

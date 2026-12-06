@@ -1,5 +1,8 @@
 <script lang="ts">
 	import Archive from '@lucide/svelte/icons/archive';
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowUp from '@lucide/svelte/icons/arrow-up';
+	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
@@ -16,9 +19,11 @@
 	import type {
 		LibraryHygieneSummaryResponse,
 		LibrarySectionResponse,
+		LibraryStorageRoiResponse,
 		PlexConnectionStatus,
 		RecentMediaItemResponse,
-		SectionHygieneSummaryResponse
+		SectionHygieneSummaryResponse,
+		StorageRoiRange
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -26,10 +31,12 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
+	import StorageRoiQualityTiers from '$components/miru/StorageRoiQualityTiers.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
@@ -38,6 +45,19 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
+	import {
+		buildStorageActivitySlices,
+		formatRoiActivePercent,
+		formatRoiWatchTime,
+		formatStorageActivitySubtitle,
+		formatStorageRoiWindowLabel,
+		formatWatchHoursPerTiB,
+		INITIAL_STORAGE_ROI_SORT_DIR,
+		sortStorageRoiSections,
+		STORAGE_ROI_RANGE_OPTIONS,
+		type StorageRoiSortDirection,
+		type StorageRoiSortField
+	} from '$lib/storageRoi';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -65,6 +85,9 @@
 
 	let selectedServerId = $state<string | null>(null);
 	let sortBy = $state<LibrarySortMode>('size');
+	let roiRange = $state<StorageRoiRange>('90d');
+	let roiSortField = $state<StorageRoiSortField>('size');
+	let roiSortDir = $state<StorageRoiSortDirection>('desc');
 	let groupByServer = $state(false);
 	let animateGrouping = $state(false);
 	let showAllRecent = $state(false);
@@ -139,12 +162,64 @@
 		};
 	});
 
+	const storageRoiQuery = createMiruQuery<LibraryStorageRoiResponse>(() => {
+		const sid = selectedServerId;
+		const range = roiRange;
+		return {
+			key: queryKeys.librariesStorageRoi(range, sid),
+			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
+			keepPreviousData: true,
+			fallbackError: 'Failed to load storage ROI report',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/libraries/storage-roi', {
+						params: {
+							query: {
+								range,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
 	const plexStatus = $derived(plexStatusQuery.data);
 	const libraries = $derived(librariesQuery.data ?? []);
 	const recentItems = $derived(recentQuery.data ?? []);
 	const hygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
+	const storageRoi = $derived(authStore.isAdmin ? storageRoiQuery.data : null);
 	const loadingList = $derived(librariesQuery.loading);
 	const loadingHygiene = $derived(authStore.isAdmin && hygieneQuery.loading);
+	const loadingStorageRoi = $derived(authStore.isAdmin && storageRoiQuery.fetching);
+	const storageRoiError = $derived(authStore.isAdmin ? storageRoiQuery.error : null);
+	const sortedRoiSections = $derived.by(() =>
+		storageRoi ? sortStorageRoiSections(storageRoi.sections, roiSortField, roiSortDir) : []
+	);
+	const overviewActivitySlices = $derived(storageRoi ? buildStorageActivitySlices(storageRoi) : []);
+	const ROI_COLUMNS: ReadonlyArray<{
+		field: StorageRoiSortField;
+		label: string;
+		alignRight?: boolean;
+		hideOnMobile?: boolean;
+	}> = [
+		{ field: 'title', label: 'Library' },
+		{ field: 'size', label: 'Disk', alignRight: true },
+		{ field: 'watch', label: 'Watch Time', alignRight: true, hideOnMobile: true },
+		{ field: 'roi', label: 'ROI', alignRight: true },
+		{ field: 'active', label: 'Active', alignRight: true, hideOnMobile: true },
+		{ field: 'neverPlayed', label: 'Never Played', alignRight: true, hideOnMobile: true }
+	];
+
+	function toggleRoiColumnSort(field: StorageRoiSortField) {
+		if (roiSortField === field) {
+			roiSortDir = roiSortDir === 'desc' ? 'asc' : 'desc';
+		} else {
+			roiSortField = field;
+			roiSortDir = INITIAL_STORAGE_ROI_SORT_DIR[field];
+		}
+	}
 	const hasLoaded = $derived(librariesQuery.hasLoaded);
 	const refreshing = $derived(librariesQuery.refreshing);
 	const error = $derived(syncError ?? librariesQuery.error);
@@ -872,6 +947,197 @@
 					</section>
 				{/if}
 			</div>
+
+			<!-- Admin-Only Storage ROI Overview -->
+			{#if authStore.isAdmin}
+				<section
+					use:smoothResize
+					aria-label="Storage ROI"
+					class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+				>
+					<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+						<div class="min-w-0">
+							<h2 class="font-heading text-sm font-semibold text-fg-primary">
+								Storage ROI
+							</h2>
+							<p class="text-xs text-fg-muted text-pretty">
+								Disk footprint vs. watch hours across libraries · {formatStorageRoiWindowLabel(roiRange)}
+							</p>
+						</div>
+						<SegmentedControl
+							options={STORAGE_ROI_RANGE_OPTIONS}
+							value={roiRange}
+							onchange={(next) => (roiRange = next)}
+							label="Storage ROI watch window"
+							mono
+						/>
+					</div>
+
+					{#if storageRoiError}
+						<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+							{storageRoiError}
+						</div>
+					{:else if loadingStorageRoi && !storageRoi}
+						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							{#each [0, 1, 2] as idx (idx)}
+								<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
+									<div class="h-3.5 w-24 animate-pulse rounded bg-subtle"></div>
+									<div class="h-7 w-28 animate-pulse rounded bg-subtle"></div>
+									<div class="h-3.5 w-36 animate-pulse rounded bg-subtle"></div>
+								</div>
+							{/each}
+						</div>
+					{:else if storageRoi}
+						<div class={cn('flex flex-col gap-4 transition-opacity duration-150', loadingStorageRoi && 'opacity-65')}>
+							<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+								<KpiCard
+									label="Watch Efficiency"
+									value={formatWatchHoursPerTiB(storageRoi.watchHoursPerTiB)}
+									subtitle={storageRoi.totalSizeBytes > 0
+										? `${formatBytes(storageRoi.totalSizeBytes)} cached across ${formatCount(storageRoi.itemCount, 'item', 'items')}`
+										: 'Run a deep sync to populate file sizes'}
+								/>
+								<KpiCard
+									label="Active Storage"
+									value={formatRoiActivePercent(storageRoi.activePercent)}
+									subtitle={formatStorageActivitySubtitle(storageRoi)}
+								>
+									{#snippet extra()}
+										{#if overviewActivitySlices.length > 0}
+											<div
+												aria-hidden="true"
+												class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+											>
+												{#each overviewActivitySlices as slice (slice.key)}
+													<div
+														class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
+														style:width={`${Math.max(slice.percent, 1)}%`}
+														title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
+													></div>
+												{/each}
+											</div>
+										{/if}
+									{/snippet}
+								</KpiCard>
+								<KpiCard
+									label="Watch Time"
+									value={formatRoiWatchTime(storageRoi.watchDurationSec)}
+									subtitle={storageRoi.playCount > 0
+										? `${formatCount(storageRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`
+										: `No plays recorded in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`}
+								/>
+							</div>
+
+							{#if sortedRoiSections.length > 0}
+								<div class="overflow-hidden rounded-xl border border-border bg-surface">
+									<div class="overflow-x-auto">
+										<table class="w-full border-collapse text-left">
+											<thead>
+												<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
+													{#each ROI_COLUMNS as column (column.field)}
+														{@const active = roiSortField === column.field}
+														<th
+															aria-sort={active ? (roiSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
+															class={cn(
+																'p-0',
+																column.alignRight && 'text-right',
+																column.hideOnMobile && 'hidden md:table-cell'
+															)}
+														>
+															<button
+																type="button"
+																onclick={() => toggleRoiColumnSort(column.field)}
+																class={cn(
+																	'group inline-flex w-full cursor-pointer items-center gap-1 px-3.5 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
+																	column.alignRight && 'justify-end',
+																	active && 'text-fg-primary'
+																)}
+															>
+																{column.label}
+																{#if !active}
+																	<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" />
+																{:else if roiSortDir === 'desc'}
+																	<ArrowDown class="h-3 w-3 text-fg-primary" />
+																{:else}
+																	<ArrowUp class="h-3 w-3 text-fg-primary" />
+																{/if}
+															</button>
+														</th>
+													{/each}
+												</tr>
+											</thead>
+											<tbody class="divide-y divide-border text-xs">
+												{#each sortedRoiSections as sec (libraryKey(sec))}
+													{@const Icon = sectionIcon(sec.sectionType)}
+													{@const showRowBadge = serversStore.hasMultipleServers || serversStore.isDisconnected(sec.serverId)}
+													<tr class="transition-colors hover:bg-elevated/60">
+														<td class="px-3.5 py-2.5">
+															<div class="flex min-w-0 flex-col gap-1">
+																<div class="flex flex-wrap items-center gap-2">
+																	<a
+																		href={libraryHref(sec, 'hygiene')}
+																		class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+																	>
+																		<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+																		<span class="truncate">{sec.title}</span>
+																	</a>
+																	{#if showRowBadge}
+																		<ServerBadge
+																			serverId={sec.serverId}
+																			serverType={sec.serverType}
+																			serverName={sec.serverName}
+																		/>
+																	{/if}
+																</div>
+																<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-fg-muted tabular-nums md:hidden">
+																	<span>{formatRoiWatchTime(sec.watchDurationSec)} watched</span>
+																	<span>·</span>
+																	<span>{formatRoiActivePercent(sec.activePercent)} active</span>
+																	<span>·</span>
+																	<span>{formatRoiActivePercent(sec.neverPlayedPercent)} never played</span>
+																</div>
+															</div>
+														</td>
+														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums">
+															{sec.totalSizeBytes > 0 ? formatBytes(sec.totalSizeBytes) : '—'}
+														</td>
+														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
+															{formatRoiWatchTime(sec.watchDurationSec)}
+														</td>
+														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
+															{formatWatchHoursPerTiB(sec.watchHoursPerTiB)}
+														</td>
+														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
+															{formatRoiActivePercent(sec.activePercent)}
+														</td>
+														<td
+															class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell"
+															title={sec.totalSizeBytes > 0 ? `${formatBytes(sec.neverPlayedSizeBytes)} never played · ${formatBytes(sec.archiveSizeBytes)} archive` : undefined}
+														>
+															{formatRoiActivePercent(sec.neverPlayedPercent)}
+														</td>
+													</tr>
+												{/each}
+											</tbody>
+										</table>
+									</div>
+								</div>
+							{:else}
+								<EmptyState
+									compact
+									title="No storage ROI data yet"
+									description="Run a deep library sync so Miru can compare file sizes against watch history."
+									class="py-6"
+								/>
+							{/if}
+
+							{#if storageRoi.qualityTiers.length > 0}
+								<StorageRoiQualityTiers tiers={storageRoi.qualityTiers} />
+							{/if}
+						</div>
+					{/if}
+				</section>
+			{/if}
 
 			<!-- Cross-Library Recently Added Poster Strip -->
 			{#if recentDisplayCards.length > 0}

@@ -217,16 +217,17 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		// 2. Libraries server filtering + Jellyfin MediaDetailsModal
 		await nav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
-		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
+		const librarySections = page.getByRole('region', { name: 'Library sections' });
+		await expect(librarySections.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
 		await expect(page.getByText('Movies', { exact: true }).first()).toBeVisible();
 
 		const libFilter = page.getByRole('group', { name: 'Filter by media server' });
 		await libFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
-		await expect(page.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
-		await expect(page.getByRole('link', { name: /Jellyfin Series/i })).toBeVisible();
+		await expect(librarySections.getByRole('link', { name: /Jellyfin Movies/i })).toBeVisible();
+		await expect(librarySections.getByRole('link', { name: /Jellyfin Series/i })).toBeVisible();
 		await expect(page.getByText('TV Shows', { exact: true })).toHaveCount(0);
 
-		await page.getByRole('link', { name: /Jellyfin Movies/i }).click();
+		await librarySections.getByRole('link', { name: /Jellyfin Movies/i }).click();
 		await expect(page.getByRole('button', { name: /Arrival/i }).first()).toBeVisible();
 		await page.getByRole('button', { name: /Arrival/i }).first().click();
 		const detailsDialog = page.getByRole('dialog');
@@ -240,7 +241,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 		await libFilter.getByRole('button', { name: /Studio Jellyfin/i }).click();
-		await page.getByRole('link', { name: /Jellyfin Series/i }).click();
+		await librarySections.getByRole('link', { name: /Jellyfin Series/i }).click();
 		await expect(page.getByRole('button', { name: /Dulcinea/i }).first()).toBeVisible();
 		await page.getByRole('button', { name: /Dulcinea/i }).first().click();
 		await expect(detailsDialog).toBeVisible();

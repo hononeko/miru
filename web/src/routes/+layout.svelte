@@ -9,7 +9,9 @@
 	import PageScrollbar from '$components/ui/PageScrollbar.svelte';
 	import { consumePendingAuthRedirect, validateAuthRedirect } from '$lib/authRedirect';
 	import { clearRouteCache } from '$lib/routeCache';
+	import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -52,6 +54,9 @@
 
 		if (authStore.setupRequired && authStore.localEnabled) {
 			clearRouteCache();
+			mediaDetailsModal.reset();
+			preferencesStore.clearLoadedAccount();
+			clearDismissedHighlightsWindowKey();
 			serversStore.reset();
 			streamsStore.disconnect();
 			if (pathname !== '/setup') {
@@ -62,7 +67,9 @@
 
 		if (!authStore.authenticated) {
 			clearRouteCache();
+			mediaDetailsModal.reset();
 			preferencesStore.clearLoadedAccount();
+			clearDismissedHighlightsWindowKey();
 			serversStore.reset();
 			streamsStore.disconnect();
 			if (pathname !== '/login') {

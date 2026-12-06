@@ -114,6 +114,16 @@ function writeCachedPreferences(prefs: UserPreferencesResponse): void {
 	}
 }
 
+function clearCachedPreferences(): void {
+	const storage = getStorage();
+	if (!storage) return;
+	try {
+		storage.removeItem(STORAGE_KEY);
+	} catch {
+		// Ignore storage access errors in restricted webviews
+	}
+}
+
 export class PreferencesStore {
 	prefs = $state<UserPreferencesResponse>(DEFAULT_USER_PREFERENCES);
 	modalOpen = $state(false);
@@ -146,16 +156,29 @@ export class PreferencesStore {
 	}
 
 	clearLoadedAccount(): void {
+		this.themeChangeSeq++;
+		this.prefs = { ...DEFAULT_USER_PREFERENCES };
 		this.loadedAccountId = null;
 		this.loadingAccountId = null;
 		this.loadPromise = null;
+		this.loading = false;
+		this.saving = false;
 		this.modalOpen = false;
 		this.error = null;
+		clearCachedPreferences();
+		this.theme.set(DEFAULT_USER_PREFERENCES.theme);
+		applyMotionPreference(DEFAULT_USER_PREFERENCES.motionPreference);
 	}
 
 	async loadForAccount(accountId: string): Promise<UserPreferencesResponse> {
 		if (this.loadPromise && this.loadingAccountId === accountId) {
 			return this.loadPromise;
+		}
+		if (
+			(this.loadedAccountId !== null && this.loadedAccountId !== accountId) ||
+			(this.loadingAccountId !== null && this.loadingAccountId !== accountId)
+		) {
+			this.clearLoadedAccount();
 		}
 		const startSeq = this.themeChangeSeq;
 		this.loadingAccountId = accountId;
@@ -244,7 +267,9 @@ export class PreferencesStore {
 			}
 			return normalized;
 		} catch (e) {
-			this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+			if (seq === this.themeChangeSeq) {
+				this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+			}
 			return this.prefs;
 		}
 	}
@@ -292,10 +317,14 @@ export class PreferencesStore {
 			}
 			return normalized;
 		} catch (e) {
-			this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+			if (seq === this.themeChangeSeq) {
+				this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+			}
 			throw e;
 		} finally {
-			this.saving = false;
+			if (seq === this.themeChangeSeq) {
+				this.saving = false;
+			}
 		}
 	}
 }

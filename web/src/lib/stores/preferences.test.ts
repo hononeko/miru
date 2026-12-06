@@ -348,4 +348,108 @@ describe('PreferencesStore', () => {
 		expect(res2.timeFormat).toBe('12h');
 		expect(store.loadedAccountId).toBe('acc-1');
 	});
+
+	it('resets prefs to defaults and clears localStorage on clearLoadedAccount so prior user prefs never leak to the next account', async () => {
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+		const store = new PreferencesStore(themeSpy);
+
+		const userAPrefs: UserPreferencesResponse = {
+			theme: 'light',
+			timeFormat: '12h',
+			dateFormat: 'mdy',
+			defaultStatsRange: '7d',
+			relativeTimestamps: false,
+			analyticsMetric: 'duration',
+			motionPreference: 'reduced',
+			smoothLiveProgress: true,
+			showDashboardHighlights: false,
+			timeZone: 'Asia/Tokyo',
+			updatedAtMs: 50_000
+		};
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: userAPrefs,
+			response: jsonResponse(200)
+		} as never);
+
+		await store.loadForAccount('acc-a');
+		expect(store.prefs.timeZone).toBe('Asia/Tokyo');
+		expect(localStorage.getItem('miru-user-preferences')).not.toBeNull();
+		expect(document.documentElement.dataset.motion).toBe('reduced');
+
+		store.clearLoadedAccount();
+		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(store.loadedAccountId).toBeNull();
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+		expect(themeSpy.set).toHaveBeenLastCalledWith(DEFAULT_USER_PREFERENCES.theme);
+		expect(document.documentElement.dataset.motion).toBeUndefined();
+
+		// If the next user toggles theme before loadForAccount() runs, PUT must use defaults (never User A's timeZone/formats)
+		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) => ({
+			data: { ...DEFAULT_USER_PREFERENCES, ...init.body, timeZone: null, updatedAtMs: 60_000 },
+			response: jsonResponse(200)
+		})) as never);
+
+		await store.setTheme('dark');
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: {
+				theme: 'dark',
+				timeFormat: DEFAULT_USER_PREFERENCES.timeFormat,
+				dateFormat: DEFAULT_USER_PREFERENCES.dateFormat,
+				defaultStatsRange: DEFAULT_USER_PREFERENCES.defaultStatsRange,
+				relativeTimestamps: DEFAULT_USER_PREFERENCES.relativeTimestamps,
+				analyticsMetric: DEFAULT_USER_PREFERENCES.analyticsMetric,
+				motionPreference: DEFAULT_USER_PREFERENCES.motionPreference,
+				smoothLiveProgress: DEFAULT_USER_PREFERENCES.smoothLiveProgress,
+				showDashboardHighlights: DEFAULT_USER_PREFERENCES.showDashboardHighlights
+			}
+		});
+	});
+
+	it('discards an in-flight setTheme response if clearLoadedAccount() runs before the PUT completes', async () => {
+		let finishPut!: (value: unknown) => void;
+		vi.spyOn(api, 'PUT').mockReturnValueOnce(new Promise((resolve) => (finishPut = resolve)) as never);
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+		const store = new PreferencesStore(themeSpy);
+
+		const pending = store.setTheme('light');
+		store.clearLoadedAccount();
+
+		finishPut({
+			data: { ...DEFAULT_USER_PREFERENCES, theme: 'light', timeZone: 'Asia/Tokyo', updatedAtMs: 70_000 },
+			response: jsonResponse(200)
+		});
+		await pending;
+
+		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+	});
+
+	it('resets prior account preferences when loadForAccount switches directly to a different accountId', async () => {
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+		const store = new PreferencesStore(themeSpy);
+
+		let finishUserB!: (value: unknown) => void;
+		vi.spyOn(api, 'GET')
+			.mockResolvedValueOnce({
+				data: { ...DEFAULT_USER_PREFERENCES, timeZone: 'America/Chicago', timeFormat: '12h', updatedAtMs: 80_000 },
+				response: jsonResponse(200)
+			} as never)
+			.mockReturnValueOnce(new Promise((resolve) => (finishUserB = resolve)) as never);
+
+		await store.loadForAccount('acc-a');
+		expect(store.prefs.timeZone).toBe('America/Chicago');
+
+		const loadB = store.loadForAccount('acc-b');
+		// Immediately reset to defaults while acc-b is loading
+		expect(store.prefs).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
+
+		finishUserB({
+			data: { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Paris', updatedAtMs: 90_000 },
+			response: jsonResponse(200)
+		});
+		await loadB;
+		expect(store.loadedAccountId).toBe('acc-b');
+		expect(store.prefs.timeZone).toBe('Europe/Paris');
+	});
 });

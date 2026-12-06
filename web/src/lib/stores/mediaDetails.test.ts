@@ -1,9 +1,9 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { MiruApiError } from '$api/client';
-import type { MediaDetailsResponse } from '$api/types';
-import { clearRouteCache } from '$lib/routeCache';
+import { api, MiruApiError } from '$api/client';
+import type { MediaDetailsResponse, PrincipalResponse } from '$api/types';
+import { clearRouteCache, readRouteCache } from '$lib/routeCache';
 import { authStore } from './auth.svelte';
-import { MediaDetailsModalStore } from './mediaDetails.svelte';
+import { mediaDetailsModal, MediaDetailsModalStore } from './mediaDetails.svelte';
 
 function makeDetails(ratingKey: string, title: string): MediaDetailsResponse {
 	return {
@@ -54,9 +54,24 @@ function deferred<T>() {
 	return { promise, resolve, reject };
 }
 
+function makePrincipal(overrides: Partial<PrincipalResponse> = {}): PrincipalResponse {
+	return {
+		accountId: 'acc-admin',
+		username: 'admin',
+		email: null,
+		role: 'ADMIN',
+		linkedMediaUserIds: [],
+		authSource: 'SESSION_COOKIE',
+		authProvider: 'LOCAL',
+		avatarUrl: null,
+		...overrides
+	};
+}
+
 describe('MediaDetailsModalStore', () => {
 	afterEach(() => {
 		vi.useRealTimers();
+		vi.restoreAllMocks();
 		clearRouteCache();
 		authStore.principal = null;
 		authStore.authMode = 'local';
@@ -580,5 +595,193 @@ describe('MediaDetailsModalStore', () => {
 		expect(store.isOpen).toBe(true);
 		expect(store.data?.title).toBe('The Mentalist (Archived)');
 		expect(store.data?.removedFromServer).toBe(true);
+	});
+
+	it('resets all modal state, timers, and missingKeys on reset() and clears singleton on clearRouteCache()/logout', async () => {
+		vi.useFakeTimers();
+		const adminPrincipal = makePrincipal({ accountId: 'acc-admin', role: 'ADMIN' });
+		authStore.principal = adminPrincipal;
+
+		const notFound = new MiruApiError(404, {
+			type: 'https://miru.hononeko.app/errors/not-found',
+			title: 'Not Found',
+			status: 404,
+			detail: 'Not found'
+		});
+		let missingCalls = 0;
+		const store = new MediaDetailsModalStore(
+			async (key) => {
+				if (key === 'missing-1') {
+					missingCalls++;
+					throw notFound;
+				}
+				return makeDetails(key, 'Admin Film');
+			},
+			{ loadingRevealDelayMs: 120 }
+		);
+
+		await store.open('missing-1', { serverId: 'srv-1', title: 'Gone' });
+		expect(store.unavailable?.ratingKey).toBe('missing-1');
+		await store.open('rk-admin', { serverId: 'srv-1' });
+		expect(store.isOpen).toBe(true);
+		expect(store.data?.title).toBe('Admin Film');
+		expect(store.ratingKey).toBe('rk-admin');
+		expect(store.serverId).toBe('srv-1');
+
+		store.reset();
+		expect(store.isOpen).toBe(false);
+		expect(store.data).toBeNull();
+		expect(store.ratingKey).toBeNull();
+		expect(store.serverId).toBeNull();
+		expect(store.loading).toBe(false);
+		expect(store.refreshing).toBe(false);
+		expect(store.error).toBeNull();
+		expect(store.errorRetryable).toBe(true);
+		expect(store.unavailable).toBeNull();
+
+		// missingKeys was cleared by reset(), so re-opening missing-1 issues a fresh fetch
+		await store.open('missing-1', { serverId: 'srv-1' });
+		expect(missingCalls).toBe(2);
+
+		// Global singleton subscribes to onRouteCacheClear(), so logout wipes state and in-flight requests
+		const pendingDetails = deferred<MediaDetailsResponse>();
+		vi.spyOn(api, 'GET').mockReturnValueOnce(
+			pendingDetails.promise.then((data) => ({
+				data,
+				response: new Response(null, { status: 200 })
+			})) as never
+		);
+		vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			response: new Response(null, { status: 204 })
+		} as never);
+
+		mediaDetailsModal.data = makeDetails('old-rk', 'Previous Admin Item');
+		mediaDetailsModal.ratingKey = 'old-rk';
+		mediaDetailsModal.serverId = 'srv-1';
+		mediaDetailsModal.isOpen = true;
+
+		const inFlight = mediaDetailsModal.open('secret-admin-rk', { serverId: 'srv-1' });
+		await authStore.logout();
+
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(mediaDetailsModal.data).toBeNull();
+		expect(mediaDetailsModal.ratingKey).toBeNull();
+		expect(mediaDetailsModal.serverId).toBeNull();
+		expect(mediaDetailsModal.loading).toBe(false);
+		expect(mediaDetailsModal.unavailable).toBeNull();
+
+		// Switching to a regular user and resolving the old admin request must not populate state or routeCache
+		const userPrincipal = makePrincipal({
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['mu-viewer']
+		});
+		authStore.principal = userPrincipal;
+		pendingDetails.resolve(makeDetails('secret-admin-rk', 'Admin Restricted Details'));
+		await inFlight;
+		vi.advanceTimersByTime(300);
+
+		expect(mediaDetailsModal.isOpen).toBe(false);
+		expect(mediaDetailsModal.data).toBeNull();
+		expect(readRouteCache('media:details:srv-1:item:secret-admin-rk')).toBeNull();
+	});
+
+	it('discards in-flight primary, preferSeries, error, and reveal-timer completions if activeRouteCacheScope changes', async () => {
+		vi.useFakeTimers();
+		const adminPrincipal = makePrincipal({ accountId: 'acc-admin', role: 'ADMIN' });
+		const userPrincipal = makePrincipal({
+			accountId: 'acc-user',
+			username: 'viewer',
+			role: 'USER',
+			linkedMediaUserIds: ['mu-viewer']
+		});
+
+		// 1. Primary fetch resolves after scope switches from Admin to User (without explicit reset)
+		authStore.principal = adminPrincipal;
+		const primary = deferred<MediaDetailsResponse>();
+		const store = new MediaDetailsModalStore(() => primary.promise, { loadingRevealDelayMs: 120 });
+
+		const primaryPending = store.open('54321', { serverId: 'srv-1' });
+		authStore.principal = userPrincipal;
+
+		// Reveal timer firing under the new scope must not open the prior scope's loading sheet
+		vi.advanceTimersByTime(150);
+		expect(store.isOpen).toBe(false);
+		expect(store.loading).toBe(false);
+
+		primary.resolve({
+			...makeDetails('54321', 'Admin Only Metadata'),
+			recentPlays: [
+				{
+					id: 'play-1',
+					userId: 'other-user',
+					username: 'alice',
+					displayName: 'Alice',
+					userDeactivated: false,
+					ratingKey: '54321',
+					mediaType: 'episode',
+					title: 'Admin Only Metadata',
+					durationMs: 2_820_000,
+					viewOffsetMs: 2_679_000,
+					watchedDurationSec: 2700,
+					pausedDurationSec: 0,
+					completionPercent: 95,
+					isWatched: true,
+					startedAtMs: 1000,
+					stoppedAtMs: 2000,
+					streamTech: { streamDecision: 'direct_play', hwTranscode: false },
+					player: { playerName: 'Apple TV', playerPlatform: 'tvOS' }
+				}
+			]
+		});
+		await primaryPending;
+
+		expect(store.isOpen).toBe(false);
+		expect(store.data).toBeNull();
+		expect(store.ratingKey).toBeNull();
+		expect(store.loading).toBe(false);
+		expect(readRouteCache('media:details:srv-1:item:54321')).toBeNull();
+
+		// 2. Secondary preferSeries fetch resolves after scope switches from Admin to User
+		authStore.principal = adminPrincipal;
+		const seriesDeferred = deferred<MediaDetailsResponse>();
+		const seriesStore = new MediaDetailsModalStore(
+			async (key) => {
+				if (key === '54000') return seriesDeferred.promise;
+				return makeDetails(key, 'Ozymandias');
+			},
+			{ loadingRevealDelayMs: 120 }
+		);
+		const seriesPending = seriesStore.open('54321', { serverId: 'srv-1', preferSeries: true });
+		await Promise.resolve();
+		authStore.principal = userPrincipal;
+		seriesDeferred.resolve({ ...makeDetails('54000', 'Breaking Bad'), mediaType: 'show' });
+		await seriesPending;
+
+		expect(seriesStore.isOpen).toBe(false);
+		expect(seriesStore.data).toBeNull();
+		expect(readRouteCache('media:details:srv-1:series:54321')).toBeNull();
+		expect(readRouteCache('media:details:srv-1:item:54000')).toBeNull();
+
+		// 3. Rejection (including 404) after scope switch must not poison missingKeys or show unavailable popover
+		authStore.principal = adminPrincipal;
+		const errDeferred = deferred<MediaDetailsResponse>();
+		const errStore = new MediaDetailsModalStore(() => errDeferred.promise, { loadingRevealDelayMs: 120 });
+		const errPending = errStore.open('404-key', { serverId: 'srv-1', title: 'Restricted' });
+		authStore.principal = userPrincipal;
+		errDeferred.reject(
+			new MiruApiError(404, {
+				type: 'https://miru.hononeko.app/errors/not-found',
+				title: 'Not Found',
+				status: 404,
+				detail: 'Not found'
+			})
+		);
+		await errPending;
+
+		expect(errStore.isOpen).toBe(false);
+		expect(errStore.unavailable).toBeNull();
+		expect(errStore.error).toBeNull();
 	});
 });

@@ -650,9 +650,13 @@ data class StorageRoiBucketRecord(
     val itemCount: Int,
     val totalSizeBytes: Long,
     val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
     val dormantSizeBytes: Long,
     val playCount: Long,
     val watchDurationSec: Long,
+    val videoTranscodePlayCount: Long,
+    val downscaledPlayCount: Long,
 )
 
 data class LibrarySectionRecord(

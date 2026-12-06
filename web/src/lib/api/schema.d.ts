@@ -3008,9 +3008,27 @@ export interface components {
             /** Format: int64 */
             activeSizeBytes: number;
             /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
             dormantSizeBytes: number;
             /** Format: double */
             activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+            /** Format: int64 */
+            directVideoPlayCount: number;
+            /** Format: int64 */
+            videoTranscodePlayCount: number;
+            /** Format: int64 */
+            downscaledPlayCount: number;
+            /** Format: double */
+            videoTranscodePercent?: number | null;
+            /** Format: double */
+            downscaledPercent?: number | null;
         };
         SectionStorageRoiSummaryResponse: {
             serverId: string;
@@ -3031,9 +3049,17 @@ export interface components {
             /** Format: int64 */
             activeSizeBytes: number;
             /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
             dormantSizeBytes: number;
             /** Format: double */
             activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
         };
         LibraryStorageRoiResponse: {
             range: components["schemas"]["StorageRoiRange"];
@@ -3049,9 +3075,17 @@ export interface components {
             /** Format: int64 */
             activeSizeBytes: number;
             /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
             dormantSizeBytes: number;
             /** Format: double */
             activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
             sections: components["schemas"]["SectionStorageRoiSummaryResponse"][];
             qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
         };
@@ -3075,9 +3109,17 @@ export interface components {
             /** Format: int64 */
             activeSizeBytes: number;
             /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
             dormantSizeBytes: number;
             /** Format: double */
             activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
             qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
         };
         StaleMediaItemResponse: {

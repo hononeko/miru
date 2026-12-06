@@ -443,8 +443,12 @@ class LibraryQueryService(
                     playCount = 0L,
                     watchHoursPerTiB = null,
                     activeSizeBytes = 0L,
+                    archiveSizeBytes = 0L,
+                    neverPlayedSizeBytes = 0L,
                     dormantSizeBytes = 0L,
                     activePercent = null,
+                    archivePercent = null,
+                    neverPlayedPercent = null,
                     sections = emptyList(),
                     qualityTiers = emptyList(),
                 )
@@ -636,17 +640,25 @@ private class StorageRoiAccumulator {
     var itemCount: Int = 0
     var totalSizeBytes: Long = 0L
     var activeSizeBytes: Long = 0L
+    var archiveSizeBytes: Long = 0L
+    var neverPlayedSizeBytes: Long = 0L
     var dormantSizeBytes: Long = 0L
     var playCount: Long = 0L
     var watchDurationSec: Long = 0L
+    var videoTranscodePlayCount: Long = 0L
+    var downscaledPlayCount: Long = 0L
 
     fun add(bucket: StorageRoiBucketRecord) {
         itemCount += bucket.itemCount
         totalSizeBytes += bucket.totalSizeBytes
         activeSizeBytes += bucket.activeSizeBytes
+        archiveSizeBytes += bucket.archiveSizeBytes
+        neverPlayedSizeBytes += bucket.neverPlayedSizeBytes
         dormantSizeBytes += bucket.dormantSizeBytes
         playCount += bucket.playCount
         watchDurationSec += bucket.watchDurationSec
+        videoTranscodePlayCount += bucket.videoTranscodePlayCount
+        downscaledPlayCount += bucket.downscaledPlayCount
     }
 }
 
@@ -743,8 +755,12 @@ private fun buildLibraryStorageRoiResponse(
                     playCount = acc.playCount,
                     watchHoursPerTiB = computeWatchHoursPerTiB(acc.watchDurationSec, acc.totalSizeBytes),
                     activeSizeBytes = acc.activeSizeBytes,
+                    archiveSizeBytes = acc.archiveSizeBytes,
+                    neverPlayedSizeBytes = acc.neverPlayedSizeBytes,
                     dormantSizeBytes = acc.dormantSizeBytes,
-                    activePercent = computeActivePercent(acc.activeSizeBytes, acc.totalSizeBytes),
+                    activePercent = computeNullablePercent(acc.activeSizeBytes, acc.totalSizeBytes),
+                    archivePercent = computeNullablePercent(acc.archiveSizeBytes, acc.totalSizeBytes),
+                    neverPlayedPercent = computeNullablePercent(acc.neverPlayedSizeBytes, acc.totalSizeBytes),
                 )
             }.sortedWith(
                 compareByDescending<SectionStorageRoiSummaryResponse> { it.totalSizeBytes }
@@ -762,8 +778,12 @@ private fun buildLibraryStorageRoiResponse(
         playCount = overall.playCount,
         watchHoursPerTiB = computeWatchHoursPerTiB(overall.watchDurationSec, overall.totalSizeBytes),
         activeSizeBytes = overall.activeSizeBytes,
+        archiveSizeBytes = overall.archiveSizeBytes,
+        neverPlayedSizeBytes = overall.neverPlayedSizeBytes,
         dormantSizeBytes = overall.dormantSizeBytes,
-        activePercent = computeActivePercent(overall.activeSizeBytes, overall.totalSizeBytes),
+        activePercent = computeNullablePercent(overall.activeSizeBytes, overall.totalSizeBytes),
+        archivePercent = computeNullablePercent(overall.archiveSizeBytes, overall.totalSizeBytes),
+        neverPlayedPercent = computeNullablePercent(overall.neverPlayedSizeBytes, overall.totalSizeBytes),
         sections = sectionResponses,
         qualityTiers = buildQualityTierResponses(perTier),
     )
@@ -801,8 +821,12 @@ private fun buildSectionStorageRoiResponse(
         playCount = total.playCount,
         watchHoursPerTiB = computeWatchHoursPerTiB(total.watchDurationSec, total.totalSizeBytes),
         activeSizeBytes = total.activeSizeBytes,
+        archiveSizeBytes = total.archiveSizeBytes,
+        neverPlayedSizeBytes = total.neverPlayedSizeBytes,
         dormantSizeBytes = total.dormantSizeBytes,
-        activePercent = computeActivePercent(total.activeSizeBytes, total.totalSizeBytes),
+        activePercent = computeNullablePercent(total.activeSizeBytes, total.totalSizeBytes),
+        archivePercent = computeNullablePercent(total.archiveSizeBytes, total.totalSizeBytes),
+        neverPlayedPercent = computeNullablePercent(total.neverPlayedSizeBytes, total.totalSizeBytes),
         qualityTiers = if (includeQualityTiers) buildQualityTierResponses(perTier) else emptyList(),
     )
 }
@@ -815,6 +839,7 @@ private fun buildQualityTierResponses(
     return QUALITY_TIER_ORDER.mapNotNull { tier ->
         val acc = perTier[tier] ?: return@mapNotNull null
         if (acc.itemCount <= 0 && acc.totalSizeBytes <= 0L) return@mapNotNull null
+        val directVideoPlays = (acc.playCount - acc.videoTranscodePlayCount).coerceAtLeast(0L)
         StorageRoiQualityTierResponse(
             tier = tier,
             itemCount = acc.itemCount,
@@ -825,8 +850,17 @@ private fun buildQualityTierResponses(
             playCount = acc.playCount,
             watchHoursPerTiB = computeWatchHoursPerTiB(acc.watchDurationSec, acc.totalSizeBytes),
             activeSizeBytes = acc.activeSizeBytes,
+            archiveSizeBytes = acc.archiveSizeBytes,
+            neverPlayedSizeBytes = acc.neverPlayedSizeBytes,
             dormantSizeBytes = acc.dormantSizeBytes,
-            activePercent = computeActivePercent(acc.activeSizeBytes, acc.totalSizeBytes),
+            activePercent = computeNullablePercent(acc.activeSizeBytes, acc.totalSizeBytes),
+            archivePercent = computeNullablePercent(acc.archiveSizeBytes, acc.totalSizeBytes),
+            neverPlayedPercent = computeNullablePercent(acc.neverPlayedSizeBytes, acc.totalSizeBytes),
+            directVideoPlayCount = directVideoPlays,
+            videoTranscodePlayCount = acc.videoTranscodePlayCount,
+            downscaledPlayCount = acc.downscaledPlayCount,
+            videoTranscodePercent = computeNullablePercent(acc.videoTranscodePlayCount, acc.playCount),
+            downscaledPercent = computeNullablePercent(acc.downscaledPlayCount, acc.playCount),
         )
     }
 }
@@ -841,12 +875,12 @@ private fun computeWatchHoursPerTiB(
     return round((watchHours / tib) * TWO_DECIMAL_SCALE) / TWO_DECIMAL_SCALE
 }
 
-private fun computeActivePercent(
-    activeSizeBytes: Long,
-    totalSizeBytes: Long,
+private fun computeNullablePercent(
+    part: Long,
+    total: Long,
 ): Double? {
-    if (totalSizeBytes <= 0L) return null
-    val raw = (activeSizeBytes.toDouble() / totalSizeBytes.toDouble()) * PERCENT_SCALE
+    if (total <= 0L) return null
+    val raw = (part.toDouble() / total.toDouble()) * PERCENT_SCALE
     val clamped = raw.coerceIn(0.0, PERCENT_SCALE)
     return round(clamped * ONE_DECIMAL_SCALE) / ONE_DECIMAL_SCALE
 }

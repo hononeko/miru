@@ -33,8 +33,10 @@
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
+		buildStorageActivitySlices,
 		formatRoiActivePercent,
 		formatRoiWatchTime,
+		formatStorageActivitySubtitle,
 		formatStorageRoiWindowLabel,
 		formatWatchHoursPerTiB,
 		STORAGE_ROI_RANGE_OPTIONS
@@ -313,6 +315,7 @@
 	const sectionRoi = $derived(sectionRoiQuery.data);
 	const loadingSectionRoi = $derived(sectionRoiQuery.fetching);
 	const sectionRoiError = $derived(sectionRoiQuery.error);
+	const sectionActivitySlices = $derived(sectionRoi ? buildStorageActivitySlices(sectionRoi) : []);
 
 	const staleQuery = createMiruQuery<StaleMediaListResponse>(() => {
 		const sectionKey = stats.section.sectionKey;
@@ -747,10 +750,25 @@
 						<KpiCard
 							label="Active Storage"
 							value={formatRoiActivePercent(sectionRoi.activePercent)}
-							subtitle={sectionRoi.totalSizeBytes > 0
-								? `${formatBytes(sectionRoi.activeSizeBytes)} watched · ${formatBytes(sectionRoi.dormantSizeBytes)} dormant`
-								: 'No cached media footprint yet'}
-						/>
+							subtitle={formatStorageActivitySubtitle(sectionRoi)}
+						>
+							{#snippet extra()}
+								{#if sectionActivitySlices.length > 0}
+									<div
+										aria-hidden="true"
+										class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+									>
+										{#each sectionActivitySlices as slice (slice.key)}
+											<div
+												class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
+												style:width={`${Math.max(slice.percent, 1)}%`}
+												title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
+											></div>
+										{/each}
+									</div>
+								{/if}
+							{/snippet}
+						</KpiCard>
 						<KpiCard
 							label="Watch Time"
 							value={formatRoiWatchTime(sectionRoi.watchDurationSec)}

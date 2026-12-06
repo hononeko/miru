@@ -1341,7 +1341,7 @@ class LibraryRoutesTest :
                     ),
                 ).shouldBeRight()
 
-                // 10h play on 1 TiB 4K movie within 30d -> 10.0 hrs/TiB
+                // 10h play on 1 TiB 4K movie within 30d -> 10.0 hrs/TiB (transcoded & downscaled 4K -> 1080p)
                 cachingHistoryRepo.insert(
                     PlaybackHistoryRecord(
                         id = "ph-1",
@@ -1358,7 +1358,13 @@ class LibraryRoutesTest :
                         watchedDurationSec = 36_000,
                         completionPercent = 100.0,
                         isWatched = true,
-                        streamTech = StreamTechRecord(streamDecision = "DIRECT_PLAY"),
+                        streamTech =
+                            StreamTechRecord(
+                                streamDecision = "transcode",
+                                videoDecision = "transcode",
+                                videoResolution = "4k",
+                                transcodeVideoResolution = "1080",
+                            ),
                         player = PlayerRecord(),
                         startedAtMs = nowMs - 10L * dayMs,
                         stoppedAtMs = nowMs - 10L * dayMs + 36_000_000L,
@@ -1441,6 +1447,8 @@ class LibraryRoutesTest :
                     roi90.playCount shouldBe 1L
                     roi90.watchDurationSec shouldBe 36_000L
                     roi90.activeSizeBytes shouldBe tib
+                    roi90.archiveSizeBytes shouldBe 512L * gib
+                    roi90.neverPlayedSizeBytes shouldBe 60L * gib
                     roi90.sections.map { it.title } shouldContainExactly
                         listOf("Movies", "Jellyfin Movies", "Music", "Empty Section")
 
@@ -1448,11 +1456,16 @@ class LibraryRoutesTest :
                     emptySec.totalSizeBytes shouldBe 0L
                     emptySec.watchHoursPerTiB shouldBe null
                     emptySec.activePercent shouldBe null
+                    emptySec.archivePercent shouldBe null
+                    emptySec.neverPlayedPercent shouldBe null
 
                     val jfSec = roi90.sections.first { it.serverId == "srv-2" }
                     jfSec.totalSizeBytes shouldBe 50L * gib
                     jfSec.watchHoursPerTiB shouldBe 0.0
                     jfSec.activePercent shouldBe 0.0
+                    jfSec.archiveSizeBytes shouldBe 0L
+                    jfSec.neverPlayedSizeBytes shouldBe 50L * gib
+                    jfSec.neverPlayedPercent shouldBe 100.0
 
                     // Quality tiers are video-only (exclude Music's 10 GiB null-resolution track)
                     roi90.qualityTiers.map { it.tier } shouldContainExactly listOf("4K", "1080p", "720p", "SD")
@@ -1460,6 +1473,17 @@ class LibraryRoutesTest :
                     tier4k.watchHoursPerTiB shouldBe 10.0
                     tier4k.watchSharePercent shouldBe 100.0
                     tier4k.activePercent shouldBe 100.0
+                    tier4k.directVideoPlayCount shouldBe 0L
+                    tier4k.videoTranscodePlayCount shouldBe 1L
+                    tier4k.downscaledPlayCount shouldBe 1L
+                    tier4k.videoTranscodePercent shouldBe 100.0
+                    tier4k.downscaledPercent shouldBe 100.0
+                    val tier1080 = roi90.qualityTiers.first { it.tier == "1080p" }
+                    tier1080.archiveSizeBytes shouldBe 512L * gib
+                    tier1080.archivePercent shouldBe 100.0
+                    tier1080.neverPlayedSizeBytes shouldBe 0L
+                    tier1080.videoTranscodePercent shouldBe null
+                    tier1080.downscaledPercent shouldBe null
                     val tierSd = roi90.qualityTiers.first { it.tier == "SD" }
                     tierSd.sizeBytes shouldBe 0L
                     tierSd.watchHoursPerTiB shouldBe null

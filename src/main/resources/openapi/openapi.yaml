@@ -8333,7 +8333,12 @@ components:
         - watchSharePercent
         - playCount
         - activeSizeBytes
+        - archiveSizeBytes
+        - neverPlayedSizeBytes
         - dormantSizeBytes
+        - directVideoPlayCount
+        - videoTranscodePlayCount
+        - downscaledPlayCount
       properties:
         tier:
           type: string
@@ -8362,10 +8367,41 @@ components:
         activeSizeBytes:
           type: integer
           format: int64
+        archiveSizeBytes:
+          type: integer
+          format: int64
+        neverPlayedSizeBytes:
+          type: integer
+          format: int64
         dormantSizeBytes:
           type: integer
           format: int64
         activePercent:
+          type: number
+          format: double
+          nullable: true
+        archivePercent:
+          type: number
+          format: double
+          nullable: true
+        neverPlayedPercent:
+          type: number
+          format: double
+          nullable: true
+        directVideoPlayCount:
+          type: integer
+          format: int64
+        videoTranscodePlayCount:
+          type: integer
+          format: int64
+        downscaledPlayCount:
+          type: integer
+          format: int64
+        videoTranscodePercent:
+          type: number
+          format: double
+          nullable: true
+        downscaledPercent:
           type: number
           format: double
           nullable: true
@@ -8382,6 +8418,8 @@ components:
         - watchDurationSec
         - playCount
         - activeSizeBytes
+        - archiveSizeBytes
+        - neverPlayedSizeBytes
         - dormantSizeBytes
       properties:
         serverId:
@@ -8416,10 +8454,24 @@ components:
         activeSizeBytes:
           type: integer
           format: int64
+        archiveSizeBytes:
+          type: integer
+          format: int64
+        neverPlayedSizeBytes:
+          type: integer
+          format: int64
         dormantSizeBytes:
           type: integer
           format: int64
         activePercent:
+          type: number
+          format: double
+          nullable: true
+        archivePercent:
+          type: number
+          format: double
+          nullable: true
+        neverPlayedPercent:
           type: number
           format: double
           nullable: true
@@ -8433,6 +8485,8 @@ components:
         - watchDurationSec
         - playCount
         - activeSizeBytes
+        - archiveSizeBytes
+        - neverPlayedSizeBytes
         - dormantSizeBytes
         - sections
         - qualityTiers
@@ -8457,10 +8511,24 @@ components:
         activeSizeBytes:
           type: integer
           format: int64
+        archiveSizeBytes:
+          type: integer
+          format: int64
+        neverPlayedSizeBytes:
+          type: integer
+          format: int64
         dormantSizeBytes:
           type: integer
           format: int64
         activePercent:
+          type: number
+          format: double
+          nullable: true
+        archivePercent:
+          type: number
+          format: double
+          nullable: true
+        neverPlayedPercent:
           type: number
           format: double
           nullable: true
@@ -8486,6 +8554,8 @@ components:
         - watchDurationSec
         - playCount
         - activeSizeBytes
+        - archiveSizeBytes
+        - neverPlayedSizeBytes
         - dormantSizeBytes
         - qualityTiers
       properties:
@@ -8523,10 +8593,24 @@ components:
         activeSizeBytes:
           type: integer
           format: int64
+        archiveSizeBytes:
+          type: integer
+          format: int64
+        neverPlayedSizeBytes:
+          type: integer
+          format: int64
         dormantSizeBytes:
           type: integer
           format: int64
         activePercent:
+          type: number
+          format: double
+          nullable: true
+        archivePercent:
+          type: number
+          format: double
+          nullable: true
+        neverPlayedPercent:
           type: number
           format: double
           nullable: true

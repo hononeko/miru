@@ -3695,100 +3695,92 @@ private fun FunSpecRootScope.sectionHygieneSummaryTests(ctxProvider: () -> Contr
 
 private fun FunSpecRootScope.storageRoiSummaryTests(ctxProvider: () -> ContractContext) {
     context("LibraryRepository storage ROI summary") {
-        test("summarizeStorageRoi aggregates disk footprint, active/dormant bytes, and watch duration") {
+        test("summarizeStorageRoi aggregates disk footprint, archive/never-played bytes, and delivery stats") {
             val ctx = ctxProvider()
             val dayMs = 86_400_000L
             val nowMs = 2_000L * dayMs
             val window90dFromMs = nowMs - 90L * dayMs
-            seedStorageRoiFixtures(ctx, nowMs, dayMs)
+            seedStorageRoiItems(ctx, nowMs, dayMs)
+            seedStorageRoiHistory(ctx, nowMs, dayMs)
 
-            // 90d window across all servers: m-1080-old is dormant in 90d
+            val unknownBucket =
+                StorageRoiBucketRecord("srv-1", "sec-movies", null, 1, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L, 0L)
+            val fourKBucket =
+                StorageRoiBucketRecord(
+                    "srv-1",
+                    "sec-movies",
+                    "4k",
+                    2,
+                    80_000_000_000L,
+                    50_000_000_000L,
+                    0L,
+                    30_000_000_000L,
+                    30_000_000_000L,
+                    2L,
+                    7_200L,
+                    1L,
+                    1L,
+                )
+
+            // 90d window across all servers: m-1080-old is archive (played before 90d), m-4k-dormant is never played
             ctx.library.summarizeStorageRoi(fromMs = window90dFromMs).shouldBeRight() shouldContainExactly
                 listOf(
+                    unknownBucket,
                     StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = null,
-                        itemCount = 1,
-                        totalSizeBytes = 0L,
-                        activeSizeBytes = 0L,
-                        dormantSizeBytes = 0L,
-                        playCount = 0L,
-                        watchDurationSec = 0L,
+                        "srv-1",
+                        "sec-movies",
+                        "1080",
+                        1,
+                        10_000_000_000L,
+                        0L,
+                        10_000_000_000L,
+                        0L,
+                        10_000_000_000L,
+                        0L,
+                        0L,
+                        0L,
+                        0L,
                     ),
+                    fourKBucket,
                     StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = "1080",
-                        itemCount = 1,
-                        totalSizeBytes = 10_000_000_000L,
-                        activeSizeBytes = 0L,
-                        dormantSizeBytes = 10_000_000_000L,
-                        playCount = 0L,
-                        watchDurationSec = 0L,
-                    ),
-                    StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = "4k",
-                        itemCount = 2,
-                        totalSizeBytes = 80_000_000_000L,
-                        activeSizeBytes = 50_000_000_000L,
-                        dormantSizeBytes = 30_000_000_000L,
-                        playCount = 2L,
-                        watchDurationSec = 7_200L,
-                    ),
-                    StorageRoiBucketRecord(
-                        serverId = "srv-2",
-                        sectionKey = "sec-music",
-                        videoResolution = null,
-                        itemCount = 1,
-                        totalSizeBytes = 50_000_000L,
-                        activeSizeBytes = 50_000_000L,
-                        dormantSizeBytes = 0L,
-                        playCount = 1L,
-                        watchDurationSec = 300L,
+                        "srv-2",
+                        "sec-music",
+                        null,
+                        1,
+                        50_000_000L,
+                        50_000_000L,
+                        0L,
+                        0L,
+                        0L,
+                        1L,
+                        300L,
+                        0L,
+                        0L,
                     ),
                 )
 
-            // All-time window filtered to srv-1 / sec-movies: m-1080-old becomes active
+            // All-time window filtered to srv-1 / sec-movies: m-1080-old becomes active, archive is 0
             ctx.library
                 .summarizeStorageRoi(serverId = "srv-1", sectionKey = "sec-movies", fromMs = null)
                 .shouldBeRight() shouldContainExactly
                 listOf(
+                    unknownBucket,
                     StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = null,
-                        itemCount = 1,
-                        totalSizeBytes = 0L,
-                        activeSizeBytes = 0L,
-                        dormantSizeBytes = 0L,
-                        playCount = 0L,
-                        watchDurationSec = 0L,
+                        "srv-1",
+                        "sec-movies",
+                        "1080",
+                        1,
+                        10_000_000_000L,
+                        10_000_000_000L,
+                        0L,
+                        0L,
+                        0L,
+                        1L,
+                        5_400L,
+                        0L,
+                        0L,
                     ),
-                    StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = "1080",
-                        itemCount = 1,
-                        totalSizeBytes = 10_000_000_000L,
-                        activeSizeBytes = 10_000_000_000L,
-                        dormantSizeBytes = 0L,
-                        playCount = 1L,
-                        watchDurationSec = 5_400L,
-                    ),
-                    StorageRoiBucketRecord(
-                        serverId = "srv-1",
-                        sectionKey = "sec-movies",
-                        videoResolution = "4k",
-                        itemCount = 2,
-                        totalSizeBytes = 80_000_000_000L,
-                        activeSizeBytes = 50_000_000_000L,
-                        dormantSizeBytes = 30_000_000_000L,
-                        playCount = 2L,
-                        watchDurationSec = 7_200L,
-                    ),
+                    fourKBucket,
                 )
 
             // Unknown server returns empty list
@@ -3797,7 +3789,7 @@ private fun FunSpecRootScope.storageRoiSummaryTests(ctxProvider: () -> ContractC
     }
 }
 
-private suspend fun seedStorageRoiFixtures(
+private suspend fun seedStorageRoiItems(
     ctx: ContractContext,
     nowMs: Long,
     dayMs: Long,
@@ -3862,8 +3854,14 @@ private suspend fun seedStorageRoiFixtures(
             ),
         ),
     ).shouldBeRight() shouldBe 5
+}
 
-    // Two plays on m-4k-active within 90d (total 7200s) — file size must NOT be double counted
+private suspend fun seedStorageRoiHistory(
+    ctx: ContractContext,
+    nowMs: Long,
+    dayMs: Long,
+) {
+    // Two plays on m-4k-active within 90d (total 7200s): 1 audio-only transcode (video copy), 1 downscaled 4K->1080p
     ctx.history.insert(
         sampleHistory(
             id = "h-1",
@@ -3871,9 +3869,15 @@ private suspend fun seedStorageRoiFixtures(
             userId = "u-1",
             ratingKey = "m-4k-active",
             sectionKey = "sec-movies",
+            streamDecision = "transcode",
             startedAtMs = nowMs - 10L * dayMs,
             stoppedAtMs = nowMs - 10L * dayMs + 3_600_000L,
-        ).copy(watchedDurationSec = 3_600),
+        ).let { base ->
+            base.copy(
+                watchedDurationSec = 3_600,
+                streamTech = base.streamTech.copy(videoDecision = "copy", videoResolution = "4k"),
+            )
+        },
     ).shouldBeRight()
     ctx.history.insert(
         sampleHistory(
@@ -3882,9 +3886,20 @@ private suspend fun seedStorageRoiFixtures(
             userId = "u-1",
             ratingKey = "m-4k-active",
             sectionKey = "sec-movies",
+            streamDecision = "transcode",
             startedAtMs = nowMs - 5L * dayMs,
             stoppedAtMs = nowMs - 5L * dayMs + 3_600_000L,
-        ).copy(watchedDurationSec = 3_600),
+        ).let { base ->
+            base.copy(
+                watchedDurationSec = 3_600,
+                streamTech =
+                    base.streamTech.copy(
+                        videoDecision = "transcode",
+                        videoResolution = "4k",
+                        transcodeVideoResolution = "1080",
+                    ),
+            )
+        },
     ).shouldBeRight()
     ctx.history.insert(
         sampleHistory(

@@ -58,8 +58,12 @@ function makeSectionRoi(
 		playCount: 12,
 		watchHoursPerTiB: 20.5,
 		activeSizeBytes: 250 * 1024 ** 3,
+		archiveSizeBytes: 100 * 1024 ** 3,
+		neverPlayedSizeBytes: 150 * 1024 ** 3,
 		dormantSizeBytes: 250 * 1024 ** 3,
 		activePercent: 50,
+		archivePercent: 20,
+		neverPlayedPercent: 30,
 		qualityTiers: [
 			{
 				tier: '4K',
@@ -71,8 +75,17 @@ function makeSectionRoi(
 				playCount: 3,
 				watchHoursPerTiB: 7.3,
 				activeSizeBytes: 100 * 1024 ** 3,
+				archiveSizeBytes: 100 * 1024 ** 3,
+				neverPlayedSizeBytes: 150 * 1024 ** 3,
 				dormantSizeBytes: 250 * 1024 ** 3,
-				activePercent: 28.6
+				activePercent: 28.6,
+				archivePercent: 28.6,
+				neverPlayedPercent: 42.9,
+				directVideoPlayCount: 1,
+				videoTranscodePlayCount: 2,
+				downscaledPlayCount: 1,
+				videoTranscodePercent: 66.7,
+				downscaledPercent: 33.3
 			},
 			{
 				tier: '1080p',
@@ -84,8 +97,17 @@ function makeSectionRoi(
 				playCount: 9,
 				watchHoursPerTiB: 51.2,
 				activeSizeBytes: 150 * 1024 ** 3,
+				archiveSizeBytes: 0,
+				neverPlayedSizeBytes: 0,
 				dormantSizeBytes: 0,
-				activePercent: 100
+				activePercent: 100,
+				archivePercent: 0,
+				neverPlayedPercent: 0,
+				directVideoPlayCount: 9,
+				videoTranscodePlayCount: 0,
+				downscaledPlayCount: 0,
+				videoTranscodePercent: 0,
+				downscaledPercent: 0
 			}
 		],
 		...overrides
@@ -186,9 +208,13 @@ describe('LibrarySectionDetail', () => {
 		const roiCard = await screen.findByRole('region', { name: 'Section storage ROI' });
 		expect(roiCard.textContent).toContain('20.5 hrs/TiB');
 		expect(roiCard.textContent).toContain('50%');
+		expect(roiCard.textContent).toContain('100 GB archive');
+		expect(roiCard.textContent).toContain('150 GB never played');
 		expect(roiCard.textContent).toContain('Video Quality Tiers');
 		expect(roiCard.textContent).toContain('4K');
+		expect(roiCard.textContent).toContain('33% downscaled');
 		expect(roiCard.textContent).toContain('1080p');
+		expect(roiCard.textContent).toContain('100% native video');
 
 		// Switching watch window re-queries section storage-roi
 		const roiWindowGroup = within(roiCard).getByRole('radiogroup', { name: 'Section storage ROI watch window' });

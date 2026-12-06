@@ -46,8 +46,10 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
+		buildStorageActivitySlices,
 		formatRoiActivePercent,
 		formatRoiWatchTime,
+		formatStorageActivitySubtitle,
 		formatStorageRoiWindowLabel,
 		formatWatchHoursPerTiB,
 		INITIAL_STORAGE_ROI_SORT_DIR,
@@ -195,6 +197,7 @@
 	const sortedRoiSections = $derived.by(() =>
 		storageRoi ? sortStorageRoiSections(storageRoi.sections, roiSortField, roiSortDir) : []
 	);
+	const overviewActivitySlices = $derived(storageRoi ? buildStorageActivitySlices(storageRoi) : []);
 	const ROI_COLUMNS: ReadonlyArray<{
 		field: StorageRoiSortField;
 		label: string;
@@ -205,7 +208,8 @@
 		{ field: 'size', label: 'Disk', alignRight: true },
 		{ field: 'watch', label: 'Watch Time', alignRight: true, hideOnMobile: true },
 		{ field: 'roi', label: 'ROI', alignRight: true },
-		{ field: 'active', label: 'Active', alignRight: true, hideOnMobile: true }
+		{ field: 'active', label: 'Active', alignRight: true, hideOnMobile: true },
+		{ field: 'neverPlayed', label: 'Never Played', alignRight: true, hideOnMobile: true }
 	];
 
 	function toggleRoiColumnSort(field: StorageRoiSortField) {
@@ -996,10 +1000,25 @@
 								<KpiCard
 									label="Active Storage"
 									value={formatRoiActivePercent(storageRoi.activePercent)}
-									subtitle={storageRoi.totalSizeBytes > 0
-										? `${formatBytes(storageRoi.activeSizeBytes)} watched · ${formatBytes(storageRoi.dormantSizeBytes)} dormant`
-										: 'No cached media footprint yet'}
-								/>
+									subtitle={formatStorageActivitySubtitle(storageRoi)}
+								>
+									{#snippet extra()}
+										{#if overviewActivitySlices.length > 0}
+											<div
+												aria-hidden="true"
+												class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+											>
+												{#each overviewActivitySlices as slice (slice.key)}
+													<div
+														class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
+														style:width={`${Math.max(slice.percent, 1)}%`}
+														title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
+													></div>
+												{/each}
+											</div>
+										{/if}
+									{/snippet}
+								</KpiCard>
 								<KpiCard
 									label="Watch Time"
 									value={formatRoiWatchTime(storageRoi.watchDurationSec)}
@@ -1074,6 +1093,8 @@
 																	<span>{formatRoiWatchTime(sec.watchDurationSec)} watched</span>
 																	<span>·</span>
 																	<span>{formatRoiActivePercent(sec.activePercent)} active</span>
+																	<span>·</span>
+																	<span>{formatRoiActivePercent(sec.neverPlayedPercent)} never played</span>
 																</div>
 															</div>
 														</td>
@@ -1088,6 +1109,12 @@
 														</td>
 														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
 															{formatRoiActivePercent(sec.activePercent)}
+														</td>
+														<td
+															class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell"
+															title={sec.totalSizeBytes > 0 ? `${formatBytes(sec.neverPlayedSizeBytes)} never played · ${formatBytes(sec.archiveSizeBytes)} archive` : undefined}
+														>
+															{formatRoiActivePercent(sec.neverPlayedPercent)}
 														</td>
 													</tr>
 												{/each}

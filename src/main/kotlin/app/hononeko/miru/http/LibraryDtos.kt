@@ -138,8 +138,17 @@ data class StorageRoiQualityTierResponse(
     val playCount: Long,
     val watchHoursPerTiB: Double? = null,
     val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
     val dormantSizeBytes: Long,
     val activePercent: Double? = null,
+    val archivePercent: Double? = null,
+    val neverPlayedPercent: Double? = null,
+    val directVideoPlayCount: Long,
+    val videoTranscodePlayCount: Long,
+    val downscaledPlayCount: Long,
+    val videoTranscodePercent: Double? = null,
+    val downscaledPercent: Double? = null,
 )
 
 @Serializable
@@ -156,8 +165,12 @@ data class SectionStorageRoiSummaryResponse(
     val playCount: Long,
     val watchHoursPerTiB: Double? = null,
     val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
     val dormantSizeBytes: Long,
     val activePercent: Double? = null,
+    val archivePercent: Double? = null,
+    val neverPlayedPercent: Double? = null,
 )
 
 @Serializable
@@ -169,8 +182,12 @@ data class LibraryStorageRoiResponse(
     val playCount: Long,
     val watchHoursPerTiB: Double? = null,
     val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
     val dormantSizeBytes: Long,
     val activePercent: Double? = null,
+    val archivePercent: Double? = null,
+    val neverPlayedPercent: Double? = null,
     val sections: List<SectionStorageRoiSummaryResponse>,
     val qualityTiers: List<StorageRoiQualityTierResponse>,
 )
@@ -190,8 +207,12 @@ data class SectionStorageRoiResponse(
     val playCount: Long,
     val watchHoursPerTiB: Double? = null,
     val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
     val dormantSizeBytes: Long,
     val activePercent: Double? = null,
+    val archivePercent: Double? = null,
+    val neverPlayedPercent: Double? = null,
     val qualityTiers: List<StorageRoiQualityTierResponse>,
 )
 

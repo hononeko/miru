@@ -128,8 +128,12 @@ describe('Libraries page', () => {
 						playCount: 0,
 						watchHoursPerTiB: null,
 						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
 						dormantSizeBytes: 0,
 						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
 						sections: [],
 						qualityTiers: []
 					},
@@ -244,8 +248,12 @@ describe('Libraries page', () => {
 			playCount: 30,
 			watchHoursPerTiB: 19.2,
 			activeSizeBytes: 320 * 1024 ** 3,
+			archiveSizeBytes: 160 * 1024 ** 3,
+			neverPlayedSizeBytes: 320 * 1024 ** 3,
 			dormantSizeBytes: 480 * 1024 ** 3,
 			activePercent: 40,
+			archivePercent: 20,
+			neverPlayedPercent: 40,
 			sections: [
 				{
 					serverId: 'srv-plex',
@@ -260,8 +268,12 @@ describe('Libraries page', () => {
 					playCount: 10,
 					watchHoursPerTiB: 8.5,
 					activeSizeBytes: 180 * 1024 ** 3,
+					archiveSizeBytes: 120 * 1024 ** 3,
+					neverPlayedSizeBytes: 300 * 1024 ** 3,
 					dormantSizeBytes: 420 * 1024 ** 3,
-					activePercent: 30
+					activePercent: 30,
+					archivePercent: 20,
+					neverPlayedPercent: 50
 				},
 				{
 					serverId: 'srv-jf',
@@ -276,8 +288,12 @@ describe('Libraries page', () => {
 					playCount: 20,
 					watchHoursPerTiB: 51.2,
 					activeSizeBytes: 140 * 1024 ** 3,
+					archiveSizeBytes: 40 * 1024 ** 3,
+					neverPlayedSizeBytes: 20 * 1024 ** 3,
 					dormantSizeBytes: 60 * 1024 ** 3,
-					activePercent: 70
+					activePercent: 70,
+					archivePercent: 20,
+					neverPlayedPercent: 10
 				}
 			],
 			qualityTiers: [
@@ -291,8 +307,17 @@ describe('Libraries page', () => {
 					playCount: 5,
 					watchHoursPerTiB: 6.1,
 					activeSizeBytes: 100 * 1024 ** 3,
+					archiveSizeBytes: 100 * 1024 ** 3,
+					neverPlayedSizeBytes: 300 * 1024 ** 3,
 					dormantSizeBytes: 400 * 1024 ** 3,
-					activePercent: 20
+					activePercent: 20,
+					archivePercent: 20,
+					neverPlayedPercent: 60,
+					directVideoPlayCount: 2,
+					videoTranscodePlayCount: 3,
+					downscaledPlayCount: 2,
+					videoTranscodePercent: 60,
+					downscaledPercent: 40
 				},
 				{
 					tier: '1080p',
@@ -304,8 +329,17 @@ describe('Libraries page', () => {
 					playCount: 25,
 					watchHoursPerTiB: 41.0,
 					activeSizeBytes: 220 * 1024 ** 3,
+					archiveSizeBytes: 60 * 1024 ** 3,
+					neverPlayedSizeBytes: 20 * 1024 ** 3,
 					dormantSizeBytes: 80 * 1024 ** 3,
-					activePercent: 73.3
+					activePercent: 73.3,
+					archivePercent: 20,
+					neverPlayedPercent: 6.7,
+					directVideoPlayCount: 25,
+					videoTranscodePlayCount: 0,
+					downscaledPlayCount: 0,
+					videoTranscodePercent: 0,
+					downscaledPercent: 0
 				}
 			]
 		};
@@ -374,10 +408,14 @@ describe('Libraries page', () => {
 		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
 		expect(roiSection.textContent).toContain('19.2 hrs/TiB');
 		expect(roiSection.textContent).toContain('40%');
+		expect(roiSection.textContent).toContain('160 GB archive');
+		expect(roiSection.textContent).toContain('320 GB never played');
 		expect(roiSection.textContent).toContain('15h 0m');
 		expect(roiSection.textContent).toContain('Video Quality Tiers');
 		expect(roiSection.textContent).toContain('4K');
+		expect(roiSection.textContent).toContain('40% downscaled');
 		expect(roiSection.textContent).toContain('1080p');
+		expect(roiSection.textContent).toContain('100% native video');
 		const roiMoviesLink = within(roiSection).getByRole('link', { name: 'Movies' });
 		expect(roiMoviesLink.getAttribute('href')).toBe('/libraries/1?serverId=srv-plex&tab=hygiene');
 
@@ -520,8 +558,12 @@ describe('Libraries page', () => {
 						playCount: 0,
 						watchHoursPerTiB: null,
 						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
 						dormantSizeBytes: 0,
 						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
 						sections: [],
 						qualityTiers: []
 					},

@@ -1,8 +1,8 @@
 import type { SectionStorageRoiSummaryResponse, StorageRoiRange } from '$api/types';
 import type { SegmentOption } from '$components/ui/SegmentedControl.svelte';
-import { formatDurationSec, formatStatPercent } from '$lib/utils';
+import { formatBytes, formatDurationSec, formatStatPercent } from '$lib/utils';
 
-export type StorageRoiSortField = 'title' | 'size' | 'watch' | 'roi' | 'active';
+export type StorageRoiSortField = 'title' | 'size' | 'watch' | 'roi' | 'active' | 'neverPlayed';
 export type StorageRoiSortDirection = 'asc' | 'desc';
 
 export const STORAGE_ROI_RANGE_OPTIONS: ReadonlyArray<SegmentOption<StorageRoiRange>> = [
@@ -17,8 +17,69 @@ export const INITIAL_STORAGE_ROI_SORT_DIR: Record<StorageRoiSortField, StorageRo
 	size: 'desc',
 	watch: 'desc',
 	roi: 'desc',
-	active: 'desc'
+	active: 'desc',
+	neverPlayed: 'desc'
 };
+
+export interface StorageActivitySlice {
+	key: 'active' | 'archive' | 'neverPlayed';
+	label: string;
+	percent: number;
+	bytes: number;
+	colorClass: string;
+}
+
+export function buildStorageActivitySlices(roi: {
+	totalSizeBytes: number;
+	activeSizeBytes: number;
+	archiveSizeBytes: number;
+	neverPlayedSizeBytes: number;
+}): StorageActivitySlice[] {
+	if (roi.totalSizeBytes <= 0) return [];
+	const total = roi.totalSizeBytes;
+	const slices: StorageActivitySlice[] = [];
+	if (roi.activeSizeBytes > 0) {
+		slices.push({
+			key: 'active',
+			label: 'Active',
+			percent: (roi.activeSizeBytes / total) * 100,
+			bytes: roi.activeSizeBytes,
+			colorClass: 'bg-chart-1'
+		});
+	}
+	if (roi.archiveSizeBytes > 0) {
+		slices.push({
+			key: 'archive',
+			label: 'Watched before',
+			percent: (roi.archiveSizeBytes / total) * 100,
+			bytes: roi.archiveSizeBytes,
+			colorClass: 'bg-chart-3'
+		});
+	}
+	if (roi.neverPlayedSizeBytes > 0) {
+		slices.push({
+			key: 'neverPlayed',
+			label: 'Never played',
+			percent: (roi.neverPlayedSizeBytes / total) * 100,
+			bytes: roi.neverPlayedSizeBytes,
+			colorClass: 'bg-fg-muted/45'
+		});
+	}
+	return slices;
+}
+
+export function formatStorageActivitySubtitle(roi: {
+	totalSizeBytes: number;
+	activeSizeBytes: number;
+	archiveSizeBytes: number;
+	neverPlayedSizeBytes: number;
+}): string {
+	if (roi.totalSizeBytes <= 0) return 'No cached media footprint yet';
+	if (roi.archiveSizeBytes > 0) {
+		return `${formatBytes(roi.activeSizeBytes)} active · ${formatBytes(roi.archiveSizeBytes)} archive · ${formatBytes(roi.neverPlayedSizeBytes)} never played`;
+	}
+	return `${formatBytes(roi.activeSizeBytes)} watched · ${formatBytes(roi.neverPlayedSizeBytes)} never played`;
+}
 
 export function formatStorageRoiWindowLabel(range: StorageRoiRange): string {
 	switch (range) {
@@ -88,6 +149,9 @@ export function sortStorageRoiSections(
 				break;
 			case 'active':
 				primary = compareNullableNumbers(a.activePercent, b.activePercent, direction);
+				break;
+			case 'neverPlayed':
+				primary = compareNullableNumbers(a.neverPlayedPercent, b.neverPlayedPercent, direction);
 				break;
 		}
 		if (primary !== 0) return primary;

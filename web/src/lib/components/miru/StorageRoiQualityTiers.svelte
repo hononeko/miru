@@ -105,6 +105,43 @@
 							</span>
 						</div>
 					</div>
+
+					{#if tier.playCount > 0 || tier.sizeBytes > 0}
+						<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 border-t border-border/60 pt-2 text-xs">
+							<div class="flex flex-wrap items-center gap-1.5">
+								{#if tier.playCount === 0}
+									<span class="text-fg-muted">No plays in this window</span>
+								{:else if tier.downscaledPlayCount > 0}
+									<Tag tone="warning" mono class="px-1.5 py-0.5">
+										{formatStatPercent(tier.downscaledPercent, 0)} downscaled
+									</Tag>
+									<span class="text-fg-muted">
+										{formatStatPercent(tier.videoTranscodePercent, 0)} video transcoded · {formatCount(tier.directVideoPlayCount, 'native play', 'native plays')}
+									</span>
+								{:else if tier.videoTranscodePlayCount > 0}
+									<Tag tone="warning" mono class="px-1.5 py-0.5">
+										{formatStatPercent(tier.videoTranscodePercent, 0)} video transcoded
+									</Tag>
+									<span class="text-fg-muted">
+										{formatCount(tier.directVideoPlayCount, 'native play', 'native plays')}
+									</span>
+								{:else}
+									<Tag tone="success" mono class="px-1.5 py-0.5">
+										100% native video
+									</Tag>
+									<span class="text-fg-muted">
+										{formatCount(tier.directVideoPlayCount, 'play', 'plays')} without video transcode
+									</span>
+								{/if}
+							</div>
+
+							{#if tier.sizeBytes > 0}
+								<span class="font-mono text-xs text-fg-muted tabular-nums">
+									{formatRoiActivePercent(tier.neverPlayedPercent)} never played{#if tier.archiveSizeBytes > 0}{' '}· {formatRoiActivePercent(tier.archivePercent)} archive{/if}
+								</span>
+							{/if}
+						</div>
+					{/if}
 				</div>
 			{/each}
 		</div>

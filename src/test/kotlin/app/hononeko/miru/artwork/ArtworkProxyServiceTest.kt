@@ -2,6 +2,7 @@ package app.hononeko.miru.artwork
 
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
@@ -27,9 +28,17 @@ import io.ktor.client.request.HttpResponseData
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.mockk.coEvery
+import io.mockk.every
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
 import java.io.IOException
 import java.net.InetAddress
+import java.util.concurrent.atomic.AtomicInteger
 
 private val publicTestDns = DnsResolver { listOf(InetAddress.getByName("93.184.216.34")) }
 
@@ -468,5 +477,165 @@ class ArtworkProxyServiceTest :
             val err = service.getUserAvatar(adminPrincipal, "u-redir").shouldBeLeft()
             err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>().toProblemDetails().status shouldBe 502
             requests shouldHaveSize 1
+        }
+
+        test("bucketDimension snaps validated dimensions upward onto canonical ladder and preserves null") {
+            ArtworkProxyService.CANONICAL_DIMENSION_BUCKETS shouldBe listOf(160, 320, 640, 960, 1280)
+            ArtworkProxyService.bucketDimension(null) shouldBe null
+            ArtworkProxyService.bucketDimension(1) shouldBe 160
+            ArtworkProxyService.bucketDimension(159) shouldBe 160
+            ArtworkProxyService.bucketDimension(160) shouldBe 160
+            ArtworkProxyService.bucketDimension(161) shouldBe 320
+            ArtworkProxyService.bucketDimension(300) shouldBe 320
+            ArtworkProxyService.bucketDimension(320) shouldBe 320
+            ArtworkProxyService.bucketDimension(321) shouldBe 640
+            ArtworkProxyService.bucketDimension(450) shouldBe 640
+            ArtworkProxyService.bucketDimension(640) shouldBe 640
+            ArtworkProxyService.bucketDimension(641) shouldBe 960
+            ArtworkProxyService.bucketDimension(960) shouldBe 960
+            ArtworkProxyService.bucketDimension(961) shouldBe 1280
+            ArtworkProxyService.bucketDimension(1280) shouldBe 1280
+            ArtworkProxyService.bucketDimension(1281) shouldBe 1280
+            ArtworkProxyService.bucketDimension(2000) shouldBe 1280
+        }
+
+        test("coalesces concurrent media artwork requests across dimensions snapping to the same bucket") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val entered = CompletableDeferred<Unit>()
+            val release = CompletableDeferred<Unit>()
+            val recordedDims = mutableListOf<Pair<Int?, Int?>>()
+            val fetchCalls = AtomicInteger(0)
+
+            every { adapter.serverType } returns "plex"
+            every { adapter.mediaArtworkPath("rk-42", false) } returns "/library/metadata/rk-42/thumb"
+            coEvery { adapter.fetchArtwork("/library/metadata/rk-42/thumb", any(), any()) } coAnswers {
+                val requestedWidth = secondArg<Int?>()
+                val requestedHeight = thirdArg<Int?>()
+                recordedDims += requestedWidth to requestedHeight
+                if (fetchCalls.incrementAndGet() == 1) {
+                    entered.complete(Unit)
+                    release.await()
+                }
+                ArtworkData(byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte()), "image/jpeg").right()
+            }
+
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter = adapter, serverId = "srv-1"),
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    cache = BoundedArtworkCache(),
+                )
+
+            val results =
+                coroutineScope {
+                    val req300 =
+                        async {
+                            service.getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = 300, serverId = "srv-1")
+                        }
+                    entered.await()
+                    val req319 =
+                        async {
+                            service.getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = 319, serverId = "srv-1")
+                        }
+                    val req320 =
+                        async {
+                            service.getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = 320, serverId = "srv-1")
+                        }
+                    delay(25)
+                    release.complete(Unit)
+                    awaitAll(req300, req319, req320)
+                }.map { it.shouldBeRight() }
+
+            fetchCalls.get() shouldBe 1
+            recordedDims shouldBe listOf(320 to null)
+            results.map { it.etag }.distinct() shouldHaveSize 1
+
+            // Subsequent request in the same bucket serves from L1 without hitting upstream
+            val warm161 =
+                service
+                    .getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = 161, serverId = "srv-1")
+                    .shouldBeRight()
+            warm161.etag shouldBe results.first().etag
+            fetchCalls.get() shouldBe 1
+
+            // Different bucket fetches with snapped dimension 640
+            service.getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = 321, serverId = "srv-1").shouldBeRight()
+            fetchCalls.get() shouldBe 2
+            recordedDims.last() shouldBe (640 to null)
+
+            // Omitted dimensions preserve null/null
+            service
+                .getMediaArtwork(adminPrincipal, "rk-42", ArtworkKind.THUMB, width = null, height = null, serverId = "srv-1")
+                .shouldBeRight()
+            fetchCalls.get() shouldBe 3
+            recordedDims.last() shouldBe (null to null)
+        }
+
+        test("passes snapped bucket dimensions to local ImageTranscoder and coalesces local transcodes across snapped widths") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val rawJpeg = ByteArray(1_024) { 0x22 }
+            val webpBytes = byteArrayOf(0x52, 0x49, 0x46, 0x46, 0, 0, 0, 0, 0x57, 0x45, 0x42, 0x50)
+            every { adapter.serverType } returns "jellyfin"
+            every { adapter.mediaArtworkPath("jf-9", false) } returns "/Items/jf-9/Images/Primary"
+            coEvery { adapter.fetchArtwork("/Items/jf-9/Images/Primary", null, null) } returns
+                ArtworkData(rawJpeg, "image/jpeg").right()
+
+            val transcoderCalls = mutableListOf<Triple<Int?, Int?, Int>>()
+            val transcoder =
+                object : ImageTranscoder {
+                    override val isAvailable: Boolean = true
+
+                    override suspend fun transcode(
+                        input: ByteArray,
+                        maxWidth: Int?,
+                        maxHeight: Int?,
+                        format: ImageOutputFormat,
+                        quality: Int,
+                    ): Either<MiruError, TranscodedImage> {
+                        transcoderCalls += Triple(maxWidth, maxHeight, quality)
+                        return TranscodedImage(webpBytes, "image/webp", maxWidth ?: 800, maxHeight ?: 1200).right()
+                    }
+                }
+
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter = adapter, serverId = "srv-jf"),
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    imageTranscoder = transcoder,
+                )
+
+            val first =
+                service
+                    .getMediaArtwork(
+                        principal = adminPrincipal,
+                        ratingKey = "jf-9",
+                        kind = ArtworkKind.THUMB,
+                        width = 300,
+                        serverId = "srv-jf",
+                        preferredFormat = ImageOutputFormat.WEBP,
+                    ).shouldBeRight()
+            val second =
+                service
+                    .getMediaArtwork(
+                        principal = adminPrincipal,
+                        ratingKey = "jf-9",
+                        kind = ArtworkKind.THUMB,
+                        width = 320,
+                        serverId = "srv-jf",
+                        preferredFormat = ImageOutputFormat.WEBP,
+                    ).shouldBeRight()
+            first.etag shouldBe second.etag
+            transcoderCalls shouldBe listOf(Triple(320, null, 78))
+
+            service
+                .getMediaArtwork(
+                    principal = adminPrincipal,
+                    ratingKey = "jf-9",
+                    kind = ArtworkKind.THUMB,
+                    width = 1500,
+                    serverId = "srv-jf",
+                    preferredFormat = ImageOutputFormat.WEBP,
+                ).shouldBeRight()
+            transcoderCalls shouldBe listOf(Triple(320, null, 78), Triple(1280, null, 82))
         }
     })

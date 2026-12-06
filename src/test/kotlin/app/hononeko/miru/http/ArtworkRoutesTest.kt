@@ -285,8 +285,8 @@ class ArtworkRoutesTest :
                     when (request.url.encodedPath) {
                         "/photo/:/transcode" -> {
                             request.url.parameters["url"] shouldBe "/library/metadata/42/thumb"
-                            request.url.parameters["width"] shouldBe "300"
-                            request.url.parameters["height"] shouldBe "450"
+                            request.url.parameters["width"] shouldBe "320"
+                            request.url.parameters["height"] shouldBe "640"
                             respond(
                                 content = thumbBytes,
                                 status = HttpStatusCode.OK,
@@ -470,7 +470,7 @@ class ArtworkRoutesTest :
             }
         }
 
-        test("proxies artwork at 1 and 2000 pixels, and rejects sizes past them before asking Plex") {
+        test("snaps artwork dimensions at 1 and 2000 pixels to canonical buckets, and rejects sizes past them before asking Plex") {
             val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
             createArtworkHarness(
                 plexHandler = {
@@ -481,11 +481,19 @@ class ArtworkRoutesTest :
                 testApplication {
                     setupArtworkApp(harness)
 
-                    for ((w, h) in listOf(1 to 1, 2000 to 2000, 1 to 2000)) {
+                    val expectedBuckets =
+                        listOf(
+                            (1 to 1) to ("160" to "160"),
+                            (2000 to 2000) to ("1280" to "1280"),
+                            (1 to 2000) to ("160" to "1280"),
+                        )
+                    for ((requested, expected) in expectedBuckets) {
+                        val (w, h) = requested
+                        val (expectedW, expectedH) = expected
                         client.get("/api/v1/media/42/thumb?w=$w&h=$h") { header("X-Api-Key", adminKey) }.shouldHaveStatus()
                         val sent = harness.plexRequests.last().url.parameters
-                        sent["width"] shouldBe "$w"
-                        sent["height"] shouldBe "$h"
+                        sent["width"] shouldBe expectedW
+                        sent["height"] shouldBe expectedH
                     }
                     val requestsBefore = harness.plexRequests.size
 
@@ -504,6 +512,56 @@ class ArtworkRoutesTest :
                         client.get("/api/v1/media/42/art?$query") { header("X-Api-Key", adminKey) }.shouldBeProblem(field = field)
                     }
                     harness.plexRequests shouldHaveSize requestsBefore
+                }
+            }
+        }
+
+        test("buckets arbitrary dimensions onto canonical ladder and shares cache and ETag across snapped requests") {
+            val jpeg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+            createArtworkHarness(
+                plexHandler = {
+                    respond(content = jpeg, status = HttpStatusCode.OK, headers = headersOf(HttpHeaders.ContentType, "image/jpeg"))
+                },
+            ).use { harness ->
+                val (adminKey, _) = seedAuthAndUsers(harness)
+                testApplication {
+                    setupArtworkApp(harness)
+
+                    // Arbitrary widths in (160, 320] snap to 320 and share one upstream fetch and ETag
+                    val first = client.get("/api/v1/media/42/thumb?w=161") { header("X-Api-Key", adminKey) }
+                    first.status shouldBe HttpStatusCode.OK
+                    val etag320 = first.headers[HttpHeaders.ETag].shouldNotBeNull()
+                    harness.plexRequests shouldHaveSize 1
+                    harness.plexRequests.last().url.parameters["width"] shouldBe "320"
+                    harness.plexRequests.last().url.parameters["height"] shouldBe "2000"
+
+                    val second = client.get("/api/v1/media/42/thumb?w=300") { header("X-Api-Key", adminKey) }
+                    second.status shouldBe HttpStatusCode.OK
+                    second.headers[HttpHeaders.ETag] shouldBe etag320
+
+                    val exact320 = client.get("/api/v1/media/42/thumb?w=320") { header("X-Api-Key", adminKey) }
+                    exact320.status shouldBe HttpStatusCode.OK
+                    exact320.headers[HttpHeaders.ETag] shouldBe etag320
+                    harness.plexRequests shouldHaveSize 1
+
+                    // Exact frontend widths (160, 960) map 1:1; > 1280 clamps to 1280
+                    client.get("/api/v1/media/42/thumb?w=160") { header("X-Api-Key", adminKey) }.status shouldBe HttpStatusCode.OK
+                    harness.plexRequests shouldHaveSize 2
+                    harness.plexRequests.last().url.parameters["width"] shouldBe "160"
+
+                    client.get("/api/v1/media/42/art?w=960") { header("X-Api-Key", adminKey) }.status shouldBe HttpStatusCode.OK
+                    harness.plexRequests shouldHaveSize 3
+                    harness.plexRequests.last().url.parameters["width"] shouldBe "960"
+
+                    val clamped1500 = client.get("/api/v1/media/42/art?w=1500") { header("X-Api-Key", adminKey) }
+                    clamped1500.status shouldBe HttpStatusCode.OK
+                    harness.plexRequests shouldHaveSize 4
+                    harness.plexRequests.last().url.parameters["width"] shouldBe "1280"
+
+                    val exact1280 = client.get("/api/v1/media/42/art?w=1280") { header("X-Api-Key", adminKey) }
+                    exact1280.status shouldBe HttpStatusCode.OK
+                    exact1280.headers[HttpHeaders.ETag] shouldBe clamped1500.headers[HttpHeaders.ETag]
+                    harness.plexRequests shouldHaveSize 4
                 }
             }
         }

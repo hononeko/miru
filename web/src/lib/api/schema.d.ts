@@ -7509,9 +7509,9 @@ export interface operations {
             query?: {
                 /** @description Optional media server ID */
                 serverId?: string;
-                /** @description Optional requested width in pixels (1-2000) */
+                /** @description Optional requested width in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original width. */
                 w?: number;
-                /** @description Optional requested height in pixels (1-2000) */
+                /** @description Optional requested height in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original height. */
                 h?: number;
                 /** @description Optional content revision tag enabling long-lived immutable browser caching */
                 v?: string;
@@ -7599,9 +7599,9 @@ export interface operations {
             query?: {
                 /** @description Optional media server ID */
                 serverId?: string;
-                /** @description Optional requested width in pixels (1-2000) */
+                /** @description Optional requested width in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original width. */
                 w?: number;
-                /** @description Optional requested height in pixels (1-2000) */
+                /** @description Optional requested height in pixels (1-2000). Valid values snap upward to the canonical bucket ladder (160, 320, 640, 960, 1280), clamped at 1280, before caching and transcoding; omit for original height. */
                 h?: number;
                 /** @description Optional content revision tag enabling long-lived immutable browser caching */
                 v?: string;

@@ -267,6 +267,8 @@ class ArtworkProxyService(
                 height = height,
                 version = normalizedVersion,
             ).bind()
+            val bucketW = bucketDimension(width)
+            val bucketH = bucketDimension(height)
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             val localFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable }
             sectionAccessChecker
@@ -276,7 +278,7 @@ class ArtworkProxyService(
             // Fast warm-hit path before touching DB target resolution (RBAC already enforced above).
             if (normalizedServerId != null) {
                 val primaryCacheKey =
-                    buildMediaCacheKey(normalizedServerId, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                    buildMediaCacheKey(normalizedServerId, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
                 when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
                     is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
                     TieredArtworkCache.LookupOutcome.NegativeHit ->
@@ -287,7 +289,7 @@ class ArtworkProxyService(
                 val singleActiveServerId = adapterResolver.activeServerAdapters().singleOrNull()?.first?.trim()?.takeIf { it.isNotEmpty() }
                 if (singleActiveServerId != null) {
                     val primaryCacheKey =
-                        buildMediaCacheKey(singleActiveServerId, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                        buildMediaCacheKey(singleActiveServerId, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
                     when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
                         is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
                         TieredArtworkCache.LookupOutcome.NegativeHit ->
@@ -302,7 +304,7 @@ class ArtworkProxyService(
             if (normalizedServerId != null || (principal.isAdmin() && !hasMultipleTargets)) {
                 val cachePrefix = normalizedServerId ?: targetServers.singleOrNull()?.first
                 val primaryCacheKey =
-                    buildMediaCacheKey(cachePrefix, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                    buildMediaCacheKey(cachePrefix, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
                 when (val l1 = tieredCache.getL1Only(primaryCacheKey)) {
                     is TieredArtworkCache.LookupOutcome.Hit -> return@either l1.artwork
                     TieredArtworkCache.LookupOutcome.NegativeHit ->
@@ -331,7 +333,7 @@ class ArtworkProxyService(
                     resolvedServerId
                         ?: if (hasMultipleTargets) "runtime:${System.identityHashCode(targetAdapter)}" else null
                 val scopedCacheKey =
-                    buildMediaCacheKey(cacheScope, ratingKey, kind, width, height, preferredFormat, normalizedVersion)
+                    buildMediaCacheKey(cacheScope, ratingKey, kind, bucketW, bucketH, preferredFormat, normalizedVersion)
                 val fetched =
                     coalesceInFlight(
                         key = scopedCacheKey,
@@ -340,13 +342,13 @@ class ArtworkProxyService(
                     ) {
                         either {
                             val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
-                            val quality = mediaTranscodeQuality(width, height)
+                            val quality = mediaTranscodeQuality(bucketW, bucketH)
                             val artwork =
                                 fetchUpstreamMediaArtwork(
                                     targetAdapter = targetAdapter,
                                     artworkPath = artworkPath,
-                                    width = width,
-                                    height = height,
+                                    width = bucketW,
+                                    height = bucketH,
                                     localFormat = localFormat,
                                     preferredFormat = preferredFormat,
                                     quality = quality,
@@ -355,8 +357,8 @@ class ArtworkProxyService(
                                 maybeTranscodeArtwork(
                                     bytes = artwork.bytes,
                                     contentType = sanitizeImageContentType(artwork.contentType),
-                                    maxWidth = width,
-                                    maxHeight = height,
+                                    maxWidth = bucketW,
+                                    maxHeight = bucketH,
                                     format = localFormat,
                                     quality = quality,
                                 )
@@ -1085,6 +1087,18 @@ class ArtworkProxyService(
         }
 
     companion object {
+        val CANONICAL_DIMENSION_BUCKETS: List<Int> = listOf(160, 320, 640, 960, 1280)
+
+        /**
+         * Snaps a validated requested artwork dimension upward to the nearest canonical bucket in
+         * [CANONICAL_DIMENSION_BUCKETS], clamping above the largest bucket and preserving `null`
+         * when omitted.
+         */
+        fun bucketDimension(requested: Int?): Int? {
+            if (requested == null) return null
+            return CANONICAL_DIMENSION_BUCKETS.firstOrNull { it >= requested } ?: CANONICAL_DIMENSION_BUCKETS.last()
+        }
+
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")

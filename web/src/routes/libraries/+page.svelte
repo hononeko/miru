@@ -96,7 +96,7 @@
 	let syncError = $state<string | null>(null);
 
 	const adminServersQuery = createMiruQuery<AdminServersResponse>(() => ({
-		key: queryKeys.livePlexStatus(),
+		key: queryKeys.liveAdminServers(),
 		enabled: authStore.isAdmin,
 		fetcher: (signal) => api.GET('/api/v1/admin/servers', { signal }).then(unwrap)
 	}));

@@ -7,6 +7,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { formatDisambiguatedServerName, getServerDisambiguator } from '$lib/serverLabels';
 	import { getServerStatus } from '$lib/serverStatus';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn } from '$lib/utils';
@@ -83,7 +84,8 @@
 		return serversStore.servers.filter(
 			(server) =>
 				server.name.toLowerCase().includes(trimmedQuery) ||
-				server.serverType.toLowerCase().includes(trimmedQuery)
+				server.serverType.toLowerCase().includes(trimmedQuery) ||
+				(server.slug?.toLowerCase().includes(trimmedQuery) ?? false)
 		);
 	});
 
@@ -243,7 +245,7 @@
 				{selectedServer.serverType.toUpperCase()}
 			</span>
 			<span class="truncate font-heading text-xs font-semibold text-cyan-hi">
-				{selectedServer.name}
+				{formatDisambiguatedServerName(selectedServer, serversStore.servers)}
 			</span>
 			{#if !selectedServer.configured}
 				<span class="shrink-0 text-xs font-normal text-fg-secondary">(Disconnected)</span>
@@ -362,6 +364,7 @@
 				{@const active = selectedServerId === server.id}
 				{@const status = server.configured ? getServerStatus(server, { stale: serversStore.stale }) : null}
 				{@const statusLabel = status ? status.label : 'Disconnected'}
+				{@const disambiguator = getServerDisambiguator(server, serversStore.servers)}
 				<button
 					type="button"
 					role="option"
@@ -391,6 +394,9 @@
 								)}
 							>
 								{server.name}
+								{#if disambiguator}
+									<span class="ml-1 font-mono font-normal text-fg-muted">({disambiguator})</span>
+								{/if}
 							</span>
 							<span class="flex flex-wrap items-center gap-1.5 text-xs">
 								<span
@@ -534,11 +540,12 @@
 				{#each serversStore.servers as server, i (server.id)}
 					{@const active = selectedServerId === server.id}
 					{@const status = server.configured ? getServerStatus(server, { stale: serversStore.stale }) : null}
+					{@const displayName = formatDisambiguatedServerName(server, serversStore.servers)}
 					<button
 						bind:this={buttons[i + 1]}
 						type="button"
 						aria-pressed={active}
-						title={status ? `${server.name}: ${status.label}` : `${server.name}: not connected`}
+						title={status ? `${displayName}: ${status.label}` : `${displayName}: not connected`}
 						onclick={() => onchange(server.id)}
 						class={cn(
 							'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
@@ -558,7 +565,7 @@
 							class={cn('h-1.5 w-1.5 rounded-full', status?.dotClass ?? 'bg-fg-muted')}
 						></span>
 						<span class="font-heading text-xs font-medium text-fg-muted">{server.serverType.toUpperCase()}</span>
-						<span class="max-w-[220px] truncate">{server.name}</span>
+						<span class="max-w-[220px] truncate">{displayName}</span>
 						{#if !server.configured}
 							<span class="font-normal text-fg-muted">(Disconnected)</span>
 						{/if}

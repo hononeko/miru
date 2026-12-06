@@ -32,18 +32,19 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
-		// Env-managed Plex row has Env managed badge and is strictly read-only (no overflow menu / Disconnect / Remove)
+		// Env-managed Plex row has Managed by config badge and is strictly read-only (no overflow menu / Disconnect / Remove)
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
-		const plexCard = serversSection.locator('> div > div').filter({ hasText: 'Miru Env Plex' });
-		await expect(plexCard).toContainText('Env managed');
+		const plexCard = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Miru Env Plex' });
+		await expect(plexCard).toContainText('Managed by config');
 		await expect(plexCard.getByRole('button', { name: 'More actions for Miru Env Plex' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Disconnect' })).toHaveCount(0);
 		await expect(plexCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
 
-		// Connect Jellyfin via Quick Connect from the Admin UI
-		const jfCard = serversSection.locator('> div > div').filter({ hasText: 'Jellyfin' }).first();
-		await jfCard.getByRole('button', { name: 'Connect Jellyfin' }).click();
+		// Connect Jellyfin via Add server -> Quick Connect from the Admin UI
+		await serversSection.getByRole('button', { name: 'Add server' }).click();
 		const dialog = page.getByRole('dialog');
+		await dialog.getByRole('radio', { name: /Jellyfin/i }).click();
+		await dialog.getByRole('button', { name: 'Continue' }).click();
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJellyfin.baseUrl);
 		await dialog.getByRole('button', { name: 'Connect', exact: true }).click();
 		await expect(dialog.getByTestId('jellyfin-qc-code')).toBeVisible();

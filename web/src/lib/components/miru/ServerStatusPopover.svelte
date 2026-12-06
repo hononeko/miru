@@ -2,6 +2,7 @@
 	import { Popover } from 'bits-ui';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import type { MediaServerSummaryDto } from '$api/types';
+	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { getServerStatus } from '$lib/serverStatus';
 	import { cn } from '$lib/utils';
 	import ServerStatusList from './ServerStatusList.svelte';
@@ -26,7 +27,7 @@
 	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
 	const summaryLabel = $derived(
-		`${visibleSummary}. Media server status: ${statuses.map(({ server, status }) => `${server.name} ${status.label}`).join(', ')}`
+		`${visibleSummary}. Media server status: ${statuses.map(({ server, status }) => `${formatDisambiguatedServerName(server, servers)} ${status.label}`).join(', ')}`
 	);
 </script>
 

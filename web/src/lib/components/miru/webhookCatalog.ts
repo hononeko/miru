@@ -2,6 +2,7 @@ import type { WebhookEventType, WebhookServerScope } from '$api/types';
 
 export type ScopeableServer = {
 	id?: string | null;
+	slug?: string | null;
 	name: string;
 	serverType: string;
 	configured: boolean;

@@ -671,6 +671,148 @@ class ServerRoutesTest :
             }
         }
 
+        test(
+            "PATCH /api/v1/admin/servers/{id} renames UI-managed servers, validates name, " +
+                "rejects env-managed servers with 409, and notifies status listeners",
+        ) {
+            val envPlexConfig = PlexConfig(baseUrl = ENV_PLEX_URL, token = ENV_PLEX_TOKEN, websocketEnabled = false)
+            createServerRoutesHarness(plexConfig = envPlexConfig).use { harness ->
+                val (adminKey, _, _) = harness.seedAdminAndViewerKeys()
+                harness.plexRuntime.initialize().shouldBeRight()
+                val envPlexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
+
+                val encryptedJf =
+                    CredentialCrypto
+                        .encrypt("jf-token-rename", SRV_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mid-rename")
+                        .shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-rename",
+                            slug = "studio-jellyfin",
+                            name = "Studio Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mid-rename",
+                            baseUrl = "http://jellyfin-internal:8096",
+                            externalUrl = "https://jf.example.com",
+                            encryptedToken = encryptedJf,
+                            clientIdentifier = "miru-jf",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.jfRuntime.reloadFromStoredCredentials().shouldBeRight()
+
+                val statusNotifications = AtomicInteger(0)
+                val statusCollector =
+                    launch(Dispatchers.Unconfined) {
+                        harness.registry.serverStatusChanges.collect { statusNotifications.incrementAndGet() }
+                    }
+
+                val logAppender = ListAppender<ILoggingEvent>()
+                logAppender.start()
+                val mgmtLogger = LoggerFactory.getLogger(MediaServerManagementService::class.java) as Logger
+                mgmtLogger.addAppender(logAppender)
+
+                try {
+                    testApplication {
+                        harness.setupInto(this)
+
+                        // 1. Standalone rename trims whitespace, preserves slug & externalUrl, and notifies SSE listeners.
+                        val renameResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-rename") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"name":"  Living Room Jellyfin  "}""")
+                            }
+                        renameResp.status shouldBe HttpStatusCode.OK
+                        val renamedDto = MiruJson.decodeFromString<AdminServerStatusDto>(renameResp.bodyAsText())
+                        renamedDto.name shouldBe "Living Room Jellyfin"
+                        renamedDto.slug shouldBe "studio-jellyfin"
+                        renamedDto.externalUrl shouldBe "https://jf.example.com"
+                        statusNotifications.get() shouldBe 1
+
+                        // 2. Updated name appears on both GET /api/v1/servers and GET /api/v1/admin/servers.
+                        val publicList =
+                            MiruJson.decodeFromString<MediaServersResponse>(
+                                client.get("/api/v1/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            )
+                        publicList.servers.first { it.id == "srv-jf-rename" }.name shouldBe "Living Room Jellyfin"
+
+                        val adminList =
+                            MiruJson.decodeFromString<AdminServersResponse>(
+                                client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            )
+                        adminList.servers.first { it.id == "srv-jf-rename" }.name shouldBe "Living Room Jellyfin"
+
+                        // 3. Combined update changes name, slug, and externalUrl atomically.
+                        val combinedResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-rename") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"name":"Cinema Jellyfin","slug":"cinema-jf","externalUrl":"https://cinema.example.com"}""")
+                            }
+                        combinedResp.status shouldBe HttpStatusCode.OK
+                        val combinedDto = MiruJson.decodeFromString<AdminServerStatusDto>(combinedResp.bodyAsText())
+                        combinedDto.name shouldBe "Cinema Jellyfin"
+                        combinedDto.slug shouldBe "cinema-jf"
+                        combinedDto.externalUrl shouldBe "https://cinema.example.com"
+
+                        // 4. Rejects null, blank, non-string, >128 chars, and control chars with 400 + fieldErrors["name"].
+                        val tooLongName = "a".repeat(129)
+                        val badNamePayloads =
+                            listOf(
+                                """{"name":null}""",
+                                """{"name":""}""",
+                                """{"name":"   "}""",
+                                """{"name":123}""",
+                                """{"name":true}""",
+                                """{"name":"$tooLongName"}""",
+                                """{"name":"Bad\nName"}""",
+                                """{"name":"Bad\u0007Name"}""",
+                            )
+                        for (payload in badNamePayloads) {
+                            val resp =
+                                client.patch("/api/v1/admin/servers/srv-jf-rename") {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody(payload)
+                                }
+                            resp.status shouldBe HttpStatusCode.BadRequest
+                            val problem = MiruJson.decodeFromString<ProblemDetails>(resp.bodyAsText())
+                            problem.errors.shouldNotBeNull() shouldContainKey "name"
+                        }
+
+                        // 5. Env-managed server rejects rename with 409 Conflict.
+                        val envConflict =
+                            client.patch("/api/v1/admin/servers/$envPlexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"name":"Custom Env Name"}""")
+                            }
+                        envConflict.status shouldBe HttpStatusCode.Conflict
+                    }
+
+                    val auditMessages = logAppender.list.map { it.formattedMessage }
+                    auditMessages.any {
+                        it.contains("action=update_name") &&
+                            it.contains("serverId=srv-jf-rename") &&
+                            it.contains("previousName=Studio Jellyfin") &&
+                            it.contains("serverName=Living Room Jellyfin")
+                    } shouldBe true
+                    auditMessages.any {
+                        it.contains("action=update_server") &&
+                            it.contains("serverId=srv-jf-rename") &&
+                            it.contains("previousName=Living Room Jellyfin") &&
+                            it.contains("serverName=Cinema Jellyfin")
+                    } shouldBe true
+                } finally {
+                    statusCollector.cancel()
+                    mgmtLogger.detachAppender(logAppender)
+                }
+            }
+        }
+
         test("GET /api/v1/admin/servers exposes tautulliBasePath for Plex servers only when ENABLE_TAUTULLI_COMPAT_API=true") {
             createServerRoutesHarness(
                 plexConfig = PlexConfig(websocketEnabled = false),

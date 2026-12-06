@@ -65,6 +65,7 @@ data class AdminServersResponse(
 data class UpdateMediaServerRequest(
     val externalUrl: String? = null,
     val slug: String? = null,
+    val name: String? = null,
 )
 
 @Serializable

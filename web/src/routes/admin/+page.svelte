@@ -235,6 +235,7 @@
 	let addServerMode = $state<AddServerMode>({ kind: 'add' });
 	let editServerTarget = $state<AdminServerStatusDto | null>(null);
 	let editServerOpen = $state(false);
+	let editServerNameInput = $state('');
 	let editServerExternalUrlInput = $state('');
 	let editServerSlugInput = $state('');
 	let editServerSubmitting = $state(false);
@@ -401,6 +402,20 @@
 			}
 		}
 		return slugs;
+	});
+	const editServerNameValidationError = $derived.by(() => {
+		if (!editServerTarget) return null;
+		const raw = editServerNameInput;
+		const trimmed = raw.trim();
+		if (trimmed.length === 0) return 'Server name is required.';
+		if (trimmed.length > 128) return 'Server name must be 128 characters or fewer.';
+		for (let i = 0; i < raw.length; i += 1) {
+			const code = raw.charCodeAt(i);
+			if (code < 0x20 || code === 0x7f) {
+				return 'Server name cannot contain control characters.';
+			}
+		}
+		return null;
 	});
 	const editServerSlugValidationError = $derived(
 		editServerTarget
@@ -1030,20 +1045,28 @@
 
 	function openEditServerSheet(srv: AdminServerStatusDto) {
 		editServerTarget = srv;
+		editServerNameInput = srv.name;
 		editServerExternalUrlInput = srv.externalUrl ?? '';
 		editServerSlugInput = srv.slug ?? '';
 		editServerError = null;
 		editServerOpen = true;
 	}
 
-	async function submitServerUpdate(options: { externalUrl?: string | null; slug?: string }) {
+	async function submitServerUpdate(options: {
+		name?: string;
+		externalUrl?: string | null;
+		slug?: string;
+	}) {
 		const target = editServerTarget;
 		const serverId = target?.id;
 		if (!target || !serverId || editServerSubmitting) return;
 		editServerSubmitting = true;
 		editServerError = null;
 		try {
-			const body: { externalUrl?: string | null; slug?: string } = {};
+			const body: { name?: string; externalUrl?: string | null; slug?: string } = {};
+			if (options.name !== undefined) {
+				body.name = options.name;
+			}
 			if ('externalUrl' in options) {
 				body.externalUrl = options.externalUrl ?? null;
 			}
@@ -1057,6 +1080,9 @@
 				})
 			);
 			const changes: string[] = [];
+			if (options.name !== undefined && updated.name !== target.name) {
+				changes.push(`renamed from '${target.name}'`);
+			}
 			if (options.slug !== undefined && updated.slug && updated.slug !== target.slug) {
 				changes.push(`slug '${updated.slug}'`);
 			}
@@ -1086,15 +1112,22 @@
 		e.preventDefault();
 		const target = editServerTarget;
 		if (!target) return;
+		if (editServerNameValidationError) {
+			editServerError = editServerNameValidationError;
+			return;
+		}
 		const normalizedSlug = normalizeServerSlug(editServerSlugInput);
 		if (editServerSlugValidationError) {
 			editServerError = editServerSlugValidationError;
 			return;
 		}
+		const trimmedName = editServerNameInput.trim();
+		const nameChanged = trimmedName !== target.name;
 		const trimmedUrl = editServerExternalUrlInput.trim();
 		const nextExternalUrl = trimmedUrl.length > 0 ? trimmedUrl : null;
 		const slugChanged = normalizedSlug !== (target.slug ?? '');
 		await submitServerUpdate({
+			...(nameChanged ? { name: trimmedName } : {}),
 			externalUrl: nextExternalUrl,
 			...(slugChanged ? { slug: normalizedSlug } : {})
 		});
@@ -2531,7 +2564,7 @@
 	{/snippet}
 </Modal>
 
-<!-- Edit Server Settings Modal (Slug + External URL) -->
+<!-- Edit Server Settings Modal (Name + Slug + External URL) -->
 <Modal
 	bind:open={editServerOpen}
 	onOpenChange={(v) => {
@@ -2545,9 +2578,9 @@
 	size="md"
 	busy={editServerSubmitting}
 	onsubmit={handleSaveServerSettings}
-	autoFocusSelector="#edit-server-slug-input"
+	autoFocusSelector="#edit-server-name-input"
 	title={`Edit Server · ${editServerTarget?.name ?? ''}`}
-	description="Configure this server's persistent slug and optional browser-reachable external URL"
+	description="Configure this server's display name, persistent slug, and optional browser-reachable external URL"
 >
 	{#snippet banner()}
 		{#if editServerError}
@@ -2572,6 +2605,36 @@
 					</p>
 				</div>
 			{/if}
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					Server Name
+				</span>
+				<input
+					id="edit-server-name-input"
+					type="text"
+					required
+					maxlength={128}
+					placeholder={editServerTarget.serverType === 'plex'
+						? 'e.g. Living Room Plex'
+						: 'e.g. Home Jellyfin'}
+					bind:value={editServerNameInput}
+					aria-invalid={editServerNameValidationError ? 'true' : undefined}
+					class={cn(
+						'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary focus:outline-none focus:ring-2',
+						editServerNameValidationError
+							? 'border-danger focus:border-danger focus:ring-danger/40'
+							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+					)}
+				/>
+				{#if editServerNameValidationError}
+					<span class="text-xs text-danger">{editServerNameValidationError}</span>
+				{:else}
+					<span class="text-xs text-fg-muted text-pretty">
+						Display name shown across Miru (sidebar, dashboard, history, webhooks, and metrics).
+					</span>
+				{/if}
+			</label>
 
 			<label class="flex flex-col gap-1">
 				<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -2653,7 +2716,9 @@
 				type="submit"
 				variant="primary"
 				size="sm"
-				disabled={editServerSubmitting || Boolean(editServerSlugValidationError)}
+				disabled={editServerSubmitting ||
+					Boolean(editServerNameValidationError) ||
+					Boolean(editServerSlugValidationError)}
 			>
 				{editServerSubmitting ? 'Saving…' : 'Save Changes'}
 			</Button>

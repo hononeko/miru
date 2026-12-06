@@ -14,6 +14,7 @@ import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.StreamTechRecord
@@ -286,10 +287,16 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
             servers.findByIdOrSlug("   ").shouldBeRight().shouldBeNull()
             readsAfter {
                 servers
-                    .updateSettings("srv-1", ExternalUrlUpdate.Set("https://plex.custom"), SlugUpdate.Set("plex-one"), 380L)
-                    .shouldBeRight()
+                    .updateSettings(
+                        id = "srv-1",
+                        externalUrl = ExternalUrlUpdate.Set("https://plex.custom"),
+                        slug = SlugUpdate.Set("plex-one"),
+                        name = NameUpdate.Set("Renamed Plex"),
+                        updatedAtMs = 380L,
+                    ).shouldBeRight()
             } shouldBe 1
             servers.findBySlug("plex-one").shouldBeRight()?.externalUrl shouldBe "https://plex.custom"
+            servers.findBySlug("plex-one").shouldBeRight()?.name shouldBe "Renamed Plex"
             readsAfter { servers.clearCredentials("srv-2", 400L).shouldBeRight() } shouldBe 1
             servers.findById("srv-2").shouldBeRight()?.encryptedToken.shouldBeNull()
             readsAfter { servers.delete("srv-2").shouldBeRight() shouldBe true } shouldBe 1

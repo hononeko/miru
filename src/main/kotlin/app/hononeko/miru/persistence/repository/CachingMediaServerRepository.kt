@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
@@ -93,9 +94,10 @@ class CachingMediaServerRepository(
         id: String,
         externalUrl: ExternalUrlUpdate,
         slug: SlugUpdate,
+        name: NameUpdate,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
-        invalidatingAfter { delegate.updateSettings(id, externalUrl, slug, updatedAtMs) }
+        invalidatingAfter { delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs) }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter { delegate.delete(id) }
 

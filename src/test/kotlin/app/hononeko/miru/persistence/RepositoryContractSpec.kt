@@ -38,6 +38,7 @@ import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
@@ -578,25 +579,46 @@ private fun FunSpecRootScope.mediaServerSlugUpdateTests(ctxProvider: () -> Contr
             extOnly.slug shouldBe "plex-primary"
             extOnly.externalUrl shouldBe "https://plex2.example.com"
 
-            // Combined update changes both atomically (including clearing externalUrl).
+            // Updating name alone via updateSettings preserves slug and externalUrl.
+            val renamed =
+                ctx.servers
+                    .updateSettings(
+                        id = "srv-u1",
+                        name = NameUpdate.Set("  Living Room Plex  "),
+                        updatedAtMs = 450L,
+                    ).shouldBeRight()
+                    .shouldNotBeNull()
+            renamed.name shouldBe "Living Room Plex"
+            renamed.slug shouldBe "plex-primary"
+            renamed.externalUrl shouldBe "https://plex2.example.com"
+
+            // Combined update changes externalUrl, slug, and name atomically (including clearing externalUrl).
             val both =
                 ctx.servers
                     .updateSettings(
                         id = "srv-u1",
                         externalUrl = ExternalUrlUpdate.Set(null),
                         slug = SlugUpdate.Set("plex-prod"),
+                        name = NameUpdate.Set("Production Plex"),
                         updatedAtMs = 500L,
                     ).shouldBeRight()
                     .shouldNotBeNull()
+            both.name shouldBe "Production Plex"
             both.slug shouldBe "plex-prod"
             both.externalUrl.shouldBeNull()
 
             // No-op updateSettings returns current record without mutating.
             val noop =
                 ctx.servers
-                    .updateSettings("srv-u1", ExternalUrlUpdate.Unchanged, SlugUpdate.Unchanged, 600L)
-                    .shouldBeRight()
+                    .updateSettings(
+                        id = "srv-u1",
+                        externalUrl = ExternalUrlUpdate.Unchanged,
+                        slug = SlugUpdate.Unchanged,
+                        name = NameUpdate.Unchanged,
+                        updatedAtMs = 600L,
+                    ).shouldBeRight()
                     .shouldNotBeNull()
+            noop.name shouldBe "Production Plex"
             noop.slug shouldBe "plex-prod"
             noop.updatedAtMs shouldBe 500L
 

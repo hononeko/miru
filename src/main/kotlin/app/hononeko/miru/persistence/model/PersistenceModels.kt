@@ -38,6 +38,14 @@ sealed interface SlugUpdate {
     ) : SlugUpdate
 }
 
+sealed interface NameUpdate {
+    data object Unchanged : NameUpdate
+
+    data class Set(
+        val value: String,
+    ) : NameUpdate
+}
+
 /**
  * Selects the active stored credential row for [serverType], preferring the most recently updated
  * row with a non-blank [MediaServerRecord.encryptedToken] when multiple historical rows exist.

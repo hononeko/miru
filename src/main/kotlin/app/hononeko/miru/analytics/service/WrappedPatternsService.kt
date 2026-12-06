@@ -70,7 +70,12 @@ internal data class StoredWrappedPattern(
     val subtitle: String,
     val metricLabel: String,
     val mediaRef: StoredWrappedPatternMediaRef? = null,
+    val dedupeKey: String? = null,
 ) {
+    fun resolvedDedupeKey(): String? =
+        dedupeKey
+            ?: mediaRef?.let { "${it.mediaType.lowercase()}:${it.title.trim().lowercase()}" }
+
     fun toDto(
         mediaAvailability: Map<Pair<String?, String>, Boolean>,
         resolvedTarget: ResolvedMediaTarget? = null,
@@ -376,4 +381,5 @@ internal fun WrappedPatternCandidate.toStored(): StoredWrappedPattern =
                     thumbPath = ref.thumbPath?.trim()?.takeIf { it.isNotEmpty() },
                 )
             },
+        dedupeKey = dedupeKey,
     )

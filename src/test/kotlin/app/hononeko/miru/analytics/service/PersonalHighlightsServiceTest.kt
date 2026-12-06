@@ -41,7 +41,9 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.collections.shouldNotBeEmpty
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -309,7 +311,7 @@ class PersonalHighlightsServiceTest :
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
                 saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
-                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 6
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 7
 
                 val alice =
                     MiruPrincipal(
@@ -433,5 +435,236 @@ class PersonalHighlightsServiceTest :
             mediaRef.mediaAvailable shouldBe true
             mediaRef.thumbUrl shouldBe "/api/v1/media/show-mentalist/thumb?serverId=srv-1"
             mediaRef.thumbPath.shouldBeNull()
+        }
+
+        test("rotates evergreen highlights deterministically per local day from cached pool without recomputing") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Seed rich evergreen history producing > 3 qualifying highlights across 4 families
+            val oldAddedMs = Instant.parse("2022-01-01T00:00:00Z").toEpochMilli()
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-e1",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Inception",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-e2",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Interstellar",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-e3",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Tenet",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            genres = listOf("Sci-Fi"),
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Prior play > 2y ago for Long Time No See + 6-day streak + night owl + dust collector + director/genre + data streamed
+            history.insert(seedHighlightPlay("p-old", "srv-1", "u-1", "rk-e1", "Inception", "2023-01-10T20:00:00Z", 2010)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-1", "srv-1", "u-1", "rk-e1", "Inception", "2026-05-15T14:00:00Z", 2010)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-2", "srv-1", "u-1", "rk-e2", "Interstellar", "2026-05-14T14:00:00Z", 2014)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-3", "srv-1", "u-1", "rk-e3", "Tenet", "2026-05-13T14:00:00Z", 2020)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-4", "srv-1", "u-1", "rk-e4", "Dunkirk", "2026-05-12T14:00:00Z", 2017)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-5", "srv-1", "u-1", "rk-e5", "Memento", "2026-05-11T07:30:00Z", 2000)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-6", "srv-1", "u-1", "rk-e6", "Prestige", "2026-05-10T14:00:00Z", 2006)).shouldBeRight()
+
+            // 2026-05-15 18:00 America/New_York = 22:00 UTC
+            var nowMs = Instant.parse("2026-05-15T22:00:00Z").toEpochMilli()
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = library,
+                    clock = { nowMs },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            val day1First = service.getCurrentHighlights(alice).shouldBeRight()
+            day1First.window shouldBe "evergreen"
+            day1First.patterns shouldHaveSize 3
+            day1First.patterns.map { it.family }.distinct() shouldHaveSize 3
+            val initialComputedAt = day1First.computedAtMs
+
+            // Persisted v7 snapshot holds the full candidate pool
+            val savedRow = snapshots.find("account:acc-alice", "2026-05:evergreen", "America/New_York").shouldBeRight().shouldNotBeNull()
+            val decoded = MiruJson.decodeFromString<PersonalHighlightsSnapshotPayload>(savedRow.payloadJson)
+            decoded.evergreenCandidates.size shouldBeGreaterThan 3
+
+            // Same local day 1 hour later (23:00 UTC = 19:00 EDT) -> exact same selection, cached
+            nowMs += 3_600_000L
+            val day1Second = service.getCurrentHighlights(alice).shouldBeRight()
+            day1Second.computedAtMs shouldBe initialComputedAt
+            day1Second.patterns.map { it.id } shouldBe day1First.patterns.map { it.id }
+
+            // Cross local midnight into May 16 while still inside 24h TTL (10:00 UTC = 06:00 EDT, only 12h after initialComputedAt)
+            nowMs = Instant.parse("2026-05-16T10:00:00Z").toEpochMilli()
+            val day2Cached = service.getCurrentHighlights(alice).shouldBeRight()
+            day2Cached.computedAtMs shouldBe initialComputedAt
+            day2Cached.patterns shouldHaveSize 3
+            day2Cached.patterns.map { it.family }.distinct() shouldHaveSize 3
+
+            // Across 14 local days within the evergreen window, selections rotate across the pool
+            val seenSelections = LinkedHashSet<List<String>>()
+            seenSelections += day1First.patterns.map { it.id }
+            seenSelections += day2Cached.patterns.map { it.id }
+            for (day in 17..30) {
+                nowMs = Instant.parse("2026-05-${day.toString().padStart(2, '0')}T15:00:00Z").toEpochMilli()
+                val resp = service.getCurrentHighlights(alice).shouldBeRight()
+                resp.patterns shouldHaveSize 3
+                resp.patterns.map { it.family }.distinct() shouldHaveSize 3
+                seenSelections += resp.patterns.map { it.id }
+            }
+            seenSelections.size shouldBeGreaterThan 1
+        }
+
+        test("preserves seasonal priority with evergreen backfill and auto-refreshes stale v6 snapshots") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Seed a stale v6 snapshot that must be ignored and recomputed as v7
+            val fixedNow = Instant.parse("2026-10-15T15:00:00Z").toEpochMilli()
+            snapshots
+                .upsert(
+                    PersonalHighlightsSnapshotRecord(
+                        viewerScopeKey = "account:acc-alice",
+                        windowKey = "2026:halloween",
+                        timeZoneId = "America/New_York",
+                        detectorVersion = 6,
+                        payloadJson = """{"window":"evergreen","title":"Stale","patterns":[]}""",
+                        computedAtMs = fixedNow - 60_000L,
+                        sourcePlayCount = 1L,
+                        sourceMaxStoppedAtMs = fixedNow - 120_000L,
+                    ),
+                ).shouldBeRight()
+
+            // Seed 1 seasonal Halloween highlight (last year Oct 31) + rich evergreen pool
+            val oldAddedMs = Instant.parse("2022-01-01T00:00:00Z").toEpochMilli()
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-ev1",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Inception",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-ev2",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Interstellar",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "rk-ev3",
+                            sectionKey = "sec-1",
+                            mediaType = "movie",
+                            title = "Tenet",
+                            addedAtMs = oldAddedMs,
+                            updatedAtMs = oldAddedMs,
+                            directors = listOf("Christopher Nolan"),
+                        ),
+                    ),
+                ).shouldBeRight()
+            history.insert(seedHighlightPlay("p-h1", "srv-1", "u-1", "rk-h1", "Halloween", "2025-10-31T21:00:00Z", 1978)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-old", "srv-1", "u-1", "rk-ev1", "Inception", "2023-01-10T20:00:00Z", 2010)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-1", "srv-1", "u-1", "rk-ev1", "Inception", "2026-10-15T14:00:00Z", 2010)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-2", "srv-1", "u-1", "rk-ev2", "Interstellar", "2026-10-14T14:00:00Z", 2014)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-3", "srv-1", "u-1", "rk-ev3", "Tenet", "2026-10-13T14:00:00Z", 2020)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-4", "srv-1", "u-1", "rk-ev4", "Dunkirk", "2026-10-12T14:00:00Z", 2017)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-5", "srv-1", "u-1", "rk-ev5", "Memento", "2026-10-11T07:30:00Z", 2000)).shouldBeRight()
+
+            var nowMs = fixedNow
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = library,
+                    clock = { nowMs },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            val first = service.getCurrentHighlights(alice).shouldBeRight()
+            first.window shouldBe "halloween"
+            first.theme shouldBe "halloween"
+            first.computedAtMs shouldBe fixedNow
+            first.patterns shouldHaveSize 3
+            first.patterns.first().kind shouldBe "timely_halloween_last_year"
+            first.patterns.first().theme shouldBe "halloween"
+
+            val upgradedRow = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
+            upgradedRow.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
+            val decoded = MiruJson.decodeFromString<PersonalHighlightsSnapshotPayload>(upgradedRow.payloadJson)
+            decoded.seasonalCandidates shouldHaveSize 1
+            decoded.evergreenCandidates.size shouldBeGreaterThan 3
+
+            val backfillSets = LinkedHashSet<List<String>>()
+            backfillSets += first.patterns.drop(1).map { it.id }
+            for (day in 16..31) {
+                nowMs = Instant.parse("2026-10-${day.toString().padStart(2, '0')}T15:00:00Z").toEpochMilli()
+                val resp = service.getCurrentHighlights(alice).shouldBeRight()
+                resp.window shouldBe "halloween"
+                resp.patterns shouldHaveSize 3
+                resp.patterns.first().kind shouldBe "timely_halloween_last_year"
+                resp.patterns.first().theme shouldBe "halloween"
+                val backfilled = resp.patterns.drop(1)
+                backfilled.all { it.theme == null } shouldBe true
+                backfilled.map { it.family }.distinct() shouldHaveSize backfilled.size
+                backfillSets += backfilled.map { it.id }
+            }
+            backfillSets.size shouldBeGreaterThan 1
         }
     })

@@ -8,6 +8,7 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -239,7 +240,10 @@ class ServerRoutesTest :
                 harness.plexRuntime.initialize().shouldBeRight()
                 val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
 
-                val encryptedJf = CredentialCrypto.encrypt("jf-token-xyz", SRV_ENC_KEY).shouldBeRight()
+                val encryptedJf =
+                    CredentialCrypto
+                        .encrypt("jf-token-xyz", SRV_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mid-1")
+                        .shouldBeRight()
                 harness.serverRepo
                     .upsert(
                         MediaServerRecord(

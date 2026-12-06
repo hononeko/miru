@@ -4,6 +4,7 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
@@ -524,11 +525,23 @@ class WebhookDispatcher(
         either {
             val signingSecret =
                 target.encryptedSigningSecret?.let { encrypted ->
-                    CredentialCrypto.decrypt(encrypted, encryptionKey).bind()
+                    CredentialCrypto
+                        .decrypt(
+                            encrypted = encrypted,
+                            encryptionKey = encryptionKey,
+                            purpose = CredentialPurpose.WEBHOOK_SIGNING_SECRET,
+                            recordId = target.id,
+                        ).bind()
                 }
             val authHeaderValue =
                 target.encryptedAuthHeaderValue?.let { encrypted ->
-                    CredentialCrypto.decrypt(encrypted, encryptionKey).bind()
+                    CredentialCrypto
+                        .decrypt(
+                            encrypted = encrypted,
+                            encryptionKey = encryptionKey,
+                            purpose = CredentialPurpose.WEBHOOK_AUTH_HEADER,
+                            recordId = target.id,
+                        ).bind()
                 }
             DecryptedSecrets(
                 signingSecret = signingSecret,

@@ -3,6 +3,7 @@ package app.hononeko.miru.auth.oidc
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.EmailMediaUserLinker
 import app.hononeko.miru.auth.MediaUserLinkMode
 import app.hononeko.miru.auth.MiruRole
@@ -89,7 +90,12 @@ class OidcAuthService(
                             codeVerifier = codeVerifier,
                             expiresAtMs = expiresAtMs,
                         )
-                    CredentialCrypto.encrypt(MiruJson.encodeToString(payload), encryptionKey).bind()
+                    CredentialCrypto
+                        .encrypt(
+                            plaintext = MiruJson.encodeToString(payload),
+                            encryptionKey = encryptionKey,
+                            purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                        ).bind()
                 } else {
                     val tx =
                         OidcPendingTransaction(
@@ -502,11 +508,14 @@ class OidcAuthService(
         nowMs: Long,
     ): Either<MiruError, ResolvedTransaction> =
         either {
-            if (CredentialCrypto.isValidKey(encryptionKey) && rawTxCookie.startsWith(STATELESS_TX_PREFIX)) {
+            if (CredentialCrypto.isValidKey(encryptionKey) && CredentialCrypto.isEncryptedPayload(rawTxCookie)) {
                 val decrypted =
                     CredentialCrypto
-                        .decrypt(rawTxCookie, encryptionKey)
-                        .getOrElse { raise(MiruError.Unauthorized("Invalid OIDC transaction cookie")) }
+                        .decrypt(
+                            encrypted = rawTxCookie,
+                            encryptionKey = encryptionKey,
+                            purpose = CredentialPurpose.OIDC_TRANSACTION_COOKIE,
+                        ).getOrElse { raise(MiruError.Unauthorized("Invalid OIDC transaction cookie")) }
                 val payload =
                     decodeStatelessTransaction(decrypted)
                         ?: raise(MiruError.Unauthorized("Invalid OIDC transaction cookie"))
@@ -607,7 +616,6 @@ class OidcAuthService(
         const val PROVIDER_OIDC = "OIDC"
         const val TX_TTL_MS = 10L * 60L * 1000L
         const val MAX_PENDING_TRANSACTIONS = 1_000
-        private const val STATELESS_TX_PREFIX = "v1:"
         private const val TOKEN_BYTES = 32
         private const val MAX_USERNAME_ATTEMPTS = 100
         private val INVALID_USERNAME_CHAR_REGEX = Regex("[^A-Za-z0-9._-]")

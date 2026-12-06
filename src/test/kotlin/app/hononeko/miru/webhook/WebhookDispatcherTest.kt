@@ -3,6 +3,7 @@ package app.hononeko.miru.webhook
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
@@ -80,8 +81,14 @@ class WebhookDispatcherTest :
             try {
                 val targetRepo = ExposedWebhookTargetRepository(db)
                 val deliveryRepo = ExposedWebhookDeliveryRepository(db)
-                val encSecret = CredentialCrypto.encrypt("super-signing-secret", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
-                val encAuth = CredentialCrypto.encrypt("Bearer my-notifier-token", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
+                val encSecret =
+                    CredentialCrypto
+                        .encrypt("super-signing-secret", DISPATCHER_TEST_ENC_KEY, CredentialPurpose.WEBHOOK_SIGNING_SECRET, "wh-1")
+                        .shouldBeRight()
+                val encAuth =
+                    CredentialCrypto
+                        .encrypt("Bearer my-notifier-token", DISPATCHER_TEST_ENC_KEY, CredentialPurpose.WEBHOOK_AUTH_HEADER, "wh-1")
+                        .shouldBeRight()
                 val target =
                     WebhookTargetRecord(
                         id = "wh-1",
@@ -308,8 +315,11 @@ class WebhookDispatcherTest :
                 ssrfBlocked.attemptCount shouldBe 1
                 attemptCounter.get() shouldBe 0
 
-                // 8) Decryption failure when encryption key is missing records clean FAILED row
-                val encSecret = CredentialCrypto.encrypt("secret-value", DISPATCHER_TEST_ENC_KEY).shouldBeRight()
+                // 8) Decryption failure when encryption key is missing or ciphertext is transplanted from another context
+                val encSecret =
+                    CredentialCrypto
+                        .encrypt("secret-value", DISPATCHER_TEST_ENC_KEY, CredentialPurpose.WEBHOOK_SIGNING_SECRET, target.id)
+                        .shouldBeRight()
                 val secretTarget = target.copy(encryptedSigningSecret = encSecret)
                 val noKeyDispatcher =
                     WebhookDispatcher(
@@ -323,6 +333,28 @@ class WebhookDispatcherTest :
                 val decryptFailed = noKeyDispatcher.deliverInternal(secretTarget, buildTestWebhookPayload(null, 6_000L))
                 decryptFailed.status shouldBe WebhookDeliveryStatus.FAILED
                 decryptFailed.errorMessage.shouldNotBeNull() shouldNotContain "secret-value"
+
+                val transplantedMediaToken =
+                    CredentialCrypto
+                        .encrypt("plex-token-should-never-leak", DISPATCHER_TEST_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, "mach-1")
+                        .shouldBeRight()
+                val transplantedTarget =
+                    target.copy(
+                        authHeaderName = "Authorization",
+                        encryptedAuthHeaderValue = transplantedMediaToken,
+                    )
+                val keyDispatcher =
+                    WebhookDispatcher(
+                        httpClientProvider = { httpClient },
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                    )
+                val transplantedFailed = keyDispatcher.deliverInternal(transplantedTarget, buildTestWebhookPayload(null, 7_000L))
+                transplantedFailed.status shouldBe WebhookDeliveryStatus.FAILED
+                transplantedFailed.errorMessage.shouldNotBeNull() shouldNotContain "plex-token-should-never-leak"
             } finally {
                 httpClient.close()
                 scope.cancel()

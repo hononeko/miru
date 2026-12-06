@@ -9,6 +9,7 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -296,7 +297,10 @@ internal suspend fun seedStoredJellyfinServer(
     baseUrl: String = "http://jf.local:8096",
     apiKey: String = RAW_JF_SECRET,
 ) {
-    val encrypted = CredentialCrypto.encrypt(apiKey, MGMT_ENCRYPTION_KEY).shouldBeRight()
+    val encrypted =
+        CredentialCrypto
+            .encrypt(apiKey, MGMT_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = machineId)
+            .shouldBeRight()
     harness.serverRepo
         .upsert(
             MediaServerRecord(
@@ -321,7 +325,10 @@ internal suspend fun seedStoredPlexServer(
     baseUrl: String = "http://plex.local:32400",
     token: String = RAW_PLEX_SECRET,
 ) {
-    val encrypted = CredentialCrypto.encrypt(token, MGMT_ENCRYPTION_KEY).shouldBeRight()
+    val encrypted =
+        CredentialCrypto
+            .encrypt(token, MGMT_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = machineId)
+            .shouldBeRight()
     harness.serverRepo
         .upsert(
             MediaServerRecord(
@@ -501,7 +508,10 @@ class MediaServerDisconnectAndRemoveTest :
                     restartedRuntime.stop()
 
                     // Reconnecting same server (same machineId) reuses same DB row & keeps prior history
-                    val reEncrypted = CredentialCrypto.encrypt("jf-reconnected-key", MGMT_ENCRYPTION_KEY).shouldBeRight()
+                    val reEncrypted =
+                        CredentialCrypto
+                            .encrypt("jf-reconnected-key", MGMT_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mid-1")
+                            .shouldBeRight()
                     val reSaved =
                         harness.serverRepo
                             .upsertExclusiveStoredCredentials(

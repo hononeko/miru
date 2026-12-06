@@ -6,6 +6,7 @@ import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.JellyfinConnectionStatus
@@ -424,7 +425,14 @@ class JellyfinQuickConnectService(
         validEncryptionKey: String,
     ): Either<MiruError, JellyfinQuickConnectPollResponse> =
         either {
-            val encryptedToken = CredentialCrypto.encrypt(newApiKey, validEncryptionKey).bind()
+            val encryptedToken =
+                CredentialCrypto
+                    .encrypt(
+                        plaintext = newApiKey,
+                        encryptionKey = validEncryptionKey,
+                        purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                        recordId = attempt.machineId,
+                    ).bind()
             val allServers = mediaServerRepository.findAll().bind()
             val existingSameServer =
                 allServers.firstOrNull { it.machineId == attempt.machineId }
@@ -436,7 +444,15 @@ class JellyfinQuickConnectService(
                         it.serverType.equals(JellyfinMediaServerAdapter.PROVIDER_NAME, ignoreCase = true) &&
                             !it.encryptedToken.isNullOrBlank()
                     }?.encryptedToken
-                    ?.let { encrypted -> CredentialCrypto.decrypt(encrypted, validEncryptionKey).getOrNull() }
+                    ?.let { encrypted ->
+                        CredentialCrypto
+                            .decrypt(
+                                encrypted = encrypted,
+                                encryptionKey = validEncryptionKey,
+                                purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                                recordId = existingSameServer.machineId,
+                            ).getOrNull()
+                    }
                     ?.takeIf { it.isNotBlank() && it != newApiKey }
 
             val nowMs = clock()

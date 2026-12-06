@@ -15,30 +15,106 @@ class CredentialCryptoTest :
         val validKey = "0123456789abcdef0123456789abcdef"
         val otherKey = "fedcba9876543210fedcba9876543210"
 
-        test("encrypts and decrypts round-trip with v1 AES-GCM envelope and unique IVs") {
+        test("encrypts and decrypts round-trip with v2 HKDF-separated AES-GCM envelope and unique IVs") {
             val secretToken = "plex-super-secret-oauth-token-12345"
 
-            val enc1 = CredentialCrypto.encrypt(secretToken, validKey).shouldBeRight()
-            val enc2 = CredentialCrypto.encrypt(secretToken, validKey).shouldBeRight()
+            val enc1 =
+                CredentialCrypto
+                    .encrypt(secretToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
+                    .shouldBeRight()
+            val enc2 =
+                CredentialCrypto
+                    .encrypt(secretToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
+                    .shouldBeRight()
 
-            enc1 shouldStartWith "v1:"
-            enc2 shouldStartWith "v1:"
+            enc1 shouldStartWith "v2:"
+            enc2 shouldStartWith "v2:"
+            CredentialCrypto.isEncryptedPayload(enc1) shouldBe true
             enc1 shouldNotBe enc2
             enc1 shouldNotContain secretToken
             enc1 shouldNotContain validKey
 
-            CredentialCrypto.decrypt(enc1, validKey).shouldBeRight() shouldBe secretToken
-            CredentialCrypto.decrypt(enc2, validKey).shouldBeRight() shouldBe secretToken
+            CredentialCrypto
+                .decrypt(enc1, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
+                .shouldBeRight() shouldBe secretToken
+            CredentialCrypto
+                .decrypt(enc2, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
+                .shouldBeRight() shouldBe secretToken
+        }
+
+        test("rejects cross-purpose and cross-record ciphertext transplantation via HKDF subkeys and GCM AAD") {
+            val mediaToken = "plex-secret-token-abc"
+            val encMedia =
+                CredentialCrypto
+                    .encrypt(mediaToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-1")
+                    .shouldBeRight()
+
+            // Transplanting media server ciphertext into webhook auth header, signing secret, or OIDC cookie fails
+            CredentialCrypto
+                .decrypt(encMedia, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "mach-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+            CredentialCrypto
+                .decrypt(encMedia, validKey, CredentialPurpose.WEBHOOK_SIGNING_SECRET, recordId = "mach-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+            CredentialCrypto
+                .decrypt(encMedia, validKey, CredentialPurpose.OIDC_TRANSACTION_COOKIE, recordId = "mach-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+
+            // Transplanting within the same purpose to a different recordId (or null recordId) fails AAD verification
+            CredentialCrypto
+                .decrypt(encMedia, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-2")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+            CredentialCrypto
+                .decrypt(encMedia, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = null)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+
+            // Same recordId across webhook signing secret vs auth header columns fails
+            val encSigning =
+                CredentialCrypto
+                    .encrypt("wh-signing-secret", validKey, CredentialPurpose.WEBHOOK_SIGNING_SECRET, recordId = "wh-1")
+                    .shouldBeRight()
+            CredentialCrypto
+                .decrypt(encSigning, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+        }
+
+        test("maintains backward-compatible decryption for legacy v1 persisted ciphertexts") {
+            val legacySecret = "legacy-v1-stored-secret"
+            val legacyEncrypted = CredentialCrypto.encryptLegacyV1(legacySecret, validKey).shouldBeRight()
+            legacyEncrypted shouldStartWith "v1:"
+            CredentialCrypto.isEncryptedPayload(legacyEncrypted) shouldBe true
+
+            for (purpose in CredentialPurpose.entries) {
+                CredentialCrypto
+                    .decrypt(legacyEncrypted, validKey, purpose, recordId = "rec-1")
+                    .shouldBeRight() shouldBe legacySecret
+            }
+            CredentialCrypto
+                .decrypt(legacyEncrypted, otherKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "rec-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
         }
 
         test("rejects tampered ciphertext or IV without leaking key or plaintext") {
             val secretToken = "plex-token-tamper-check"
-            val encrypted = CredentialCrypto.encrypt(secretToken, validKey).shouldBeRight()
+            val encrypted =
+                CredentialCrypto
+                    .encrypt(secretToken, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-tamper")
+                    .shouldBeRight()
             val lastChar = encrypted.last()
             val flipped = if (lastChar == 'A') 'B' else 'A'
             val tamperedCt = encrypted.dropLast(1) + flipped
 
-            val err = CredentialCrypto.decrypt(tamperedCt, validKey).shouldBeLeft()
+            val err =
+                CredentialCrypto
+                    .decrypt(tamperedCt, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "mach-tamper")
+                    .shouldBeLeft()
             err.shouldBeInstanceOf<MiruError.InternalError>()
             err.message shouldNotContain secretToken
             err.message shouldNotContain validKey
@@ -46,9 +122,15 @@ class CredentialCryptoTest :
 
         test("fails decryption with wrong encryption key") {
             val secretToken = "plex-token-wrong-key"
-            val encrypted = CredentialCrypto.encrypt(secretToken, validKey).shouldBeRight()
+            val encrypted =
+                CredentialCrypto
+                    .encrypt(secretToken, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-9")
+                    .shouldBeRight()
 
-            val err = CredentialCrypto.decrypt(encrypted, otherKey).shouldBeLeft()
+            val err =
+                CredentialCrypto
+                    .decrypt(encrypted, otherKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-9")
+                    .shouldBeLeft()
             err.shouldBeInstanceOf<MiruError.InternalError>()
             err.message shouldNotContain secretToken
             err.message shouldNotContain validKey
@@ -61,14 +143,28 @@ class CredentialCryptoTest :
             CredentialCrypto.isValidKey(" ".repeat(CredentialCrypto.MIN_KEY_LENGTH)) shouldBe false
             CredentialCrypto.isValidKey("too-short-key") shouldBe false
             CredentialCrypto.isValidKey(validKey) shouldBe true
+            CredentialCrypto.isEncryptedPayload("v3:abc.def") shouldBe false
 
-            CredentialCrypto.encrypt("tok", null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            CredentialCrypto.encrypt("tok", "   ").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            CredentialCrypto.encrypt("tok", "too-short-key").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
-            CredentialCrypto.encrypt("", validKey).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            CredentialCrypto
+                .encrypt("tok", null, CredentialPurpose.MEDIA_SERVER_TOKEN)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            CredentialCrypto
+                .encrypt("tok", "   ", CredentialPurpose.MEDIA_SERVER_TOKEN)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            CredentialCrypto
+                .encrypt("tok", "too-short-key", CredentialPurpose.MEDIA_SERVER_TOKEN)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            CredentialCrypto
+                .encrypt("", validKey, CredentialPurpose.MEDIA_SERVER_TOKEN)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
 
-            CredentialCrypto.decrypt("v2:abc.def", validKey).shouldBeLeft()
-            CredentialCrypto.decrypt("v1:invalid", validKey).shouldBeLeft()
-            CredentialCrypto.decrypt("v1:not-base64!.also-bad!", validKey).shouldBeLeft()
+            CredentialCrypto.decrypt("v3:abc.def", validKey, CredentialPurpose.MEDIA_SERVER_TOKEN).shouldBeLeft()
+            CredentialCrypto.decrypt("v2:abc.def", validKey, CredentialPurpose.MEDIA_SERVER_TOKEN).shouldBeLeft()
+            CredentialCrypto.decrypt("v1:invalid", validKey, CredentialPurpose.MEDIA_SERVER_TOKEN).shouldBeLeft()
+            CredentialCrypto.decrypt("v1:not-base64!.also-bad!", validKey, CredentialPurpose.MEDIA_SERVER_TOKEN).shouldBeLeft()
         }
     })

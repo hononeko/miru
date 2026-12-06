@@ -11,6 +11,7 @@ import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
@@ -495,9 +496,11 @@ class JellyfinQuickConnectRoutesTest :
                         // DB holds newly created Miru key encrypted (NOT the older Miru key!)
                         val saved = harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight().shouldNotBeNull()
                         val encToken = saved.encryptedToken.shouldNotBeNull()
-                        encToken shouldStartWith "v1:"
+                        encToken shouldStartWith "v2:"
                         encToken shouldNotContain RAW_NEW_API_KEY
-                        CredentialCrypto.decrypt(encToken, JF_TEST_ENCRYPTION_KEY).shouldBeRight() shouldBe RAW_NEW_API_KEY
+                        CredentialCrypto
+                            .decrypt(encToken, JF_TEST_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mach-1")
+                            .shouldBeRight() shouldBe RAW_NEW_API_KEY
                         saved.clientIdentifier.shouldNotBeNull()
                         saved.toString() shouldNotContain encToken
 
@@ -562,7 +565,10 @@ class JellyfinQuickConnectRoutesTest :
             createQuickConnectHarness(state = state).use { harness ->
                 val (adminKey, _) = seedAdminAndUserKeys(harness)
                 // Pre-seed same server (jf-mach-1) with an existing encrypted key
-                val oldEnc = CredentialCrypto.encrypt(RAW_OLD_API_KEY, JF_TEST_ENCRYPTION_KEY).shouldBeRight()
+                val oldEnc =
+                    CredentialCrypto
+                        .encrypt(RAW_OLD_API_KEY, JF_TEST_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mach-1")
+                        .shouldBeRight()
                 harness.serverRepo
                     .upsert(
                         MediaServerRecord(
@@ -626,7 +632,9 @@ class JellyfinQuickConnectRoutesTest :
                     harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight().shouldNotBeNull().encryptedToken.shouldBeNull()
                     val server2Enc =
                         harness.serverRepo.findByMachineId("jf-mach-2").shouldBeRight().shouldNotBeNull().encryptedToken.shouldNotBeNull()
-                    CredentialCrypto.decrypt(server2Enc, JF_TEST_ENCRYPTION_KEY).shouldBeRight() shouldBe "second-server-key"
+                    CredentialCrypto
+                        .decrypt(server2Enc, JF_TEST_ENCRYPTION_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mach-2")
+                        .shouldBeRight() shouldBe "second-server-key"
                 }
 
                 // Restart loads jf-mach-2 (not jf-mach-1)
@@ -881,7 +889,13 @@ class JellyfinQuickConnectRoutesTest :
 
                     // Both keys are new; Jellyfin dates Miru's own key later, so it wins
                     val saved = harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight().shouldNotBeNull()
-                    CredentialCrypto.decrypt(saved.encryptedToken.shouldNotBeNull(), JF_TEST_ENCRYPTION_KEY).shouldBeRight() shouldBe
+                    CredentialCrypto
+                        .decrypt(
+                            saved.encryptedToken.shouldNotBeNull(),
+                            JF_TEST_ENCRYPTION_KEY,
+                            CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = "jf-mach-1",
+                        ).shouldBeRight() shouldBe
                         RAW_NEW_API_KEY
                     state.logoutCalls.get() shouldBe 1
                 }
@@ -1030,7 +1044,14 @@ class JellyfinQuickConnectRoutesTest :
             val state = MockJellyfinQuickConnectState(authenticated = true)
             createQuickConnectHarness(state = state).use { harness ->
                 val (adminKey, _) = seedAdminAndUserKeys(harness)
-                val encryptedExistingKey = CredentialCrypto.encrypt("victim-stored-jf-api-key", JF_TEST_ENCRYPTION_KEY).shouldBeRight()
+                val encryptedExistingKey =
+                    CredentialCrypto
+                        .encrypt(
+                            plaintext = "victim-stored-jf-api-key",
+                            encryptionKey = JF_TEST_ENCRYPTION_KEY,
+                            purpose = CredentialPurpose.MEDIA_SERVER_TOKEN,
+                            recordId = "jf-mach-1",
+                        ).shouldBeRight()
                 harness.serverRepo
                     .upsert(
                         MediaServerRecord(

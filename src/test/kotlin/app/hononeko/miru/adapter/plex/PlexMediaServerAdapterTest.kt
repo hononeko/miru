@@ -886,6 +886,36 @@ class PlexMediaServerAdapterTest :
             requests shouldHaveSize 2
         }
 
+        test("fetchArtwork sends both width and height to Plex photo transcoder when only one dimension is requested") {
+            val thumbBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val (adapter, requests) =
+                adapterWithMock { request ->
+                    request.url.encodedPath shouldBe "/photo/:/transcode"
+                    request.url.parameters["width"].shouldNotBeNull()
+                    request.url.parameters["height"].shouldNotBeNull()
+                    request.url.parameters["url"] shouldBe "/library/metadata/10345/thumb"
+                    respond(
+                        content = thumbBytes,
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, "image/jpeg"),
+                    )
+                }
+
+            adapter.fetchArtwork("/library/metadata/10345/thumb", width = 160).shouldBeRight()
+            adapter.fetchArtwork("/library/metadata/10345/thumb", height = 240).shouldBeRight()
+
+            requests shouldHaveSize 2
+            requests[0].url.parameters["width"] shouldBe "160"
+            requests[0].url.parameters["height"] shouldBe "2000"
+            requests[0].url.parameters["minSize"] shouldBe "0"
+            requests[0].url.parameters["upscale"] shouldBe "0"
+
+            requests[1].url.parameters["width"] shouldBe "2000"
+            requests[1].url.parameters["height"] shouldBe "240"
+            requests[1].url.parameters["minSize"] shouldBe "0"
+            requests[1].url.parameters["upscale"] shouldBe "0"
+        }
+
         test("maps 401, 403, 404, 500, timeouts, and malformed JSON without leaking X-Plex-Token") {
             val (auth401, _) = adapterWithMock { respond("unauthorized", HttpStatusCode.Unauthorized) }
             val err401 = auth401.checkHealth().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()

@@ -1,6 +1,8 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.auth.Argon2Params
@@ -88,7 +90,11 @@ import java.util.concurrent.atomic.AtomicInteger
 private const val DAY_MS = 86_400_000L
 private const val NOW_MS = 1_795_000_000_000L
 private const val SERVER_ID = "srv-1"
+private const val SERVER_SLUG = "plex-main"
 private const val OTHER_SERVER_ID = "srv-2"
+private const val OTHER_SERVER_SLUG = "plex-backup"
+private const val JELLYFIN_SERVER_ID = "srv-jf"
+private const val JELLYFIN_SERVER_SLUG = "jellyfin-main"
 
 private class TautulliHarness(
     private val tempDir: Path,
@@ -98,12 +104,13 @@ private class TautulliHarness(
     val userKey: String,
     val adminSession: String,
 ) : AutoCloseable {
+    val servers = ExposedMediaServerRepository(dbHandle)
     val history = ExposedPlaybackHistoryRepository(dbHandle)
     val library = ExposedLibraryRepository(dbHandle)
     val users = ExposedUserRepository(dbHandle)
     val accounts = ExposedAuthAccountRepository(dbHandle)
-    var serverId: Either<MiruError, String> = SERVER_ID.right()
-    var plexAdapter: PlexMediaServerAdapter? = null
+    var plexAdapter: MediaServerAdapter? = null
+    val adaptersByServerId = LinkedHashMap<String, MediaServerAdapter>()
     private val ids = AtomicInteger()
 
     val service =
@@ -111,10 +118,13 @@ private class TautulliHarness(
             playbackHistoryRepository = history,
             userRepository = users,
             libraryRepository = library,
-            serverIdProvider = { serverId },
+            mediaServerRepository = servers,
+            adapterResolver =
+                ServerAdapterResolver.of(
+                    adapterForServer = { id -> adaptersByServerId[id] ?: if (id == SERVER_ID) plexAdapter else null },
+                ),
             clock = { NOW_MS },
             authAccountRepository = accounts,
-            plexAdapter = { plexAdapter },
         )
 
     @Suppress("LongParameterList")
@@ -211,11 +221,12 @@ private suspend fun createTautulliHarness(): TautulliHarness {
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
     val servers = ExposedMediaServerRepository(handle)
     val users = ExposedUserRepository(handle)
-    for (serverId in listOf(SERVER_ID, OTHER_SERVER_ID)) {
+    for ((serverId, slug) in listOf(SERVER_ID to SERVER_SLUG, OTHER_SERVER_ID to OTHER_SERVER_SLUG)) {
         servers
             .upsert(
                 MediaServerRecord(
                     id = serverId,
+                    slug = slug,
                     name = serverId,
                     serverType = "plex",
                     machineId = "machine-$serverId",
@@ -225,6 +236,19 @@ private suspend fun createTautulliHarness(): TautulliHarness {
                 ),
             ).shouldBeRight()
     }
+    servers
+        .upsert(
+            MediaServerRecord(
+                id = JELLYFIN_SERVER_ID,
+                slug = JELLYFIN_SERVER_SLUG,
+                name = "Jellyfin Main",
+                serverType = "jellyfin",
+                machineId = "machine-jf",
+                baseUrl = "http://jellyfin:8096",
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
     suspend fun user(
         id: String,
         externalId: String,
@@ -285,8 +309,11 @@ private fun ApplicationTestBuilder.setupTautulliApp(
     }
 }
 
-private suspend fun HttpClient.tautulli(vararg params: Pair<String, Any>): HttpResponse =
-    get("/api/v2") {
+private suspend fun HttpClient.tautulli(
+    vararg params: Pair<String, Any>,
+    serverRef: String = SERVER_SLUG,
+): HttpResponse =
+    get("/tautulli/$serverRef/api/v2") {
         params.forEach { (name, value) -> parameter(name, value) }
     }
 
@@ -657,13 +684,18 @@ class TautulliCompatRoutesTest :
                     query.envelope().result shouldBe "success"
                     query.envelope().message shouldBe "Ok"
 
+                    // Bare legacy /api/v2 was removed in 2.0
                     client
                         .get("/api/v2?cmd=status") { header("X-Api-Key", harness.adminKey) }
+                        .status shouldBe HttpStatusCode.NotFound
+
+                    client
+                        .get("/tautulli/$SERVER_SLUG/api/v2?cmd=status") { header("X-Api-Key", harness.adminKey) }
                         .status shouldBe HttpStatusCode.OK
 
                     // A session is for the web app: other sites could make the browser send its cookie
                     client
-                        .get("/api/v2?cmd=status") { cookie(SESSION_COOKIE_NAME, harness.adminSession) }
+                        .get("/tautulli/$SERVER_SLUG/api/v2?cmd=status") { cookie(SESSION_COOKIE_NAME, harness.adminSession) }
                         .status shouldBe HttpStatusCode.Unauthorized
 
                     val noCommand = client.tautulli("apikey" to harness.adminKey)
@@ -1478,8 +1510,8 @@ class TautulliCompatRoutesTest :
                         client.tautulli("apikey" to harness.adminKey, "cmd" to "nope").status shouldBe HttpStatusCode.BadRequest
                         client.tautulli("apikey" to "wrong-key-4711", "cmd" to "status").status shouldBe HttpStatusCode.Unauthorized
 
-                        harness.serverId = MiruError.UpstreamUnavailable("plex", "secret upstream detail").left()
-                        val down = client.tautulli("apikey" to harness.adminKey, "cmd" to "get_home_stats")
+                        harness.plexAdapter = null
+                        val down = client.tautulli("apikey" to harness.adminKey, "cmd" to "get_metadata", "rating_key" to "100")
                         down.status shouldBe HttpStatusCode.BadGateway
                         down.envelope().result shouldBe "error"
                         down.envelope().message shouldNotContain "secret upstream detail"
@@ -1489,9 +1521,77 @@ class TautulliCompatRoutesTest :
                     appLogger.level = previousLevel
                 }
                 val log = appender.list.joinToString("\n") { it.formattedMessage }
-                log shouldContain "/api/v2"
+                log shouldContain "/tautulli/$SERVER_SLUG/api/v2"
                 log shouldNotContain harness.adminKey
                 log shouldNotContain "wrong-key-4711"
+            }
+        }
+
+        test("scopes per-server basePath by slug or id, rejects invalid/non-Plex/unknown serverRef, and redirects Seerr info deep-links") {
+            createTautulliHarness().use { harness ->
+                harness.play("100", "Dune", year = 2021, userId = "u-1", serverId = SERVER_ID)
+                harness.play("100", "Arrival", year = 2016, userId = "u-other", serverId = OTHER_SERVER_ID)
+
+                testApplication {
+                    setupTautulliApp(harness)
+
+                    // By slug -> isolated to SERVER_ID
+                    val bySlug =
+                        client
+                            .tautulli("apikey" to harness.adminKey, "cmd" to "get_history", serverRef = SERVER_SLUG)
+                            .envelope()
+                            .data.jsonObject
+                            .getValue("data").jsonArray
+                    bySlug.size shouldBe 1
+                    bySlug.single().jsonObject.getValue("title").jsonPrimitive.content shouldBe "Dune"
+
+                    // By immutable id -> isolated to OTHER_SERVER_ID
+                    val byId =
+                        client
+                            .tautulli("apikey" to harness.adminKey, "cmd" to "get_history", serverRef = OTHER_SERVER_ID)
+                            .envelope()
+                            .data.jsonObject
+                            .getValue("data").jsonArray
+                    byId.size shouldBe 1
+                    byId.single().jsonObject.getValue("title").jsonPrimitive.content shouldBe "Arrival"
+
+                    // Unknown serverRef -> 404 Tautulli error envelope
+                    val unknown = client.tautulli("apikey" to harness.adminKey, "cmd" to "status", serverRef = "no-such-plex")
+                    unknown.status shouldBe HttpStatusCode.NotFound
+                    unknown.envelope().result shouldBe "error"
+
+                    // Invalid serverRef -> 400 Tautulli error envelope
+                    val invalidRef = client.tautulli("apikey" to harness.adminKey, "cmd" to "status", serverRef = "bad.ref")
+                    invalidRef.status shouldBe HttpStatusCode.BadRequest
+                    invalidRef.envelope().result shouldBe "error"
+
+                    // Non-Plex (Jellyfin) serverRef -> 400 Tautulli error envelope
+                    val jellyfin = client.tautulli("apikey" to harness.adminKey, "cmd" to "status", serverRef = JELLYFIN_SERVER_SLUG)
+                    jellyfin.status shouldBe HttpStatusCode.BadRequest
+                    jellyfin.envelope().result shouldBe "error"
+                    jellyfin.envelope().message shouldContain "Plex"
+
+                    // Seerr deep-link redirect resolves slug and id to /history?media=...&serverId=...
+                    val noRedirectClient = createClient { followRedirects = false }
+                    val deepLinkBySlug = noRedirectClient.get("/tautulli/$SERVER_SLUG/info?rating_key=100")
+                    deepLinkBySlug.status shouldBe HttpStatusCode.Found
+                    deepLinkBySlug.headers[HttpHeaders.Location] shouldBe "/history?media=100&serverId=$SERVER_ID"
+
+                    val deepLinkByOther = noRedirectClient.get("/tautulli/$OTHER_SERVER_SLUG/info?rating_key=100")
+                    deepLinkByOther.status shouldBe HttpStatusCode.Found
+                    deepLinkByOther.headers[HttpHeaders.Location] shouldBe "/history?media=100&serverId=$OTHER_SERVER_ID"
+
+                    val missingKey = noRedirectClient.get("/tautulli/$SERVER_SLUG/info")
+                    missingKey.status shouldBe HttpStatusCode.Found
+                    missingKey.headers[HttpHeaders.Location] shouldBe "/info?serverId=$SERVER_ID"
+
+                    val badKey = noRedirectClient.get("/tautulli/$SERVER_SLUG/info?rating_key=bad%20key")
+                    badKey.status shouldBe HttpStatusCode.Found
+                    badKey.headers[HttpHeaders.Location] shouldContain "/info?rating_key="
+
+                    noRedirectClient.get("/tautulli/unknown-srv/info?rating_key=100").status shouldBe HttpStatusCode.NotFound
+                    noRedirectClient.get("/tautulli/$JELLYFIN_SERVER_SLUG/info?rating_key=100").status shouldBe HttpStatusCode.BadRequest
+                }
             }
         }
     })

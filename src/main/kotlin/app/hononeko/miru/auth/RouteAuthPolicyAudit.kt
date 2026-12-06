@@ -61,7 +61,7 @@ fun inspectApiRouteAuthPolicies(application: Application): RouteAuthAuditReport 
         val nodePolicy = (selector as? AuthPolicyRouteSelector)?.policy ?: node.attributes.getOrNull(RouteAuthPolicyKey)
         val nextPolicies = if (nodePolicy != null) policies + nodePolicy else policies
 
-        if (node.hasHandler() && isApiPath(nextSegments)) {
+        if (node.hasHandler() && isAuditedPath(nextSegments)) {
             val formattedPath = formatPath(nextSegments)
             val formattedMethod = nextMethod ?: "ANY"
             when (nextPolicies.size) {
@@ -126,9 +126,10 @@ fun verifyApiRouteAuthPolicies(application: Application): List<AuditedApiRoute> 
     return report.auditedRoutes
 }
 
-private fun isApiPath(segments: List<RoutePathComponent>): Boolean {
+private fun isAuditedPath(segments: List<RoutePathComponent>): Boolean {
     val first = segments.firstOrNull() ?: return false
-    return first is PathSegmentConstantRouteSelector && first.value.equals("api", ignoreCase = true)
+    return first is PathSegmentConstantRouteSelector &&
+        (first.value.equals("api", ignoreCase = true) || first.value.equals("tautulli", ignoreCase = true))
 }
 
 private fun formatPath(segments: List<RoutePathComponent>): String =

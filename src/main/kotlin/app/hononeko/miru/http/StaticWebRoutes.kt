@@ -15,7 +15,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 
 private val staticWebLogger = LoggerFactory.getLogger("app.hononeko.miru.http.StaticWebRoutes")
-private val RESERVED_PREFIXES = setOf("api", "healthz", "readyz")
+private val RESERVED_PREFIXES = setOf("api", "healthz", "readyz", "tautulli")
 private val NO_CACHE_FILES = setOf("index.html", "service-worker.js", "manifest.webmanifest")
 
 private const val IMMUTABLE_CACHE_CONTROL = "public, max-age=31536000, immutable"

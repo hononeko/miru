@@ -62,9 +62,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		// --- 1. Plex PIN OAuth Wizard ---
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
-		const plexSection = serversSection.locator('> div > div').filter({ hasText: 'Plex' });
-		await expect(plexSection).toContainText('Not configured');
-		await plexSection.getByRole('button', { name: 'Connect with Plex' }).click();
+		await expect(serversSection).toContainText('No media servers connected yet');
+		await serversSection.getByRole('button', { name: 'Connect with Plex' }).click();
 
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByText('Connect Plex Media Server')).toBeVisible();
@@ -87,9 +86,10 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
 
-		await expect(plexSection).toContainText('Connected');
-		await expect(plexSection).toContainText('Stored · encrypted');
-		await expect(plexSection).toContainText('Miru Lab Plex');
+		const plexRow = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Miru Lab Plex' });
+		await expect(plexRow).toContainText('Connected');
+		await expect(plexRow).toContainText('Stored · encrypted');
+		await expect(plexRow).toContainText('Miru Lab Plex');
 
 		// --- 2. Tautulli Dry-Run & Import Flow ---
 		await page.getByRole('tab', { name: 'Import' }).click();

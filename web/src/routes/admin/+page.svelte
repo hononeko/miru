@@ -3,18 +3,17 @@
 	import { flip } from 'svelte/animate';
 	import { goto } from '$app/navigation';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import ArrowLeft from '@lucide/svelte/icons/arrow-left';
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
-	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FileSpreadsheet from '@lucide/svelte/icons/file-spreadsheet';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
-	import Loader2 from '@lucide/svelte/icons/loader-2';
+	import Pencil from '@lucide/svelte/icons/pencil';
+	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import ShieldAlert from '@lucide/svelte/icons/shield-alert';
@@ -40,13 +39,8 @@
 		GuardrailRuleDto,
 		GuardrailRuleType,
 		HealthResponse,
-		JellyfinQuickConnectPollResponse,
 		MiruRole,
-		PlexConnectionOptionDto,
 		PlexCredentialSource,
-		PlexDiscoveredServerDto,
-		PlexSelectServerResponse,
-		ProblemDetails,
 		ReadinessResponse,
 		RemoveServerResponse,
 		SystemUpdateStatusResponse,
@@ -67,7 +61,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
-	import { copyTextWhenReady, copyToClipboard } from '$lib/clipboard';
+	import { copyToClipboard } from '$lib/clipboard';
 	import {
 		deleteStagedTautulliUpload,
 		pollTautulliImportJob,
@@ -76,7 +70,6 @@
 		type TautulliUploadProgress
 	} from '$lib/tautulliUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import {
@@ -86,8 +79,11 @@
 	} from '$lib/query/createMiruQuery.svelte';
 	import { clearRouteCache } from '$lib/routeCache';
 	import { parseReleaseNotes, type ReleaseNoteInline } from '$lib/releaseNotes';
+	import { formatDisambiguatedServerName } from '$lib/serverLabels';
+	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import AddServerModal, { type AddServerMode } from '$components/miru/AddServerModal.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ScheduledTasksPanel from '$components/miru/ScheduledTasksPanel.svelte';
 	import WebhooksPanel from '$components/miru/WebhooksPanel.svelte';
@@ -109,8 +105,6 @@
 	} from '$lib/utils';
 
 	type AdminSectionId = 'servers' | 'api-keys' | 'guardrails' | 'webhooks' | 'tasks' | 'import';
-	type WizardStep = 'starting' | 'waiting' | 'expired' | 'discovering' | 'select' | 'saving' | 'done';
-	type JellyfinWizardStep = 'url' | 'starting' | 'waiting' | 'expired' | 'error' | 'done';
 
 	const ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
 		{ value: 'servers', label: 'Servers', icon: Server },
@@ -195,11 +189,15 @@
 
 	let releaseNotesOpen = $state(false);
 	let serverNotice = $state<string | null>(null);
-	let editExternalUrlTarget = $state<AdminServerStatusDto | null>(null);
-	let editExternalUrlOpen = $state(false);
-	let editExternalUrlInput = $state('');
-	let editExternalUrlSubmitting = $state(false);
-	let editExternalUrlError = $state<string | null>(null);
+	let copiedTautulliServerId = $state<string | null>(null);
+	let addServerOpen = $state(false);
+	let addServerMode = $state<AddServerMode>({ kind: 'add' });
+	let editServerTarget = $state<AdminServerStatusDto | null>(null);
+	let editServerOpen = $state(false);
+	let editServerExternalUrlInput = $state('');
+	let editServerSlugInput = $state('');
+	let editServerSubmitting = $state(false);
+	let editServerError = $state<string | null>(null);
 	let disconnectTarget = $state<AdminServerStatusDto | null>(null);
 	let disconnectOpen = $state(false);
 	let disconnectSubmitting = $state(false);
@@ -341,61 +339,34 @@
 	);
 	const adminServersResponse = $derived(adminConsoleQuery.data?.adminServersResponse ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const maxServers = $derived(adminServersResponse?.maxServers ?? 10);
+	const activeServerCount = $derived(
+		adminServersResponse?.activeCount ?? adminServers.filter((srv) => srv.configured).length
+	);
+	const atServerLimit = $derived(activeServerCount >= maxServers);
 	const encryptionKeyConfigured = $derived(adminServersResponse?.encryptionKeyConfigured ?? true);
 	const envManagedServers = $derived(adminServers.filter((srv) => isEnvManagedServer(srv)));
-	const displayAdminServers = $derived.by<AdminServerStatusDto[]>(() => {
-		if (!adminServersResponse) return [];
-		const list = [...adminServers];
-		if (!list.some((s) => s.serverType === 'plex')) {
-			list.push({
-				id: null,
-				slug: null,
-				name: 'Plex',
-				serverType: 'plex',
-				configured: false,
-				credentialSource: 'NOT_CONFIGURED',
-				envManaged: false,
-				envKey: null,
-				machineId: null,
-				baseUrl: null,
-				externalUrl: null,
-				pollIntervalSeconds: null,
-				reachable: false,
-				websocketEnabled: false,
-				websocketState: 'DISCONNECTED',
-				statusMessage: null,
-				lastCheckedAtMs: null,
-				canDisconnect: false,
-				canRemove: false,
-				dataSummary: null
-			});
+	const plexImportServers = $derived(
+		adminServers.filter((srv) => srv.serverType.toLowerCase() === 'plex' && Boolean(srv.id))
+	);
+	const editServerSiblingSlugs = $derived.by(() => {
+		const targetId = editServerTarget?.id ?? null;
+		const slugs = new Set<string>();
+		for (const srv of adminServers) {
+			if (srv.slug && srv.id !== targetId) {
+				slugs.add(srv.slug.trim().toLowerCase());
+			}
 		}
-		if (!list.some((s) => s.serverType === 'jellyfin')) {
-			list.push({
-				id: null,
-				slug: null,
-				name: 'Jellyfin',
-				serverType: 'jellyfin',
-				configured: false,
-				credentialSource: 'NOT_CONFIGURED',
-				envManaged: false,
-				envKey: null,
-				machineId: null,
-				baseUrl: null,
-				externalUrl: null,
-				pollIntervalSeconds: null,
-				reachable: false,
-				websocketEnabled: false,
-				websocketState: 'DISCONNECTED',
-				statusMessage: null,
-				lastCheckedAtMs: null,
-				canDisconnect: false,
-				canRemove: false,
-				dataSummary: null
-			});
-		}
-		return list;
+		return slugs;
 	});
+	const editServerSlugValidationError = $derived(
+		editServerTarget
+			? validateServerSlug(editServerSlugInput, {
+					required: Boolean(editServerTarget.slug),
+					existingSlugs: editServerSiblingSlugs
+				})
+			: null
+	);
 	const guardrails = $derived(adminConsoleQuery.data?.guardrails ?? []);
 	const auditEntries = $derived(auditQuery.data?.items ?? []);
 	const auditTotalCount = $derived(auditQuery.data?.totalCount ?? 0);
@@ -443,11 +414,11 @@
 		if (!srv.id || envManaged) return [];
 		const items: ActionMenuItem[] = [
 			{
-				id: 'edit-external-url',
-				label: 'Edit external URL',
-				icon: ExternalLink,
+				id: 'edit-server',
+				label: 'Edit server',
+				icon: Pencil,
 				opensDialog: true,
-				onselect: () => openEditExternalUrlSheet(srv)
+				onselect: () => openEditServerSheet(srv)
 			}
 		];
 		if (srv.canDisconnect) {
@@ -514,6 +485,7 @@
 	const TAUTULLI_CLI_IMPORT_COMMAND = 'miru import tautulli --file /path/to/tautulli.db';
 
 	let selectedImportFile = $state<File | null>(null);
+	let selectedImportServerId = $state<string>('');
 	let importSubmitting = $state(false);
 	let importError = $state<string | null>(null);
 	let importReport = $state<TautulliImportResponse | null>(null);
@@ -527,6 +499,29 @@
 	let importAbortController = $state<AbortController | null>(null);
 	let slimCmdCopied = $state(false);
 	let cliCmdCopied = $state(false);
+
+	const importTargetServerOptions = $derived(
+		plexImportServers.map((srv) => ({
+			value: srv.id!,
+			label: `${formatDisambiguatedServerName(srv, plexImportServers)}${srv.configured ? '' : ' (Disconnected)'}`
+		}))
+	);
+
+	$effect(() => {
+		if (plexImportServers.length <= 1) {
+			selectedImportServerId = plexImportServers[0]?.id ?? '';
+			return;
+		}
+		if (!plexImportServers.some((srv) => srv.id === selectedImportServerId)) {
+			selectedImportServerId = plexImportServers[0]?.id ?? '';
+		}
+	});
+
+	function resolveImportReportServerLabel(serverId: string): string {
+		const matched = adminServers.find((srv) => srv.id === serverId);
+		if (!matched) return serverId;
+		return formatDisambiguatedServerName(matched, adminServers);
+	}
 
 	function clearStagedUpload() {
 		const previousId = stagedUploadId;
@@ -582,15 +577,16 @@
 		dryRun: boolean,
 		signal: AbortSignal
 	): Promise<TautulliImportJobResponse> {
+		const targetServerId = plexImportServers.length > 1 ? selectedImportServerId || null : null;
 		const alreadyStaged = stagedUploadId !== null && stagedUploadFile === file;
 		const uploadId = await ensureStagedUpload(file, signal);
 		try {
-			return await startTautulliImportJob({ uploadId, dryRun, signal });
+			return await startTautulliImportJob({ uploadId, dryRun, serverId: targetServerId, signal });
 		} catch (err) {
 			if (alreadyStaged && err instanceof MiruApiError && err.status === 404) {
 				clearStagedUpload();
 				const freshId = await ensureStagedUpload(file, signal);
-				return startTautulliImportJob({ uploadId: freshId, dryRun, signal });
+				return startTautulliImportJob({ uploadId: freshId, dryRun, serverId: targetServerId, signal });
 			}
 			throw err;
 		}
@@ -704,102 +700,37 @@
 		cliCmdCopied = await copyToClipboard(TAUTULLI_CLI_IMPORT_COMMAND);
 	}
 
-	// Plex PIN OAuth Wizard Modal
-	let plexWizardOpen = $state(false);
-	let plexWizardReconnecting = $state(false);
-	let wizardStep = $state<WizardStep>('starting');
-	let wizardError = $state<string | null>(null);
-
-	const PLEX_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Authorize', shortLabel: 'Sign In' },
-		{ step: 2, label: 'Select Server', shortLabel: 'Server' },
-		{ step: 3, label: 'Connected', shortLabel: 'Done' }
-	];
-
-	const plexWizardStepIndex = $derived<1 | 2 | 3>(
-		wizardStep === 'done'
-			? 3
-			: wizardStep === 'discovering' || wizardStep === 'select' || wizardStep === 'saving'
-				? 2
-				: 1
-	);
-	let oauthPinId = $state<number | null>(null);
-	let oauthAuthUrl = $state<string>('');
-	let oauthExpiresAtMs = $state<number>(0);
-	let authUrlCopied = $state(false);
-	let nowTickMs = $state<number>(Date.now());
-	let discoveredServers = $state<PlexDiscoveredServerDto[]>([]);
-	let selectedMachineId = $state<string>('');
-	let selectedConnectionUri = $state<string>('');
-	let plexExternalUrlInput = $state<string>('');
-	let selectResult = $state<PlexSelectServerResponse | null>(null);
-
-	let pollTimerId: ReturnType<typeof setInterval> | null = null;
-	let countdownTimerId: ReturnType<typeof setInterval> | null = null;
-
-	function stopOAuthTimers() {
-		if (pollTimerId !== null) {
-			clearInterval(pollTimerId);
-			pollTimerId = null;
-		}
-		if (countdownTimerId !== null) {
-			clearInterval(countdownTimerId);
-			countdownTimerId = null;
-		}
+	function openAddServerModal(
+		initialProvider?: 'plex' | 'jellyfin',
+		initialMethod?: 'oauth' | 'quick-connect' | 'manual'
+	) {
+		addServerMode = { kind: 'add', initialProvider, initialMethod };
+		addServerOpen = true;
 	}
 
-	// Jellyfin Quick Connect Wizard Modal
-	let jellyfinWizardOpen = $state(false);
-	let jellyfinWizardReconnecting = $state(false);
-	let jellyfinWizardStep = $state<JellyfinWizardStep>('url');
+	function openReconnectServerModal(srv: AdminServerStatusDto) {
+		addServerMode = { kind: 'reconnect', server: srv };
+		addServerOpen = true;
+	}
 
-	const JELLYFIN_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
-		{ step: 1, label: 'Server URL', shortLabel: 'URL' },
-		{ step: 2, label: 'Approve Code', shortLabel: 'Approve' },
-		{ step: 3, label: 'Connected', shortLabel: 'Done' }
-	];
+	async function handleServerConnected(notice: string) {
+		serverNotice = notice;
+		void streamsStore.refresh();
+		await Promise.all([
+			serversStore.refresh(true),
+			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console')
+		]);
+	}
 
-	const jellyfinWizardStepIndex = $derived<1 | 2 | 3>(
-		jellyfinWizardStep === 'done'
-			? 3
-			: jellyfinWizardStep === 'waiting' ||
-				  jellyfinWizardStep === 'expired' ||
-				  jellyfinWizardStep === 'error'
-				? 2
-				: 1
-	);
-	let jellyfinUrlInput = $state('');
-	let jellyfinExternalUrlInput = $state('');
-	let jellyfinWizardError = $state<string | null>(null);
-	let jellyfinAttemptId = $state<string | null>(null);
-	let jellyfinCode = $state('');
-	let jellyfinCodeCopied = $state(false);
-	let jellyfinServerName = $state('');
-	let jellyfinServerVersion = $state<string | null>(null);
-	let jellyfinExpiresAtMs = $state<number>(0);
-	let jellyfinNowTickMs = $state<number>(Date.now());
-	let jellyfinConnectResult = $state<JellyfinQuickConnectPollResponse | null>(null);
-	/** Link to Jellyfin's Quick Connect page with the code filled in; null if the URL can't be built */
-	let jellyfinQuickConnectHref = $state<string | null>(null);
-	let jellyfinQuickConnectTargetUrl = $state('');
-
-	let jellyfinPollTimerId: ReturnType<typeof setInterval> | null = null;
-	let jellyfinCountdownTimerId: ReturnType<typeof setInterval> | null = null;
-
-	function stopJellyfinTimers() {
-		if (jellyfinPollTimerId !== null) {
-			clearInterval(jellyfinPollTimerId);
-			jellyfinPollTimerId = null;
-		}
-		if (jellyfinCountdownTimerId !== null) {
-			clearInterval(jellyfinCountdownTimerId);
-			jellyfinCountdownTimerId = null;
+	async function copyTautulliBasePath(srv: AdminServerStatusDto) {
+		if (!srv.tautulliBasePath) return;
+		const ok = await copyToClipboard(srv.tautulliBasePath);
+		if (ok) {
+			copiedTautulliServerId = srv.id ?? srv.slug ?? srv.name;
 		}
 	}
 
 	onDestroy(() => {
-		stopOAuthTimers();
-		stopJellyfinTimers();
 		auditArrivals.dispose();
 		importAbortController?.abort();
 		clearStagedUpload();
@@ -999,315 +930,10 @@
 		};
 	});
 
-	function handleWizardOpenChange(open: boolean) {
-		plexWizardOpen = open;
-		if (!open) {
-			stopOAuthTimers();
-		}
-	}
-
-	async function startPlexOAuthWizard(reconnecting?: boolean) {
-		stopOAuthTimers();
-		if (typeof reconnecting === 'boolean') {
-			plexWizardReconnecting = reconnecting;
-		}
-		plexWizardOpen = true;
-		wizardStep = 'starting';
-		wizardError = null;
-		authUrlCopied = false;
-		discoveredServers = [];
-		selectedMachineId = '';
-		selectedConnectionUri = '';
-		plexExternalUrlInput = '';
-		selectResult = null;
-
-		try {
-			const started = unwrap(await api.POST('/api/v1/admin/plex/oauth/start'));
-			oauthPinId = started.pinId;
-			oauthAuthUrl = started.authUrl;
-			oauthExpiresAtMs = started.expiresAtMs;
-			nowTickMs = Date.now();
-			wizardStep = 'waiting';
-
-			countdownTimerId = setInterval(() => {
-				nowTickMs = Date.now();
-				if (nowTickMs >= oauthExpiresAtMs && wizardStep === 'waiting') {
-					stopOAuthTimers();
-					wizardStep = 'expired';
-				}
-			}, 1000);
-
-			pollTimerId = setInterval(() => {
-				void pollPinOnce();
-			}, 2000);
-		} catch (err) {
-			wizardError = err instanceof MiruApiError ? err.detail : 'Failed to start Plex sign-in';
-			wizardStep = 'expired';
-		}
-	}
-
-	async function pollPinOnce() {
-		if (oauthPinId === null || wizardStep !== 'waiting') return;
-		try {
-			const poll = unwrap(
-				await api.GET('/api/v1/admin/plex/oauth/poll/{pinId}', {
-					params: { path: { pinId: oauthPinId } }
-				})
-			);
-			oauthExpiresAtMs = poll.expiresAtMs;
-			if (poll.status === 'AUTHORIZED') {
-				stopOAuthTimers();
-				await loadDiscoveredServers(oauthPinId);
-			} else if (poll.status === 'EXPIRED') {
-				stopOAuthTimers();
-				wizardStep = 'expired';
-			}
-		} catch (err) {
-			stopOAuthTimers();
-			wizardError = err instanceof MiruApiError ? err.detail : 'Failed to poll Plex authorization';
-			wizardStep = 'expired';
-		}
-	}
-
-	async function loadDiscoveredServers(pinId: number) {
-		wizardStep = 'discovering';
-		wizardError = null;
-		try {
-			const res = unwrap(
-				await api.GET('/api/v1/admin/plex/oauth/servers', {
-					params: { query: { pinId } }
-				})
-			);
-			discoveredServers = res.servers;
-			if (res.servers.length > 0) {
-				selectedMachineId = res.servers[0].machineId;
-				selectedConnectionUri = res.servers[0].connections[0]?.uri ?? '';
-			}
-			wizardStep = 'select';
-		} catch (err) {
-			wizardError = err instanceof MiruApiError ? err.detail : 'Failed to discover Plex servers';
-			wizardStep = 'expired';
-		}
-	}
-
-	function chooseServer(server: PlexDiscoveredServerDto) {
-		if (server.machineId !== selectedMachineId) {
-			plexExternalUrlInput = '';
-		}
-		selectedMachineId = server.machineId;
-		selectedConnectionUri = server.connections[0]?.uri ?? '';
-	}
-
-	async function handleConfirmServerSelection() {
-		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
-		wizardStep = 'saving';
-		wizardError = null;
-		const trimmedExternalUrl = plexExternalUrlInput.trim();
-		try {
-			selectResult = unwrap(
-				await api.POST('/api/v1/admin/plex/oauth/select', {
-					body: {
-						pinId: oauthPinId,
-						machineId: selectedMachineId,
-						connectionUri: selectedConnectionUri.trim(),
-						...(trimmedExternalUrl ? { externalUrl: trimmedExternalUrl } : {})
-					}
-				})
-			);
-			wizardStep = 'done';
-			void streamsStore.refresh();
-			await Promise.all([
-				serversStore.refresh(true),
-				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console')
-			]);
-		} catch (err) {
-			wizardError = err instanceof MiruApiError ? err.detail : 'Failed to save Plex server selection';
-			wizardStep = 'select';
-		}
-	}
-
-	async function copyAuthUrl() {
-		if (!oauthAuthUrl) return;
-		try {
-			await navigator.clipboard.writeText(oauthAuthUrl);
-			authUrlCopied = true;
-		} catch {
-			// ignore clipboard permission issues
-		}
-	}
-
-	const remainingCountdown = $derived.by(() => {
-		const remainingSec = Math.max(0, Math.floor((oauthExpiresAtMs - nowTickMs) / 1000));
-		const mins = Math.floor(remainingSec / 60);
-		const secs = remainingSec % 60;
-		return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-	});
-
-	const remainingJellyfinCountdown = $derived.by(() => {
-		const remainingSec = Math.max(0, Math.floor((jellyfinExpiresAtMs - jellyfinNowTickMs) / 1000));
-		const mins = Math.floor(remainingSec / 60);
-		const secs = remainingSec % 60;
-		return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`;
-	});
-
-	function handleJellyfinWizardOpenChange(open: boolean) {
-		jellyfinWizardOpen = open;
-		if (!open) {
-			stopJellyfinTimers();
-		}
-	}
-
-	function openJellyfinWizard(reconnecting = false, server?: AdminServerStatusDto) {
-		stopJellyfinTimers();
-		jellyfinWizardReconnecting = reconnecting;
-		const existing = server ?? adminServers.find((s) => s.serverType === 'jellyfin' && s.configured) ?? null;
-		jellyfinUrlInput = existing?.baseUrl ?? '';
-		jellyfinExternalUrlInput = existing?.externalUrl ?? '';
-		jellyfinWizardError = null;
-		jellyfinAttemptId = null;
-		jellyfinCode = '';
-		jellyfinCodeCopied = false;
-		jellyfinServerName = '';
-		jellyfinServerVersion = null;
-		jellyfinConnectResult = null;
-		jellyfinQuickConnectHref = null;
-		jellyfinQuickConnectTargetUrl = '';
-		jellyfinWizardStep = 'url';
-		jellyfinWizardOpen = true;
-	}
-
-	async function startJellyfinQuickConnect(e?: SubmitEvent) {
-		e?.preventDefault();
-		const url = jellyfinUrlInput.trim();
-		const externalUrl = jellyfinExternalUrlInput.trim();
-		if (!url) {
-			jellyfinWizardError = 'Enter your Jellyfin server URL.';
-			return;
-		}
-		stopJellyfinTimers();
-		jellyfinWizardStep = 'starting';
-		jellyfinWizardError = null;
-		jellyfinCodeCopied = false;
-		jellyfinConnectResult = null;
-		jellyfinQuickConnectHref = null;
-		jellyfinQuickConnectTargetUrl = '';
-
-		// Start the copy now, while the click on Connect still counts as a user action; it
-		// completes once the code arrives
-		let codeReady!: (code: string) => void;
-		let codeFailed!: (reason: unknown) => void;
-		const pendingCode = new Promise<string>((resolve, reject) => {
-			codeReady = resolve;
-			codeFailed = reject;
-		});
-		const copied = copyTextWhenReady(pendingCode);
-
-		try {
-			const started = unwrap(
-				await api.POST('/api/v1/admin/jellyfin/quick-connect', {
-					body: externalUrl ? { baseUrl: url, externalUrl } : { baseUrl: url }
-				})
-			);
-			codeReady(started.code);
-			jellyfinAttemptId = started.attemptId;
-			jellyfinCode = started.code;
-			jellyfinServerName = started.serverName;
-			jellyfinServerVersion = started.serverVersion ?? null;
-			jellyfinExpiresAtMs = started.expiresAtMs;
-			jellyfinNowTickMs = Date.now();
-			const targetUrl = jellyfinQuickConnectTarget(url, externalUrl);
-			jellyfinQuickConnectTargetUrl = targetUrl;
-			jellyfinQuickConnectHref = jellyfinQuickConnectUrl(targetUrl, started.code);
-			jellyfinWizardStep = 'waiting';
-
-			void copied.then((ok) => {
-				if (ok && jellyfinCode === started.code) jellyfinCodeCopied = true;
-			});
-
-			jellyfinCountdownTimerId = setInterval(() => {
-				jellyfinNowTickMs = Date.now();
-				if (jellyfinNowTickMs >= jellyfinExpiresAtMs && jellyfinWizardStep === 'waiting') {
-					stopJellyfinTimers();
-					jellyfinWizardError = 'Quick Connect code expired. Start again to generate a new code.';
-					jellyfinWizardStep = 'expired';
-				}
-			}, 1000);
-
-			jellyfinPollTimerId = setInterval(() => {
-				void pollJellyfinOnce();
-			}, 1500);
-		} catch (err) {
-			codeFailed(err);
-			if (err instanceof MiruApiError) {
-				jellyfinWizardError =
-					err.status === 502 && err.detail === "Upstream provider 'jellyfin' is currently unavailable"
-						? 'Could not reach the Jellyfin server at that URL. Check the host, port, and network connectivity.'
-						: err.detail;
-			} else {
-				jellyfinWizardError = 'Failed to start Jellyfin Quick Connect';
-			}
-			jellyfinWizardStep = 'url';
-		}
-	}
-
-	async function pollJellyfinOnce() {
-		if (!jellyfinAttemptId || jellyfinWizardStep !== 'waiting') return;
-		try {
-			const poll = unwrap(
-				await api.GET('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
-					params: { path: { attemptId: jellyfinAttemptId } }
-				})
-			);
-			jellyfinExpiresAtMs = poll.expiresAtMs;
-			if (poll.status === 'AUTHORIZED') {
-				stopJellyfinTimers();
-				jellyfinConnectResult = poll;
-				await Promise.all([
-					serversStore.refresh(true),
-					streamsStore.refresh(),
-					invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console')
-				]);
-				jellyfinWizardStep = 'done';
-			} else if (poll.status === 'EXPIRED') {
-				stopJellyfinTimers();
-				jellyfinWizardError = poll.message ?? 'Quick Connect code expired. Start again to generate a new code.';
-				jellyfinWizardStep = 'expired';
-			} else if (poll.status === 'NOT_ADMIN' || poll.status === 'FAILED') {
-				stopJellyfinTimers();
-				jellyfinWizardError = poll.message ?? 'Failed to authorize Jellyfin Quick Connect.';
-				jellyfinWizardStep = 'error';
-			}
-		} catch (err) {
-			stopJellyfinTimers();
-			jellyfinWizardError = err instanceof MiruApiError ? err.detail : 'Failed to poll Jellyfin Quick Connect';
-			jellyfinWizardStep = 'error';
-		}
-	}
-
-	async function copyJellyfinCode() {
-		if (!jellyfinCode) return;
-		try {
-			await navigator.clipboard.writeText(jellyfinCode);
-			jellyfinCodeCopied = true;
-		} catch {
-			// ignore clipboard permission issues
-		}
-	}
-
-	const selectedServer = $derived(
-		discoveredServers.find((s) => s.machineId === selectedMachineId) ?? null
-	);
-
-	function connectionLabel(conn: PlexConnectionOptionDto): string {
-		if (conn.relay) return 'Relay';
-		if (conn.local) return 'Local LAN';
-		return 'Remote';
-	}
-
 	function credentialSourceLabel(source: PlexCredentialSource): string {
 		switch (source) {
 			case 'ENV_OVERRIDE':
-				return 'Env override';
+				return 'Managed by config';
 			case 'STORED_ENCRYPTED':
 				return 'Stored · encrypted';
 			case 'NOT_CONFIGURED':
@@ -1359,43 +985,76 @@
 		return server.envManaged || server.credentialSource === 'ENV_OVERRIDE';
 	}
 
-	function openEditExternalUrlSheet(srv: AdminServerStatusDto) {
-		editExternalUrlTarget = srv;
-		editExternalUrlInput = srv.externalUrl ?? '';
-		editExternalUrlError = null;
-		editExternalUrlOpen = true;
+	function openEditServerSheet(srv: AdminServerStatusDto) {
+		editServerTarget = srv;
+		editServerExternalUrlInput = srv.externalUrl ?? '';
+		editServerSlugInput = srv.slug ?? '';
+		editServerError = null;
+		editServerOpen = true;
 	}
 
-	async function submitExternalUrlUpdate(nextExternalUrl: string | null) {
-		const target = editExternalUrlTarget;
+	async function submitServerUpdate(options: { externalUrl?: string | null; slug?: string }) {
+		const target = editServerTarget;
 		const serverId = target?.id;
-		if (!target || !serverId || editExternalUrlSubmitting) return;
-		editExternalUrlSubmitting = true;
-		editExternalUrlError = null;
+		if (!target || !serverId || editServerSubmitting) return;
+		editServerSubmitting = true;
+		editServerError = null;
 		try {
+			const body: { externalUrl?: string | null; slug?: string } = {};
+			if ('externalUrl' in options) {
+				body.externalUrl = options.externalUrl ?? null;
+			}
+			if (options.slug !== undefined) {
+				body.slug = options.slug;
+			}
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/servers/{id}', {
 					params: { path: { id: serverId } },
-					body: { externalUrl: nextExternalUrl }
+					body
 				})
 			);
-			serverNotice = updated.externalUrl
-				? `Updated external URL for '${updated.name}' to ${updated.externalUrl}.`
-				: `Cleared external URL for '${updated.name}'.`;
-			editExternalUrlOpen = false;
-			editExternalUrlTarget = null;
-			await Promise.all([serversStore.refresh(true), loadAll()]);
+			const changes: string[] = [];
+			if (options.slug !== undefined && updated.slug && updated.slug !== target.slug) {
+				changes.push(`slug '${updated.slug}'`);
+			}
+			if ('externalUrl' in options && updated.externalUrl !== target.externalUrl) {
+				changes.push(
+					updated.externalUrl ? `external URL ${updated.externalUrl}` : 'cleared external URL'
+				);
+			}
+			serverNotice =
+				changes.length > 0
+					? `Updated '${updated.name}' (${changes.join(', ')}).`
+					: `Saved settings for '${updated.name}'.`;
+			editServerOpen = false;
+			editServerTarget = null;
+			await Promise.all([
+				serversStore.refresh(true),
+				invalidateMiruQueries('live:adminServers', 'admin:console')
+			]);
 		} catch (err) {
-			editExternalUrlError = err instanceof MiruApiError ? err.detail : 'Failed to update external URL';
+			editServerError = err instanceof MiruApiError ? err.detail : 'Failed to update server settings';
 		} finally {
-			editExternalUrlSubmitting = false;
+			editServerSubmitting = false;
 		}
 	}
 
-	async function handleSaveExternalUrl(e: SubmitEvent) {
+	async function handleSaveServerSettings(e: SubmitEvent) {
 		e.preventDefault();
-		const trimmed = editExternalUrlInput.trim();
-		await submitExternalUrlUpdate(trimmed.length > 0 ? trimmed : null);
+		const target = editServerTarget;
+		if (!target) return;
+		const normalizedSlug = normalizeServerSlug(editServerSlugInput);
+		if (editServerSlugValidationError) {
+			editServerError = editServerSlugValidationError;
+			return;
+		}
+		const trimmedUrl = editServerExternalUrlInput.trim();
+		const nextExternalUrl = trimmedUrl.length > 0 ? trimmedUrl : null;
+		const slugChanged = normalizedSlug !== (target.slug ?? '');
+		await submitServerUpdate({
+			externalUrl: nextExternalUrl,
+			...(slugChanged ? { slug: normalizedSlug } : {})
+		});
 	}
 
 	function openDisconnectSheet(srv: AdminServerStatusDto) {
@@ -1428,7 +1087,7 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console', 'admin:audit:')
+				invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:audit:')
 			]);
 		} catch (err) {
 			disconnectError = err instanceof MiruApiError ? err.detail : 'Failed to disconnect server';
@@ -1473,7 +1132,7 @@
 			await Promise.all([
 				serversStore.refresh(true),
 				streamsStore.refresh(),
-				invalidateMiruQueries('live:plexStatus', 'libraries:', 'admin:console', 'admin:audit:')
+				invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:audit:')
 			]);
 		} catch (err) {
 			removeError = err instanceof MiruApiError ? err.detail : 'Failed to remove server';
@@ -1597,12 +1256,31 @@
 			<!-- Media Servers & Readiness -->
 			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
-					<div class="flex items-center gap-2">
+					<div class="flex flex-wrap items-center gap-2">
 						<Server class="h-4 w-4 shrink-0 text-fg-secondary" />
 						<h2 class="font-heading text-sm font-semibold text-fg-primary">
 							Media Servers &amp; Readiness
 						</h2>
+						{#if adminServersResponse}
+							<Tag tone={atServerLimit ? 'warning' : 'neutral'} mono>
+								{activeServerCount}/{maxServers} active
+							</Tag>
+						{/if}
 					</div>
+					<Button
+						variant="primary"
+						size="sm"
+						disabled={!encryptionKeyConfigured || atServerLimit}
+						title={!encryptionKeyConfigured
+							? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+							: atServerLimit
+								? `Miru monitors up to ${maxServers} servers`
+								: undefined}
+						onclick={() => openAddServerModal()}
+					>
+						<Plus class="h-3.5 w-3.5" />
+						Add server
+					</Button>
 				</div>
 
 				{#if serverNotice}
@@ -1623,6 +1301,24 @@
 				{/if}
 
 				{#if adminServersResponse}
+					{#if atServerLimit}
+						<div
+							role="note"
+							data-testid="server-limit-banner"
+							class="flex items-start gap-2.5 border-b border-border bg-warning-soft px-4 py-2.5 text-xs text-fg-secondary"
+						>
+							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+							<div>
+								<p class="font-heading font-semibold text-warning">
+									Server limit reached — Miru monitors up to {maxServers} {maxServers === 1 ? 'server' : 'servers'}
+								</p>
+								<p class="mt-0.5 text-xs text-pretty">
+									Disconnect an active server or raise <code class="font-mono text-fg-primary">MIRU_MAX_MEDIA_SERVERS</code> before adding another.
+								</p>
+							</div>
+						</div>
+					{/if}
+
 					{#if envManagedServers.length > 0}
 						<div class="flex items-start gap-2.5 border-b border-border bg-cyan-soft/50 px-4 py-2.5 text-xs text-fg-secondary">
 							<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
@@ -1641,36 +1337,51 @@
 							<div>
 								<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
 								<p class="mt-0.5 text-xs text-pretty">
-									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex OAuth and Jellyfin Quick Connect credentials encrypted at rest.
+									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex and Jellyfin credentials encrypted at rest.
 								</p>
 							</div>
 						</div>
 					{/if}
 				{/if}
 
-				{#if displayAdminServers.length > 0}
+				{#if adminServers.length > 0}
 					<div class="divide-y divide-border">
-						{#each displayAdminServers as srv (srv.id ?? `${srv.serverType}:${srv.envKey ?? srv.name}`)}
+						{#each adminServers as srv (srv.id ?? `${srv.serverType}:${srv.envKey ?? srv.name}`)}
 							{@const wsBadge = websocketReadinessBadge(srv)}
 							{@const connBadge = serverConnectionBadge(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
 							{@const overflowItems = serverOverflowItems(srv, envManaged)}
-							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+							{@const reconnectBlockedByLimit = !srv.configured && atServerLimit}
+							{@const tautulliCopyKey = srv.id ?? srv.slug ?? srv.name}
+							<div
+								data-testid="admin-server-row"
+								data-server-id={srv.id ?? undefined}
+								class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+							>
 								<div class="min-w-0 flex-1">
 									<div class="flex flex-wrap items-center gap-1.5">
 										<p class="font-heading text-sm font-semibold text-fg-primary">
 											{srv.name}
 										</p>
+										{#if srv.slug}
+											<Tag tone="neutral" mono>
+												<span data-testid="server-slug">{srv.slug}</span>
+											</Tag>
+										{/if}
 										<ServerBadge serverType={srv.serverType} compact />
 										<StatusBadge tone={connBadge.tone}>
 											{connBadge.label}
 										</StatusBadge>
 										<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
-										<Tag
-											tone={envManaged ? 'cyan' : 'neutral'}
-										>
-											{credentialSourceLabel(srv.credentialSource)}
-										</Tag>
+										{#if envManaged}
+											<Tag tone="cyan">
+												{srv.envKey ? `Managed by config · ${srv.envKey}` : 'Managed by config'}
+											</Tag>
+										{:else}
+											<Tag tone="neutral">
+												{credentialSourceLabel(srv.credentialSource)}
+											</Tag>
+										{/if}
 									</div>
 									{#if srv.baseUrl}
 										<p class="mt-1 truncate font-mono text-xs text-fg-muted">
@@ -1690,13 +1401,35 @@
 											<span class="font-sans font-medium text-fg-secondary">External:</span>
 											{srv.externalUrl}
 										</p>
-									{:else}
-										<p class="mt-1 text-xs text-fg-muted text-pretty">
-											{#if srv.serverType === 'plex'}
-												Use Plex PIN OAuth to sign in and auto-discover your server without extracting X-Plex-Token manually.
-											{:else}
-												Connect your Jellyfin server with Quick Connect — enter your server URL and approve the code as a Jellyfin administrator.
-											{/if}
+									{/if}
+									{#if srv.tautulliBasePath}
+										<div class="mt-1.5 flex flex-wrap items-center gap-1.5 text-xs text-fg-muted">
+											<span class="font-sans font-medium text-fg-secondary">Tautulli base path:</span>
+											<code
+												data-testid="server-tautulli-base-path"
+												class="rounded bg-elevated px-1.5 py-0.5 font-mono text-xs text-fg-primary"
+											>
+												{srv.tautulliBasePath}
+											</code>
+											<button
+												type="button"
+												onclick={() => void copyTautulliBasePath(srv)}
+												aria-label={`Copy Tautulli base path for ${srv.name}`}
+												class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											>
+												{#if copiedTautulliServerId === tautulliCopyKey}
+													<Check class="h-3 w-3 text-success" />
+													<span class="text-success">Copied</span>
+												{:else}
+													<Copy class="h-3 w-3" />
+													<span>Copy</span>
+												{/if}
+											</button>
+										</div>
+									{/if}
+									{#if envManaged}
+										<p class="mt-1 text-xs text-fg-muted">
+											Read-only — configured via environment variables.
 										</p>
 									{/if}
 									{#if srv.statusMessage && !srv.reachable}
@@ -1705,35 +1438,29 @@
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if envManaged}
-										<Tag tone="cyan">Env managed</Tag>
-									{/if}
-									{#if srv.serverType === 'plex' && !envManaged}
+										<Tag tone="cyan">Environment</Tag>
+									{:else if srv.serverType === 'plex' || srv.serverType === 'jellyfin'}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
-											disabled={!encryptionKeyConfigured}
+											disabled={!encryptionKeyConfigured || reconnectBlockedByLimit}
 											title={!encryptionKeyConfigured
 												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-												: undefined}
-											onclick={() => startPlexOAuthWizard(srv.configured)}
+												: reconnectBlockedByLimit
+													? `Miru monitors up to ${maxServers} servers`
+													: undefined}
+											onclick={() => openReconnectServerModal(srv)}
 										>
 											<Link2 class="h-3.5 w-3.5" />
-											{srv.configured ? 'Reconnect Plex' : 'Connect with Plex'}
+											{srv.serverType === 'plex'
+												? srv.configured
+													? 'Reconnect Plex'
+													: 'Connect with Plex'
+												: srv.configured
+													? 'Reconnect Jellyfin'
+													: 'Connect Jellyfin'}
 										</Button>
-									{:else if srv.serverType === 'jellyfin' && !envManaged}
-										<Button
-											variant={srv.configured ? 'outline' : 'secondary'}
-											size="sm"
-											disabled={!encryptionKeyConfigured}
-											title={!encryptionKeyConfigured
-												? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-												: undefined}
-											onclick={() => openJellyfinWizard(srv.configured, srv)}
-										>
-											<Link2 class="h-3.5 w-3.5" />
-											{srv.configured ? 'Reconnect Jellyfin' : 'Connect Jellyfin'}
-										</Button>
-									{:else if !envManaged && srv.canRemove && srv.id}
+									{:else if srv.canRemove && srv.id}
 										<Button
 											variant="destructive"
 											size="sm"
@@ -1752,6 +1479,36 @@
 								</div>
 							</div>
 						{/each}
+					</div>
+				{:else if adminServersResponse}
+					<div class="flex flex-col items-center gap-3 p-4">
+						<EmptyState
+							compact
+							icon={Server}
+							title="No media servers connected yet"
+							description="Connect a Plex or Jellyfin server using OAuth, Quick Connect, or a manual token/API key."
+							class="pb-1"
+						/>
+						<div class="flex flex-wrap items-center justify-center gap-2 pb-2">
+							<Button
+								variant="primary"
+								size="sm"
+								disabled={!encryptionKeyConfigured || atServerLimit}
+								onclick={() => openAddServerModal('plex', 'oauth')}
+							>
+								<Link2 class="h-3.5 w-3.5" />
+								Connect with Plex
+							</Button>
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={!encryptionKeyConfigured || atServerLimit}
+								onclick={() => openAddServerModal('jellyfin', 'quick-connect')}
+							>
+								<Link2 class="h-3.5 w-3.5" />
+								Connect Jellyfin
+							</Button>
+						</div>
 					</div>
 				{:else if loading}
 					<p class="px-4 py-6 text-center text-xs text-fg-muted">Checking media server connections…</p>
@@ -2279,6 +2036,27 @@
 					<Tag tone="neutral" class="self-start shrink-0">Safe to re-run</Tag>
 				</div>
 
+				{#if plexImportServers.length > 1}
+					<div class="flex flex-col gap-1.5 border-b border-border bg-elevated/35 px-4 py-3 sm:flex-row sm:items-center sm:justify-between">
+						<div class="min-w-0">
+							<label for="tautulli-target-server" class="font-heading text-xs font-semibold text-fg-primary">
+								Target Plex Server
+							</label>
+							<p class="mt-0.5 text-xs text-fg-muted">
+								Choose which Plex server this Tautulli history belongs to.
+							</p>
+						</div>
+						<div class="w-full sm:w-72 shrink-0">
+							<Select
+								id="tautulli-target-server"
+								options={importTargetServerOptions}
+								bind:value={selectedImportServerId}
+								disabled={importSubmitting}
+							/>
+						</div>
+					</div>
+				{/if}
+
 				<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 					<div class="flex min-w-0 flex-1 items-center gap-3">
 						<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
@@ -2322,7 +2100,12 @@
 						<Button
 							variant="outline"
 							size="md"
-							disabled={!selectedImportFile || importFileInvalid || importSubmitting}
+							disabled={
+								!selectedImportFile ||
+								importFileInvalid ||
+								importSubmitting ||
+								(plexImportServers.length > 1 && !selectedImportServerId)
+							}
 							onclick={() => runTautulliImport(true)}
 						>
 							<FileSpreadsheet class="h-3.5 w-3.5" />
@@ -2331,7 +2114,12 @@
 						<Button
 							variant="primary"
 							size="md"
-							disabled={!selectedImportFile || importFileInvalid || importSubmitting}
+							disabled={
+								!selectedImportFile ||
+								importFileInvalid ||
+								importSubmitting ||
+								(plexImportServers.length > 1 && !selectedImportServerId)
+							}
 							onclick={() => runTautulliImport(false)}
 						>
 							<Upload class="h-3.5 w-3.5" />
@@ -2390,7 +2178,7 @@
 									{importReport.dryRun ? 'Dry-run preview' : 'Import complete'}
 								</StatusBadge>
 								<span class="font-mono text-xs text-fg-muted">
-									Server: {importReport.serverId}
+									Server: {resolveImportReportServerLabel(importReport.serverId)}
 								</span>
 							</div>
 							<span class="font-mono text-xs text-fg-muted tabular-nums">
@@ -2567,568 +2355,18 @@
 	{/if}
 </div>
 
-{#snippet wizardStepBar(steps: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }>, currentStep: 1 | 2 | 3, label: string)}
-	<ol aria-label={label} class="flex items-center gap-1.5 sm:gap-2">
-		{#each steps as item, idx (item.step)}
-			{@const active = currentStep === item.step}
-			{@const completed = currentStep > item.step}
-			<li
-				aria-current={active ? 'step' : undefined}
-				class={cn(
-					'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 font-heading text-xs font-semibold',
-					active
-						? 'bg-elevated text-fg-primary ring-1 ring-border-strong'
-						: completed
-							? 'text-fg-primary'
-							: 'text-fg-muted'
-				)}
-			>
-				<span
-					class={cn(
-						'inline-flex h-5 w-5 shrink-0 items-center justify-center rounded-full font-mono text-xs tabular-nums',
-						active
-							? 'bg-primary text-primary-fg'
-							: completed
-								? 'bg-success-soft text-success'
-								: 'bg-elevated text-fg-muted'
-					)}
-				>
-					{#if completed}
-						<Check class="h-3 w-3" />
-					{:else}
-						{item.step}
-					{/if}
-				</span>
-				<span class="sm:hidden">{item.shortLabel}</span>
-				<span class="hidden sm:inline">{item.label}</span>
-			</li>
-			{#if idx < steps.length - 1}
-				<li aria-hidden="true" class="h-px flex-1 bg-border"></li>
-			{/if}
-		{/each}
-	</ol>
-{/snippet}
-
-<!-- Plex PIN OAuth Wizard Modal -->
-<Modal
-	bind:open={plexWizardOpen}
-	onOpenChange={handleWizardOpenChange}
-	size="lg"
-	busy={wizardStep === 'saving'}
-	title={plexWizardReconnecting ? 'Reconnect Plex Media Server' : 'Connect Plex Media Server'}
-	description="Sign in with Plex PIN OAuth to auto-retrieve credentials and discover servers"
->
-	{#snippet headerExtra()}
-		{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
-	{/snippet}
-
-	{#snippet banner()}
-		{#if wizardError}
-			<div
-				transition:modalBanner={{ duration: 220 }}
-				role="alert"
-				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
-			>
-				{wizardError}
-			</div>
-		{/if}
-	{/snippet}
-
-	{#if wizardStep === 'starting' || wizardStep === 'discovering' || wizardStep === 'saving'}
-		<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-			<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-			<div class="space-y-1">
-				<p class="font-heading text-sm font-semibold text-fg-primary">
-					{#if wizardStep === 'starting'}
-						Creating Plex OAuth PIN…
-					{:else if wizardStep === 'discovering'}
-						Discovering Plex servers…
-					{:else}
-						Saving encrypted credentials &amp; reloading…
-					{/if}
-				</p>
-				<p class="text-xs text-fg-muted">
-					{#if wizardStep === 'starting'}
-						Preparing a temporary authorization link with plex.tv.
-					{:else if wizardStep === 'discovering'}
-						Checking accessible Plex Media Servers and connection endpoints.
-					{:else}
-						Applying server configuration and starting live telemetry.
-					{/if}
-				</p>
-			</div>
-		</div>
-	{:else if wizardStep === 'waiting'}
-		<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
-			<div class="flex items-center justify-between gap-2">
-				<span class="inline-flex items-center gap-2 font-heading text-xs font-semibold text-fg-primary">
-					<Loader2 class="h-3.5 w-3.5 animate-spin text-cyan-hi motion-reduce:animate-none" />
-					Waiting for Plex authorization…
-				</span>
-				<Tag tone="cyan" mono>{remainingCountdown}</Tag>
-			</div>
-			<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
-				Open the Plex sign-in page below to authorize Miru with your Plex account, or copy the link to sign in on another device.
-			</p>
-			<div class="flex flex-col gap-2 sm:flex-row">
-				<a
-					href={oauthAuthUrl}
-					target="_blank"
-					rel="noopener noreferrer"
-					class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full sm:w-auto sm:flex-1' })}
-				>
-					<ExternalLink class="h-3.5 w-3.5" />
-					Open app.plex.tv Sign-In
-				</a>
-				<Button variant="outline" size="md" onclick={copyAuthUrl} class="w-full shrink-0 sm:w-auto">
-					{#if authUrlCopied}
-						<Check class="h-3.5 w-3.5 text-success" /> Link Copied
-					{:else}
-						<Copy class="h-3.5 w-3.5" /> Copy Sign-In URL
-					{/if}
-				</Button>
-			</div>
-			<p class="break-all rounded-lg border border-border/70 bg-canvas px-3 py-2 font-mono text-xs text-fg-muted">
-				{oauthAuthUrl}
-			</p>
-		</div>
-	{:else if wizardStep === 'expired'}
-		<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-			<AlertTriangle class="h-6 w-6 text-warning" />
-			<div class="max-w-sm">
-				<p class="font-heading text-sm font-semibold text-fg-primary">Plex Sign-In Expired or Interrupted</p>
-				<p class="mt-1 text-xs text-fg-secondary text-pretty">
-					Start a fresh PIN session to authorize Miru with your Plex account.
-				</p>
-			</div>
-		</div>
-	{:else if wizardStep === 'select'}
-		{#if discoveredServers.length === 0}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-				<p class="font-heading text-sm font-semibold text-fg-primary">No Plex Servers Found</p>
-				<p class="max-w-sm text-xs text-fg-secondary text-pretty">
-					This Plex account does not have any accessible Plex Media Server resources.
-				</p>
-			</div>
-		{:else}
-			<div class="flex flex-col gap-4">
-				<div class="flex flex-col gap-2">
-					<span class="font-heading text-xs font-semibold text-fg-primary">1. Select Plex Server</span>
-					{#each discoveredServers as srv (srv.machineId)}
-						{@const active = srv.machineId === selectedMachineId}
-						<button
-							type="button"
-							onclick={() => chooseServer(srv)}
-							class={cn(
-								'flex cursor-pointer flex-col gap-1 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								active
-									? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-									: 'border-transparent bg-elevated hover:border-border-strong'
-							)}
-						>
-							<div class="flex items-center justify-between gap-2">
-								<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
-								<div class="flex items-center gap-1">
-									{#if srv.owned}
-										<Tag tone="neutral">Owned</Tag>
-									{/if}
-									<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
-										{srv.presence ? 'Online' : 'Offline'}
-									</StatusBadge>
-								</div>
-							</div>
-							<p class="font-mono text-xs text-fg-muted">
-								{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
-									.filter(Boolean)
-									.join(' · ')}
-							</p>
-						</button>
-					{/each}
-				</div>
-
-				{#if selectedServer}
-					<div class="flex flex-col gap-2.5 border-t border-border pt-4">
-						<span class="font-heading text-xs font-semibold text-fg-primary">2. Choose Connection URI</span>
-						<div class="flex flex-col gap-1.5">
-							{#each selectedServer.connections as conn (conn.uri)}
-								{@const checked = selectedConnectionUri === conn.uri}
-								<label
-									class={cn(
-										'flex cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2.5 text-xs transition-colors',
-										checked ? 'border-cyan bg-cyan-soft/50' : 'border-transparent bg-elevated hover:border-border-strong'
-									)}
-								>
-									<div class="flex min-w-0 items-center gap-2.5">
-										<input
-											type="radio"
-											name="plex-connection-uri"
-											value={conn.uri}
-											checked={checked}
-											onchange={() => (selectedConnectionUri = conn.uri)}
-											class="shrink-0 accent-cyan"
-										/>
-										<span class="truncate font-mono text-xs text-fg-primary" title={conn.uri}>{conn.uri}</span>
-									</div>
-									<div class="flex shrink-0 items-center gap-1">
-										<Tag tone={conn.local ? 'cyan' : conn.relay ? 'warning' : 'neutral'}>
-											{connectionLabel(conn)}
-										</Tag>
-										<Tag tone="neutral" mono>{conn.protocol.toUpperCase()}</Tag>
-									</div>
-								</label>
-							{/each}
-						</div>
-
-						<label class="mt-1 flex flex-col gap-1">
-							<span class="font-heading text-xs font-semibold text-fg-secondary">
-								Or enter custom connection URI
-							</span>
-							<input
-								type="url"
-								bind:value={selectedConnectionUri}
-								placeholder="http://192.168.1.50:32400"
-								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-							/>
-						</label>
-
-						<label class="mt-1 flex flex-col gap-1">
-							<span class="font-heading text-xs font-semibold text-fg-primary">
-								External URL <span class="font-normal text-fg-muted">(optional)</span>
-							</span>
-							<input
-								type="url"
-								bind:value={plexExternalUrlInput}
-								placeholder="https://plex.example.com"
-								class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-							/>
-							<span class="text-xs text-fg-muted text-pretty">
-								Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks. Leave blank to keep any existing external URL.
-							</span>
-						</label>
-					</div>
-				{/if}
-			</div>
-		{/if}
-	{:else if wizardStep === 'done' && selectResult}
-		<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
-			<CheckCircle2 class="h-8 w-8 text-success" />
-			<div class="max-w-md">
-				<p class="font-heading text-sm font-semibold text-fg-primary">
-					{selectResult.serverName} Saved
-				</p>
-				<p class="mt-1 font-mono text-xs text-fg-secondary">{selectResult.baseUrl}</p>
-				<p class="mt-2 text-xs text-fg-secondary text-pretty">
-					{#if selectResult.hotReloaded}
-						Miru hot-reloaded the live Plex pipeline without restarting.
-					{:else}
-						Credentials saved.
-					{/if}
-				</p>
-			</div>
-		</div>
-	{/if}
-
-	{#snippet footer()}
-		{#if wizardStep === 'waiting'}
-			<span class="text-xs text-fg-muted">Checking plex.tv automatically…</span>
-			<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)} class="ml-auto">
-				Cancel
-			</Button>
-		{:else if wizardStep === 'expired'}
-			<div class="ml-auto flex items-center gap-2">
-				<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
-					Close
-				</Button>
-				<Button variant="primary" size="sm" onclick={() => startPlexOAuthWizard()}>
-					<RefreshCw class="h-3.5 w-3.5" />
-					Retry
-				</Button>
-			</div>
-		{:else if wizardStep === 'select'}
-			{#if discoveredServers.length === 0}
-				<div class="ml-auto flex items-center gap-2">
-					<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
-						Close
-					</Button>
-					<Button variant="primary" size="sm" onclick={() => startPlexOAuthWizard()}>
-						Try Another Account
-					</Button>
-				</div>
-			{:else}
-				<span class="truncate text-xs text-fg-muted">
-					{selectedServer ? `Selected: ${selectedServer.name}` : 'Select a Plex server'}
-				</span>
-				<div class="ml-auto flex items-center gap-2">
-					<Button variant="ghost" size="sm" onclick={() => handleWizardOpenChange(false)}>
-						Cancel
-					</Button>
-					<Button
-						variant="primary"
-						size="sm"
-						disabled={!selectedMachineId || !selectedConnectionUri.trim()}
-						onclick={handleConfirmServerSelection}
-					>
-						Save &amp; Connect Server
-					</Button>
-				</div>
-			{/if}
-		{:else if wizardStep === 'done'}
-			<span class="text-xs text-fg-muted">Live telemetry ready</span>
-			<Button variant="primary" size="sm" onclick={() => handleWizardOpenChange(false)} class="ml-auto">
-				Done
-			</Button>
-		{:else}
-			<span class="text-xs text-fg-muted">Please wait…</span>
-			<Button
-				variant="ghost"
-				size="sm"
-				disabled={wizardStep === 'saving'}
-				onclick={() => handleWizardOpenChange(false)}
-				class="ml-auto"
-			>
-				Cancel
-			</Button>
-		{/if}
-	{/snippet}
-</Modal>
-
-<!-- Jellyfin Quick Connect Wizard Modal -->
-<Modal
-	bind:open={jellyfinWizardOpen}
-	onOpenChange={handleJellyfinWizardOpenChange}
-	size="lg"
-	busy={jellyfinWizardStep === 'starting'}
-	onsubmit={jellyfinWizardStep === 'url' ? startJellyfinQuickConnect : undefined}
-	autoFocusSelector={jellyfinWizardStep === 'url' ? '#jellyfin-server-url-input' : undefined}
-	title={jellyfinWizardReconnecting ? 'Reconnect Jellyfin Server' : 'Connect Jellyfin Server'}
-	description="Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account"
->
-	{#snippet headerExtra()}
-		{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
-	{/snippet}
-
-	{#snippet banner()}
-		{#if jellyfinWizardError && jellyfinWizardStep !== 'expired' && jellyfinWizardStep !== 'error'}
-			<div
-				transition:modalBanner={{ duration: 220 }}
-				role="alert"
-				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
-			>
-				{jellyfinWizardError}
-			</div>
-		{/if}
-	{/snippet}
-
-	{#if jellyfinWizardStep === 'url'}
-		<div class="flex flex-col gap-4">
-			<label class="flex flex-col gap-1">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Jellyfin Server URL</span>
-				<input
-					id="jellyfin-server-url-input"
-					type="url"
-					required
-					placeholder="http://192.168.1.50:8096"
-					bind:value={jellyfinUrlInput}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				/>
-				<span class="text-xs text-fg-muted text-pretty">
-					Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
-				</span>
-			</label>
-			<label class="flex flex-col gap-1">
-				<span class="font-heading text-xs font-semibold text-fg-primary">
-					External URL <span class="font-normal text-fg-muted">(optional)</span>
-				</span>
-				<input
-					type="url"
-					placeholder="https://jellyfin.example.com"
-					bind:value={jellyfinExternalUrlInput}
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-				/>
-				<span class="text-xs text-fg-muted text-pretty">
-					Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link below, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
-				</span>
-			</label>
-		</div>
-	{:else if jellyfinWizardStep === 'starting'}
-		<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
-			<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
-			<p class="font-heading text-sm font-semibold text-fg-primary">
-				Connecting to Jellyfin &amp; generating Quick Connect code…
-			</p>
-		</div>
-	{:else if jellyfinWizardStep === 'waiting'}
-		<div class="flex flex-col gap-3.5 rounded-xl bg-elevated p-4">
-			<div class="flex items-center justify-between gap-2">
-				<div class="min-w-0">
-					<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-						{jellyfinServerName}
-						{#if jellyfinServerVersion}
-							<span class="ml-1 font-mono text-xs font-normal text-fg-muted">v{jellyfinServerVersion}</span>
-						{/if}
-					</p>
-					<span class="mt-0.5 inline-flex items-center gap-1.5 text-xs text-fg-secondary">
-						<Loader2 class="h-3 w-3 animate-spin text-cyan-hi motion-reduce:animate-none" />
-						Waiting for administrator approval…
-					</span>
-				</div>
-				<Tag tone="cyan" mono>{remainingJellyfinCountdown}</Tag>
-			</div>
-
-			<div class="flex flex-col items-center gap-2.5 rounded-xl border border-border bg-canvas px-4 py-5 text-center">
-				<span class="font-heading text-xs font-semibold text-fg-muted">Quick Connect code</span>
-				<p
-					data-testid="jellyfin-qc-code"
-					class="select-all font-mono text-3xl font-bold tracking-[0.28em] tabular-nums text-cyan-hi sm:text-4xl"
-				>
-					{jellyfinCode}
-				</p>
-				<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
-					{#if jellyfinCodeCopied}
-						<Check class="h-3.5 w-3.5 text-success" /> Code Copied
-					{:else}
-						<Copy class="h-3.5 w-3.5" /> Copy Code
-					{/if}
-				</Button>
-			</div>
-
-			{#if jellyfinQuickConnectHref}
-				<div class="flex flex-col gap-1">
-					<a
-						href={jellyfinQuickConnectHref}
-						target="_blank"
-						rel="noopener noreferrer"
-						class={buttonVariants({ variant: 'primary', size: 'md', class: 'w-full' })}
-					>
-						<ExternalLink class="h-3.5 w-3.5" />
-						Open Jellyfin Quick Connect
-					</a>
-					<p class="truncate text-center font-mono text-xs text-fg-muted" title={jellyfinQuickConnectTargetUrl}>
-						{jellyfinQuickConnectTargetUrl}
-					</p>
-				</div>
-			{/if}
-
-			<p class="text-xs leading-relaxed text-fg-secondary text-pretty">
-				Approve the code in Jellyfin while signed in as an administrator. The Quick Connect page usually has the
-				code filled in; if not, paste it{jellyfinCodeCopied ? ' from your clipboard' : ''}. You can also open your
-				profile → Quick Connect in Jellyfin yourself.
-			</p>
-		</div>
-	{:else if jellyfinWizardStep === 'expired'}
-		<div class="flex flex-col items-center gap-3 rounded-xl bg-elevated px-5 py-6 text-center">
-			<AlertTriangle class="h-6 w-6 text-warning" />
-			<div class="max-w-sm">
-				<p class="font-heading text-sm font-semibold text-fg-primary">Quick Connect Code Expired</p>
-				<p role="alert" class="mt-1 text-xs text-fg-secondary text-pretty">
-					{jellyfinWizardError ?? 'Quick Connect code expired. Start again to generate a new code.'}
-				</p>
-			</div>
-		</div>
-	{:else if jellyfinWizardStep === 'error'}
-		<div class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center">
-			<AlertTriangle class="h-6 w-6 text-danger" />
-			<div class="max-w-sm">
-				<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
-				<p role="alert" class="mt-1 text-xs text-danger text-pretty">
-					{jellyfinWizardError ?? 'Failed to connect Jellyfin server.'}
-				</p>
-			</div>
-		</div>
-	{:else if jellyfinWizardStep === 'done' && jellyfinConnectResult}
-		<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
-			<CheckCircle2 class="h-8 w-8 text-success" />
-			<div class="max-w-md">
-				<p class="font-heading text-sm font-semibold text-fg-primary">
-					{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
-				</p>
-				<p class="mt-1 font-mono text-xs text-fg-secondary">
-					{jellyfinConnectResult.baseUrl ?? jellyfinUrlInput}
-					{#if jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-						· v{jellyfinConnectResult.serverVersion ?? jellyfinServerVersion}
-					{/if}
-				</p>
-				<p class="mt-2 text-xs text-fg-secondary text-pretty">
-					{#if jellyfinConnectResult.hotReloaded}
-						Miru hot-reloaded the live Jellyfin pipeline without restarting.
-					{:else}
-						Credentials saved.
-					{/if}
-				</p>
-			</div>
-		</div>
-	{/if}
-
-	{#snippet footer()}
-		{#if jellyfinWizardStep === 'url'}
-			<span class="text-xs text-fg-muted">Requires a Jellyfin admin account</span>
-			<div class="ml-auto flex items-center gap-2">
-				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
-					Cancel
-				</Button>
-				<Button type="submit" variant="primary" size="sm">
-					<Link2 class="h-3.5 w-3.5" />
-					Connect
-				</Button>
-			</div>
-		{:else if jellyfinWizardStep === 'waiting'}
-			<Button
-				type="button"
-				variant="outline"
-				size="sm"
-				onclick={() => {
-					stopJellyfinTimers();
-					jellyfinWizardError = null;
-					jellyfinWizardStep = 'url';
-				}}
-			>
-				<ArrowLeft class="h-3.5 w-3.5" />
-				Change URL
-			</Button>
-			<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)} class="ml-auto">
-				Cancel
-			</Button>
-		{:else if jellyfinWizardStep === 'expired'}
-			<div class="ml-auto flex items-center gap-2">
-				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
-					Close
-				</Button>
-				<Button type="button" variant="primary" size="sm" onclick={() => startJellyfinQuickConnect()}>
-					<RefreshCw class="h-3.5 w-3.5" />
-					Try Again
-				</Button>
-			</div>
-		{:else if jellyfinWizardStep === 'error'}
-			<div class="ml-auto flex items-center gap-2">
-				<Button type="button" variant="ghost" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)}>
-					Close
-				</Button>
-				<Button
-					type="button"
-					variant="primary"
-					size="sm"
-					onclick={() => {
-						jellyfinWizardError = null;
-						jellyfinWizardStep = 'url';
-					}}
-				>
-					<RefreshCw class="h-3.5 w-3.5" />
-					Try Again
-				</Button>
-			</div>
-		{:else if jellyfinWizardStep === 'done'}
-			<span class="text-xs text-fg-muted">Live telemetry ready</span>
-			<Button type="button" variant="primary" size="sm" onclick={() => handleJellyfinWizardOpenChange(false)} class="ml-auto">
-				Done
-			</Button>
-		{:else}
-			<span class="text-xs text-fg-muted">Please wait…</span>
-			<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
-				Cancel
-			</Button>
-		{/if}
-	{/snippet}
-</Modal>
+<!-- Add / Reconnect Media Server Modal -->
+<AddServerModal
+	bind:open={addServerOpen}
+	mode={addServerMode}
+	existingServers={adminServers}
+	{maxServers}
+	activeCount={activeServerCount}
+	onOpenChange={(nextOpen) => {
+		addServerOpen = nextOpen;
+	}}
+	onConnected={handleServerConnected}
+/>
 
 <!-- Create API Key Modal -->
 <Modal
@@ -3246,46 +2484,77 @@
 	{/snippet}
 </Modal>
 
-<!-- Edit Server External URL Modal -->
+<!-- Edit Server Settings Modal (Slug + External URL) -->
 <Modal
-	bind:open={editExternalUrlOpen}
+	bind:open={editServerOpen}
 	onOpenChange={(v) => {
-		if (editExternalUrlSubmitting) return;
-		editExternalUrlOpen = v;
+		if (editServerSubmitting) return;
+		editServerOpen = v;
 		if (!v) {
-			editExternalUrlError = null;
-			editExternalUrlTarget = null;
+			editServerError = null;
+			editServerTarget = null;
 		}
 	}}
 	size="md"
-	busy={editExternalUrlSubmitting}
-	onsubmit={handleSaveExternalUrl}
-	autoFocusSelector="#edit-external-url-input"
-	title={`Edit External URL · ${editExternalUrlTarget?.name ?? ''}`}
-	description="Configure the browser-reachable URL used for media links and webhooks"
+	busy={editServerSubmitting}
+	onsubmit={handleSaveServerSettings}
+	autoFocusSelector="#edit-server-slug-input"
+	title={`Edit Server · ${editServerTarget?.name ?? ''}`}
+	description="Configure this server's persistent slug and optional browser-reachable external URL"
 >
 	{#snippet banner()}
-		{#if editExternalUrlError}
+		{#if editServerError}
 			<div
 				transition:modalBanner={{ duration: 220 }}
 				role="alert"
 				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
 			>
-				{editExternalUrlError}
+				{editServerError}
 			</div>
 		{/if}
 	{/snippet}
 
-	{#if editExternalUrlTarget}
+	{#if editServerTarget}
+		{@const previewSlug = normalizeServerSlug(editServerSlugInput)}
 		<div class="flex flex-col gap-4">
-			{#if editExternalUrlTarget.baseUrl}
+			{#if editServerTarget.baseUrl}
 				<div class="rounded-xl bg-elevated px-3.5 py-2.5 text-xs">
 					<span class="font-heading font-semibold text-fg-secondary">Internal URL</span>
-					<p class="mt-0.5 truncate font-mono text-fg-muted" title={editExternalUrlTarget.baseUrl}>
-						{editExternalUrlTarget.baseUrl}
+					<p class="mt-0.5 truncate font-mono text-fg-muted" title={editServerTarget.baseUrl}>
+						{editServerTarget.baseUrl}
 					</p>
 				</div>
 			{/if}
+
+			<label class="flex flex-col gap-1">
+				<span class="font-heading text-xs font-semibold text-fg-primary">
+					Server Slug
+				</span>
+				<input
+					id="edit-server-slug-input"
+					type="text"
+					required={Boolean(editServerTarget.slug)}
+					placeholder="e.g. plex-main"
+					bind:value={editServerSlugInput}
+					aria-invalid={editServerSlugValidationError ? 'true' : undefined}
+					class={cn(
+						'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:outline-none focus:ring-2',
+						editServerSlugValidationError
+							? 'border-danger focus:border-danger focus:ring-danger/40'
+							: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+					)}
+				/>
+				{#if editServerSlugValidationError}
+					<span class="text-xs text-danger">{editServerSlugValidationError}</span>
+				{:else}
+					<span class="text-xs text-fg-muted text-pretty">
+						Lowercase letters, digits, and internal hyphens.
+						{#if editServerTarget.tautulliBasePath && previewSlug}
+							Tautulli base path: <code class="font-mono text-fg-primary">/tautulli/{previewSlug}</code>
+						{/if}
+					</span>
+				{/if}
+			</label>
 
 			<label class="flex flex-col gap-1">
 				<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -3294,14 +2563,14 @@
 				<input
 					id="edit-external-url-input"
 					type="url"
-					placeholder={editExternalUrlTarget.serverType === 'plex'
+					placeholder={editServerTarget.serverType === 'plex'
 						? 'https://plex.example.com'
 						: 'https://jellyfin.example.com'}
-					bind:value={editExternalUrlInput}
+					bind:value={editServerExternalUrlInput}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 				<span class="text-xs text-fg-muted text-pretty">
-					{#if editExternalUrlTarget.serverType === 'plex'}
+					{#if editServerTarget.serverType === 'plex'}
 						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
 					{:else}
 						Browser-reachable URL (e.g. <code class="font-mono">https://jellyfin.example.com</code>). Leave blank to clear.
@@ -3312,13 +2581,13 @@
 	{/if}
 
 	{#snippet footer()}
-		{#if editExternalUrlTarget?.externalUrl}
+		{#if editServerTarget?.externalUrl}
 			<Button
 				type="button"
 				variant="outline"
 				size="sm"
-				disabled={editExternalUrlSubmitting}
-				onclick={() => submitExternalUrlUpdate(null)}
+				disabled={editServerSubmitting}
+				onclick={() => submitServerUpdate({ externalUrl: null })}
 			>
 				Clear URL
 			</Button>
@@ -3328,13 +2597,18 @@
 				type="button"
 				variant="ghost"
 				size="sm"
-				disabled={editExternalUrlSubmitting}
-				onclick={() => (editExternalUrlOpen = false)}
+				disabled={editServerSubmitting}
+				onclick={() => (editServerOpen = false)}
 			>
 				Cancel
 			</Button>
-			<Button type="submit" variant="primary" size="sm" disabled={editExternalUrlSubmitting}>
-				{editExternalUrlSubmitting ? 'Saving…' : 'Save External URL'}
+			<Button
+				type="submit"
+				variant="primary"
+				size="sm"
+				disabled={editServerSubmitting || Boolean(editServerSlugValidationError)}
+			>
+				{editServerSubmitting ? 'Saving…' : 'Save Changes'}
 			</Button>
 		</div>
 	{/snippet}

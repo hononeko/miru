@@ -23,8 +23,8 @@ mounted in `Application.kt` (`miruModule` / `registerAuthenticatedRoutes`). Addi
 | `WebhookRoutes.kt` | `/api/v1/admin/webhooks*` | `ADMIN` | `WebhookService`, `WebhookDtos.kt` |
 | `ScheduledJobRoutes.kt` | `/api/v1/admin/jobs*` | `ADMIN` (`PATCH`/`POST` also `leaderOnly`) | `ScheduledJobService`, `ScheduledJobDtos.kt` |
 | `AdminImportRoutes.kt` | `/api/v1/admin/imports/tautulli*` (multipart `/tautulli`, chunked `/uploads*` & `/jobs/{jobId}`) | `ADMIN` | `TautulliImporterService`, `TautulliImportJobManager` (legacy 256 MiB multipart + 8 MiB chunked compressed staging up to 1 GiB + async polling) |
-| `TautulliCompatRoutes.kt` | `/api/v2` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` (`apikey` query or `X-Api-Key`) | `TautulliCompatService`, `TautulliCompatJson.kt`; Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant compat envelope, see `docs/tautulli-api.md` |
-| `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
+| `TautulliCompatRoutes.kt` | `/tautulli/{serverRef}/api/v2`, `/tautulli/{serverRef}/info` (opt-in `ENABLE_TAUTULLI_COMPAT_API`) | `requireApiKey(MiruRole.ADMIN, queryParam = "apikey")` (`/api/v2`), `publicApi` (`/info` redirect) | `TautulliCompatService`, `TautulliCompatJson.kt`; per-Plex-server Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant compat envelope + Seerr deep-link redirect, see `docs/tautulli-api.md` |
+| `StaticWebRoutes.kt` | `/{path...}` (when `STATIC_WEB_DIR` has `index.html`) | Public (SPA shell fallback, reserves `api`/`healthz`/`readyz`/`tautulli`) | Precompressed `.br`/`.gz` negotiation + immutable asset caching |
 
 Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt` (shared DTO helpers in `HttpDtoSupport.kt`) and `src/main/kotlin/app/hononeko/miru/analytics/http/<File>.kt`.
 
@@ -61,4 +61,4 @@ Exact paths for route modules: `src/main/kotlin/app/hononeko/miru/http/<File>.kt
   `SessionEventFrames` (`session_started` / `session_updated` / `session_stopped`), scoped `ServerStatusFrames`
   (`server_status`), and keepalive `heartbeat` events. Excluded from Ktor gzip/deflate in `Application.kt`.
 - **Follower guard:** `LeaderOnlyPlugin.kt` (`Route.leaderOnly`) returns `503 Service Unavailable` + `Retry-After` on SSE and leader-only mutating routes while standing by as a follower.
-- **Centralized auth policies & fail-closed audit:** `Application.kt` installs `MiruAuthContext` once via `installMiruAuth(...)`, routes declare `publicApi` / `requireAuth` / `requireAdmin` / `requireApiKey` without threading `authService`/`authMode`, and `verifyApiRouteAuthPolicies(this)` asserts every leaf HTTP/SSE handler under `/api` has exactly one `RouteAuthPolicy`.
+- **Centralized auth policies & fail-closed audit:** `Application.kt` installs `MiruAuthContext` once via `installMiruAuth(...)`, routes declare `publicApi` / `requireAuth` / `requireAdmin` / `requireApiKey` without threading `authService`/`authMode`, and `verifyApiRouteAuthPolicies(this)` asserts every leaf HTTP/SSE handler under `/api` and `/tautulli` has exactly one `RouteAuthPolicy`.

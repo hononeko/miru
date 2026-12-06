@@ -14,7 +14,7 @@ via declarative wrappers: `publicApi(...)`, `requireAuth(...)`, `requireAdmin(..
 `409 Conflict` centrally (with `onError` hooks for OIDC callback HTML redirects and Tautulli `/api/v2`
 envelopes). `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` runs
 `verifyApiRouteAuthPolicies(application)` at `miruModule` setup so every leaf HTTP and SSE handler
-under `/api` must carry exactly one explicit `RouteAuthPolicy` (fail-closed, no conflicting nested
+under `/api` and `/tautulli` must carry exactly one explicit `RouteAuthPolicy` (fail-closed, no conflicting nested
 policies).
 
 | Auth Mode (`AUTH_MODE`) | Behavior |
@@ -38,7 +38,7 @@ Principal lookup order when `AUTH_MODE != NONE`:
 | Principal cache | `src/main/kotlin/app/hononeko/miru/auth/BoundedPrincipalCache.kt` | Bounded in-memory cache of resolved cookie/API-key/`NO_AUTH` principals with throttled `last_seen_at` / `last_used_at` activity writes, post-commit invalidation on account/link/session/key mutations, and bypass on HA multi-replica deployments (`!leaderElection.enabled && isLeader`, cleared on leadership handoff) |
 | Profile auto-import | `src/main/kotlin/app/hononeko/miru/auth/AccountProfileAutoImporter.kt`, `src/main/kotlin/app/hononeko/miru/auth/ProfileImportSources.kt` | Imports avatar from a linked media server for email-linked SSO accounts (leaving display name live unless set) and re-syncs server users on manual profile import |
 | Middleware & policy DSL | `src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` | `installMiruAuth(...)`, `installMiruAuthForTests(...)`, `publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, `requireApiKey(...)`, `RouteAuthPolicy`, `requireMiruPrincipal()`, `SESSION_COOKIE_NAME` (`miru_session`) |
-| Route-tree policy audit | `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` | `inspectApiRouteAuthPolicies(...)` & `verifyApiRouteAuthPolicies(...)` — walks Ktor `RoutingRoot` to enforce exactly one explicit `RouteAuthPolicy` on every leaf HTTP and SSE handler under `/api` |
+| Route-tree policy audit | `src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` | `inspectApiRouteAuthPolicies(...)` & `verifyApiRouteAuthPolicies(...)` — walks Ktor `RoutingRoot` to enforce exactly one explicit `RouteAuthPolicy` on every leaf HTTP and SSE handler under `/api` and `/tautulli` |
 | Role & link modes | `src/main/kotlin/app/hononeko/miru/auth/RoleMode.kt`, `src/main/kotlin/app/hononeko/miru/auth/MediaUserLinkMode.kt` | `RoleMode` (`MANUAL` vs `OIDC_SYNC` for OIDC group syncing); `MediaUserLinkMode` (`MANUAL` vs `AUTO` for email-based linking) |
 | Email auto-linker | `src/main/kotlin/app/hononeko/miru/auth/EmailMediaUserLinker.kt` | Links `OIDC` accounts in `AUTO` mode to media users matching their IdP-verified email; runs on OIDC sign-in, mode toggle, and after every user sync |
 | Passwords | `src/main/kotlin/app/hononeko/miru/auth/PasswordHasher.kt`, `src/main/kotlin/app/hononeko/miru/auth/PasswordPolicy.kt` | Argon2id hashing (BouncyCastle) + password strength rules enforced on setup, password change, and `MIRU_ADMIN_PASSWORD` |
@@ -52,7 +52,7 @@ Principal lookup order when `AUTH_MODE != NONE`:
 
 | Control | Path | Contract |
 |---|---|---|
-| Security headers & CSP | `src/main/kotlin/app/hononeko/miru/http/SecurityHeaders.kt` | Strict `default-src 'none'` CSP on `/api/*`, `/healthz`, `/readyz`, `/metrics`; SPA CSP extracts SHA-256 hashes of inline `<script>` tags from `index.html` at startup; sets `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy` |
+| Security headers & CSP | `src/main/kotlin/app/hononeko/miru/http/SecurityHeaders.kt` | Strict `default-src 'none'` CSP on `/api/*`, `/tautulli/*`, `/healthz`, `/readyz`, `/metrics`; SPA CSP extracts SHA-256 hashes of inline `<script>` tags from `index.html` at startup; sets `nosniff`, `DENY`, `Referrer-Policy`, `Permissions-Policy` |
 | Request body limits | `src/main/kotlin/app/hononeko/miru/http/RequestBodyLimit.kt`, `src/main/kotlin/app/hononeko/miru/Application.kt` | Caps JSON/general endpoints at 64 KiB (`DEFAULT_JSON_BODY_LIMIT_BYTES` -> RFC 7807 `413`), exempting avatar `PUT` uploads (512 KiB in `AuthRoutes.kt`) and Tautulli multipart imports (`256 MiB + 16 MiB` in `AdminImportRoutes.kt`) |
 | Query/token redaction | `src/main/kotlin/app/hononeko/miru/http/RequestLogging.kt`, `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Request logs record path only and strip query/fragment from `Location` redirects so OIDC `state`/`nonce`/ID tokens and Tautulli `apikey` never hit logs |
 | Avatar SSRF defense | `src/main/kotlin/app/hononeko/miru/artwork/IpAddressSafety.kt`, `src/main/kotlin/app/hononeko/miru/artwork/PinnedHttpsAvatarFetcher.kt` | Allowlisted avatar hosts (`plex.tv`, `gravatar.com`, `secure.gravatar.com`, Photon Plex path), DNS-pinned HTTPS connect, private/loopback/link-local IP blocking |

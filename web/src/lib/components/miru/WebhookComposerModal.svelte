@@ -26,6 +26,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner, stepSlide } from '$lib/motion';
+	import { formatDisambiguatedServerName, getServerDisambiguator } from '$lib/serverLabels';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 	import WebhookEventPicker, { type EventPickerInvalidField } from './WebhookEventPicker.svelte';
 	import {
@@ -568,7 +569,8 @@
 	}
 
 	function serverLabel(serverId: string): string {
-		return availableServers.find((srv) => srv.id === serverId)?.name ?? serverId;
+		const matched = availableServers.find((srv) => srv.id === serverId);
+		return matched ? formatDisambiguatedServerName(matched, availableServers) : serverId;
 	}
 
 	async function handleSendTest() {
@@ -942,6 +944,7 @@
 						>
 							{#each availableServers as srv (srv.id)}
 								{@const selected = formServerIds.includes(srv.id)}
+								{@const disambiguator = getServerDisambiguator(srv, availableServers)}
 								<button
 									type="button"
 									aria-pressed={selected}
@@ -977,6 +980,9 @@
 												)}
 											>
 												{srv.name}
+												{#if disambiguator}
+													<span class="ml-1 font-mono font-normal text-fg-muted">({disambiguator})</span>
+												{/if}
 											</span>
 											<span class="mt-0.5 flex items-center gap-1.5 text-xs text-fg-muted">
 												<span>{serverTypeLabel(srv.serverType)}</span>

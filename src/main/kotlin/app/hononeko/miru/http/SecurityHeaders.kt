@@ -115,6 +115,8 @@ fun Application.installSecurityHeaders(webContentSecurityPolicy: String) {
 private fun isApiOrSystemPath(path: String): Boolean =
     path == "/api" ||
         path.startsWith("/api/") ||
+        path == "/tautulli" ||
+        path.startsWith("/tautulli/") ||
         path == "/healthz" ||
         path == "/readyz" ||
         path == "/metrics"

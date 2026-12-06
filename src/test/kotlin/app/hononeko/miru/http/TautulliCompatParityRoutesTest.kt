@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamTechnicalInfo
@@ -153,7 +154,6 @@ private class ParityHarness(
     val activeSessions = ExposedActiveSessionRepository(dbHandle)
     val liveTechnical = LinkedHashMap<ActiveSessionKey, StreamTechnicalInfo>()
     var nowMs: Long = PARITY_NOW_MS
-    var serverId: Either<MiruError, String> = PARITY_SERVER_ID.right()
     var plexAdapter: MediaServerAdapter? = null
     private val ids = AtomicInteger()
 
@@ -162,13 +162,12 @@ private class ParityHarness(
             playbackHistoryRepository = history,
             userRepository = users,
             libraryRepository = library,
-            serverIdProvider = { serverId },
+            mediaServerRepository = servers,
+            adapterResolver = ServerAdapterResolver.of(adapterForServer = { id -> if (id == PARITY_SERVER_ID) plexAdapter else null }),
             clock = { nowMs },
             authAccountRepository = accounts,
-            plexAdapter = { plexAdapter },
             activeSessionRepository = activeSessions,
             liveTechnicalProvider = { liveTechnical.toMap() },
-            mediaServerRepository = servers,
             serverInfoCacheTtlMs = 60_000L,
         )
 
@@ -376,8 +375,11 @@ private fun ApplicationTestBuilder.setupParityApp(harness: ParityHarness) {
     }
 }
 
-private suspend fun HttpClient.apiV2(vararg params: Pair<String, Any>): HttpResponse =
-    get("/api/v2") {
+private suspend fun HttpClient.apiV2(
+    vararg params: Pair<String, Any>,
+    serverRef: String = "home-plex",
+): HttpResponse =
+    get("/tautulli/$serverRef/api/v2") {
         params.forEach { (name, value) -> parameter(name, value) }
     }
 
@@ -813,10 +815,10 @@ class TautulliCompatParityRoutesTest :
                     httpsInfo.getValue("pms_port").jsonPrimitive.int shouldBe 443
                     httpsInfo.getValue("pms_url") shouldBe JsonPrimitive("https://plex.example.com")
 
-                    // Unknown serverId with no DB record and no adapter returns 502 error envelope
-                    harness.serverId = "srv-missing".right()
-                    val missingResp = client.apiV2("apikey" to harness.adminKey, "cmd" to "get_server_info")
-                    missingResp.status shouldBe HttpStatusCode.BadGateway
+                    // Unknown serverRef returns 404 error envelope
+                    val missingResp =
+                        client.apiV2("apikey" to harness.adminKey, "cmd" to "get_server_info", serverRef = "srv-missing")
+                    missingResp.status shouldBe HttpStatusCode.NotFound
                     missingResp.responseObj().resResult shouldBe "error"
                 }
             }

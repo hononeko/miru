@@ -28,6 +28,7 @@ class MediaServerStatusService(
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository? = null,
     private val encryptionKey: String? = null,
+    private val tautulliCompatEnabled: Boolean = false,
 ) {
     suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersResponse> {
         if (principal.isAdmin()) {
@@ -189,9 +190,10 @@ class MediaServerStatusService(
         val canDisconnect = matchedRecord != null && !envManaged && (configured || hasStoredToken)
         val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
 
+        val resolvedSlug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug()
         return AdminServerStatusDto(
             id = resolvedId,
-            slug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug(),
+            slug = resolvedSlug,
             name = serverName,
             serverType = runtime.serverType,
             configured = configured,
@@ -210,6 +212,7 @@ class MediaServerStatusService(
             canDisconnect = canDisconnect,
             canRemove = canRemove,
             dataSummary = resolvedId?.let { (dataCounts[it] ?: ServerDataCounts()).toSummaryDto() },
+            tautulliBasePath = resolveTautulliBasePath(runtime.serverType, resolvedSlug, resolvedId),
         )
     }
 
@@ -245,9 +248,10 @@ class MediaServerStatusService(
         val envManaged = rawEnvKey != null
         val envKey = rawEnvKey?.takeUnless { it == "ENV" }
         val hasStoredToken = !record.encryptedToken.isNullOrBlank()
+        val resolvedSlug = record.slug.takeIf { it.isNotBlank() }
         return AdminServerStatusDto(
             id = record.id,
-            slug = record.slug.takeIf { it.isNotBlank() },
+            slug = resolvedSlug,
             name = record.name,
             serverType = record.serverType.lowercase(),
             configured = false,
@@ -270,7 +274,19 @@ class MediaServerStatusService(
             canDisconnect = !envManaged && hasStoredToken,
             canRemove = !envManaged && !hasStoredToken,
             dataSummary = (dataCounts[record.id] ?: ServerDataCounts()).toSummaryDto(),
+            tautulliBasePath = resolveTautulliBasePath(record.serverType, resolvedSlug, record.id),
         )
+    }
+
+    private fun resolveTautulliBasePath(
+        serverType: String,
+        slug: String?,
+        resolvedId: String?,
+    ): String? {
+        if (!tautulliCompatEnabled) return null
+        if (!serverType.equals("plex", ignoreCase = true)) return null
+        val ref = slug?.takeIf { it.isNotBlank() } ?: resolvedId?.takeIf { it.isNotBlank() } ?: return null
+        return "/tautulli/$ref"
     }
 
     private fun ServerDataCounts.toSummaryDto(): ServerDataSummaryDto =

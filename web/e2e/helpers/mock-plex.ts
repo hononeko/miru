@@ -65,6 +65,14 @@ export interface TerminatedMockSession {
 	reason: string;
 }
 
+export interface MockOAuthResource {
+	name: string;
+	machineId: string;
+	baseUrl: string;
+	port: number;
+	token: string;
+}
+
 export interface MockPlexServer {
 	readonly port: number;
 	readonly baseUrl: string;
@@ -73,6 +81,7 @@ export interface MockPlexServer {
 	readonly machineId: string;
 	setActiveSessions(sessions: MockPlexSession[]): void;
 	setSharedServers(shares: MockSharedServer[]): void;
+	setAdditionalOAuthResources(resources: MockOAuthResource[]): void;
 	getTerminatedSessions(): TerminatedMockSession[];
 	clearTerminatedSessions(): void;
 	setTerminationEnabled(enabled: boolean): void;
@@ -695,6 +704,7 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 	// PIN OAuth state
 	let nextPinId = 9001;
 	let autoAuthorizeAfterPolls = options.autoAuthorizeAfterPolls ?? 1;
+	let additionalOAuthResources: MockOAuthResource[] = [];
 	const pins = new Map<
 		number,
 		{ id: number; code: string; clientIdentifier: string; pollCount: number; authorized: boolean }
@@ -784,7 +794,7 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 			return;
 		}
 
-		// Token check for authenticated endpoints
+			// Token check for authenticated endpoints
 		const reqToken = req.headers['x-plex-token'] ?? url.searchParams.get('X-Plex-Token');
 		if (reqToken !== token) {
 			sendJson(res, 401, { error: 'Unauthorized mock Plex token' });
@@ -793,6 +803,28 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 
 		// Plex.tv discovery & user enrichment
 		if (pathname === '/api/v2/resources') {
+			const extraResources = additionalOAuthResources.map((extra) => ({
+				name: extra.name,
+				product: 'Plex Media Server',
+				productVersion: '1.41.0.8994',
+				platform: 'Linux',
+				clientIdentifier: extra.machineId,
+				provides: 'server',
+				owned: true,
+				accessToken: extra.token,
+				presence: true,
+				connections: [
+					{
+						protocol: 'http',
+						address: '127.0.0.1',
+						port: extra.port,
+						uri: extra.baseUrl,
+						local: true,
+						relay: false,
+						IPv6: false
+					}
+				]
+			}));
 			sendJson(res, 200, [
 				{
 					name: serverName,
@@ -815,7 +847,8 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 							IPv6: false
 						}
 					]
-				}
+				},
+				...extraResources
 			]);
 			return;
 		}
@@ -1095,6 +1128,9 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 				...s,
 				sharedSectionKeys: s.sharedSectionKeys ? [...s.sharedSectionKeys] : undefined
 			}));
+		},
+		setAdditionalOAuthResources(resources: MockOAuthResource[]) {
+			additionalOAuthResources = [...resources];
 		},
 		getTerminatedSessions() {
 			return terminatedSessions.map((t) => ({ ...t }));

@@ -36,12 +36,11 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin`);
 
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
-		const jellyfinRow = serversSection.locator('> div > div').filter({ hasText: 'Jellyfin' });
-		await expect(jellyfinRow).toContainText('Not configured');
-		await expect(jellyfinRow).not.toContainText('JELLYFIN_URL');
+		await expect(serversSection).toContainText('No media servers connected yet');
+		await expect(serversSection).not.toContainText('JELLYFIN_URL');
 
 		// 1. Non-admin approval is rejected cleanly
-		await jellyfinRow.getByRole('button', { name: 'Connect Jellyfin' }).click();
+		await serversSection.getByRole('button', { name: 'Connect Jellyfin' }).click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByText('Connect Jellyfin Server')).toBeVisible();
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJellyfin.baseUrl);
@@ -69,6 +68,7 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
 
+		const jellyfinRow = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Studio Jellyfin' });
 		await expect(jellyfinRow).toContainText('Connected');
 		await expect(jellyfinRow).toContainText('Stored · encrypted');
 		await expect(jellyfinRow).toContainText('Studio Jellyfin');

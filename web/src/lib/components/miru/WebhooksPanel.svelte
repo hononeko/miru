@@ -33,6 +33,7 @@
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { cn } from '$lib/utils';
 	import WebhookComposerModal from './WebhookComposerModal.svelte';
 	import { EVENT_LABELS, activeThresholdSummaries, type ScopeableServer } from './webhookCatalog';
@@ -199,7 +200,8 @@
 	});
 
 	function serverLabel(serverId: string): string {
-		return availableServers.find((srv) => srv.id === serverId)?.name ?? serverId;
+		const matched = availableServers.find((srv) => srv.id === serverId);
+		return matched ? formatDisambiguatedServerName(matched, availableServers) : serverId;
 	}
 
 	function loadDeliveries(

@@ -108,7 +108,7 @@ export const queryKeys = {
 
 	liveRecent: (serverId: string | null) => `live:recent:${serverId ?? 'all'}`,
 
-	livePlexStatus: () => 'live:plexStatus',
+	liveAdminServers: () => 'live:adminServers',
 
 	adminConsole: () => 'admin:console',
 

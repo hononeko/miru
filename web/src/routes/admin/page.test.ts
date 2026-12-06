@@ -1074,7 +1074,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(screen.getByText('Environment-managed server configuration active (MEDIA_SERVER_*)')).toBeTruthy();
 		});
 		expect(screen.queryByRole('button', { name: /Connect Jellyfin|Reconnect Jellyfin/ })).toBeNull();
-		expect(screen.getByText('Env managed')).toBeTruthy();
+		expect(screen.getByText(/Managed by config/)).toBeTruthy();
 	});
 
 	it('shows error states for Quick Connect disabled, non-admin rejection, and expired code, then completes happy path and refreshes stores', async () => {
@@ -1578,8 +1578,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows Env managed and is strictly read-only (no overflow menu, Disconnect, or Remove)
-		expect(screen.getAllByText('Env managed').length).toBeGreaterThanOrEqual(1);
+		// Env-managed row shows Managed by config / Environment and is strictly read-only (no overflow menu, Disconnect, or Remove)
+		expect(screen.getAllByText(/Managed by config/).length).toBeGreaterThanOrEqual(1);
+		expect(screen.getAllByText('Environment').length).toBeGreaterThanOrEqual(1);
 		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
@@ -1718,13 +1719,13 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		expect(screen.getAllByText('External:').length).toBe(1);
 		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
 
-		// Stored Jellyfin has overflow menu with Edit external URL
+		// Stored Jellyfin has overflow menu with Edit server
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
 		const jfMenu = await waitFor(() => screen.getByRole('menu'));
-		await fireEvent.click(within(jfMenu).getByRole('menuitem', { name: 'Edit external URL' }));
+		await fireEvent.click(within(jfMenu).getByRole('menuitem', { name: 'Edit server' }));
 
 		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Edit External URL · Studio Jellyfin' })).toBeTruthy();
+			expect(screen.getByRole('heading', { name: 'Edit Server · Studio Jellyfin' })).toBeTruthy();
 		});
 
 		// Validation error from backend stays inline in sheet
@@ -1732,7 +1733,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		const dialog = screen.getByRole('dialog');
 		const extInput = within(dialog).getByLabelText(/External URL \(optional\)/i) as HTMLInputElement;
 		await fireEvent.input(extInput, { target: { value: 'ftp://bad.example.com' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save External URL' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 
 		await waitFor(() => {
 			expect(screen.getByRole('alert').textContent).toContain('must use http:// or https://');
@@ -1740,7 +1741,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		// Valid save persists and shows updated External: URL
 		await fireEvent.input(extInput, { target: { value: 'https://media.example.com/jellyfin' } });
-		await fireEvent.click(screen.getByRole('button', { name: 'Save External URL' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Changes' }));
 
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/{id}', {
@@ -1748,7 +1749,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				body: { externalUrl: 'https://media.example.com/jellyfin' }
 			});
 			expect(screen.getByRole('status').textContent).toContain(
-				"Updated external URL for 'Studio Jellyfin' to https://media.example.com/jellyfin."
+				"Updated 'Studio Jellyfin' (external URL https://media.example.com/jellyfin)."
 			);
 			expect(screen.getByText('https://media.example.com/jellyfin')).toBeTruthy();
 		});
@@ -1756,7 +1757,7 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 		// Reopen and clear via Clear URL button
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));
 		const jfMenu2 = await waitFor(() => screen.getByRole('menu'));
-		await fireEvent.click(within(jfMenu2).getByRole('menuitem', { name: 'Edit external URL' }));
+		await fireEvent.click(within(jfMenu2).getByRole('menuitem', { name: 'Edit server' }));
 
 		await waitFor(() => expect(screen.getByRole('button', { name: 'Clear URL' })).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear URL' }));
@@ -1766,7 +1767,9 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 				params: { path: { id: 'srv-jf-ui' } },
 				body: { externalUrl: null }
 			});
-			expect(screen.getByRole('status').textContent).toContain("Cleared external URL for 'Studio Jellyfin'.");
+			expect(screen.getByRole('status').textContent).toContain(
+				"Updated 'Studio Jellyfin' (cleared external URL)."
+			);
 		});
 	});
 

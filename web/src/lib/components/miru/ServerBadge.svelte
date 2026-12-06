@@ -1,5 +1,6 @@
 <script lang="ts">
 	import Tag from '$components/ui/Tag.svelte';
+	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import { serversStore } from '$stores/servers.svelte';
 	import { cn } from '$lib/utils';
 
@@ -23,7 +24,15 @@
 
 	const resolvedServer = $derived(serversStore.byId(serverId));
 	const resolvedType = $derived((serverType ?? resolvedServer?.serverType ?? '').trim().toLowerCase());
-	const resolvedName = $derived((serverName ?? resolvedServer?.name ?? '').trim());
+	const resolvedRawName = $derived((serverName ?? resolvedServer?.name ?? '').trim());
+	const resolvedName = $derived.by(() => {
+		if (!resolvedRawName) return '';
+		if (!resolvedServer) return resolvedRawName;
+		return formatDisambiguatedServerName(
+			{ id: resolvedServer.id, slug: resolvedServer.slug, name: resolvedRawName },
+			serversStore.servers
+		);
+	});
 	const isDisconnected = $derived(resolvedServer !== null && !resolvedServer.configured);
 
 	const typeLabel = $derived(resolvedType ? resolvedType.toUpperCase() : 'MEDIA');

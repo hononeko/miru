@@ -390,7 +390,7 @@ describe('createMiruQuery', () => {
 		writeRouteCache('libraries:recent:all', ['Dune']);
 		writeRouteCache('libraries:hygiene:all', { totalStaleCount: 2 });
 		writeRouteCache('libraries:section:srv-1:sec-1', { title: 'Movies' });
-		writeRouteCache('live:plexStatus', { configured: false });
+		writeRouteCache('live:adminServers', { servers: [], maxServers: 10, activeCount: 0, encryptionKeyConfigured: true });
 		writeRouteCache('history:log:all', { items: [] });
 
 		await invalidateMiruQueries('libraries:');
@@ -398,12 +398,17 @@ describe('createMiruQuery', () => {
 		expect(readRouteCache('libraries:recent:all')).toBeNull();
 		expect(readRouteCache('libraries:hygiene:all')).toBeNull();
 		expect(readRouteCache('libraries:section:srv-1:sec-1')).toBeNull();
-		expect(readRouteCache('live:plexStatus')).toEqual({ configured: false });
+		expect(readRouteCache('live:adminServers')).toEqual({
+			servers: [],
+			maxServers: 10,
+			activeCount: 0,
+			encryptionKeyConfigured: true
+		});
 		expect(readRouteCache('history:log:all')).toEqual({ items: [] });
 
 		writeRouteCache('libraries:all', ['Movies']);
-		await invalidateMiruQueries('live:plexStatus', 'libraries:');
-		expect(readRouteCache('live:plexStatus')).toBeNull();
+		await invalidateMiruQueries('live:adminServers', 'libraries:');
+		expect(readRouteCache('live:adminServers')).toBeNull();
 		expect(readRouteCache('libraries:all')).toBeNull();
 		expect(readRouteCache('history:log:all')).toEqual({ items: [] });
 	});

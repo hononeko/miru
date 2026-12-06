@@ -1,0 +1,595 @@
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type { AdminServerStatusDto } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
+import { authStore } from '$stores/auth.svelte';
+import { serversStore } from '$stores/servers.svelte';
+import AdminPage from './+page.svelte';
+
+vi.mock('$app/navigation', () => ({
+	goto: vi.fn()
+}));
+
+function makeServer(overrides: Partial<AdminServerStatusDto> = {}): AdminServerStatusDto {
+	return {
+		id: 'srv-plex-1',
+		slug: 'plex-main',
+		name: 'Home Plex',
+		serverType: 'plex',
+		configured: true,
+		credentialSource: 'STORED_ENCRYPTED',
+		envManaged: false,
+		envKey: null,
+		machineId: 'mach-plex-1',
+		baseUrl: 'http://plex-1.local:32400',
+		externalUrl: null,
+		pollIntervalSeconds: 10,
+		reachable: true,
+		websocketEnabled: true,
+		websocketState: 'CONNECTED',
+		statusMessage: null,
+		lastCheckedAtMs: 1_700_000_000_000,
+		canDisconnect: true,
+		canRemove: false,
+		dataSummary: { plays: 12, users: 3, libraries: 2 },
+		tautulliBasePath: '/tautulli/plex-main',
+		...overrides
+	};
+}
+
+function setupAdminHarness(options: {
+	servers: AdminServerStatusDto[];
+	maxServers?: number;
+	activeCount?: number;
+	encryptionKeyConfigured?: boolean;
+}) {
+	authStore.principal = {
+		accountId: 'acc-1',
+		username: 'admin',
+		email: null,
+		role: 'ADMIN',
+		linkedMediaUserIds: [],
+		authSource: 'SESSION_COOKIE',
+		authProvider: 'LOCAL',
+		avatarUrl: null
+	};
+	serversStore.reset();
+	clearRouteCache();
+
+	let currentServers = [...options.servers];
+	const maxServers = options.maxServers ?? 10;
+	const encryptionKeyConfigured = options.encryptionKeyConfigured ?? true;
+
+	const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+		if (url === '/api/v1/admin/api-keys') {
+			return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/healthz') {
+			return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/readyz') {
+			return { data: { status: 'ready', checks: {} }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/api/v1/admin/system/update') {
+			return { data: { currentVersion: '2.0.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/api/v1/admin/servers') {
+			const activeCount = options.activeCount ?? currentServers.filter((s) => s.configured).length;
+			return {
+				data: {
+					servers: currentServers,
+					maxServers,
+					activeCount,
+					encryptionKeyConfigured
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}
+		if (url === '/api/v1/servers') {
+			return {
+				data: {
+					servers: currentServers
+						.filter((s) => Boolean(s.id))
+						.map((s) => ({
+							id: s.id!,
+							slug: s.slug ?? null,
+							name: s.name,
+							serverType: s.serverType,
+							configured: s.configured,
+							reachable: s.reachable,
+							websocketEnabled: s.websocketEnabled,
+							websocketState: s.websocketState,
+							externalUrl: s.externalUrl ?? null
+						}))
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}
+		if (url === '/api/v1/streams') {
+			return { data: { streams: [] }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/api/v1/admin/guardrails') {
+			return { data: { rules: [] }, response: new Response(null, { status: 200 }) };
+		}
+		if (url === '/api/v1/admin/guardrails/audit') {
+			return { data: { items: [], totalCount: 0, limit: 20, offset: 0 }, response: new Response(null, { status: 200 }) };
+		}
+		return { data: {}, response: new Response(null, { status: 200 }) };
+	}) as never);
+
+	return {
+		getSpy,
+		setServers(next: AdminServerStatusDto[]) {
+			currentServers = [...next];
+		}
+	};
+}
+
+describe('Admin multi-server management (MRU-62)', () => {
+	const originalClipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+
+	beforeEach(() => {
+		clearRouteCache();
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		vi.unstubAllGlobals();
+		if (originalClipboard) {
+			Object.defineProperty(navigator, 'clipboard', originalClipboard);
+		}
+		cleanup();
+		authStore.principal = null;
+		serversStore.reset();
+		clearRouteCache();
+		window.history.replaceState(null, '', '/admin');
+	});
+
+	it('adds a second Plex server via OAuth with already-connected servers disabled and custom slug sent', async () => {
+		const plex1 = makeServer({
+			id: 'srv-plex-1',
+			slug: 'plex-main',
+			name: 'Home Plex',
+			machineId: 'mach-plex-1'
+		});
+		const harness = setupAdminHarness({ servers: [plex1] });
+		const baseGet = harness.getSpy.getMockImplementation()!;
+
+		vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { body?: Record<string, unknown> }) => {
+			if (url === '/api/v1/admin/plex/oauth/start') {
+				return {
+					data: { pinId: 505, authUrl: 'https://app.plex.tv/auth#?pin=505', expiresAtMs: Date.now() + 60_000 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/plex/oauth/select') {
+				const plex2 = makeServer({
+					id: 'srv-plex-2',
+					slug: String(opts?.body?.slug ?? 'plex-4k'),
+					name: 'Cinema 4K Plex',
+					machineId: 'mach-plex-2',
+					baseUrl: 'http://192.168.1.99:32400',
+					tautulliBasePath: `/tautulli/${opts?.body?.slug ?? 'plex-4k'}`
+				});
+				harness.setServers([plex1, plex2]);
+				return {
+					data: {
+						serverId: 'srv-plex-2',
+						slug: plex2.slug,
+						saved: true,
+						hotReloaded: true,
+						serverName: 'Cinema 4K Plex',
+						machineId: 'mach-plex-2',
+						baseUrl: 'http://192.168.1.99:32400',
+						credentialSource: 'STORED_ENCRYPTED'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		harness.getSpy.mockImplementation((async (url: string, ...rest: unknown[]) => {
+			if (url === '/api/v1/admin/plex/oauth/poll/{pinId}') {
+				return {
+					data: { pinId: 505, status: 'AUTHORIZED', expiresAtMs: Date.now() + 60_000 },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/plex/oauth/servers') {
+				return {
+					data: {
+						pinId: 505,
+						servers: [
+							{
+								name: 'Home Plex',
+								machineId: 'mach-plex-1',
+								productVersion: '1.41.0',
+								platform: 'Linux',
+								owned: true,
+								presence: true,
+								connections: [{ uri: 'http://plex-1.local:32400', protocol: 'http', local: true, relay: false, ipv6: false }]
+							},
+							{
+								name: 'Cinema 4K Plex',
+								machineId: 'mach-plex-2',
+								productVersion: '1.41.2',
+								platform: 'Linux',
+								owned: true,
+								presence: true,
+								connections: [{ uri: 'http://192.168.1.99:32400', protocol: 'http', local: true, relay: false, ipv6: false }]
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return (baseGet as (...args: unknown[]) => unknown)(url, ...rest);
+		}) as never);
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
+
+		// Wait for OAuth poll -> server picker
+		await waitFor(() => expect(within(dialog).getByText('1. Select Plex Server')).toBeTruthy(), { timeout: 3_500 });
+
+		// Already-connected Plex server is greyed out and disabled; second server is auto-selected
+		const alreadyConnectedBtn = within(dialog).getByRole('button', { name: /Home Plex/i }) as HTMLButtonElement;
+		expect(alreadyConnectedBtn.disabled).toBe(true);
+		expect(within(alreadyConnectedBtn).getByText('Already connected')).toBeTruthy();
+
+		const slugInput = within(dialog).getByLabelText(/Custom Slug/i) as HTMLInputElement;
+		await fireEvent.input(slugInput, { target: { value: 'plex-4k' } });
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Connect Server' }));
+		await waitFor(() => expect(within(dialog).getByText('Cinema 4K Plex Saved')).toBeTruthy());
+		expect(serversStore.servers).toHaveLength(2);
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Done' }));
+		await waitFor(() => expect(screen.getByText('Cinema 4K Plex')).toBeTruthy());
+		expect(screen.getByText('2/10 active')).toBeTruthy();
+	});
+
+	it('connects a Jellyfin server manually via POST /api/v1/admin/servers/connect and surfaces 409 limit errors cleanly', async () => {
+		const plex1 = makeServer();
+		const harness = setupAdminHarness({ servers: [plex1], maxServers: 3 });
+
+		let failWith409 = true;
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { body?: Record<string, unknown> }) => {
+			if (url === '/api/v1/admin/servers/connect') {
+				if (failWith409) {
+					failWith409 = false;
+					return {
+						error: {
+							type: 'about:blank',
+							title: 'Conflict',
+							status: 409,
+							detail: 'Maximum number of monitored media servers (3) reached.'
+						},
+						response: new Response(null, { status: 409 })
+					};
+				}
+				const jf = makeServer({
+					id: 'srv-jf-manual',
+					slug: String(opts?.body?.slug ?? 'jellyfin-4k'),
+					name: String(opts?.body?.name ?? 'Studio Jellyfin'),
+					serverType: 'jellyfin',
+					machineId: 'mach-jf-manual',
+					baseUrl: String(opts?.body?.baseUrl),
+					externalUrl: (opts?.body?.externalUrl as string | undefined) ?? null,
+					tautulliBasePath: null
+				});
+				harness.setServers([plex1, jf]);
+				return {
+					data: {
+						serverId: jf.id,
+						slug: jf.slug,
+						serverName: jf.name,
+						serverType: 'jellyfin',
+						machineId: jf.machineId,
+						baseUrl: jf.baseUrl,
+						externalUrl: jf.externalUrl,
+						hotReloaded: true,
+						reachable: true
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Add server' })).toBeTruthy());
+		await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		await fireEvent.click(within(dialog).getByRole('radio', { name: /Jellyfin/i }));
+		await fireEvent.click(within(dialog).getByRole('radio', { name: /Manual API Key Connect/i }));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
+
+		await waitFor(() => expect(within(dialog).getByLabelText(/Jellyfin Server URL/i)).toBeTruthy());
+		await fireEvent.input(within(dialog).getByLabelText(/Jellyfin Server URL/i), {
+			target: { value: 'http://10.0.0.50:8096' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText(/Jellyfin API Key/i), {
+			target: { value: 'jf-secret-key-999' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText(/Custom Slug/i), {
+			target: { value: 'jellyfin-4k' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText(/Display Name/i), {
+			target: { value: 'Studio 4K' }
+		});
+		await fireEvent.input(within(dialog).getByLabelText(/External URL/i), {
+			target: { value: 'https://jf4k.example.com' }
+		});
+
+		// First attempt hits 409 limit error -> surfaced inline in modal alert banner
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		await waitFor(() => {
+			expect(within(dialog).getByRole('alert').textContent).toContain('Maximum number of monitored media servers');
+		});
+
+		// Second attempt succeeds
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		await waitFor(() => expect(within(dialog).getByText('Studio 4K Connected')).toBeTruthy());
+
+		expect(postSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/connect', {
+			body: {
+				serverType: 'jellyfin',
+				baseUrl: 'http://10.0.0.50:8096',
+				token: 'jf-secret-key-999',
+				slug: 'jellyfin-4k',
+				name: 'Studio 4K',
+				externalUrl: 'https://jf4k.example.com'
+			}
+		});
+		expect(serversStore.servers.some((s) => s.id === 'srv-jf-manual')).toBe(true);
+	});
+
+	it('disables Add server with clear explanation at maxServers limit and enforces env-managed read-only state', async () => {
+		const envPlex = makeServer({
+			id: 'srv-env',
+			slug: 'plex-env',
+			name: 'Env Plex',
+			credentialSource: 'ENV_OVERRIDE',
+			envManaged: true,
+			envKey: 'PLEX_MAIN',
+			canDisconnect: false,
+			canRemove: false,
+			tautulliBasePath: '/tautulli/plex-env'
+		});
+		const storedJf = makeServer({
+			id: 'srv-jf',
+			slug: 'jf-main',
+			name: 'Main Jellyfin',
+			serverType: 'jellyfin',
+			tautulliBasePath: null
+		});
+		const disconnectedPlex = makeServer({
+			id: 'srv-disc',
+			slug: 'plex-old',
+			name: 'Old Plex',
+			configured: false,
+			reachable: false,
+			credentialSource: 'NOT_CONFIGURED',
+			canDisconnect: false,
+			canRemove: true,
+			tautulliBasePath: '/tautulli/plex-old'
+		});
+
+		setupAdminHarness({
+			servers: [envPlex, storedJf, disconnectedPlex],
+			maxServers: 2,
+			activeCount: 2
+		});
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByTestId('server-limit-banner')).toBeTruthy());
+
+		expect(screen.getByTestId('server-limit-banner').textContent).toContain('Miru monitors up to 2 servers');
+		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
+
+		// Env-managed server shows Managed by config + Environment badges and has no overflow menu or Reconnect
+		const envRow = screen.getAllByTestId('admin-server-row')[0];
+		expect(within(envRow).getByText('Managed by config · PLEX_MAIN')).toBeTruthy();
+		expect(within(envRow).getByText('Environment')).toBeTruthy();
+		expect(within(envRow).queryByRole('button', { name: /More actions/i })).toBeNull();
+		expect(within(envRow).queryByRole('button', { name: /Reconnect/i })).toBeNull();
+
+		// Active stored server can still Reconnect (updates in place), while disconnected server is blocked at limit
+		const activeJfRow = screen.getAllByTestId('admin-server-row')[1];
+		expect((within(activeJfRow).getByRole('button', { name: 'Reconnect Jellyfin' }) as HTMLButtonElement).disabled).toBe(false);
+		const discRow = screen.getAllByTestId('admin-server-row')[2];
+		expect((within(discRow).getByRole('button', { name: 'Connect with Plex' }) as HTMLButtonElement).disabled).toBe(true);
+	});
+
+	it('displays persistent slug and copyable tautulliBasePath, validates slug inline, and updates slug via Edit server', async () => {
+		const writeText = vi.fn().mockResolvedValue(undefined);
+		Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText } });
+
+		const plex1 = makeServer({ id: 'srv-1', slug: 'plex-main', name: 'Main Plex', tautulliBasePath: '/tautulli/plex-main' });
+		const plex2 = makeServer({ id: 'srv-2', slug: 'plex-4k', name: '4K Plex', tautulliBasePath: '/tautulli/plex-4k' });
+		const jf = makeServer({ id: 'srv-3', slug: 'jf-main', name: 'Studio Jellyfin', serverType: 'jellyfin', tautulliBasePath: null });
+		const harness = setupAdminHarness({ servers: [plex1, plex2, jf] });
+
+		const patchSpy = vi.spyOn(api, 'PATCH').mockImplementation((async (url: string, opts?: { body?: { slug?: string; externalUrl?: string | null } }) => {
+			if (url === '/api/v1/admin/servers/{id}') {
+				const nextSlug = opts?.body?.slug ?? plex1.slug!;
+				const updated: AdminServerStatusDto = {
+					...plex1,
+					slug: nextSlug,
+					externalUrl: opts?.body?.externalUrl ?? plex1.externalUrl,
+					tautulliBasePath: `/tautulli/${nextSlug}`
+				};
+				harness.setServers([updated, plex2, jf]);
+				return { data: updated, response: new Response(null, { status: 200 }) };
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		await waitFor(() => expect(screen.getByText('/tautulli/plex-main')).toBeTruthy());
+
+		// Jellyfin row does NOT show Tautulli base path
+		const rows = screen.getAllByTestId('admin-server-row');
+		expect(within(rows[2]).queryByTestId('server-tautulli-base-path')).toBeNull();
+
+		// Copy Tautulli base path for Main Plex
+		await fireEvent.click(screen.getByRole('button', { name: 'Copy Tautulli base path for Main Plex' }));
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith('/tautulli/plex-main'));
+		expect(within(rows[0]).getByText('Copied')).toBeTruthy();
+
+		// Open Edit server modal and test inline validation (reserved + sibling duplicate)
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Main Plex' }));
+		const menu = await waitFor(() => screen.getByRole('menu'));
+		await fireEvent.click(within(menu).getByRole('menuitem', { name: 'Edit server' }));
+
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		const slugInput = within(dialog).getByLabelText(/Server Slug/i) as HTMLInputElement;
+		const saveBtn = within(dialog).getByRole('button', { name: 'Save Changes' }) as HTMLButtonElement;
+
+		await fireEvent.input(slugInput, { target: { value: 'tautulli' } });
+		expect(within(dialog).getByText(/reserved/i)).toBeTruthy();
+		expect(saveBtn.disabled).toBe(true);
+
+		await fireEvent.input(slugInput, { target: { value: 'plex-4k' } });
+		expect(within(dialog).getByText(/already used/i)).toBeTruthy();
+		expect(saveBtn.disabled).toBe(true);
+
+		await fireEvent.input(slugInput, { target: { value: 'cinema-primary' } });
+		expect(saveBtn.disabled).toBe(false);
+		expect(within(dialog).getByText('/tautulli/cinema-primary')).toBeTruthy();
+
+		await fireEvent.click(saveBtn);
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/servers/{id}', {
+				params: { path: { id: 'srv-1' } },
+				body: { externalUrl: null, slug: 'cinema-primary' }
+			});
+			expect(screen.getByText('/tautulli/cinema-primary')).toBeTruthy();
+		});
+	});
+
+	it('renders a Target Plex Server selector on the Import tab when multiple Plex servers exist and passes serverId', async () => {
+		const plex1 = makeServer({ id: 'srv-plex-1', slug: 'plex-living', name: 'Media Server' });
+		const plex2 = makeServer({ id: 'srv-plex-2', slug: 'plex-studio', name: 'Media Server' });
+		setupAdminHarness({ servers: [plex1, plex2] });
+
+		let runRequestBody: Record<string, unknown> | null = null;
+		const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+			const url = typeof input === 'string' ? input : input.toString();
+			if (url === '/api/v1/admin/imports/tautulli/uploads' && init?.method === 'POST') {
+				return new Response(
+					JSON.stringify({
+						uploadId: 'up-multi',
+						maxChunkBytes: 8 * 1024 * 1024,
+						maxUncompressedBytes: 1024 * 1024 * 1024,
+						expiresAtMs: Date.now() + 60_000
+					}),
+					{ status: 201, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.includes('/chunks/') && init?.method === 'PUT') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-multi', chunkIndex: 0, bytesReceived: 16 }),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/finalize') && init?.method === 'POST') {
+				return new Response(
+					JSON.stringify({ uploadId: 'up-multi', uncompressedSizeBytes: 16, finalized: true }),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.endsWith('/run') && init?.method === 'POST') {
+				runRequestBody = JSON.parse(String(init.body ?? '{}')) as Record<string, unknown>;
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-multi',
+						status: 'RUNNING',
+						dryRun: true,
+						serverId: runRequestBody.serverId,
+						createdAtMs: Date.now(),
+						updatedAtMs: Date.now(),
+						progress: {
+							phase: 'OPENING',
+							rowsRead: 0,
+							historyImported: 0,
+							historySkippedDuplicate: 0,
+							malformedRows: 0
+						},
+						report: null,
+						error: null
+					}),
+					{ status: 202, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			if (url.includes('/jobs/job-multi')) {
+				return new Response(
+					JSON.stringify({
+						jobId: 'job-multi',
+						status: 'COMPLETED',
+						dryRun: true,
+						serverId: runRequestBody?.serverId,
+						createdAtMs: Date.now(),
+						updatedAtMs: Date.now(),
+						progress: {
+							phase: 'DONE',
+							rowsRead: 10,
+							historyImported: 10,
+							historySkippedDuplicate: 0,
+							malformedRows: 0
+						},
+						report: {
+							dryRun: true,
+							serverId: String(runRequestBody?.serverId ?? ''),
+							usersDiscovered: 2,
+							usersUpserted: 0,
+							historyRowsRead: 10,
+							historyImported: 10,
+							historySkippedDuplicate: 0,
+							malformedRows: 0,
+							warnings: []
+						},
+						error: null
+					}),
+					{ status: 200, headers: { 'Content-Type': 'application/json' } }
+				);
+			}
+			return new Response(null, { status: 204 });
+		});
+		vi.stubGlobal('fetch', fetchMock);
+		vi.stubGlobal('CompressionStream', undefined);
+
+		window.history.replaceState(null, '', '/admin#import');
+		render(AdminPage);
+
+		await waitFor(() => expect(screen.getByText('Target Plex Server')).toBeTruthy());
+
+		// Open the Select dropdown and pick the second disambiguated Plex server
+		const trigger = document.getElementById('tautulli-target-server') as HTMLButtonElement;
+		expect(trigger.textContent).toContain('Media Server (plex-living)');
+		await fireEvent.click(trigger);
+
+		const secondOption = await waitFor(() => screen.getByRole('option', { name: 'Media Server (plex-studio)' }));
+		await fireEvent.pointerUp(secondOption);
+		expect(trigger.textContent).toContain('Media Server (plex-studio)');
+
+		// Select a valid SQLite file and trigger Dry Run Preview
+		const fileInput = document.querySelector('input[type="file"]') as HTMLInputElement;
+		const fakeDb = new File(['SQLite format 3\0'], 'tautulli.db', { type: 'application/x-sqlite3' });
+		await fireEvent.change(fileInput, { target: { files: [fakeDb] } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dry Run Preview' }));
+		await waitFor(() => expect(screen.getByText('Dry-run preview')).toBeTruthy());
+
+		expect(runRequestBody).toEqual({ dryRun: true, serverId: 'srv-plex-2' });
+		expect(screen.getByText('Server: Media Server (plex-studio)')).toBeTruthy();
+	});
+});

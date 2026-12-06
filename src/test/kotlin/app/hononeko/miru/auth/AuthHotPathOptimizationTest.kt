@@ -34,6 +34,7 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -118,6 +119,7 @@ private class CountingApiKeyRepository(
 ) : ApiKeyRepository by delegate {
     val findByKeyHashCalls = AtomicInteger(0)
     val findContextCalls = AtomicInteger(0)
+    var contextLookupHook: (suspend () -> Unit)? = null
     val updateLastUsedCalls = AtomicInteger(0)
     var failNextUpdateLastUsed = false
 
@@ -130,6 +132,7 @@ private class CountingApiKeyRepository(
         keyHash: String,
     ): Either<MiruError.PersistenceError, ApiKeyAuthContext?> {
         findContextCalls.incrementAndGet()
+        contextLookupHook?.invoke()
         return delegate.findApiKeyAuthContextByKeyHash(keyHash)
     }
 
@@ -759,6 +762,88 @@ class AuthHotPathOptimizationTest :
                     // Cache MUST NOT hold stale ADMIN entry after concurrent mutation
                     h.authService.principalCacheSize() shouldBe 0
                     h.authService.authenticateCookie(login.signedToken).shouldBeLeft()
+                }
+            }
+
+            test("concurrent logout and revokeApiKey invalidate after DB commit so in-flight reads cannot repopulate cache") {
+                createHotPathHarness(principalCacheTtlMs = 60_000L).use { h ->
+                    val admin = h.authService.setupInitialAdmin("admin", "StrongPass123!").shouldBeRight()
+                    val login = h.authService.login("admin", "StrongPass123!").shouldBeRight()
+                    val createdKey =
+                        h.authService
+                            .createApiKey(admin.principal.accountId, "race-key", MiruRole.ADMIN)
+                            .shouldBeRight()
+
+                    // 1. Concurrent logout during in-flight cookie DB lookup
+                    val cookieEntered = CompletableDeferred<Unit>()
+                    val cookieProceed = CompletableDeferred<Unit>()
+                    h.sessionRepo.contextLookupHook = {
+                        cookieEntered.complete(Unit)
+                        cookieProceed.await()
+                    }
+                    coroutineScope {
+                        val authJob = async { h.authService.authenticateCookie(login.signedToken) }
+                        cookieEntered.await()
+                        h.authService.logout(login.signedToken).shouldBeRight()
+                        h.sessionRepo.contextLookupHook = null
+                        cookieProceed.complete(Unit)
+                        yield()
+                        authJob.await()
+                    }
+                    h.authService.principalCacheSize() shouldBe 0
+                    h.authService.authenticateCookie(login.signedToken).shouldBeLeft()
+
+                    // 2. Concurrent revokeApiKey during in-flight API key DB lookup
+                    val keyEntered = CompletableDeferred<Unit>()
+                    val keyProceed = CompletableDeferred<Unit>()
+                    h.apiKeyRepo.contextLookupHook = {
+                        keyEntered.complete(Unit)
+                        keyProceed.await()
+                    }
+                    coroutineScope {
+                        val authJob = async { h.authService.authenticateApiKey(createdKey.rawKey) }
+                        keyEntered.await()
+                        h.authService.revokeApiKey(createdKey.record.id).shouldBeRight()
+                        h.apiKeyRepo.contextLookupHook = null
+                        keyProceed.complete(Unit)
+                        yield()
+                        authJob.await()
+                    }
+                    h.authService.principalCacheSize() shouldBe 0
+                    h.authService.authenticateApiKey(createdKey.rawKey).shouldBeLeft()
+                }
+            }
+
+            test("rejects cached cookie or API key with 401 when activity touch discovers row deleted or revoked in DB") {
+                createHotPathHarness(principalCacheTtlMs = 120_000L, lastSeenTouchThresholdMs = 60_000L).use { h ->
+                    val admin = h.authService.setupInitialAdmin("admin", "StrongPass123!").shouldBeRight()
+                    val login = h.authService.login("admin", "StrongPass123!").shouldBeRight()
+                    val createdKey =
+                        h.authService
+                            .createApiKey(admin.principal.accountId, "touch-key", MiruRole.ADMIN)
+                            .shouldBeRight()
+
+                    // Populate cache for both session and API key
+                    h.authService.authenticateCookie(login.signedToken).shouldBeRight()
+                    h.authService.authenticateApiKey(createdKey.rawKey).shouldBeRight()
+                    h.authService.principalCacheSize() shouldBe 2
+
+                    // Delete session and revoke API key directly in DB (simulating external deletion/revocation)
+                    val rawToken = TokenCrypto.verifySignedSessionToken(login.signedToken, h.authConfig.sessionSecret).shouldNotBeNull()
+                    h.sessionRepo.deleteByTokenHash(TokenCrypto.sha256Hex(rawToken)).shouldBeRight() shouldBe true
+                    h.apiKeyRepo.revoke(createdKey.record.id, h.nowMs.get()).shouldBeRight() shouldBe true
+
+                    // Advance past touch threshold (still within cache TTL): activity touch returns false -> 401 + evict
+                    h.nowMs.addAndGet(65_000L)
+                    h.authService
+                        .authenticateCookie(login.signedToken)
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.Unauthorized>()
+                    h.authService
+                        .authenticateApiKey(createdKey.rawKey)
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.Unauthorized>()
+                    h.authService.principalCacheSize() shouldBe 0
                 }
             }
         }

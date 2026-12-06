@@ -4734,6 +4734,7 @@ private fun FunSpecRootScope.authSessionTests(ctxProvider: () -> ContractContext
 
             ctx.authSessions.findByTokenHash("tok-hash-1").shouldBeRight() shouldBe s1
             ctx.authSessions.touchLastSeen("sess-2", 3_500L).shouldBeRight() shouldBe true
+            ctx.authSessions.touchLastSeen("sess-1", 5_000L).shouldBeRight() shouldBe false
             ctx.authSessions.findByTokenHash("tok-hash-2").shouldBeRight()?.lastSeenAtMs shouldBe 3_500L
 
             ctx.authSessions.deleteExpired(nowMs = 5_000L).shouldBeRight() shouldBe 1
@@ -4925,6 +4926,7 @@ private fun FunSpecRootScope.apiKeyTests(ctxProvider: () -> ContractContext) {
 
             ctx.apiKeys.revoke("key-1", 5_000L).shouldBeRight() shouldBe true
             ctx.apiKeys.findById("key-1").shouldBeRight()?.revokedAtMs shouldBe 5_000L
+            ctx.apiKeys.updateLastUsed("key-1", 6_000L).shouldBeRight() shouldBe false
 
             ctx.apiKeys.delete("key-1").shouldBeRight() shouldBe true
             ctx.apiKeys.delete("key-1").shouldBeRight() shouldBe false

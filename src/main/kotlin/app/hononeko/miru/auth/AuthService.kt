@@ -439,8 +439,8 @@ class AuthService(
                 TokenCrypto.verifySignedSessionToken(signedToken, authConfig.sessionSecret)
                     ?: return@either
             val tokenHash = TokenCrypto.sha256Hex(rawToken)
-            principalCache.invalidateByKey(CachedCredentialKind.SESSION, tokenHash)
             sessionRepository.deleteByTokenHash(tokenHash).bind()
+            principalCache.invalidateByKey(CachedCredentialKind.SESSION, tokenHash)
         }
 
     suspend fun authenticateCookie(signedToken: String): Either<MiruError, MiruPrincipal> =
@@ -631,7 +631,7 @@ class AuthService(
         kind: CachedCredentialKind,
         hash: String,
         crossinline block: suspend () -> Either<MiruError.PersistenceError, Boolean>,
-    ): Either<MiruError.PersistenceError, Unit> =
+    ): Either<MiruError, Unit> =
         when (val result = block()) {
             is Either.Left -> {
                 principalCache.invalidateByKey(kind, hash)
@@ -640,8 +640,16 @@ class AuthService(
             is Either.Right -> {
                 if (!result.value) {
                     principalCache.invalidateByKey(kind, hash)
+                    val message =
+                        when (kind) {
+                            CachedCredentialKind.SESSION -> "Session not found"
+                            CachedCredentialKind.API_KEY -> "API key has been revoked or expired"
+                            CachedCredentialKind.NO_AUTH -> "Authentication required"
+                        }
+                    Either.Left(MiruError.Unauthorized(message))
+                } else {
+                    Either.Right(Unit)
                 }
-                Either.Right(Unit)
             }
         }
 
@@ -1727,10 +1735,10 @@ class AuthService(
             val existing =
                 apiKeyRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "ApiKey", id = id))
-            principalCache.invalidateByKey(CachedCredentialKind.API_KEY, existing.keyHash)
             if (existing.revokedAtMs == null) {
                 apiKeyRepository.revoke(id, clock()).bind()
             }
+            principalCache.invalidateByKey(CachedCredentialKind.API_KEY, existing.keyHash)
         }
 
     suspend fun getPreferences(principal: MiruPrincipal): Either<MiruError, UserPreferencesResponse> =

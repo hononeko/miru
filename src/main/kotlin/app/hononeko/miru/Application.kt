@@ -382,7 +382,7 @@ internal fun createServerRuntime(
             sessionRepository = sessionRepository,
             userRepository = userRepository,
             emailLinker = emailLinker,
-            principalCacheActive = isLeader,
+            principalCacheActive = { !appConfig.leaderElection.enabled && isLeader() },
             transactionRunner = transactionRunner,
             userPreferencesRepository = userPreferencesRepository,
         )

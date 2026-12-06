@@ -28,12 +28,14 @@ import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.longParam
 import org.jetbrains.exposed.v1.core.notInList
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -933,7 +935,9 @@ class ExposedAuthSessionRepository(
         lastSeenAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("auth_session_touch_last_seen") {
-            AuthSessionsTable.update({ AuthSessionsTable.id eq id }) {
+            AuthSessionsTable.update({
+                (AuthSessionsTable.id eq id) and (AuthSessionsTable.expiresAtMs greater lastSeenAtMs)
+            }) {
                 it[AuthSessionsTable.lastSeenAtMs] = lastSeenAtMs
             } > 0
         }
@@ -1046,7 +1050,11 @@ class ExposedApiKeyRepository(
         lastUsedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("api_key_update_last_used") {
-            ApiKeysTable.update({ ApiKeysTable.id eq id }) {
+            ApiKeysTable.update({
+                (ApiKeysTable.id eq id) and
+                    ApiKeysTable.revokedAtMs.isNull() and
+                    (ApiKeysTable.expiresAtMs.isNull() or (ApiKeysTable.expiresAtMs greater longParam(lastUsedAtMs)))
+            }) {
                 it[ApiKeysTable.lastUsedAtMs] = longParam(lastUsedAtMs)
             } > 0
         }

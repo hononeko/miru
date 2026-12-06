@@ -1552,7 +1552,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/v2": {
+    "/tautulli/{serverRef}/api/v2": {
         parameters: {
             query?: never;
             header?: never;
@@ -1560,10 +1560,30 @@ export interface paths {
             cookie?: never;
         };
         /**
-         * Answer a command of Tautulli's API (administrator API keys only)
-         * @description Only there with ENABLE_TAUTULLI_COMPAT_API=true. Errors have Tautulli's format instead of Problem Details. Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa, Seerr and Maintainerr use it. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
+         * Answer a command of Tautulli's API for a specific Plex server (administrator API keys only)
+         * @description Only mounted when ENABLE_TAUTULLI_COMPAT_API=true. Targets a single Plex server resolved by its persistent slug (preferred, e.g. /tautulli/plex-main/api/v2) or immutable UUID id. Errors use Tautulli's envelope format rather than Problem Details. Non-Plex servers return 400 and unknown servers return 404. Filters of Tautulli that Miru does not support are refused rather than ignored. Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant use this endpoint. See https://github.com/hononeko/miru/blob/main/docs/tautulli-api.md.
          */
         get: operations["tautulliApi"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/tautulli/{serverRef}/info": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Redirect Seerr "Open in Tautulli" links to Miru Playback History scoped to the target Plex server
+         * @description Only mounted when ENABLE_TAUTULLI_COMPAT_API=true. Resolves serverRef (slug or UUID) to a Plex server and redirects to /history?media=<rating_key>&serverId=<resolvedId> (or /info when rating_key is missing/invalid).
+         */
+        get: operations["tautulliInfoDeepLink"];
         put?: never;
         post?: never;
         delete?: never;
@@ -3415,6 +3435,8 @@ export interface components {
             canDisconnect: boolean;
             canRemove: boolean;
             dataSummary?: components["schemas"]["ServerDataSummaryDto"] | null;
+            /** @description Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise. */
+            tautulliBasePath?: string | null;
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
@@ -9146,7 +9168,13 @@ export interface operations {
     tautulliApi: {
         parameters: {
             query: {
-                cmd: "arnold" | "get_children_metadata" | "get_history" | "get_home_stats" | "get_item_user_stats" | "get_item_watch_time_stats" | "get_metadata" | "get_tautulli_info" | "get_user_watch_time_stats" | "get_users" | "status";
+                cmd: "arnold" | "get_activity" | "get_children_metadata" | "get_history" | "get_home_stats" | "get_item_user_stats" | "get_item_watch_time_stats" | "get_libraries" | "get_libraries_table" | "get_library_names" | "get_metadata" | "get_server_info" | "get_tautulli_info" | "get_user_watch_time_stats" | "get_users" | "status";
+                /** @description Filter get_activity to a single active session by session key */
+                session_key?: string;
+                /** @description Filter get_activity to a single active session by session ID */
+                session_id?: string;
+                /** @description Substring search filter (get_libraries_table) */
+                search?: string;
                 /** @description Days (get_home_stats) */
                 time_range?: number;
                 /** @description Rows per statistic (get_home_stats) */
@@ -9156,7 +9184,7 @@ export interface operations {
                 /** @description What statistics are ranked by (get_home_stats) */
                 stats_type?: "plays" | "duration";
                 /** @description Answer only this statistic (get_home_stats) */
-                stat_id?: "top_movies" | "popular_movies" | "top_tv" | "popular_tv" | "top_music" | "popular_music";
+                stat_id?: "top_movies" | "popular_movies" | "top_tv" | "popular_tv" | "top_music" | "popular_music" | "top_users";
                 /** @description Key of a library section; up to 100 values separated by commas in get_history */
                 section_id?: string;
                 /** @description ID of a Plex account, or up to 100 values separated by commas. Required by get_user_watch_time_stats, which takes one. */
@@ -9191,7 +9219,10 @@ export interface operations {
                 draw?: number;
             };
             header?: never;
-            path?: never;
+            path: {
+                /** @description Persistent server slug (preferred, e.g. plex-main) or immutable media server UUID */
+                serverRef: string;
+            };
             cookie?: never;
         };
         requestBody?: never;
@@ -9205,7 +9236,7 @@ export interface operations {
                     "application/json": components["schemas"]["TautulliResponse"];
                 };
             };
-            /** @description Unknown command, or a parameter that is not supported or not valid */
+            /** @description Invalid or non-Plex serverRef, unknown command, or an unsupported/invalid parameter */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -9232,12 +9263,14 @@ export interface operations {
                     "application/json": components["schemas"]["TautulliResponse"];
                 };
             };
-            /** @description The Tautulli API is disabled, or the requested Plex item was not found */
+            /** @description The Tautulli API is disabled, serverRef was not found, or the requested Plex item was not found */
             404: {
                 headers: {
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["TautulliResponse"];
+                };
             };
             /** @description Internal error */
             500: {
@@ -9255,6 +9288,49 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["TautulliResponse"];
+                };
+            };
+        };
+    };
+    tautulliInfoDeepLink: {
+        parameters: {
+            query?: {
+                /** @description Plex media item rating key */
+                rating_key?: string;
+            };
+            header?: never;
+            path: {
+                /** @description Persistent server slug (preferred) or immutable media server UUID */
+                serverRef: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Redirect to Playback History media details modal scoped to the resolved server */
+            302: {
+                headers: {
+                    Location?: string;
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid or non-Plex serverRef */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description The Tautulli API is disabled or serverRef was not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
         };

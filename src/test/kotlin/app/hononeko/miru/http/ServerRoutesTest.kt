@@ -141,6 +141,7 @@ private fun createServerRoutesHarness(
             websocketEnabled = false,
         ),
     jfConfig: JellyfinConfig = JellyfinConfig(websocketEnabled = false),
+    tautulliCompatEnabled: Boolean = false,
 ): ServerRoutesHarness {
     val dir = Files.createTempDirectory("miru-server-routes-test-")
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
@@ -211,6 +212,7 @@ private fun createServerRoutesHarness(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
+            tautulliCompatEnabled = tautulliCompatEnabled,
         )
     val managementService =
         MediaServerManagementService(
@@ -665,6 +667,110 @@ class ServerRoutesTest :
                 } finally {
                     statusCollector.cancel()
                     mgmtLogger.detachAppender(logAppender)
+                }
+            }
+        }
+
+        test("GET /api/v1/admin/servers exposes tautulliBasePath for Plex servers only when ENABLE_TAUTULLI_COMPAT_API=true") {
+            createServerRoutesHarness(
+                plexConfig = PlexConfig(websocketEnabled = false),
+                tautulliCompatEnabled = true,
+            ).use { enabledHarness ->
+                val (adminKey, _, _) = enabledHarness.seedAdminAndViewerKeys()
+                val encryptedPlex =
+                    CredentialCrypto
+                        .encrypt("plex-token-t", SRV_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "plex-env-mid")
+                        .shouldBeRight()
+                enabledHarness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-t",
+                            slug = "plex-main",
+                            name = "Main Plex",
+                            serverType = "plex",
+                            machineId = "plex-env-mid",
+                            baseUrl = ENV_PLEX_URL,
+                            encryptedToken = encryptedPlex,
+                            clientIdentifier = "miru-plex",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                enabledHarness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-disc",
+                            slug = "plex-archive",
+                            name = "Archive Plex",
+                            serverType = "plex",
+                            machineId = "plex-archive-mid",
+                            baseUrl = "http://plex-archive:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                enabledHarness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-t",
+                            slug = "jellyfin-main",
+                            name = "Main Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mid-1",
+                            baseUrl = "http://jf:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                enabledHarness.plexRuntime.reloadFromStoredCredentials().shouldBeRight()
+
+                testApplication {
+                    enabledHarness.setupInto(this)
+                    val adminRes =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    adminRes.servers.first { it.id == "srv-plex-t" }.tautulliBasePath shouldBe "/tautulli/plex-main"
+                    adminRes.servers.first { it.id == "srv-plex-disc" }.tautulliBasePath shouldBe "/tautulli/plex-archive"
+                    adminRes.servers.first { it.id == "srv-jf-t" }.tautulliBasePath.shouldBeNull()
+
+                    val renamed =
+                        client.patch("/api/v1/admin/servers/srv-plex-t") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"slug":"cinema-plex"}""")
+                        }
+                    renamed.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<AdminServerStatusDto>(renamed.bodyAsText()).tautulliBasePath shouldBe
+                        "/tautulli/cinema-plex"
+                }
+            }
+
+            createServerRoutesHarness(
+                plexConfig = PlexConfig(websocketEnabled = false),
+                tautulliCompatEnabled = false,
+            ).use { disabledHarness ->
+                val (adminKey, _, _) = disabledHarness.seedAdminAndViewerKeys()
+                disabledHarness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-off",
+                            slug = "plex-off",
+                            name = "Plex Off",
+                            serverType = "plex",
+                            machineId = "plex-off-mid",
+                            baseUrl = ENV_PLEX_URL,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                testApplication {
+                    disabledHarness.setupInto(this)
+                    val adminRes =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    adminRes.servers.first { it.id == "srv-plex-off" }.tautulliBasePath.shouldBeNull()
                 }
             }
         }

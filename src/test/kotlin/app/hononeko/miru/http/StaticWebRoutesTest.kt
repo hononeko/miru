@@ -87,6 +87,8 @@ class StaticWebRoutesTest :
                     client.get("/_app/immutable/chunks/missing.js").status shouldBe HttpStatusCode.NotFound
                     client.get("/%2e%2e/outside-secret.txt").status shouldBe HttpStatusCode.NotFound
                     client.get("/api/v1/does-not-exist").status shouldBe HttpStatusCode.NotFound
+                    client.get("/tautulli/plex-main/api/v2").status shouldBe HttpStatusCode.NotFound
+                    client.get("/tautulli/plex-main/info").status shouldBe HttpStatusCode.NotFound
 
                     val healthRes = client.get("/healthz")
                     healthRes.status shouldBe HttpStatusCode.OK

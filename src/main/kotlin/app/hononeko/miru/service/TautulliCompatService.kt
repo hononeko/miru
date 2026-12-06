@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.domain.error.MiruError
@@ -13,6 +14,7 @@ import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaPlayRow
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -25,6 +27,7 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import arrow.core.raise.ensureNotNull
 import java.net.URI
 import java.time.LocalDate
@@ -35,6 +38,8 @@ private const val MILLIS_PER_DAY = 86_400_000L
 private const val DEFAULT_SERVER_INFO_CACHE_TTL_MS = 60_000L
 private const val HTTP_DEFAULT_PORT = 80
 private const val HTTPS_DEFAULT_PORT = 443
+private const val MAX_SERVER_REF_LENGTH = 128
+private val SERVER_REF_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode", "track")
 private val SECTION_KEY_ORDER: Comparator<String> =
     compareBy<String>({ it.toLongOrNull() == null }, { it.toLongOrNull() ?: 0L }, { it })
@@ -209,22 +214,22 @@ data class TautulliItemUserStat(
 )
 
 /**
- * Answers the questions of Tautulli's API that Kometa and similar tools ask, from Miru's own history.
- *
- * All answers are about the connected media server, because rating keys and sections only mean something there.
+ * Answers the questions of Tautulli's API that Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant
+ * ask, from Miru's own history and live telemetry, strictly scoped to a single Plex server resolved by persistent
+ * `slug` or immutable `id`.
  */
+@Suppress("LongParameterList")
 class TautulliCompatService(
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val userRepository: UserRepository,
     private val libraryRepository: LibraryRepository,
-    private val serverIdProvider: suspend () -> Either<MiruError, String>,
+    private val mediaServerRepository: MediaServerRepository,
+    private val adapterResolver: ServerAdapterResolver = ServerAdapterResolver.of(adapterForServer = { null }),
     private val clock: () -> Long = System::currentTimeMillis,
     /** Names users by their account's name, like the rest of Miru does; it is what `friendly_name` answers. */
     private val authAccountRepository: AuthAccountRepository? = null,
-    private val plexAdapter: () -> MediaServerAdapter? = { null },
     private val activeSessionRepository: ActiveSessionRepository? = null,
     private val liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
-    private val mediaServerRepository: MediaServerRepository? = null,
     private val serverInfoCacheTtlMs: Long = DEFAULT_SERVER_INFO_CACHE_TTL_MS,
 ) {
     private data class CachedServerIdentity(
@@ -234,9 +239,42 @@ class TautulliCompatService(
 
     private val serverIdentityCache = ConcurrentHashMap<String, CachedServerIdentity>()
 
-    suspend fun homeStats(query: TautulliHomeStatsQuery): Either<MiruError, List<TautulliHomeStat>> =
+    /**
+     * Resolves a per-server Tautulli path segment ([serverRef], either persistent `slug` or immutable `id`)
+     * to a Plex [MediaServerRecord].
+     *
+     * Returns `ValidationError` (400) for syntactically invalid references or non-Plex servers (e.g. Jellyfin),
+     * and `NotFound` (404) when no server matches [serverRef].
+     */
+    suspend fun resolvePlexServer(serverRef: String): Either<MiruError, MediaServerRecord> =
         either {
-            val serverId = serverIdProvider().bind()
+            val trimmed = serverRef.trim()
+            ensure(
+                trimmed.isNotEmpty() &&
+                    trimmed.length <= MAX_SERVER_REF_LENGTH &&
+                    SERVER_REF_REGEX.matches(trimmed),
+            ) {
+                MiruError.ValidationError("Invalid server reference '$trimmed'")
+            }
+            val server =
+                ensureNotNull(mediaServerRepository.findByIdOrSlug(trimmed).bind()) {
+                    MiruError.NotFound("MediaServer", trimmed)
+                }
+            ensure(server.serverType.equals("plex", ignoreCase = true)) {
+                val label = server.slug.ifBlank { server.id }
+                MiruError.ValidationError(
+                    "Tautulli compatibility API only supports Plex servers; '$label' is a ${server.serverType} server",
+                )
+            }
+            server
+        }
+
+    suspend fun homeStats(
+        serverRef: String,
+        query: TautulliHomeStatsQuery,
+    ): Either<MiruError, List<TautulliHomeStat>> =
+        either {
+            val serverId = resolvePlexServer(serverRef).bind().id
             val includeUsers = TautulliStat.TOP_USERS in query.stats
             val includeMedia = query.stats.any { it.mediaType != null }
             val mediaTypes =
@@ -290,11 +328,12 @@ class TautulliCompatService(
         }
 
     suspend fun activity(
+        serverRef: String,
         sessionKey: String? = null,
         sessionId: String? = null,
     ): Either<MiruError, TautulliActivity> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
             val normalizedKey = sessionKey?.trim()?.takeIf { it.isNotEmpty() }
             val normalizedId = sessionId?.trim()?.takeIf { it.isNotEmpty() }
             val filtered = normalizedKey != null || normalizedId != null
@@ -351,14 +390,17 @@ class TautulliCompatService(
         }
     }
 
-    suspend fun history(query: TautulliHistoryQuery): Either<MiruError, TautulliHistory> =
+    suspend fun history(
+        serverRef: String,
+        query: TautulliHistoryQuery,
+    ): Either<MiruError, TautulliHistory> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
             val ratingKeys =
                 listOfNotNull(
                     query.ratingKeys,
-                    query.parentRatingKeys?.let { descendantKeys(it, allLeaves = false) },
-                    query.grandparentRatingKeys?.let { descendantKeys(it, allLeaves = true) },
+                    query.parentRatingKeys?.let { descendantKeys(serverId, it, allLeaves = false) },
+                    query.grandparentRatingKeys?.let { descendantKeys(serverId, it, allLeaves = true) },
                 ).reduceOrNull { left, right -> left.intersect(right) }
             val filter =
                 HistoryFilter(
@@ -396,28 +438,43 @@ class TautulliCompatService(
             )
         }
 
-    private fun Raise<MiruError>.requirePlex(): MediaServerAdapter =
-        ensureNotNull(plexAdapter()) { MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable") }
+    private suspend fun Raise<MiruError>.requirePlex(serverId: String): MediaServerAdapter =
+        ensureNotNull(adapterResolver.adapterForServer(serverId)) {
+            MiruError.UpstreamUnavailable("plex", "Plex media hierarchy is unavailable")
+        }
 
     private suspend fun Raise<MiruError>.descendantKeys(
+        serverId: String,
         keys: Set<String>,
         allLeaves: Boolean,
     ): Set<String> {
-        val adapter = requirePlex()
+        val adapter = requirePlex(serverId)
         return keys.flatMapTo(linkedSetOf()) { key ->
             adapter.fetchMediaChildren(key, allLeaves).bind().map { it.ratingKey }
         }
     }
 
-    suspend fun metadata(ratingKey: String): Either<MiruError, MediaItemDetails> =
-        either { requirePlex().fetchMediaDetails(ratingKey).bind() }
-
-    suspend fun children(ratingKey: String): Either<MiruError, List<MediaItemDetails>> =
-        either { requirePlex().fetchMediaChildren(ratingKey).bind() }
-
-    suspend fun users(): Either<MiruError, List<TautulliUserInfo>> =
+    suspend fun metadata(
+        serverRef: String,
+        ratingKey: String,
+    ): Either<MiruError, MediaItemDetails> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
+            requirePlex(serverId).fetchMediaDetails(ratingKey).bind()
+        }
+
+    suspend fun children(
+        serverRef: String,
+        ratingKey: String,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        either {
+            val serverId = resolvePlexServer(serverRef).bind().id
+            requirePlex(serverId).fetchMediaChildren(ratingKey).bind()
+        }
+
+    suspend fun users(serverRef: String): Either<MiruError, List<TautulliUserInfo>> =
+        either {
+            val serverId = resolvePlexServer(serverRef).bind().id
             val activeUsers = userRepository.findByServer(serverId).bind().filterNot { it.isDeactivated }
             val named = namedUsers(activeUsers.map { it.id }).bind()
             val accessByExternalId =
@@ -450,20 +507,16 @@ class TautulliCompatService(
             }
         }
 
-    suspend fun serverInfo(): Either<MiruError, TautulliServerInfo> =
+    suspend fun serverInfo(serverRef: String): Either<MiruError, TautulliServerInfo> =
         either {
-            val serverId = serverIdProvider().bind()
-            val dbRecord = mediaServerRepository?.findById(serverId)?.bind()
-            val identity = fetchCachedServerIdentity(serverId)
-            if (dbRecord == null && identity == null) {
-                raise(MiruError.UpstreamUnavailable("plex", "Plex server information is unavailable"))
-            }
-            val parsedUrl = parseServerUrl(dbRecord?.baseUrl)
+            val dbRecord = resolvePlexServer(serverRef).bind()
+            val identity = fetchCachedServerIdentity(dbRecord.id)
+            val parsedUrl = parseServerUrl(dbRecord.baseUrl)
             TautulliServerInfo(
                 identifier =
                     identity?.machineIdentifier?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
-                        ?: dbRecord?.machineId.orEmpty(),
-                name = dbRecord?.name?.trim()?.takeIf { it.isNotEmpty() } ?: identity?.friendlyName.orEmpty(),
+                        ?: dbRecord.machineId,
+                name = dbRecord.name.trim().takeIf { it.isNotEmpty() } ?: identity?.friendlyName.orEmpty(),
                 platform = identity?.platform?.trim().orEmpty(),
                 version =
                     identity?.version?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }.orEmpty(),
@@ -474,14 +527,17 @@ class TautulliCompatService(
             )
         }
 
-    suspend fun libraries(): Either<MiruError, List<LibrarySectionRecord>> =
+    suspend fun libraries(serverRef: String): Either<MiruError, List<LibrarySectionRecord>> =
         either {
-            libraryRepository.findSectionsByServer(serverIdProvider().bind()).bind()
+            libraryRepository.findSectionsByServer(resolvePlexServer(serverRef).bind().id).bind()
         }
 
-    suspend fun librariesTable(query: TautulliLibrariesTableQuery): Either<MiruError, TautulliLibrariesTable> =
+    suspend fun librariesTable(
+        serverRef: String,
+        query: TautulliLibrariesTableQuery,
+    ): Either<MiruError, TautulliLibrariesTable> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
             val sections = libraryRepository.findSectionsByServer(serverId).bind()
             val summariesBySection = playbackHistoryRepository.summarizeByLibrarySection(serverId).bind()
             val allRows =
@@ -528,7 +584,7 @@ class TautulliCompatService(
         if (cached != null && now - cached.fetchedAtMs < serverInfoCacheTtlMs) {
             return cached.identity
         }
-        val fresh = plexAdapter()?.checkHealth()?.getOrNull() ?: return null
+        val fresh = adapterResolver.adapterForServer(serverId)?.checkHealth()?.getOrNull() ?: return null
         serverIdentityCache[serverId] = CachedServerIdentity(identity = fresh, fetchedAtMs = now)
         return fresh
     }
@@ -592,12 +648,13 @@ class TautulliCompatService(
      * key, or a show or artist, whose plays are those of its episodes or tracks.
      */
     suspend fun itemWatchTimeStats(
+        serverRef: String,
         ratingKey: String,
         queryDays: List<Int> = TAUTULLI_DEFAULT_QUERY_DAYS,
     ): Either<MiruError, List<TautulliWatchTime>> =
         either {
             val windows = WatchTimeWindows(queryDays, clock())
-            forEachItemPlay(serverIdProvider().bind(), ratingKey, windows::record)
+            forEachItemPlay(resolvePlexServer(serverRef).bind().id, ratingKey, windows::record)
             windows.result()
         }
 
@@ -610,9 +667,12 @@ class TautulliCompatService(
         }
 
     /** The users who played an item, most plays first, then most watched time. */
-    suspend fun itemUserStats(ratingKey: String): Either<MiruError, List<TautulliItemUserStat>> =
+    suspend fun itemUserStats(
+        serverRef: String,
+        ratingKey: String,
+    ): Either<MiruError, List<TautulliItemUserStat>> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
             val plays = HashMap<String, Int>()
             val seconds = HashMap<String, Long>()
             forEachItemPlay(serverId, ratingKey) { row ->
@@ -632,11 +692,12 @@ class TautulliCompatService(
 
     /** The watch time of the user with the Plex account ID [externalUserId] in each window of [queryDays]. */
     suspend fun userWatchTimeStats(
+        serverRef: String,
         externalUserId: String,
         queryDays: List<Int> = TAUTULLI_DEFAULT_QUERY_DAYS,
     ): Either<MiruError, List<TautulliWatchTime>> =
         either {
-            val serverId = serverIdProvider().bind()
+            val serverId = resolvePlexServer(serverRef).bind().id
             val windows = WatchTimeWindows(queryDays, clock())
             val user = userRepository.findByExternalId(serverId, externalUserId).bind()
             if (user != null) {

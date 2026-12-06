@@ -13,7 +13,6 @@ import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
-import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
@@ -34,24 +33,20 @@ internal fun createTautulliCompatService(
     playbackHistoryRepository: PlaybackHistoryRepository,
     userRepository: UserRepository,
     libraryRepository: LibraryRepository,
+    mediaServerRepository: MediaServerRepository,
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository?,
     activeSessionRepository: ActiveSessionRepository? = null,
-    mediaServerRepository: MediaServerRepository? = null,
 ): TautulliCompatService =
     TautulliCompatService(
         playbackHistoryRepository = playbackHistoryRepository,
         userRepository = userRepository,
         libraryRepository = libraryRepository,
-        serverIdProvider = {
-            mediaServerRegistry.runtimeForServerType("plex")?.serverIdProvider?.invoke()
-                ?: arrow.core.Either.Left(MiruError.UpstreamUnavailable("plex", "No Plex server configured"))
-        },
-        plexAdapter = { mediaServerRegistry.runtimeForServerType("plex")?.adapter?.currentDelegate() },
+        mediaServerRepository = mediaServerRepository,
+        adapterResolver = mediaServerRegistry,
         authAccountRepository = authAccountRepository,
         activeSessionRepository = activeSessionRepository,
         liveTechnicalProvider = { mediaServerRegistry.currentLiveTechnical() },
-        mediaServerRepository = mediaServerRepository,
     )
 
 @Suppress("LongParameterList")

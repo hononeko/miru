@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.publicApi
 import app.hononeko.miru.auth.requireApiKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistorySortDirection
@@ -21,8 +22,10 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.Parameters
+import io.ktor.http.encodeURLParameter
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
+import io.ktor.server.response.respondRedirect
 import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -115,8 +118,10 @@ private data class TautulliAnswer(
 )
 
 /**
- * The part of Tautulli's API v2 that Kometa and similar tools use. Errors have Tautulli's format rather than Problem
- * Details, and the API key may be in the query, so nothing here may log the request URI.
+ * The part of Tautulli's API v2 that Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant use,
+ * mounted per Plex server under `/tautulli/{serverRef}/api/v2` (with Seerr deep-links under
+ * `/tautulli/{serverRef}/info`). Errors on `/api/v2` have Tautulli's format rather than Problem Details,
+ * and the API key may be in the query, so nothing here may log the request URI.
  */
 fun Route.tautulliCompatRoutes(
     tautulliCompatService: TautulliCompatService,
@@ -130,30 +135,43 @@ fun Route.tautulliCompatRoutes(
         forbiddenMessage = "The apikey must belong to an administrator",
         onError = { call, error -> call.respondTautulliError(error) },
     ) {
-        get("/api/v2") {
+        get("/tautulli/{serverRef}/api/v2") {
+            val serverRef = call.parameters["serverRef"].orEmpty()
             val params = call.request.queryParameters
             val outcome: Either<MiruError, TautulliAnswer> =
                 try {
                     either<MiruError, TautulliAnswer> {
+                        tautulliCompatService.resolvePlexServer(serverRef).bind()
                         val command = requireCommand(params)
                         rejectUnsupported(command, params)
                         when (command) {
                             "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
-                            "get_server_info" -> TautulliAnswer(tautulliCompatService.serverInfo().bind().toTautulliServerInfo())
-                            "get_activity" -> activity(params, tautulliCompatService)
-                            "get_libraries" -> TautulliAnswer(tautulliCompatService.libraries().bind().toTautulliLibraries())
-                            "get_library_names" -> TautulliAnswer(tautulliCompatService.libraries().bind().toTautulliLibraryNames())
-                            "get_libraries_table" -> librariesTable(params, tautulliCompatService)
+                            "get_server_info" -> TautulliAnswer(tautulliCompatService.serverInfo(serverRef).bind().toTautulliServerInfo())
+                            "get_activity" -> activity(serverRef, params, tautulliCompatService)
+                            "get_libraries" -> TautulliAnswer(tautulliCompatService.libraries(serverRef).bind().toTautulliLibraries())
+                            "get_library_names" ->
+                                TautulliAnswer(tautulliCompatService.libraries(serverRef).bind().toTautulliLibraryNames())
+                            "get_libraries_table" -> librariesTable(serverRef, params, tautulliCompatService)
                             "get_metadata" ->
-                                TautulliAnswer(tautulliCompatService.metadata(requiredId(params, "rating_key")).bind().toTautulliMetadata())
+                                TautulliAnswer(
+                                    tautulliCompatService
+                                        .metadata(serverRef, requiredId(params, "rating_key"))
+                                        .bind()
+                                        .toTautulliMetadata(),
+                                )
                             "get_children_metadata" ->
-                                TautulliAnswer(tautulliCompatService.children(requiredId(params, "rating_key")).bind().toTautulliChildren())
-                            "get_users" -> TautulliAnswer(tautulliCompatService.users().bind().toTautulliUsers())
-                            "get_home_stats" -> homeStats(params, tautulliCompatService)
-                            "get_history" -> history(params, tautulliCompatService, watchedThresholdPercent)
-                            "get_item_watch_time_stats" -> itemWatchTimeStats(params, tautulliCompatService)
-                            "get_item_user_stats" -> itemUserStats(params, tautulliCompatService)
-                            "get_user_watch_time_stats" -> userWatchTimeStats(params, tautulliCompatService)
+                                TautulliAnswer(
+                                    tautulliCompatService
+                                        .children(serverRef, requiredId(params, "rating_key"))
+                                        .bind()
+                                        .toTautulliChildren(),
+                                )
+                            "get_users" -> TautulliAnswer(tautulliCompatService.users(serverRef).bind().toTautulliUsers())
+                            "get_home_stats" -> homeStats(serverRef, params, tautulliCompatService)
+                            "get_history" -> history(serverRef, params, tautulliCompatService, watchedThresholdPercent)
+                            "get_item_watch_time_stats" -> itemWatchTimeStats(serverRef, params, tautulliCompatService)
+                            "get_item_user_stats" -> itemUserStats(serverRef, params, tautulliCompatService)
+                            "get_user_watch_time_stats" -> userWatchTimeStats(serverRef, params, tautulliCompatService)
                             "status" -> TautulliAnswer(EMPTY_DATA, message = "Ok")
                             else -> TautulliAnswer(JsonPrimitive("Get to the chopper!"))
                         }
@@ -167,6 +185,30 @@ fun Route.tautulliCompatRoutes(
             outcome.fold(
                 ifLeft = { error -> call.respondTautulliError(error) },
                 ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.data) },
+            )
+        }
+    }
+
+    publicApi {
+        get("/tautulli/{serverRef}/info") {
+            val serverRef = call.parameters["serverRef"].orEmpty()
+            tautulliCompatService.resolvePlexServer(serverRef).fold(
+                ifLeft = { error -> call.respondError(error) },
+                ifRight = { server ->
+                    val rawRatingKey = call.request.queryParameters["rating_key"]?.trim().orEmpty()
+                    val encodedServerId = server.id.encodeURLParameter()
+                    val target =
+                        when {
+                            rawRatingKey.isNotEmpty() && INFO_RATING_KEY_REGEX.matches(rawRatingKey) ->
+                                "/history?media=$rawRatingKey&serverId=$encodedServerId"
+                            rawRatingKey.isNotEmpty() ->
+                                "/info?rating_key=${rawRatingKey.encodeURLParameter()}&serverId=$encodedServerId"
+                            else ->
+                                "/info?serverId=$encodedServerId"
+                        }
+                    call.response.header(HttpHeaders.CacheControl, "no-store")
+                    call.respondRedirect(target, permanent = false)
+                },
             )
         }
     }
@@ -192,12 +234,14 @@ private fun Raise<MiruError>.rejectUnsupported(
 }
 
 private suspend fun Raise<MiruError>.activity(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
 ): TautulliAnswer =
     TautulliAnswer(
         service
             .activity(
+                serverRef = serverRef,
                 sessionKey = params.text("session_key"),
                 sessionId = params.text("session_id"),
             ).bind()
@@ -205,6 +249,7 @@ private suspend fun Raise<MiruError>.activity(
     )
 
 private suspend fun Raise<MiruError>.librariesTable(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
 ): TautulliAnswer {
@@ -227,10 +272,11 @@ private suspend fun Raise<MiruError>.librariesTable(
             length = int(params, "length", default = DEFAULT_HISTORY_LENGTH, range = 1..MAX_HISTORY_LENGTH),
         )
     val draw = int(params, "draw", default = 1, range = 0..Int.MAX_VALUE)
-    return TautulliAnswer(service.librariesTable(query).bind().toTautulliLibrariesTable(draw))
+    return TautulliAnswer(service.librariesTable(serverRef, query).bind().toTautulliLibrariesTable(draw))
 }
 
 private suspend fun Raise<MiruError>.homeStats(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
 ): TautulliAnswer {
@@ -261,10 +307,11 @@ private suspend fun Raise<MiruError>.homeStats(
             sectionId = params.text("section_id"),
             userIds = boundedList(params, "user_id"),
         )
-    return TautulliAnswer(service.homeStats(query).bind().toTautulliJson(byDuration))
+    return TautulliAnswer(service.homeStats(serverRef, query).bind().toTautulliJson(byDuration))
 }
 
 private suspend fun Raise<MiruError>.history(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
     watchedThresholdPercent: Int,
@@ -298,30 +345,33 @@ private suspend fun Raise<MiruError>.history(
             length = int(params, "length", default = DEFAULT_HISTORY_LENGTH, range = 1..MAX_HISTORY_LENGTH),
         )
     val draw = int(params, "draw", default = 1, range = 0..Int.MAX_VALUE)
-    return TautulliAnswer(service.history(query).bind().toTautulliJson(draw, watchedThresholdPercent))
+    return TautulliAnswer(service.history(serverRef, query).bind().toTautulliJson(draw, watchedThresholdPercent))
 }
 
 private suspend fun Raise<MiruError>.itemWatchTimeStats(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
 ): TautulliAnswer {
     val ratingKey = itemRatingKey(params)
     val queryDays = queryDays(params)
-    return TautulliAnswer(service.itemWatchTimeStats(ratingKey, queryDays).bind().toWatchTimeJson())
+    return TautulliAnswer(service.itemWatchTimeStats(serverRef, ratingKey, queryDays).bind().toWatchTimeJson())
 }
 
 private suspend fun Raise<MiruError>.itemUserStats(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
-): TautulliAnswer = TautulliAnswer(service.itemUserStats(itemRatingKey(params)).bind().toUserStatsJson())
+): TautulliAnswer = TautulliAnswer(service.itemUserStats(serverRef, itemRatingKey(params)).bind().toUserStatsJson())
 
 private suspend fun Raise<MiruError>.userWatchTimeStats(
+    serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
 ): TautulliAnswer {
     val userId = requiredId(params, "user_id")
     val queryDays = queryDays(params)
-    return TautulliAnswer(service.userWatchTimeStats(userId, queryDays).bind().toWatchTimeJson())
+    return TautulliAnswer(service.userWatchTimeStats(serverRef, userId, queryDays).bind().toWatchTimeJson())
 }
 
 /** The rating key of the item that a command is about. Collections and playlists would need Plex to list their items. */
@@ -422,6 +472,7 @@ private fun Raise<MiruError>.date(
 }
 
 private val TAUTULLI_DATE_REGEX = Regex("""\d{4}-\d{2}-\d{2}""")
+private val INFO_RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 
 private fun invalidDate(name: String): MiruError = MiruError.ValidationError("$name must be a date like 2026-01-31")
 
@@ -431,7 +482,7 @@ private fun unsupported(parameter: String): MiruError =
 private suspend fun ApplicationCall.respondTautulliError(error: MiruError) {
     val message =
         when (error) {
-            is MiruError.ValidationError, is MiruError.Unauthorized, is MiruError.Forbidden -> error.message
+            is MiruError.ValidationError, is MiruError.Unauthorized, is MiruError.Forbidden, is MiruError.NotFound -> error.message
             else -> {
                 tautulliLogger.error("Tautulli API request failed: {}", error.message, (error as? MiruError.InternalError)?.cause)
                 error.toProblemDetails().detail

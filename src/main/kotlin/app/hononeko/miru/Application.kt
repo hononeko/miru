@@ -642,6 +642,7 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
             encryptionKey = appConfig.security.encryptionKey,
+            tautulliCompatEnabled = appConfig.tautulliCompat.enabled,
         )
     val mediaServerOnboardingService =
         MediaServerOnboardingService(
@@ -735,10 +736,10 @@ internal fun createCoreServiceWiring(
             playbackHistoryRepository = playbackHistoryRepository,
             userRepository = userRepository,
             libraryRepository = libraryRepository,
+            mediaServerRepository = mediaServerRepository,
             mediaServerRegistry = mediaServerRegistry,
             authAccountRepository = accountRepository,
             activeSessionRepository = liveActiveSessionRepository,
-            mediaServerRepository = mediaServerRepository,
         )
     val (releaseCheckHttpClient, releaseCheckService) =
         createReleaseCheckServices(appConfig, appVersion, ExposedReleaseCheckStateRepository(databaseHandle))

@@ -107,7 +107,7 @@ Miru keeps the results of stats requests (overview, user, heatmap, clients and w
 
 | Variable | Default | Description |
 | --- | --- | --- |
-| `ENABLE_TAUTULLI_COMPAT_API` | `false` | `true` answers the part of Tautulli's API that Kometa and Seerr use at `/api/v2`. See [Tautulli API](tautulli-api.md). |
+| `ENABLE_TAUTULLI_COMPAT_API` | `false` | `true` answers the part of Tautulli's API that Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant use at `/tautulli/{serverRef}/api/v2`. See [Tautulli API](tautulli-api.md). |
 
 ## Tautulli import
 

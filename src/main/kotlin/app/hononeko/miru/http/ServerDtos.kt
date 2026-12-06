@@ -50,6 +50,7 @@ data class AdminServerStatusDto(
     val canDisconnect: Boolean = false,
     val canRemove: Boolean = false,
     val dataSummary: ServerDataSummaryDto? = null,
+    val tautulliBasePath: String? = null,
 )
 
 @Serializable

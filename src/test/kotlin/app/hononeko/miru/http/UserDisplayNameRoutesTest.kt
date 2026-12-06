@@ -400,10 +400,10 @@ class UserDisplayNameRoutesTest :
                         playbackHistoryRepository = harness.history,
                         userRepository = harness.users,
                         libraryRepository = harness.library,
-                        serverIdProvider = { "srv-plex".right() },
+                        mediaServerRepository = harness.servers,
                         authAccountRepository = harness.accounts,
                     )
-                tautulli.itemUserStats("rk-1").shouldBeRight().single().user.shownName shouldBe "Grandma"
+                tautulli.itemUserStats("srv-plex", "rk-1").shouldBeRight().single().user.shownName shouldBe "Grandma"
 
                 // Renaming herself renames her everywhere
                 val mom = harness.authService.login("mom", "Mom-password-123").shouldBeRight()

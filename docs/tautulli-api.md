@@ -16,19 +16,20 @@ Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending
 
 1. Set `ENABLE_TAUTULLI_COMPAT_API=true` and restart Miru.
 2. Create an API key with the role `ADMIN` on the Admin page. Keys with the role `USER` are refused, because tools take the answers to be about everyone.
-3. Set up the tool as below.
+3. Find each Plex server's persistent **slug** (e.g. `plex-main`) and copyable base path (`/tautulli/<slug>`) on the **Admin → Servers** page (you can customize a stored server's slug via **Edit**). You can also address a server by its immutable UUID (`/tautulli/<id>`).
+4. Set up the tool as below using `/tautulli/<slug>` as the base URL or URL base.
 
-Tools send the key in the URL (`?apikey=...`). Miru does not log it, but reverse proxies usually do, so use an address that reaches Miru directly. The key is also accepted in the `X-Api-Key` header. All `/api/v2` responses include `Cache-Control: no-store`.
+Tools send the key in the URL (`?apikey=...`). Miru does not log it, but reverse proxies usually do, so use an address that reaches Miru directly. The key is also accepted in the `X-Api-Key` header. All `/tautulli/{serverRef}/api/v2` responses include `Cache-Control: no-store`.
 
 The shows of episodes and the artists of tracks come from Miru's library scan. After an upgrade from a version without this API, Miru scans the libraries once when it starts; until that is done, shows and artists are missing from the statistics.
 
 ### Kometa
 
-In Kometa's `config.yml`, use Miru's URL and the key:
+In Kometa's `config.yml`, use Miru's per-server URL (`/tautulli/<slug>`, Kometa appends `/api/v2`) and the key:
 
 ```yaml
 tautulli:
-  url: http://miru:8080
+  url: http://miru:8080/tautulli/plex-main
   apikey: miru_...
 ```
 
@@ -43,23 +44,23 @@ In Seerr, open **Settings → Plex → Tautulli Settings**:
 | Hostname or IP Address | Miru's host, for example `miru` |
 | Port | Miru's port, `8080` by default |
 | Use SSL | Only when Miru itself is served over HTTPS at that address |
-| URL Base | Empty, unless a reverse proxy serves Miru under a path such as `/miru` |
+| URL Base | `/tautulli/<slug>` (for example `/tautulli/plex-main`, or `/miru/tautulli/plex-main` if a reverse proxy serves Miru under `/miru`) |
 | API Key | The `ADMIN` key |
-| External URL | Miru's public URL (for example `https://miru.example.com`), or empty to omit the link |
+| External URL | Miru's public per-server URL (for example `https://miru.example.com/tautulli/plex-main`), or empty to omit the link |
 
 Seerr then shows how often a movie or show was played and by whom in its media pages (for administrators), and the play count and recently watched titles in its user pages. Seerr matches users by their Plex account ID, as Miru does, so Seerr users without a Plex account have no watch data. Miru's tests repeat the requests that Seerr's code makes and what it does with the answers, as of Seerr's `develop` branch of November 2026.
 
-Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{External URL}/info?rating_key=…`. Miru handles `/info?rating_key=…` and opens the item's media details modal on the Playback History page (preserving the destination across login if needed).
+Seerr uses **External URL** for its "Open in Tautulli" button, linking to `{External URL}/info?rating_key=…`. Miru handles `/tautulli/<slug>/info?rating_key=…` and redirects to `/history?media=…&serverId=…` so the item's media details modal opens on the exact Plex server (preserving the destination across login if needed).
 
 ### Maintainerr
 
-In Maintainerr's Tautulli settings, enter the direct Miru URL and an administrator API key. Use a Miru instance connected to the same Plex server as Maintainerr. Verify watch-based rule results with deletion disabled before relying on them.
+In Maintainerr's Tautulli settings, enter the direct Miru per-server URL (`http://miru:8080/tautulli/<slug>`, or `/tautulli/<slug>/api/v2` depending on the field) and an administrator API key. Point Maintainerr at the slug of the Plex server it manages. Verify watch-based rule results with deletion disabled before relying on them.
 
 Show and season history follows the current Plex episode hierarchy. Episodes removed from Plex may be absent from these grouped results. A Plex hierarchy request that fails or returns an incomplete page fails the API request.
 
 ### Homepage
 
-In Homepage's `services.yaml`, point the built-in `tautulli` widget at Miru:
+In Homepage's `services.yaml`, point the built-in `tautulli` widget at Miru's per-server base path (`/tautulli/<slug>`):
 
 ```yaml
 - Miru:
@@ -67,7 +68,7 @@ In Homepage's `services.yaml`, point the built-in `tautulli` widget at Miru:
     icon: mdi-television-play
     widget:
       type: tautulli
-      url: http://miru:8080
+      url: http://miru:8080/tautulli/plex-main
       key: miru_...
       enableUser: true
       showEpisodeNumber: true
@@ -80,14 +81,14 @@ When no streams are playing, `get_activity` returns a complete idle activity obj
 
 Homarr does not ship a native Tautulli integration, so connect Miru using a **Custom Widget** (`homarr-custom-widget-v2`).
 
-Import the template below in Homarr (**Board → Add Widget → Custom Widget → Import JSON**) and replace `http://miru:8080` and `miru_...` with your Miru address and `ADMIN` API key:
+Import the template below in Homarr (**Board → Add Widget → Custom Widget → Import JSON**) and replace `http://miru:8080/tautulli/plex-main` and `miru_...` with your Miru server base URL and `ADMIN` API key:
 
 ```json
 {
   "schema": "homarr-custom-widget-v2",
   "name": "Miru Live Activity (Tautulli API)",
   "request": {
-    "url": "http://miru:8080/api/v2?cmd=get_activity",
+    "url": "http://miru:8080/tautulli/plex-main/api/v2?cmd=get_activity",
     "method": "GET",
     "headers": {
       "X-Api-Key": "miru_..."
@@ -122,7 +123,7 @@ Import the template below in Homarr (**Board → Add Widget → Custom Widget �
 For library counts and playback summaries in a second custom widget, query `get_libraries` or `get_libraries_table`:
 
 ```text
-GET http://miru:8080/api/v2?cmd=get_libraries_table&order_column=plays&order_dir=desc
+GET http://miru:8080/tautulli/plex-main/api/v2?cmd=get_libraries_table&order_column=plays&order_dir=desc
 Header: X-Api-Key: miru_...
 ```
 
@@ -133,7 +134,7 @@ Each entry in `$.response.data.data[]` includes `section_name`, `section_type`, 
 Miru works with Home Assistant's built-in **Tautulli** integration (`pytautulli`):
 
 1. Open **Settings → Devices & Services → Add Integration → Tautulli**.
-2. Enter Miru's URL (for example `http://miru:8080`) and your `ADMIN` API key.
+2. Enter Miru's per-server URL (for example `http://miru:8080/tautulli/plex-main`) and your `ADMIN` API key.
 3. Home Assistant validates credentials via `get_server_info` (returning HTTP `401` on invalid keys so re-authentication triggers cleanly) and polls `get_activity`, `get_home_stats`, and `get_users`.
 
 Supported sensors in Home Assistant:
@@ -144,7 +145,7 @@ Supported sensors in Home Assistant:
 
 ## Commands
 
-`GET /api/v2?apikey=<key>&cmd=<command>`, with answers like `{"response": {"result": "success", "message": null, "data": …}}`.
+`GET /tautulli/{serverRef}/api/v2?apikey=<key>&cmd=<command>`, where `{serverRef}` is a Plex server's persistent `slug` (preferred) or immutable `id` (UUID), with answers like `{"response": {"result": "success", "message": null, "data": …}}`.
 
 | Command | Parameters | Used by |
 | --- | --- | --- |
@@ -175,7 +176,7 @@ Supported sensors in Home Assistant:
 ## Differences from Tautulli
 
 - **Refused parameters:** a filter that Tautulli has and Miru does not, such as `user` or `search` in `get_history`, `json_data` in `get_history` or `get_libraries_table`, or `media_type=collection` in the item commands, is an error (400). Without it, the answer would be about more plays than the tool asked for.
-- **Plex-only scope:** `/api/v2` answers for the connected Plex server. Multi-server and Jellyfin per-server routing are tracked separately.
+- **Plex-only scope:** `/tautulli/{serverRef}/api/v2` answers strictly for the Plex server identified by `{serverRef}` (persistent `slug` or immutable `id`). Unknown servers return `404`; invalid references or non-Plex servers (such as Jellyfin, whose non-numeric GUIDs are incompatible with Tautulli's numeric Plex contract) return `400`. Bare `/api/v2` was removed in 2.0.
 - **Cached/fallback `get_server_info`:** `pms_version` and `pms_platform` come from a short-TTL cached live health check against Plex. If Plex is temporarily unreachable, Miru degrades gracefully to the stored server record in its database with empty `pms_version` and `pms_platform`. `pms_url_manual`, `pms_is_remote`, and `pms_plexpass` default to `0`.
 - **Library metadata defaults:** Miru does not store Plex library agents, thumbnails, artwork paths, or per-library archival/history flags. In `get_libraries`, `get_library_names`, and `get_libraries_table`, `agent`, `thumb`, and `art` are `""`, `is_active` and `keep_history` are `1`, and `is_archived` is `0`.
 - **User metadata defaults:** `get_users` returns only active (non-deactivated) users on the connected Plex server. `shared_libraries` reflects synced Plex library access; `is_home_user`, `is_allow_sync`, `is_restricted`, and `allow_guest` default to `0`, while `is_active`, `do_notify`, and `keep_history` default to `1`.

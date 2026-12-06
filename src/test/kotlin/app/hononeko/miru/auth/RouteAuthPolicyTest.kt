@@ -300,8 +300,9 @@ class RouteAuthPolicyTest :
                     byKey["POST /api/v1/libraries/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/imports/tautulli/uploads"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
 
-                    // API-key-only Tautulli v2 route
-                    byKey["GET /api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)
+                    // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect)
+                    byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)
+                    byKey["GET /tautulli/{serverRef}/info"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
 
                     // Non-/api routes are not in the API audit list
                     audited.map { it.path }.none { it == "/healthz" || it == "/readyz" || it == "/metrics" } shouldBe true
@@ -319,16 +320,18 @@ class RouteAuthPolicyTest :
 
         test("fail-closed route-tree audit rejects unguarded HTTP and SSE /api routes and conflicting nested policies") {
             createPolicyHarness().use { h ->
-                // 1. Unguarded HTTP /api route fails audit
+                // 1. Unguarded HTTP /api and /tautulli routes fail audit
                 testApplication {
                     application {
                         installMiruAuthForTests(h.authService)
                         routing {
                             get("/healthz") { call.respondText("ok") }
                             get("/api/v1/unguarded") { call.respondText("oops") }
+                            get("/tautulli/{serverRef}/unguarded") { call.respondText("oops") }
                         }
                         val ex = shouldThrow<IllegalStateException> { verifyApiRouteAuthPolicies(this) }
                         ex.message shouldContain "GET /api/v1/unguarded"
+                        ex.message shouldContain "GET /tautulli/{serverRef}/unguarded"
                         ex.message shouldContain "missing explicit RouteAuthPolicy"
                     }
                     startApplication()

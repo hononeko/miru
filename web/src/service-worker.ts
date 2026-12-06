@@ -35,8 +35,13 @@ sw.addEventListener('fetch', (event) => {
 	const url = new URL(req.url);
 	if (url.origin !== sw.location.origin) return;
 
-	// Never intercept API calls, SSE streams, proxied artwork, or health probes
-	if (url.pathname.startsWith('/api/') || url.pathname === '/healthz' || url.pathname === '/readyz') {
+	// Never intercept API calls, Tautulli compat routes, SSE streams, proxied artwork, or health probes
+	if (
+		url.pathname.startsWith('/api/') ||
+		url.pathname.startsWith('/tautulli/') ||
+		url.pathname === '/healthz' ||
+		url.pathname === '/readyz'
+	) {
 		return;
 	}
 

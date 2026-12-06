@@ -1689,6 +1689,8 @@ export interface components {
             oidcLogoutUrl?: string | null;
             /** @description Whether first-run setup is available, that is, local auth is enabled and no account exists yet. */
             setupRequired: boolean;
+            /** @description Running Miru server version string, when available. */
+            version?: string | null;
         };
         SetupAdminRequest: {
             username: string;
@@ -2265,8 +2267,8 @@ export interface components {
             page: number;
             pageSize: number;
             /** Format: int64 */
-            totalCount: number;
-            totalPages: number;
+            totalCount?: number | null;
+            totalPages?: number | null;
         };
         HistoryMediaDto: {
             ratingKey: string;
@@ -8087,6 +8089,8 @@ export interface operations {
                 sortDir?: "asc" | "desc";
                 page?: number;
                 pageSize?: number;
+                /** @description When false, skips computing totalCount and totalPages for lightweight recent-activity peeks. */
+                includeTotal?: boolean;
             };
             header?: never;
             path?: never;

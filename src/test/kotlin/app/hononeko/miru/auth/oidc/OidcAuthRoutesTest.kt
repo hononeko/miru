@@ -542,6 +542,7 @@ class OidcAuthRoutesTest :
                             oidcLoginUrl = null,
                             oidcLogoutUrl = null,
                             setupRequired = true,
+                            version = "dev",
                         )
                 }
             }
@@ -559,6 +560,7 @@ class OidcAuthRoutesTest :
                             oidcLoginUrl = "/api/v1/auth/oidc/login",
                             oidcLogoutUrl = "/api/v1/auth/oidc/logout",
                             setupRequired = false,
+                            version = "dev",
                         )
                 }
             }

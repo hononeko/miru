@@ -34,13 +34,13 @@ class StatsInvalidatingPlaybackHistoryRepository(
         invalidatingAfter(invalidate) { delegate.insert(record) }
 
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.insertIfAbsentByImportKey(record) }
+        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.insertIfAbsentByImportKey(record) }
 
     override suspend fun insertBatchIfAbsentByImportKey(records: List<PlaybackHistoryRecord>): Either<MiruError.PersistenceError, Int> =
-        invalidatingAfter(invalidate) { delegate.insertBatchIfAbsentByImportKey(records) }
+        invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) { delegate.insertBatchIfAbsentByImportKey(records) }
 
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingAfter(invalidate) { delegate.updateMergedSession(record) }
+        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.updateMergedSession(record) }
 
     override suspend fun finalizeActiveSession(
         request: SessionFinalizationRequest,
@@ -99,7 +99,8 @@ class StatsInvalidatingUserRepository(
         id: String,
         alias: String,
         updatedAtMs: Long,
-    ): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter(invalidate) { delegate.setAliasIfUnset(id, alias, updatedAtMs) }
+    ): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.setAliasIfUnset(id, alias, updatedAtMs) }
 }
 
 /** Servers: removing one deletes its plays and users; the others rename or disconnect it. */
@@ -263,14 +264,20 @@ class StatsInvalidatingLibraryRepository(
         invalidatingAfter(invalidate) { delegate.upsertSection(section) }
 
     override suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int> =
-        invalidatingAfter(invalidate) { delegate.upsertMediaItems(items) }
+        if (items.isEmpty()) {
+            delegate.upsertMediaItems(items)
+        } else {
+            invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) { delegate.upsertMediaItems(items) }
+        }
 
     override suspend fun deleteItemsNotIn(
         serverId: String,
         sectionKey: String,
         activeRatingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Int> =
-        invalidatingAfter(invalidate) { delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys) }
+        invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) {
+            delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys)
+        }
 }
 
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =
@@ -279,17 +286,45 @@ fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): Playba
 fun LibraryRepository.invalidatingStats(cache: StatsResultCache): LibraryRepository =
     StatsInvalidatingLibraryRepository(this, cache::invalidate)
 
-fun UserRepository.invalidatingStats(cache: StatsResultCache): UserRepository = StatsInvalidatingUserRepository(this, cache::invalidate)
+fun UserRepository.invalidatingStats(
+    cache: StatsResultCache,
+    onMutated: () -> Unit = {},
+): UserRepository =
+    StatsInvalidatingUserRepository(
+        delegate = this,
+        invalidate = {
+            cache.invalidate()
+            onMutated()
+        },
+    )
 
 fun MediaServerRepository.invalidatingStats(
     cache: StatsResultCache,
     onServerDeleted: suspend () -> Unit = {},
-): MediaServerRepository = StatsInvalidatingMediaServerRepository(this, cache::invalidate, onServerDeleted)
+    onMutated: () -> Unit = {},
+): MediaServerRepository =
+    StatsInvalidatingMediaServerRepository(
+        delegate = this,
+        invalidate = {
+            cache.invalidate()
+            onMutated()
+        },
+        onServerDeleted = onServerDeleted,
+    )
 
 fun AuthAccountRepository.invalidatingStats(
     cache: StatsResultCache,
     onAccountLinksChanged: suspend (String) -> Unit = {},
-): AuthAccountRepository = StatsInvalidatingAuthAccountRepository(this, cache::invalidate, onAccountLinksChanged)
+    onMutated: () -> Unit = {},
+): AuthAccountRepository =
+    StatsInvalidatingAuthAccountRepository(
+        delegate = this,
+        invalidate = {
+            cache.invalidate()
+            onMutated()
+        },
+        onAccountLinksChanged = onAccountLinksChanged,
+    )
 
 // After the write (and strictly after commit when inside a write transaction), never before: a stats read
 // starting in between would cache the old rows under the new generation. On exception, invalidate immediately
@@ -301,6 +336,23 @@ private suspend fun <T> invalidatingAfter(
     try {
         val result = write()
         runAfterTransactionCommit(invalidate)
+        result
+    } catch (t: Throwable) {
+        invalidate()
+        throw t
+    }
+
+private suspend fun <E, T> invalidatingWhen(
+    invalidate: () -> Unit,
+    shouldInvalidate: (T) -> Boolean,
+    write: suspend () -> Either<E, T>,
+): Either<E, T> =
+    try {
+        val result = write()
+        val needsInvalidation = result.fold(ifLeft = { true }, ifRight = shouldInvalidate)
+        if (needsInvalidation) {
+            runAfterTransactionCommit(invalidate)
+        }
         result
     } catch (t: Throwable) {
         invalidate()

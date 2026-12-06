@@ -186,14 +186,18 @@
 
 	onMount(() => {
 		if (typeof window === 'undefined') return;
-		void api
-			.GET('/healthz')
-			.then((res) => {
-				if (res.data?.version) {
-					serverVersion = res.data.version;
-				}
-			})
-			.catch(() => {});
+		if (authStore.serverVersion) {
+			serverVersion = authStore.serverVersion;
+		} else {
+			void api
+				.GET('/healthz')
+				.then((res) => {
+					if (res.data?.version) {
+						serverVersion = res.data.version;
+					}
+				})
+				.catch(() => {});
+		}
 
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented) return;

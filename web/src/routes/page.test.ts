@@ -390,7 +390,7 @@ describe('Live Activity page', () => {
 		expect(await screen.findByRole('heading', { name: 'Recently Watched' })).toBeTruthy();
 		expect(await screen.findByText('Spirited Away')).toBeTruthy();
 		expect(screen.getByText('Dune')).toBeTruthy();
-		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1&w=160"]')).toBeTruthy();
 		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe('/history');
 
 		// All historical analytics (including Top Watched) live in /history, not on /
@@ -418,6 +418,7 @@ describe('Live Activity page', () => {
 						pageSize: 6,
 						sortBy: 'stopped_at',
 						sortDir: 'desc',
+						includeTotal: false,
 						serverId: 'srv-jf'
 					}
 				},

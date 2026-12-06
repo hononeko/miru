@@ -5,6 +5,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.runAfterTransactionCommit
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
@@ -268,11 +269,34 @@ interface LibraryRepository {
 class ExposedLibraryRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val isCacheActive: () -> Boolean = { false },
 ) : LibraryRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        isCacheActive: () -> Boolean = { false },
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        isCacheActive = isCacheActive,
     )
+
+    private data class DeepSyncSnapshot(
+        val deepSyncedServers: Set<String>,
+        val allKnownDeepSynced: Boolean,
+    )
+
+    private val deepSyncLock = Any()
+    private val deepSyncGeneration = java.util.concurrent.atomic.AtomicLong(0L)
+
+    @Volatile
+    private var deepSyncSnapshot: DeepSyncSnapshot? = null
+
+    fun invalidateDeepSyncCache() {
+        synchronized(deepSyncLock) {
+            deepSyncGeneration.incrementAndGet()
+            deepSyncSnapshot = null
+        }
+    }
 
     override suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit> =
         database
@@ -293,7 +317,9 @@ class ExposedLibraryRepository(
                     it[lastSyncedAtMs] = section.lastSyncedAtMs
                     it[updatedAtMs] = section.updatedAtMs
                 }
-            }.map { }
+            }.map { }.also {
+                runAfterTransactionCommit(::invalidateDeepSyncCache)
+            }
 
     override suspend fun findAllSections(): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
         readDatabase.exposedReadQuery("library_find_all_sections") {
@@ -352,7 +378,9 @@ class ExposedLibraryRepository(
                     it[totalDurationMs] = snapshot.totalDurationMs
                     it[aggregatesJson] = snapshot.aggregatesJson
                 }
-            }.map { }
+            }.map { }.also {
+                runAfterTransactionCommit(::invalidateDeepSyncCache)
+            }
 
     override suspend fun findSnapshots(
         serverId: String,
@@ -465,6 +493,8 @@ class ExposedLibraryRepository(
             upsertMediaItemBatch(enriched, preserveExistingMetadataOnConflict = false)
             upsertMediaItemBatch(unenriched, preserveExistingMetadataOnConflict = true)
             items.size
+        }.also {
+            runAfterTransactionCommit(::invalidateDeepSyncCache)
         }
     }
 
@@ -1189,6 +1219,10 @@ class ExposedLibraryRepository(
                     }
             }
             deletedCount
+        }.also { result ->
+            if (result.fold(ifLeft = { true }, ifRight = { it > 0 })) {
+                runAfterTransactionCommit(::invalidateDeepSyncCache)
+            }
         }
 
     override suspend fun replaceUserLibraryAccess(
@@ -1500,20 +1534,23 @@ class ExposedLibraryRepository(
                     emptySet()
                 }
 
-            if (missingScopedByServer.isNotEmpty()) {
-                val syncedServers = resolveDeepSyncedServers(missingScopedByServer.keys)
-                for ((serverId, missingKeys) in missingScopedByServer) {
-                    if (serverId in syncedServers) {
-                        for (rk in missingKeys) {
-                            result[serverId to rk] = false
+            if (missingScopedByServer.isNotEmpty() || missingUnscoped.isNotEmpty()) {
+                val cachedDeepSync = getOrComputeDeepSyncSnapshot()
+                if (missingScopedByServer.isNotEmpty()) {
+                    val syncedServers =
+                        cachedDeepSync?.deepSyncedServers ?: resolveDeepSyncedServers(missingScopedByServer.keys)
+                    for ((serverId, missingKeys) in missingScopedByServer) {
+                        if (serverId in syncedServers) {
+                            for (rk in missingKeys) {
+                                result[serverId to rk] = false
+                            }
                         }
                     }
                 }
-            }
-
-            if (missingUnscoped.isNotEmpty() && areAllKnownServersDeepSynced()) {
-                for (rk in missingUnscoped) {
-                    result[null to rk] = false
+                if (missingUnscoped.isNotEmpty() && (cachedDeepSync?.allKnownDeepSynced ?: areAllKnownServersDeepSynced())) {
+                    for (rk in missingUnscoped) {
+                        result[null to rk] = false
+                    }
                 }
             }
 
@@ -2126,6 +2163,53 @@ class ExposedLibraryRepository(
         return found
     }
 
+    private fun getOrComputeDeepSyncSnapshot(): DeepSyncSnapshot? {
+        if (!isCacheActive()) return null
+        deepSyncSnapshot?.let { return it }
+        val gen = deepSyncGeneration.get()
+        val sectionsByServer = HashMap<String, HashSet<String>>()
+        LibrarySectionsTable
+            .select(LibrarySectionsTable.serverId, LibrarySectionsTable.sectionKey)
+            .forEach { row ->
+                sectionsByServer
+                    .getOrPut(row[LibrarySectionsTable.serverId]) { HashSet() }
+                    .add(row[LibrarySectionsTable.sectionKey])
+            }
+        val syncedSections = loadSyncedSectionPairs(serverIds = null)
+        val serversWithSyncedData = syncedSections.mapTo(HashSet()) { it.first }
+        val allServerIds = sectionsByServer.keys + serversWithSyncedData
+        val deepSynced = HashSet<String>()
+        for (serverId in allServerIds) {
+            val sections = sectionsByServer[serverId]
+            val isSynced =
+                if (sections.isNullOrEmpty()) {
+                    serverId in serversWithSyncedData
+                } else {
+                    sections.all { sectionKey -> (serverId to sectionKey) in syncedSections }
+                }
+            if (isSynced) {
+                deepSynced += serverId
+            }
+        }
+        val allKnown =
+            syncedSections.isNotEmpty() &&
+                (
+                    sectionsByServer.isEmpty() ||
+                        sectionsByServer.all { (serverId, sections) ->
+                            sections.all { sectionKey -> (serverId to sectionKey) in syncedSections }
+                        }
+                )
+        val computed = DeepSyncSnapshot(deepSyncedServers = deepSynced, allKnownDeepSynced = allKnown)
+        if (isCacheActive()) {
+            synchronized(deepSyncLock) {
+                if (isCacheActive() && deepSyncGeneration.get() == gen) {
+                    deepSyncSnapshot = computed
+                }
+            }
+        }
+        return computed
+    }
+
     /**
      * A server has an authoritative `media_items_cache` when:
      * - it has known `library_sections` and every section has at least one row in `library_snapshots` or
@@ -2240,6 +2324,10 @@ class ExposedLibraryRepository(
                 deleted += LibrarySnapshotsTable.deleteWhere { LibrarySnapshotsTable.id inList chunk }
             }
             deleted
+        }.also { result ->
+            if (result.fold(ifLeft = { true }, ifRight = { it > 0 })) {
+                runAfterTransactionCommit(::invalidateDeepSyncCache)
+            }
         }
     }
 

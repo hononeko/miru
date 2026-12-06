@@ -23,16 +23,24 @@ describe('AuthStore provider initialization and logout', () => {
 			setupRequired: true
 		};
 
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
-			data: providers,
-			response: jsonResponse(200)
-		} as never);
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockResolvedValueOnce({
+				data: providers,
+				response: jsonResponse(200)
+			} as never)
+			.mockResolvedValueOnce({
+				data: undefined,
+				error: { title: 'Unauthorized', status: 401, detail: 'Not logged in' },
+				response: jsonResponse(401)
+			} as never);
 
 		const store = new AuthStore();
 		await store.init();
 
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(getSpy).toHaveBeenCalledTimes(2);
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/auth/providers');
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/auth/me');
 		expect(store.authMode).toBe('local');
 		expect(store.localEnabled).toBe(true);
 		expect(store.oidcEnabled).toBe(false);

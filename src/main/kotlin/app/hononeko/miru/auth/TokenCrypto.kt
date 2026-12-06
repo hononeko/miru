@@ -13,6 +13,16 @@ object TokenCrypto {
     private val secureRandom = SecureRandom()
     private val urlEncoder: Base64.Encoder = Base64.getUrlEncoder().withoutPadding()
     private val hexFormat: HexFormat = HexFormat.of()
+    private val sha256ThreadLocal: ThreadLocal<MessageDigest> =
+        ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
+
+    private class MacHolder(
+        val mac: Mac,
+        var lastSecret: String? = null,
+    )
+
+    private val hmacThreadLocal: ThreadLocal<MacHolder> =
+        ThreadLocal.withInitial { MacHolder(Mac.getInstance(HMAC_ALGORITHM)) }
 
     fun generateToken(byteCount: Int = 32): String {
         require(byteCount > 0) { "byteCount must be > 0" }
@@ -21,10 +31,13 @@ object TokenCrypto {
         return urlEncoder.encodeToString(bytes)
     }
 
-    fun sha256Hex(raw: String): String {
-        val digest = MessageDigest.getInstance("SHA-256").digest(raw.toByteArray(Charsets.UTF_8))
-        return hexFormat.formatHex(digest)
+    fun sha256Hex(bytes: ByteArray): String {
+        val md = sha256ThreadLocal.get()
+        md.reset()
+        return hexFormat.formatHex(md.digest(bytes))
     }
+
+    fun sha256Hex(raw: String): String = sha256Hex(raw.toByteArray(Charsets.UTF_8))
 
     fun signSessionToken(
         rawToken: String,
@@ -67,8 +80,17 @@ object TokenCrypto {
         payload: String,
         secret: String,
     ): ByteArray {
-        val mac = Mac.getInstance(HMAC_ALGORITHM)
-        mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), HMAC_ALGORITHM))
-        return mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        val holder = hmacThreadLocal.get()
+        if (holder.lastSecret != secret) {
+            holder.mac.init(SecretKeySpec(secret.toByteArray(Charsets.UTF_8), HMAC_ALGORITHM))
+            holder.lastSecret = secret
+        }
+        return try {
+            holder.mac.doFinal(payload.toByteArray(Charsets.UTF_8))
+        } catch (t: Throwable) {
+            holder.lastSecret = null
+            holder.mac.reset()
+            throw t
+        }
     }
 }

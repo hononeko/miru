@@ -82,19 +82,21 @@ export class ServersStore {
 
 	/**
 	 * Keeps the server list and statuses fresh while the app is open. Polling pauses while the
-	 * tab is hidden and refreshes as soon as it becomes visible again. Calling it again is a no-op.
+	 * tab is hidden or while [shouldPoll] returns `false` (e.g. when live SSE is delivering
+	 * `server_status` events), and refreshes when the tab becomes visible again. Calling it again is a no-op.
 	 */
-	startPolling(intervalMs = SERVER_STATUS_POLL_INTERVAL_MS): void {
+	startPolling(intervalMs = SERVER_STATUS_POLL_INTERVAL_MS, shouldPoll: () => boolean = () => true): void {
 		if (this.pollTimer || typeof window === 'undefined') return;
 
 		this.pollTimer = setInterval(() => {
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
+			if (!shouldPoll()) return;
 			void this.refresh(true);
 		}, intervalMs);
 
 		if (typeof document !== 'undefined') {
 			const handler = () => {
-				if (document.visibilityState === 'visible') void this.refresh(true);
+				if (document.visibilityState === 'visible' && shouldPoll()) void this.refresh(true);
 			};
 			document.addEventListener('visibilitychange', handler);
 			this.visibilityHandler = handler;

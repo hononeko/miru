@@ -36,9 +36,11 @@ import app.hononeko.miru.logging.kv
 import org.slf4j.LoggerFactory
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 
 private const val MILLIS_PER_SECOND = 1_000L
 private const val SESSION_EVENT_BUFFER_CAPACITY = 256
+private const val DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS = 10_000L
 private val PAUSED_STATE = PlaybackState.PAUSED.name.lowercase()
 private val STOPPED_STATE = PlaybackState.STOPPED.name.lowercase()
 
@@ -66,17 +68,25 @@ class SessionStateEngine(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val userLastSeenThrottleMs: Long = DEFAULT_USER_LAST_SEEN_THROTTLE_MS,
+    private val activeSessionPersistThrottleMs: Long = DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
         require(userLastSeenThrottleMs >= 0L) { "userLastSeenThrottleMs must be >= 0" }
+        require(activeSessionPersistThrottleMs >= 0L) { "activeSessionPersistThrottleMs must be >= 0" }
     }
+
+    private data class PublishedSnapshot(
+        val sessions: List<ActiveSessionRecord>,
+        val liveTechByKey: Map<ActiveSessionKey, StreamTechnicalInfo>,
+    )
 
     private data class TrackedSession(
         val record: ActiveSessionRecord,
         val pausedDurationMs: Long = record.pausedDurationSec * MILLIS_PER_SECOND,
         val fromCrashRecovery: Boolean = false,
         val peakStreamTech: StreamTechRecord = record.streamTech,
+        val lastPersistedAtMs: Long = record.lastSeenAtMs,
     )
 
     private class WorkingState(
@@ -93,8 +103,9 @@ class SessionStateEngine(
     private val liveTechByKey = linkedMapOf<ActiveSessionKey, StreamTechnicalInfo>()
     private val lastPersistedUserSeenMs = hashMapOf<String, Long>()
     private var recovered = false
+    private val publishedSnapshot = AtomicReference(PublishedSnapshot(emptyList(), emptyMap()))
 
-    // Bumped under the mutex after every change to which sessions exist, so a reader can tell whether the sessions
+    // Bumped under the mutex strictly after publishing publishedSnapshot, so a reader can tell whether the sessions
     // it read here and the rows it read from `active_sessions` describe the same moment.
     private val sessionSetVersion = AtomicLong()
 
@@ -105,18 +116,12 @@ class SessionStateEngine(
         )
     val sessionEvents: SharedFlow<SessionEvent> = _sessionEvents.asSharedFlow()
 
-    suspend fun currentSessions(): List<ActiveSessionRecord> =
-        mutex.withLock {
-            tracked.values.map { it.record }
-        }
+    fun currentSessions(): List<ActiveSessionRecord> = publishedSnapshot.get().sessions
 
     /** Changes whenever a session starts, ends, or is restored from `active_sessions`; never on a plain update. */
     fun sessionSetVersion(): Long = sessionSetVersion.get()
 
-    suspend fun currentLiveTechnical(): Map<ActiveSessionKey, StreamTechnicalInfo> =
-        mutex.withLock {
-            liveTechByKey.toMap()
-        }
+    fun currentLiveTechnical(): Map<ActiveSessionKey, StreamTechnicalInfo> = publishedSnapshot.get().liveTechByKey
 
     suspend fun recoverFromPersistence(): Either<MiruError, Unit> =
         mutex.withLock {
@@ -138,6 +143,7 @@ class SessionStateEngine(
             liveTechByKey.clear()
             lastPersistedUserSeenMs.clear()
             recovered = false
+            publishedSnapshot.set(PublishedSnapshot(emptyList(), emptyMap()))
             sessionSetVersion.incrementAndGet()
         }
     }
@@ -169,7 +175,14 @@ class SessionStateEngine(
                 either {
                     // Resolve serverId before opening the DB transaction so upstream health checks never hold a tx open.
                     val serverId = serverIdProvider().bind()
+                    if (recovered && tracked.isEmpty() && snapshots.isEmpty()) {
+                        return@either emptyList()
+                    }
                     val working = snapshotWorkingStateLocked()
+                    tryReconcileProgressOnlyLocked(serverId, snapshots, working)?.let { fastEvents ->
+                        commitWorkingStateLocked(working)
+                        return@either fastEvents
+                    }
                     val events =
                         transactionRunner
                             .withTransaction("session_reconcile") {
@@ -327,9 +340,104 @@ class SessionStateEngine(
         lastPersistedUserSeenMs.clear()
         lastPersistedUserSeenMs.putAll(working.lastPersistedUserSeenMs)
         recovered = working.recovered
+        // Publish snapshot strictly before bumping sessionSetVersion so lock-free readers always observe matching state.
+        publishedSnapshot.set(
+            PublishedSnapshot(
+                sessions = tracked.values.map { it.record },
+                liveTechByKey = liveTechByKey.toMap(),
+            ),
+        )
         if (working.sessionSetChanged) {
             sessionSetVersion.incrementAndGet()
         }
+    }
+
+    /**
+     * Fast path for high-frequency WebSocket progress updates: when every tracked session is present,
+     * no session starts/stops/changes persisted fields, and neither user last-seen nor active-session
+     * persistence throttle intervals have elapsed, update in-memory state and emit SSE without opening
+     * a database write transaction.
+     */
+    private fun tryReconcileProgressOnlyLocked(
+        serverId: String,
+        snapshots: List<ActiveStreamSnapshot>,
+        working: WorkingState,
+    ): List<SessionEvent>? {
+        if (!working.recovered || activeSessionPersistThrottleMs <= 0L || snapshots.isEmpty()) {
+            return null
+        }
+        if (snapshots.size != working.tracked.size) {
+            return null
+        }
+        val nowMs = clock()
+        val seenKeys = HashSet<ActiveSessionKey>(snapshots.size)
+        val events = ArrayList<SessionEvent>(snapshots.size)
+        val updatedEntries = ArrayList<Pair<ActiveSessionKey, Pair<TrackedSession, StreamTechnicalInfo>>>(snapshots.size)
+        for (snapshot in snapshots) {
+            if (snapshot.state == PlaybackState.STOPPED) return null
+            val key = snapshotKey(serverId, snapshot)
+            if (!seenKeys.add(key)) return null
+            val prev = working.tracked[key] ?: return null
+            val lastUserSeen = working.lastPersistedUserSeenMs[prev.record.userId]
+            if (lastUserSeen == null || nowMs - lastUserSeen >= userLastSeenThrottleMs) {
+                return null
+            }
+            val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
+            val updated =
+                buildActiveSessionRecord(
+                    serverId = serverId,
+                    key = prev.record.key,
+                    userId = prev.record.userId,
+                    snapshot = snapshot,
+                    startedAtMs = prev.record.startedAtMs,
+                    lastSeenAtMs = nowMs,
+                    pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                    fallbackDurationMs = prev.record.media.durationMs,
+                )
+            if (requiresActiveSessionPersist(prev, updated, nowMs)) {
+                return null
+            }
+            val nextTracked =
+                TrackedSession(
+                    record = updated,
+                    pausedDurationMs = totalPausedMs,
+                    fromCrashRecovery = false,
+                    peakStreamTech = moreConverted(prev.peakStreamTech, updated.streamTech),
+                    lastPersistedAtMs = prev.lastPersistedAtMs,
+                )
+            updatedEntries += key to (nextTracked to snapshot.technical)
+            events +=
+                SessionEvent.SessionUpdated(
+                    serverId = serverId,
+                    key = key,
+                    timestampMs = nowMs,
+                    session = updated,
+                    previousState = prev.record.state,
+                    previousStreamDecision = prev.record.streamTech.streamDecision,
+                    streamDecisionChanged = prev.record.streamTech.streamDecision != updated.streamTech.streamDecision,
+                    liveTechnical = snapshot.technical,
+                )
+        }
+        for ((key, pair) in updatedEntries) {
+            working.tracked[key] = pair.first
+            working.liveTechByKey[key] = pair.second
+        }
+        return events
+    }
+
+    private fun requiresActiveSessionPersist(
+        prev: TrackedSession,
+        updated: ActiveSessionRecord,
+        nowMs: Long,
+    ): Boolean {
+        if (activeSessionPersistThrottleMs <= 0L || prev.fromCrashRecovery) return true
+        if (nowMs - prev.lastPersistedAtMs >= activeSessionPersistThrottleMs) return true
+        return prev.record.state != updated.state ||
+            prev.record.pausedDurationSec != updated.pausedDurationSec ||
+            prev.record.missedPolls != updated.missedPolls ||
+            prev.record.streamTech != updated.streamTech ||
+            prev.record.media != updated.media ||
+            prev.record.player != updated.player
     }
 
     private suspend fun Raise<MiruError>.ensureRecovered(
@@ -379,7 +487,13 @@ class SessionStateEngine(
                 fallbackDurationMs = 0L,
             )
         pendingSessionUpserts[key] = record
-        working.tracked[key] = TrackedSession(record = record, pausedDurationMs = 0L, fromCrashRecovery = false)
+        working.tracked[key] =
+            TrackedSession(
+                record = record,
+                pausedDurationMs = 0L,
+                fromCrashRecovery = false,
+                lastPersistedAtMs = nowMs,
+            )
         working.liveTechByKey[key] = snapshot.technical
         working.sessionSetChanged = true
 
@@ -388,6 +502,7 @@ class SessionStateEngine(
             key = key,
             timestampMs = nowMs,
             session = record,
+            liveTechnical = snapshot.technical,
         )
     }
 
@@ -441,13 +556,17 @@ class SessionStateEngine(
                 pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
                 fallbackDurationMs = prev.record.media.durationMs,
             )
-        pendingSessionUpserts[prev.record.key] = updated
+        val shouldPersist = requiresActiveSessionPersist(prev, updated, nowMs)
+        if (shouldPersist) {
+            pendingSessionUpserts[prev.record.key] = updated
+        }
         working.tracked[prev.record.key] =
             TrackedSession(
                 record = updated,
                 pausedDurationMs = totalPausedMs,
                 fromCrashRecovery = false,
                 peakStreamTech = moreConverted(prev.peakStreamTech, updated.streamTech),
+                lastPersistedAtMs = if (shouldPersist) nowMs else prev.lastPersistedAtMs,
             )
         working.liveTechByKey[prev.record.key] = snapshot.technical
 
@@ -459,6 +578,7 @@ class SessionStateEngine(
             previousState = prev.record.state,
             previousStreamDecision = prev.record.streamTech.streamDecision,
             streamDecisionChanged = prev.record.streamTech.streamDecision != updated.streamTech.streamDecision,
+            liveTechnical = snapshot.technical,
         )
     }
 
@@ -580,6 +700,7 @@ class SessionStateEngine(
                     historyIdGenerator = idGenerator,
                 ).bind()
 
+        val lastLiveTech = working.liveTechByKey[record.key]
         removeTrackedSession(record.key, working)
 
         if (outcome != SessionFinalizationOutcome.AlreadyFinalized && reason != StopReason.CRASH_RECOVERY) {
@@ -618,6 +739,7 @@ class SessionStateEngine(
                     mergedIntoHistory = false,
                     reason = reason,
                     newlyWatched = false,
+                    liveTechnical = lastLiveTech,
                 )
             }
 
@@ -631,6 +753,7 @@ class SessionStateEngine(
                     mergedIntoHistory = true,
                     reason = reason,
                     newlyWatched = !outcome.wasPreviouslyWatched && outcome.record.isWatched,
+                    liveTechnical = lastLiveTech,
                 )
 
             is SessionFinalizationOutcome.Inserted ->
@@ -643,6 +766,7 @@ class SessionStateEngine(
                     mergedIntoHistory = false,
                     reason = reason,
                     newlyWatched = outcome.record.isWatched,
+                    liveTechnical = lastLiveTech,
                 )
         }
     }

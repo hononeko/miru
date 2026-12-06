@@ -56,20 +56,30 @@ export class StreamsStore {
 		return this.streams.length;
 	}
 
+	private readonly bandwidthTotals = $derived.by(() => {
+		let total = 0;
+		let lan = 0;
+		let wan = 0;
+		for (const s of this.streams) {
+			const kbps = s.technical.bandwidthKbps ?? 0;
+			total += kbps;
+			const loc = (s.player.location ?? '').toLowerCase();
+			if (loc === 'lan') lan += kbps;
+			else if (loc === 'wan') wan += kbps;
+		}
+		return { total, lan, wan };
+	});
+
 	get totalBandwidthKbps(): number {
-		return this.streams.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0);
+		return this.bandwidthTotals.total;
 	}
 
 	get lanBandwidthKbps(): number {
-		return this.streams
-			.filter((s) => (s.player.location ?? '').toLowerCase() === 'lan')
-			.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0);
+		return this.bandwidthTotals.lan;
 	}
 
 	get wanBandwidthKbps(): number {
-		return this.streams
-			.filter((s) => (s.player.location ?? '').toLowerCase() === 'wan')
-			.reduce((sum, s) => sum + (s.technical.bandwidthKbps ?? 0), 0);
+		return this.bandwidthTotals.wan;
 	}
 
 	connect(): void {
@@ -136,9 +146,7 @@ export class StreamsStore {
 		const key = streamKey(stream);
 		const idx = this.streams.findIndex((s) => streamKey(s) === key);
 		if (idx >= 0) {
-			const next = [...this.streams];
-			next[idx] = stream;
-			this.streams = next;
+			patchStreamInPlace(this.streams[idx], stream);
 		} else {
 			this.streams = [...this.streams, stream];
 		}
@@ -264,3 +272,31 @@ export class StreamsStore {
 }
 
 export const streamsStore = new StreamsStore();
+
+function patchFlatFields<T extends Record<string, unknown>>(target: T, source: T): void {
+	for (const k of Object.keys(source) as Array<keyof T>) {
+		if (target[k] !== source[k]) {
+			target[k] = source[k];
+		}
+	}
+	for (const k of Object.keys(target) as Array<keyof T>) {
+		if (!(k in source)) {
+			delete target[k];
+		}
+	}
+}
+
+function patchStreamInPlace(target: ActiveStreamDto, next: ActiveStreamDto): void {
+	if (target.serverName !== next.serverName) target.serverName = next.serverName;
+	if (target.serverType !== next.serverType) target.serverType = next.serverType;
+	if (target.state !== next.state) target.state = next.state;
+	if (target.viewOffsetMs !== next.viewOffsetMs) target.viewOffsetMs = next.viewOffsetMs;
+	if (target.progressPercent !== next.progressPercent) target.progressPercent = next.progressPercent;
+	if (target.startedAtMs !== next.startedAtMs) target.startedAtMs = next.startedAtMs;
+	if (target.lastSeenAtMs !== next.lastSeenAtMs) target.lastSeenAtMs = next.lastSeenAtMs;
+	if (target.pausedDurationSec !== next.pausedDurationSec) target.pausedDurationSec = next.pausedDurationSec;
+	patchFlatFields(target.user as Record<string, unknown>, next.user as Record<string, unknown>);
+	patchFlatFields(target.media as Record<string, unknown>, next.media as Record<string, unknown>);
+	patchFlatFields(target.player as Record<string, unknown>, next.player as Record<string, unknown>);
+	patchFlatFields(target.technical as Record<string, unknown>, next.technical as Record<string, unknown>);
+}

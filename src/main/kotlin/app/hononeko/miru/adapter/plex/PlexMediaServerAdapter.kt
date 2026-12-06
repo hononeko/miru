@@ -14,12 +14,14 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.MAX_ARTWORK_DIMENSION
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerOrigin
 import app.hononeko.miru.adapter.ServerOriginGuard
 import app.hononeko.miru.adapter.ServerOriginViolationException
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -37,9 +39,9 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -658,27 +660,26 @@ class PlexMediaServerAdapter(
             val useTranscode = width != null || height != null
             val requestUrl = if (useTranscode) "$baseUrl/photo/:/transcode" else "$baseUrl$path"
 
-            val response =
-                executeRequest(
-                    url = requestUrl,
-                    acceptHeader = ARTWORK_ACCEPT_HEADER,
-                    operation = "fetch artwork",
-                    notFoundResource = "Artwork",
-                    notFoundId = path,
-                ) {
-                    if (useTranscode) {
-                        if (width != null) {
-                            parameter("width", width)
-                        }
-                        if (height != null) {
-                            parameter("height", height)
-                        }
-                        parameter("minSize", 1)
-                        parameter("upscale", 1)
-                        parameter("url", path)
+            executeStreamingRequest(
+                url = requestUrl,
+                acceptHeader = ARTWORK_ACCEPT_HEADER,
+                operation = "fetch artwork",
+                notFoundResource = "Artwork",
+                notFoundId = path,
+                onResponse = { response -> readArtwork(response) },
+            ) {
+                if (useTranscode) {
+                    if (width != null) {
+                        parameter("width", width)
                     }
-                }.bind()
-            readArtwork(response).bind()
+                    if (height != null) {
+                        parameter("height", height)
+                    }
+                    parameter("minSize", 1)
+                    parameter("upscale", 1)
+                    parameter("url", path)
+                }
+            }.bind()
         }
 
     /** Plex's documented photo transcoder (`GET /photo/:/transcode`) fetches [source] itself and scales it. */
@@ -689,49 +690,39 @@ class PlexMediaServerAdapter(
         either {
             val trimmedSource = source.trim()
             val remote = trimmedSource.startsWith("https://", ignoreCase = true)
-            ensure((remote || isSafeArtworkPath(trimmedSource)) && maxDimension > 0) {
+            ensure((remote || isSafeArtworkPath(trimmedSource)) && maxDimension in 1..MAX_ARTWORK_DIMENSION) {
                 MiruError.ValidationError(
                     message = "Invalid image scaling request parameters",
                     fieldErrors =
                         mapOf(
                             "source" to "must be a relative Plex path or an absolute HTTPS URL",
-                            "maxDimension" to "must be greater than 0",
+                            "maxDimension" to "must be between 1 and $MAX_ARTWORK_DIMENSION",
                         ),
                 )
             }
-            val response =
-                executeRequest(
-                    url = "$baseUrl/photo/:/transcode",
-                    acceptHeader = ARTWORK_ACCEPT_HEADER,
-                    operation = "scale image",
-                    notFoundResource = "Artwork",
-                    notFoundId = if (remote) "remote image" else trimmedSource,
-                ) {
-                    parameter("url", trimmedSource)
-                    parameter("width", maxDimension)
-                    parameter("height", maxDimension)
-                    parameter("format", "png")
-                }.bind()
-            readArtwork(response).bind()
+            executeStreamingRequest(
+                url = "$baseUrl/photo/:/transcode",
+                acceptHeader = ARTWORK_ACCEPT_HEADER,
+                operation = "scale image",
+                notFoundResource = "Artwork",
+                notFoundId = if (remote) "remote image" else trimmedSource,
+                onResponse = { response -> readArtwork(response) },
+            ) {
+                parameter("url", trimmedSource)
+                parameter("width", maxDimension)
+                parameter("height", maxDimension)
+                parameter("format", "png")
+            }.bind()
         }
 
     private suspend fun readArtwork(response: HttpResponse): Either<MiruError, ArtworkData> =
         either {
             val bytes =
-                try {
-                    response.bodyAsBytes()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed to read artwork bytes from Plex: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
-                }
-
+                readBoundedArtworkBytes(
+                    response = response,
+                    provider = PROVIDER_NAME,
+                    sanitizeMessage = ::sanitizeMessage,
+                ).bind()
             val contentType = response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
             ArtworkData(bytes = bytes, contentType = contentType)
         }
@@ -975,6 +966,70 @@ class PlexMediaServerAdapter(
         }
     }
 
+    @Suppress("LongParameterList")
+    private suspend inline fun <T> executeStreamingRequest(
+        url: String,
+        acceptHeader: String,
+        operation: String,
+        notFoundResource: String,
+        notFoundId: String? = null,
+        method: HttpMethod = HttpMethod.Get,
+        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+        crossinline block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, T> {
+        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Plex request blocked during $operation: ${sanitizeMessage(violation.message)}",
+                    cause = violation,
+                ).left()
+        }
+        return try {
+            httpClient
+                .prepareRequest(url) {
+                    this.method = method
+                    header(PLEX_TOKEN_HEADER, config.token)
+                    header(HttpHeaders.Accept, acceptHeader)
+                    block()
+                }.execute { response ->
+                    if (response.status.isSuccess()) {
+                        onResponse(response)
+                    } else {
+                        mapErrorStatus(
+                            status = response.status,
+                            operation = operation,
+                            notFoundResource = notFoundResource,
+                            notFoundId = notFoundId,
+                        ).left()
+                    }
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ServerOriginViolationException) {
+            MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Plex request blocked during $operation: ${sanitizeMessage(e.message)}",
+                    cause = e,
+                ).left()
+        } catch (e: ResponseException) {
+            mapErrorStatus(
+                status = e.response.status,
+                operation = operation,
+                notFoundResource = notFoundResource,
+                notFoundId = notFoundId,
+            ).left()
+        } catch (e: Exception) {
+            MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Plex request failed during $operation: ${sanitizeMessage(e.message)}",
+                    cause = e,
+                ).left()
+        }
+    }
+
     /**
      * Statuses that Plex documents for `POST /status/sessions/terminate` with a meaning of their own:
      * 401 is "Server does not have the feature enabled" and 403 is "sessionId is empty".
@@ -1058,11 +1113,11 @@ class PlexMediaServerAdapter(
             if (!isSafeArtworkPath(path)) {
                 errors["path"] = "must be a relative Plex path starting with '/' without traversal or URI schemes"
             }
-            if (width != null && width <= 0) {
-                errors["width"] = "must be greater than 0"
+            if (width != null && (width <= 0 || width > MAX_ARTWORK_DIMENSION)) {
+                errors["width"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
             }
-            if (height != null && height <= 0) {
-                errors["height"] = "must be greater than 0"
+            if (height != null && (height <= 0 || height > MAX_ARTWORK_DIMENSION)) {
+                errors["height"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
             }
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(

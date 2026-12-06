@@ -18,6 +18,18 @@
         ],
         "createdAt": "2026-11-29T19:49:36.899Z",
         "reason": "Documented --ease-spring motion token reserved solely for the theme-toggle icon pop"
+      },
+      {
+        "rule": "overused-font",
+        "value": "inter",
+        "createdAt": "2026-12-06T20:17:02.233Z",
+        "reason": "Existing Miru DESIGN.md body font self-hosted for MRU-178 performance"
+      },
+      {
+        "rule": "overused-font",
+        "value": "montserrat",
+        "createdAt": "2026-12-06T20:17:02.236Z",
+        "reason": "Existing Miru DESIGN.md heading font self-hosted for MRU-178 performance"
       }
     ]
   }

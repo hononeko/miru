@@ -439,6 +439,8 @@ data class HistoryFilter(
     val platform: String? = null,
     /** Multi-value normalized platforms matched with OR. */
     val platforms: Set<String>? = null,
+    /** When `false`, skips `COUNT(*)` / full post-filter tally so peek queries only fetch the requested slice. */
+    val includeTotal: Boolean = true,
 )
 
 data class HistoryPage(

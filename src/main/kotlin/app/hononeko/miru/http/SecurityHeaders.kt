@@ -63,8 +63,8 @@ fun buildWebContentSecurityPolicy(scriptHashes: List<String> = emptyList()): Str
     val scriptSrc = (listOf("'self'") + scriptHashes).joinToString(" ")
     return "default-src 'self'; " +
         "script-src $scriptSrc; " +
-        "style-src 'self' 'unsafe-inline' https://fonts.googleapis.com; " +
-        "font-src 'self' https://fonts.gstatic.com; " +
+        "style-src 'self' 'unsafe-inline'; " +
+        "font-src 'self'; " +
         "img-src 'self' data: blob:; " +
         "connect-src 'self'; " +
         "manifest-src 'self'; " +

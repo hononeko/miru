@@ -11,6 +11,7 @@ export class AuthStore {
 	oidcLoginUrl = $state<string | null>(null);
 	oidcLogoutUrl = $state<string | null>(null);
 	setupRequired = $state(false);
+	serverVersion = $state<string | null>(null);
 	principal = $state<PrincipalResponse | null>(null);
 	loggingOut = $state(false);
 	error = $state<string | null>(null);
@@ -35,7 +36,11 @@ export class AuthStore {
 		this.loading = true;
 		this.error = null;
 		try {
-			const providers: AuthProvidersResponse = unwrap(await api.GET('/api/v1/auth/providers'));
+			const [providersRes, meRes] = await Promise.all([
+				api.GET('/api/v1/auth/providers'),
+				api.GET('/api/v1/auth/me').catch(() => ({ data: undefined, error: undefined }))
+			]);
+			const providers: AuthProvidersResponse = unwrap(providersRes);
 			this.authMode = providers.authMode;
 			this.localEnabled = providers.localEnabled;
 			this.oidcEnabled = providers.oidcEnabled;
@@ -43,14 +48,10 @@ export class AuthStore {
 			this.oidcLoginUrl = providers.oidcLoginUrl ?? null;
 			this.oidcLogoutUrl = providers.oidcLogoutUrl ?? null;
 			this.setupRequired = providers.setupRequired;
+			this.serverVersion = providers.version ?? null;
 
-			if (!providers.setupRequired) {
-				const meRes = await api.GET('/api/v1/auth/me');
-				if (meRes.data) {
-					this.principal = meRes.data;
-				} else {
-					this.principal = null;
-				}
+			if (!providers.setupRequired && meRes.data) {
+				this.principal = meRes.data;
 			} else {
 				this.principal = null;
 			}

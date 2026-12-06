@@ -702,10 +702,10 @@ class MediaServerRegistry(
         }
     }
 
-    suspend fun currentSessions(): List<ActiveSessionRecord> =
+    fun currentSessions(): List<ActiveSessionRecord> =
         runtimes.flatMap { it.sessionEngine.currentSessions() }
 
-    suspend fun currentLiveTechnical(): Map<ActiveSessionKey, StreamTechnicalInfo> =
+    fun currentLiveTechnical(): Map<ActiveSessionKey, StreamTechnicalInfo> =
         buildMap {
             for (runtime in runtimes) {
                 putAll(runtime.sessionEngine.currentLiveTechnical())

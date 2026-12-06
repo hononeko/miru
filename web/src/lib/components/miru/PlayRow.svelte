@@ -112,6 +112,7 @@
 		alt={decorative ? '' : titles.primary}
 		fallbackLabel={titles.primary}
 		variant="poster"
+		width={160}
 		class={cn(
 			'transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'

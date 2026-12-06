@@ -58,7 +58,7 @@ describe('HighlightPatternCard', () => {
 		expect(button.className).toContain('focus-visible:outline-focus-ring');
 		expect(button.className).toContain('motion-reduce:transition-none');
 
-		const posterImg = container.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex"]');
+		const posterImg = container.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex&w=160"]');
 		expect(posterImg).toBeTruthy();
 
 		await fireEvent.click(button);

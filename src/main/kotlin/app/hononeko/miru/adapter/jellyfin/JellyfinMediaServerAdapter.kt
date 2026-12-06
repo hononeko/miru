@@ -14,11 +14,13 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.MAX_ARTWORK_DIMENSION
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerOrigin
 import app.hononeko.miru.adapter.ServerOriginGuard
 import app.hononeko.miru.adapter.ServerOriginViolationException
 import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -35,10 +37,10 @@ import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
 import io.ktor.client.request.HttpRequestBuilder
 import io.ktor.client.request.header
 import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareRequest
 import io.ktor.client.request.request
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
-import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
@@ -102,6 +104,34 @@ internal fun buildMediaBrowserAuthHeader(
 
 private fun sanitizeHeaderValue(value: String): String =
     value.replace("\"", "").filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }
+
+private fun mapJellyfinErrorStatus(
+    status: HttpStatusCode,
+    operation: String,
+    notFoundResource: String,
+    notFoundId: String?,
+): MiruError =
+    when (status) {
+        HttpStatusCode.Unauthorized,
+        HttpStatusCode.Forbidden,
+        ->
+            MiruError.UpstreamAuthError(
+                provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
+                message = "Jellyfin rejected authentication during $operation (HTTP ${status.value})",
+            )
+
+        HttpStatusCode.NotFound ->
+            MiruError.NotFound(
+                resource = notFoundResource,
+                id = notFoundId,
+            )
+
+        else ->
+            MiruError.UpstreamUnavailable(
+                provider = JellyfinMediaServerAdapter.PROVIDER_NAME,
+                message = "Jellyfin returned HTTP ${status.value} during $operation",
+            )
+    }
 
 class JellyfinMediaServerAdapter(
     private val config: JellyfinConfig,
@@ -400,39 +430,33 @@ class JellyfinMediaServerAdapter(
     ): Either<MiruError, ArtworkData> =
         either {
             validateArtworkParams(path = path, width = width, height = height).bind()
-            val response =
-                executeRequest(
-                    url = "$baseUrl$path",
-                    acceptHeader = ARTWORK_ACCEPT_HEADER,
-                    operation = "fetch artwork",
-                    notFoundResource = "Artwork",
-                    notFoundId = path,
-                ) {
-                    if (width != null) {
-                        parameter("maxWidth", width)
+            executeStreamingRequest(
+                url = "$baseUrl$path",
+                acceptHeader = ARTWORK_ACCEPT_HEADER,
+                operation = "fetch artwork",
+                notFoundResource = "Artwork",
+                notFoundId = path,
+                onResponse = { response ->
+                    either {
+                        val bytes =
+                            readBoundedArtworkBytes(
+                                response = response,
+                                provider = PROVIDER_NAME,
+                                sanitizeMessage = ::sanitizeMessage,
+                            ).bind()
+                        val contentType =
+                            response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
+                        ArtworkData(bytes = bytes, contentType = contentType)
                     }
-                    if (height != null) {
-                        parameter("maxHeight", height)
-                    }
-                }.bind()
-
-            val bytes =
-                try {
-                    response.bodyAsBytes()
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    raise(
-                        MiruError.UpstreamUnavailable(
-                            provider = PROVIDER_NAME,
-                            message = "Failed to read artwork bytes from Jellyfin: ${sanitizeMessage(e.message)}",
-                            cause = e,
-                        ),
-                    )
+                },
+            ) {
+                if (width != null) {
+                    parameter("maxWidth", width)
                 }
-
-            val contentType = response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
-            ArtworkData(bytes = bytes, contentType = contentType)
+                if (height != null) {
+                    parameter("maxHeight", height)
+                }
+            }.bind()
         }
 
     override suspend fun terminateSession(
@@ -630,7 +654,7 @@ class JellyfinMediaServerAdapter(
                         cause = e,
                     ).left()
             } catch (e: ResponseException) {
-                return mapErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
+                return mapJellyfinErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
             } catch (e: Exception) {
                 return MiruError
                     .UpstreamUnavailable(
@@ -643,37 +667,63 @@ class JellyfinMediaServerAdapter(
         return if (response.status.isSuccess()) {
             response.right()
         } else {
-            mapErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
+            mapJellyfinErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
         }
     }
 
-    private fun mapErrorStatus(
-        status: HttpStatusCode,
+    @Suppress("LongParameterList")
+    private suspend inline fun <T> executeStreamingRequest(
+        url: String,
+        acceptHeader: String,
         operation: String,
         notFoundResource: String,
-        notFoundId: String?,
-    ): MiruError =
-        when (status) {
-            HttpStatusCode.Unauthorized,
-            HttpStatusCode.Forbidden,
-            ->
-                MiruError.UpstreamAuthError(
+        notFoundId: String? = null,
+        method: HttpMethod = HttpMethod.Get,
+        crossinline onResponse: suspend (HttpResponse) -> Either<MiruError, T>,
+        crossinline block: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, T> {
+        validateHttpOriginBeforeCredentials(url, allowedOrigins)?.let { violation ->
+            return MiruError
+                .UpstreamUnavailable(
                     provider = PROVIDER_NAME,
-                    message = "Jellyfin rejected authentication during $operation (HTTP ${status.value})",
-                )
-
-            HttpStatusCode.NotFound ->
-                MiruError.NotFound(
-                    resource = notFoundResource,
-                    id = notFoundId,
-                )
-
-            else ->
-                MiruError.UpstreamUnavailable(
-                    provider = PROVIDER_NAME,
-                    message = "Jellyfin returned HTTP ${status.value} during $operation",
-                )
+                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(violation.message)}",
+                    cause = violation,
+                ).left()
         }
+        return try {
+            httpClient
+                .prepareRequest(url) {
+                    this.method = method
+                    header(HttpHeaders.Authorization, authHeaderValue)
+                    header(HttpHeaders.Accept, acceptHeader)
+                    block()
+                }.execute { response ->
+                    if (response.status.isSuccess()) {
+                        onResponse(response)
+                    } else {
+                        mapJellyfinErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
+                    }
+                }
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: ServerOriginViolationException) {
+            MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Jellyfin request blocked during $operation: ${sanitizeMessage(e.message)}",
+                    cause = e,
+                ).left()
+        } catch (e: ResponseException) {
+            mapJellyfinErrorStatus(e.response.status, operation, notFoundResource, notFoundId).left()
+        } catch (e: Exception) {
+            MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Jellyfin request failed during $operation: ${sanitizeMessage(e.message)}",
+                    cause = e,
+                ).left()
+        }
+    }
 
     private fun validateId(
         id: String,
@@ -699,11 +749,11 @@ class JellyfinMediaServerAdapter(
             if (!isSafeJellyfinImagePath(path)) {
                 errors["path"] = "must be a safe relative Jellyfin image path"
             }
-            if (width != null && width <= 0) {
-                errors["width"] = "must be greater than 0"
+            if (width != null && (width <= 0 || width > MAX_ARTWORK_DIMENSION)) {
+                errors["width"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
             }
-            if (height != null && height <= 0) {
-                errors["height"] = "must be greater than 0"
+            if (height != null && (height <= 0 || height > MAX_ARTWORK_DIMENSION)) {
+                errors["height"] = "must be between 1 and $MAX_ARTWORK_DIMENSION"
             }
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(

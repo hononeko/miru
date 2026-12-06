@@ -7,6 +7,14 @@ data class HourlyPlayBucket(
     val watchDurationSec: Long,
 )
 
+/** Plays that stopped within one UTC hour for one raw media user id. */
+data class HourlyUserPlayBucket(
+    val utcHour: Long,
+    val userId: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
 /**
  * Plays that share every column the client breakdowns read. [client] describes them all, except that its
  * [ClientStatsRow.watchedDurationSec] belongs to no single play: [watchDurationSec] is their total.
@@ -194,6 +202,7 @@ data class DailyMediaPlayRow(
     val watchedDurationSec: Int,
     val stoppedAtMs: Long,
     val serverId: String? = null,
+    val id: String = "",
 )
 
 /** Projection of a single personal movie play joined with optional library arrival metadata for Wrapped highlights. */

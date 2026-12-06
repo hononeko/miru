@@ -12,7 +12,6 @@
 	import { flip } from 'svelte/animate';
 	import { api, unwrap } from '$api/client';
 	import type {
-		AdminServersResponse,
 		ActiveStreamDto,
 		HistoryItemDto,
 		TerminateStreamResponse
@@ -122,12 +121,6 @@
 		terminations.start(streamKey(stream), `${userLabel} — ${stream.media.title}`, result.reason);
 	}
 
-	const adminServersQuery = createMiruQuery<AdminServersResponse>(() => ({
-		key: queryKeys.liveAdminServers(),
-		enabled: authStore.isAdmin,
-		fetcher: (signal) => api.GET('/api/v1/admin/servers', { signal }).then(unwrap)
-	}));
-
 	const recentPlaysQuery = createMiruQuery<HistoryItemDto[]>(() => {
 		const sid = selectedServerId;
 		return {
@@ -144,6 +137,7 @@
 								pageSize: RECENT_PLAYS_LIMIT,
 								sortBy: 'stopped_at',
 								sortDir: 'desc',
+								includeTotal: false,
 								...(sid ? { serverId: sid } : {})
 							}
 						},
@@ -188,12 +182,6 @@
 		seenRecentIds = new Set(recentPlaysQuery.data.map((item) => item.id));
 	}
 
-	const adminServersStatus = $derived(adminServersQuery.data);
-	const hasConfiguredAdminServer = $derived(
-		adminServersStatus && (typeof adminServersStatus.activeCount === 'number' || Array.isArray(adminServersStatus.servers))
-			? (adminServersStatus.activeCount ?? 0) > 0 || (adminServersStatus.servers ?? []).some((s) => s.configured)
-			: true
-	);
 	const recentPlays = $derived(recentPlaysQuery.data ?? []);
 	const hasLoadedRecent = $derived(recentPlaysQuery.hasLoaded);
 	const loadingRecent = $derived(recentPlaysQuery.loading);
@@ -309,7 +297,7 @@
 	});
 
 	const lastUpdateLabel = $derived(
-		streamsStore.lastEventAtMs === null
+		connection.live || streamsStore.lastEventAtMs === null
 			? null
 			: formatRelativeTime(streamsStore.lastEventAtMs, nowMs, preferencesStore.prefs)
 	);
@@ -348,7 +336,7 @@
 			<ServerFilterBarComponent {selectedServerId} onchange={(id) => (selectedServerId = id)} />
 		{/if}
 
-		{#if authStore.isAdmin && !hasConfiguredAdminServer && !serversStore.servers.some((s) => s.configured)}
+		{#if authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0}
 			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
 				<div class="flex items-center gap-2.5">
 					<Server class="h-4 w-4 shrink-0 text-cyan-hi" />

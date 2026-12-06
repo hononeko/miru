@@ -22,14 +22,18 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import java.net.URI
+import java.util.concurrent.ConcurrentHashMap
 
 private const val DEFAULT_AVATAR_REQUEST_TIMEOUT_MS = 10_000L
 private const val DEFAULT_AVATAR_CONNECT_TIMEOUT_MS = 5_000L
 private const val MAX_ARTWORK_DIMENSION = 2_000
 private const val MAX_ARTWORK_BYTES = 8 * 1024 * 1024
 private const val AVATAR_CACHE_KEY_HASH_LEN = 16
-private const val AVATAR_ETAG_HEX_LEN = 32
 
 /**
  * Largest width and height requested from a media server when an avatar is too large to import as is.
@@ -189,6 +193,37 @@ class ArtworkProxyService(
             .mapNotNull { raw -> raw.trim().takeIf { it.isNotEmpty() }?.let(::parseOrigin) }
             .distinct()
 
+    private val inFlight = ConcurrentHashMap<String, CompletableDeferred<Either<MiruError, CachedArtwork>>>()
+
+    private suspend fun coalesceInFlight(
+        key: String,
+        fetch: suspend () -> Either<MiruError, CachedArtwork>,
+    ): Either<MiruError, CachedArtwork> {
+        while (true) {
+            cache.get(key)?.let { return Either.Right(it) }
+            val mine = CompletableDeferred<Either<MiruError, CachedArtwork>>()
+            val running = inFlight.putIfAbsent(key, mine)
+            if (running != null) {
+                try {
+                    return running.await()
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+            return try {
+                val result = fetch()
+                mine.complete(result)
+                result
+            } catch (e: Throwable) {
+                mine.completeExceptionally(e)
+                throw e
+            } finally {
+                inFlight.remove(key, mine)
+            }
+        }
+    }
+
     suspend fun getMediaArtwork(
         principal: MiruPrincipal,
         ratingKey: String,
@@ -203,6 +238,18 @@ class ArtworkProxyService(
             sectionAccessChecker
                 .requireAccessForRatingKey(principal = principal, ratingKey = ratingKey, serverId = normalizedServerId)
                 .bind()
+
+            // Fast warm-hit path before touching DB target resolution.
+            if (normalizedServerId != null) {
+                val primaryCacheKey = buildMediaCacheKey(normalizedServerId, ratingKey, kind, width, height)
+                cache.get(primaryCacheKey)?.let { return@either it }
+            } else if (principal.isAdmin()) {
+                val singleActiveServerId = adapterResolver.activeServerAdapters().singleOrNull()?.first?.trim()?.takeIf { it.isNotEmpty() }
+                if (singleActiveServerId != null) {
+                    val primaryCacheKey = buildMediaCacheKey(singleActiveServerId, ratingKey, kind, width, height)
+                    cache.get(primaryCacheKey)?.let { return@either it }
+                }
+            }
 
             val targetServers = resolveArtworkTargets(ratingKey = ratingKey, requestedServerId = normalizedServerId).bind()
             val hasMultipleTargets = targetServers.size > 1
@@ -232,27 +279,30 @@ class ArtworkProxyService(
                     resolvedServerId
                         ?: if (hasMultipleTargets) "runtime:${System.identityHashCode(targetAdapter)}" else null
                 val scopedCacheKey = buildMediaCacheKey(cacheScope, ratingKey, kind, width, height)
-                cache.get(scopedCacheKey)?.let { return@either it }
-
-                val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
-                when (val fetched = targetAdapter.fetchArtwork(artworkPath, width = width, height = height)) {
-                    is Either.Right -> {
-                        val artwork = fetched.value
-                        if (artwork.bytes.isEmpty()) {
-                            lastError =
+                val fetched =
+                    coalesceInFlight(scopedCacheKey) {
+                        either {
+                            val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
+                            val artwork = targetAdapter.fetchArtwork(artworkPath, width = width, height = height).bind()
+                            ensure(artwork.bytes.isNotEmpty()) {
                                 MiruError.UpstreamUnavailable(
                                     provider = targetAdapter.serverType,
                                     message = "Upstream returned empty artwork payload",
                                 )
-                            continue
+                            }
+                            ensure(artwork.bytes.size <= MAX_ARTWORK_BYTES) {
+                                MiruError.UpstreamUnavailable(
+                                    provider = targetAdapter.serverType,
+                                    message = "Upstream artwork payload exceeds maximum size",
+                                )
+                            }
+                            val contentType = sanitizeImageContentType(artwork.contentType)
+                            cache.put(key = scopedCacheKey, bytes = artwork.bytes, contentType = contentType)
                         }
-                        val contentType = sanitizeImageContentType(artwork.contentType)
-                        return@either cache.put(key = scopedCacheKey, bytes = artwork.bytes, contentType = contentType)
                     }
-
-                    is Either.Left -> {
-                        lastError = fetched.value
-                    }
+                when (fetched) {
+                    is Either.Right -> return@either fetched.value
+                    is Either.Left -> lastError = fetched.value
                 }
             }
 
@@ -351,15 +401,30 @@ class ArtworkProxyService(
             val account =
                 accounts.findById(trimmedUserId).bind()
                     ?: raise(MiruError.NotFound(resource = "User", id = trimmedUserId))
+            val avatarVersion = account.avatarUpdatedAtMs
+            if (avatarVersion != null) {
+                val accountAvatarKey = "account-avatar:${account.id}:$avatarVersion"
+                return@either coalesceInFlight(accountAvatarKey) {
+                    either {
+                        val storedAvatar =
+                            accounts.findAvatarById(account.id).bind()
+                                ?: raise(MiruError.NotFound(resource = "User avatar", id = trimmedUserId))
+                        cache.put(
+                            key = accountAvatarKey,
+                            bytes = storedAvatar.bytes,
+                            contentType = sanitizeImageContentType(storedAvatar.contentType),
+                        )
+                    }
+                }.bind()
+            }
             val storedAvatar =
                 accounts.findAvatarById(account.id).bind()
                     ?: raise(MiruError.NotFound(resource = "User avatar", id = trimmedUserId))
-            CachedArtwork(
+            val fallbackKey = "account-avatar:${account.id}:${storedAvatar.updatedAtMs}"
+            cache.get(fallbackKey) ?: cache.put(
+                key = fallbackKey,
                 bytes = storedAvatar.bytes,
-                contentType = storedAvatar.contentType,
-                etag = "\"${BoundedArtworkCache.sha256Hex(storedAvatar.bytes).take(AVATAR_ETAG_HEX_LEN)}\"",
-                cachedAtMs = storedAvatar.updatedAtMs,
-                expiresAtMs = Long.MAX_VALUE,
+                contentType = sanitizeImageContentType(storedAvatar.contentType),
             )
         }
 
@@ -397,35 +462,37 @@ class ArtworkProxyService(
             val sizeScope = maxDimension?.let { ":max=$it" }.orEmpty()
             val cacheKey =
                 "avatar:${user.id}$sizeScope:${BoundedArtworkCache.sha256Hex(rawThumbUrl).take(AVATAR_CACHE_KEY_HASH_LEN)}"
-            cache.get(cacheKey)?.let { return@either it }
-
-            if (maxDimension != null) {
-                // Only the user's media server can scale its picture, fetching one hosted elsewhere (plex.tv) itself
-                val source =
-                    when (target) {
-                        is AvatarTarget.ServerPath -> target.path
-                        is AvatarTarget.ExternalHttpsUrl -> target.url
+            coalesceInFlight(cacheKey) {
+                either {
+                    if (maxDimension != null) {
+                        // Only the user's media server can scale its picture, fetching one hosted elsewhere (plex.tv) itself
+                        val source =
+                            when (target) {
+                                is AvatarTarget.ServerPath -> target.path
+                                is AvatarTarget.ExternalHttpsUrl -> target.url
+                            }
+                        val targetAdapter = adapterForUser(user, requestId).bind()
+                        val artwork = targetAdapter.fetchScaledImage(source, maxDimension).bind()
+                        return@either cacheUpstreamAvatar(targetAdapter, artwork, cacheKey).bind()
                     }
-                val targetAdapter = adapterForUser(user, requestId).bind()
-                val artwork = targetAdapter.fetchScaledImage(source, maxDimension).bind()
-                return@either cacheUpstreamAvatar(targetAdapter, artwork, cacheKey).bind()
-            }
 
-            when (target) {
-                is AvatarTarget.ServerPath -> {
-                    val targetAdapter = adapterForUser(user, requestId).bind()
-                    val artwork = targetAdapter.fetchArtwork(target.path).bind()
-                    cacheUpstreamAvatar(targetAdapter, artwork, cacheKey).bind()
-                }
+                    when (target) {
+                        is AvatarTarget.ServerPath -> {
+                            val targetAdapter = adapterForUser(user, requestId).bind()
+                            val artwork = targetAdapter.fetchArtwork(target.path).bind()
+                            cacheUpstreamAvatar(targetAdapter, artwork, cacheKey).bind()
+                        }
 
-                is AvatarTarget.ExternalHttpsUrl -> {
-                    fetchExternalAvatar(
-                        url = target.url,
-                        userId = requestId,
-                        cacheKey = cacheKey,
-                    ).bind()
+                        is AvatarTarget.ExternalHttpsUrl -> {
+                            fetchExternalAvatar(
+                                url = target.url,
+                                userId = requestId,
+                                cacheKey = cacheKey,
+                            ).bind()
+                        }
+                    }
                 }
-            }
+            }.bind()
         }
 
     private suspend fun adapterForUser(
@@ -452,6 +519,12 @@ class ArtworkProxyService(
                 MiruError.UpstreamUnavailable(
                     provider = sourceAdapter.serverType,
                     message = "Upstream returned empty avatar payload",
+                )
+            }
+            ensure(artwork.bytes.size <= MAX_ARTWORK_BYTES) {
+                MiruError.UpstreamUnavailable(
+                    provider = sourceAdapter.serverType,
+                    message = "Upstream avatar payload exceeds maximum size",
                 )
             }
             cache.put(key = cacheKey, bytes = artwork.bytes, contentType = sanitizeImageContentType(artwork.contentType))

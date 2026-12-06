@@ -55,6 +55,7 @@ fun Route.authRoutes(
     profileImport: ProfileImportSources? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    appVersion: String? = null,
 ) {
     route("/api/v1/auth") {
         publicAuthRoutes(
@@ -65,6 +66,7 @@ fun Route.authRoutes(
             trustProxyHeaders = trustProxyHeaders,
             oidcAuthService = oidcAuthService,
             webhookEmitter = webhookEmitter,
+            appVersion = appVersion,
         )
         requireAuth {
             get("/me") {
@@ -238,10 +240,11 @@ private fun Route.publicAuthRoutes(
     trustProxyHeaders: Boolean,
     oidcAuthService: OidcAuthService?,
     webhookEmitter: WebhookEmitter,
+    appVersion: String? = null,
 ) {
     publicApi {
         get("/providers") {
-            val result = authService.getAuthProviders().map { it.toResponse() }
+            val result = authService.getAuthProviders().map { it.toResponse(version = appVersion) }
             call.respondEither(result)
         }
 

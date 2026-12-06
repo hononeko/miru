@@ -58,8 +58,8 @@ data class HistoryListResponse(
     val items: List<HistoryItemDto>,
     val page: Int,
     val pageSize: Int,
-    val totalCount: Long,
-    val totalPages: Int,
+    val totalCount: Long? = null,
+    val totalPages: Int? = null,
 )
 
 @Serializable

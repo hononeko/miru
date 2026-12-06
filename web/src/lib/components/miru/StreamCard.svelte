@@ -61,6 +61,29 @@
 		);
 	});
 
+	// Mutable non-reactive anchor updated when serverOffsetMs advances, so the rAF + visibilitychange
+	// lifecycle effect below does not tear down and re-register listeners on every SSE progress tick.
+	let anchorBaseOffsetMs = 0;
+	let anchorNowMs = 0;
+	let anchorLastWholeSec = -1;
+	let anchorDurationMs = 0;
+
+	$effect(() => {
+		const nextOffset = serverOffsetMs;
+		const totalDuration = durationMs;
+		anchorBaseOffsetMs = nextOffset;
+		anchorDurationMs = totalDuration;
+		anchorNowMs = typeof performance !== 'undefined' ? performance.now() : 0;
+		anchorLastWholeSec = Math.floor(nextOffset / 1000);
+		if (smoothProgressActive && progressFillEl && totalDuration > 0) {
+			const scale = Math.min(1, Math.max(0, nextOffset / totalDuration));
+			progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
+		}
+		if (smoothProgressActive) {
+			smoothOffsetMs = nextOffset;
+		}
+	});
+
 	$effect(() => {
 		if (!smoothProgressActive) {
 			smoothOffsetMs = null;
@@ -71,23 +94,21 @@
 			return;
 		}
 
-		const baseOffsetMs = serverOffsetMs;
 		const totalDurationMs = durationMs;
-		const anchorNow = performance.now();
-		let lastWholeSec = Math.floor(baseOffsetMs / 1000);
+		anchorDurationMs = totalDurationMs;
 		let rafId: number | null = null;
 		const MAX_EXTRAPOLATE_MS = 15_000;
 
 		const applyFrame = (now: number) => {
-			const elapsed = Math.min(Math.max(0, now - anchorNow), MAX_EXTRAPOLATE_MS);
-			const nextOffset = Math.min(totalDurationMs, baseOffsetMs + elapsed);
-			const scale = Math.min(1, Math.max(0, nextOffset / totalDurationMs));
+			const elapsed = Math.min(Math.max(0, now - anchorNowMs), MAX_EXTRAPOLATE_MS);
+			const nextOffset = Math.min(anchorDurationMs, anchorBaseOffsetMs + elapsed);
+			const scale = anchorDurationMs > 0 ? Math.min(1, Math.max(0, nextOffset / anchorDurationMs)) : 0;
 			if (progressFillEl) {
 				progressFillEl.style.transform = `scaleX(${scale.toFixed(5)})`;
 			}
 			const wholeSec = Math.floor(nextOffset / 1000);
-			if (wholeSec !== lastWholeSec) {
-				lastWholeSec = wholeSec;
+			if (wholeSec !== anchorLastWholeSec) {
+				anchorLastWholeSec = wholeSec;
 				smoothOffsetMs = nextOffset;
 			}
 		};
@@ -96,7 +117,7 @@
 			rafId = null;
 			if (typeof document !== 'undefined' && document.visibilityState === 'hidden') return;
 			applyFrame(now);
-			if (now - anchorNow < MAX_EXTRAPOLATE_MS) {
+			if (now - anchorNowMs < MAX_EXTRAPOLATE_MS) {
 				rafId = requestAnimationFrame(tick);
 			}
 		};
@@ -119,7 +140,7 @@
 			}
 		};
 
-		applyFrame(anchorNow);
+		applyFrame(anchorNowMs);
 		schedule();
 		if (typeof document !== 'undefined') {
 			document.addEventListener('visibilitychange', onVisibility);
@@ -201,6 +222,7 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
+				width={160}
 				class={cn(
 					isTrack
 						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'

@@ -206,46 +206,19 @@ class TautulliImporterService(
 
     private suspend fun collectHistoryUserHints(
         session: TautulliSqliteSession,
-    ): Either<MiruError.ValidationError, HistoryUserHints> {
-        val lastSeenByExternalId = linkedMapOf<String, Long>()
-        val fallbackNameByExternalId = linkedMapOf<String, String?>()
-
-        return session.scanHistoryUsers { hint ->
-            val ratingKey = hint.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
-            val title = hint.title?.trim()?.takeIf { it.isNotEmpty() } ?: hint.fullTitle?.trim()?.takeIf { it.isNotEmpty() }
-            if (ratingKey == null || title == null) return@scanHistoryUsers
-
-            val startedAtMs = normalizeEpochMs(hint.started)
-            if (startedAtMs <= 0L) return@scanHistoryUsers
-
-            val rawStopped = hint.stopped
-            val stoppedAtMs =
-                if (rawStopped == null || rawStopped <= 0L) {
-                    startedAtMs
-                } else {
-                    normalizeEpochMs(rawStopped)
-                }
-            if (stoppedAtMs < startedAtMs) return@scanHistoryUsers
-
-            val externalUserId =
-                hint.userId?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: hint.user?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "unknown"
-
-            val prev = lastSeenByExternalId[externalUserId]
-            if (prev == null || stoppedAtMs > prev) {
-                lastSeenByExternalId[externalUserId] = stoppedAtMs
+    ): Either<MiruError.ValidationError, HistoryUserHints> =
+        session.aggregateHistoryUsers().map { summaries ->
+            val lastSeenByExternalId = linkedMapOf<String, Long>()
+            val fallbackNameByExternalId = linkedMapOf<String, String?>()
+            for (summary in summaries) {
+                lastSeenByExternalId[summary.externalUserId] = summary.lastSeenAtMs
+                fallbackNameByExternalId[summary.externalUserId] = summary.fallbackUsername
             }
-            if (externalUserId !in fallbackNameByExternalId) {
-                fallbackNameByExternalId[externalUserId] = hint.user?.trim()?.takeIf { it.isNotEmpty() }
-            }
-        }.map {
             HistoryUserHints(
                 lastSeenByExternalId = lastSeenByExternalId,
                 fallbackNameByExternalId = fallbackNameByExternalId,
             )
         }
-    }
 
     private suspend fun resolveServerId(
         options: TautulliImportOptions,

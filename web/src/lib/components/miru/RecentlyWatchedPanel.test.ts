@@ -71,7 +71,7 @@ describe('RecentlyWatchedPanel', () => {
 		expect(firstRow.tagName).toBe('BUTTON');
 		expect(firstRow.className).toContain('border-border');
 		expect(firstRow.className).toContain('bg-surface');
-		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1"]')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1&w=160"]')).toBeTruthy();
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
 
 		await fireEvent.click(firstRow);

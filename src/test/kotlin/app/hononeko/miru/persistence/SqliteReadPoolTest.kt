@@ -73,6 +73,18 @@ class SqliteReadPoolTest :
                                     rs.next() shouldBe true
                                     rs.getString(1).lowercase() shouldBe "wal"
                                 }
+                                stmt.executeQuery("PRAGMA temp_store").use { rs ->
+                                    rs.next() shouldBe true
+                                    rs.getInt(1) shouldBe 2
+                                }
+                                stmt.executeQuery("PRAGMA cache_size").use { rs ->
+                                    rs.next() shouldBe true
+                                    rs.getInt(1) shouldBe -16000
+                                }
+                                stmt.executeQuery("PRAGMA mmap_size").use { rs ->
+                                    rs.next() shouldBe true
+                                    rs.getLong(1) shouldBe 134_217_728L
+                                }
                             }
                         }
                     } finally {

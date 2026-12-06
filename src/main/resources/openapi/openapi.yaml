@@ -3890,6 +3890,13 @@ paths:
             minimum: 1
             maximum: 100
             default: 50
+        - name: includeTotal
+          in: query
+          required: false
+          description: When false, skips computing totalCount and totalPages for lightweight recent-activity peeks.
+          schema:
+            type: boolean
+            default: true
       responses:
         '200':
           description: Paginated playback history items
@@ -5504,6 +5511,10 @@ components:
         setupRequired:
           type: boolean
           description: Whether first-run setup is available, that is, local auth is enabled and no account exists yet.
+        version:
+          type: string
+          nullable: true
+          description: Running Miru server version string, when available.
 
     SetupAdminRequest:
       type: object
@@ -6737,7 +6748,7 @@ components:
 
     HistoryListResponse:
       type: object
-      required: [items, page, pageSize, totalCount, totalPages]
+      required: [items, page, pageSize]
       properties:
         items:
           type: array
@@ -6750,8 +6761,10 @@ components:
         totalCount:
           type: integer
           format: int64
+          nullable: true
         totalPages:
           type: integer
+          nullable: true
 
     HistoryMediaDto:
       type: object

@@ -1,7 +1,6 @@
 package app.hononeko.miru.artwork
 
-import java.security.MessageDigest
-import java.util.HexFormat
+import app.hononeko.miru.auth.TokenCrypto
 
 private const val DEFAULT_MAX_BYTES = 16L * 1024 * 1024
 private const val DEFAULT_TTL_MS = 24L * 60 * 60 * 1000
@@ -135,13 +134,8 @@ class BoundedArtworkCache(
     }
 
     companion object {
-        private val hexFormat: HexFormat = HexFormat.of()
+        fun sha256Hex(bytes: ByteArray): String = TokenCrypto.sha256Hex(bytes)
 
-        fun sha256Hex(bytes: ByteArray): String {
-            val digest = MessageDigest.getInstance("SHA-256").digest(bytes)
-            return hexFormat.formatHex(digest)
-        }
-
-        fun sha256Hex(raw: String): String = sha256Hex(raw.toByteArray(Charsets.UTF_8))
+        fun sha256Hex(raw: String): String = TokenCrypto.sha256Hex(raw)
     }
 }

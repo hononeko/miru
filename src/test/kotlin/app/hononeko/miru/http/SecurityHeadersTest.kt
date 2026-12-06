@@ -125,8 +125,10 @@ class SecurityHeadersTest :
                         csp shouldContain "object-src 'none'"
                         csp shouldContain "base-uri 'self'"
                         csp shouldContain "form-action 'self'"
-                        csp shouldContain "https://fonts.googleapis.com"
-                        csp shouldContain "https://fonts.gstatic.com"
+                        csp shouldContain "style-src 'self' 'unsafe-inline'"
+                        csp shouldContain "font-src 'self'"
+                        csp shouldNotContain "fonts.googleapis.com"
+                        csp shouldNotContain "fonts.gstatic.com"
                     }
 
                     for (apiCase in listOf(

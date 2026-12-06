@@ -11,6 +11,10 @@ import {
 } from './helpers/miru-server';
 
 async function assertWcagAA(page: Page, contextLabel: string) {
+	await page.evaluate(async () => {
+		await new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+		await Promise.all(document.getAnimations().map((animation) => animation.finished.catch(() => {})));
+	});
 	const results = await new AxeBuilder({ page })
 		.withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa', 'wcag22aa'])
 		.analyze();

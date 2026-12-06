@@ -10,6 +10,11 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AdminServerStatusDto
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.RemoveServerResponse
+import app.hononeko.miru.persistence.isUniqueConstraintViolation
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -165,30 +170,116 @@ class MediaServerManagementService(
         serverId: String,
         externalUrl: String?,
     ): Either<MiruError, AdminServerStatusDto> =
+        updateServer(
+            principal = principal,
+            serverId = serverId,
+            externalUrl = ExternalUrlUpdate.Set(externalUrl),
+            slug = SlugUpdate.Unchanged,
+        )
+
+    suspend fun updateServer(
+        principal: MiruPrincipal,
+        serverId: String,
+        externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
+        slug: SlugUpdate = SlugUpdate.Unchanged,
+    ): Either<MiruError, AdminServerStatusDto> =
         either {
             val trimmedId = validateServerId(serverId).bind()
-            val normalizedExternalUrl = MediaServerExternalUrl.validate(externalUrl).bind()
+            val validatedExternalUrl =
+                when (externalUrl) {
+                    ExternalUrlUpdate.Unchanged -> ExternalUrlUpdate.Unchanged
+                    is ExternalUrlUpdate.Set -> ExternalUrlUpdate.Set(MediaServerExternalUrl.validate(externalUrl.value).bind())
+                }
+            val validatedSlug =
+                when (slug) {
+                    SlugUpdate.Unchanged -> SlugUpdate.Unchanged
+                    is SlugUpdate.Set -> SlugUpdate.Set(MediaServerSlug.validate(slug.value).bind())
+                }
 
-            mediaServerRepository.findById(trimmedId).bind()
-                ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+            val existing =
+                mediaServerRepository.findById(trimmedId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+
+            if (validatedSlug is SlugUpdate.Set) {
+                val conflicting = mediaServerRepository.findBySlug(validatedSlug.value).bind()
+                ensure(conflicting == null || conflicting.id == existing.id) {
+                    MiruError.Conflict("Slug '${validatedSlug.value}' is already in use by another media server")
+                }
+            }
+
+            if (validatedExternalUrl is ExternalUrlUpdate.Unchanged && validatedSlug is SlugUpdate.Unchanged) {
+                return@either mediaServerStatusService.adminServerStatus(existing.id)
+                    ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+            }
 
             val updated =
-                mediaServerRepository.updateExternalUrl(trimmedId, normalizedExternalUrl, clock()).bind()
+                mediaServerRepository
+                    .updateSettings(
+                        id = trimmedId,
+                        externalUrl = validatedExternalUrl,
+                        slug = validatedSlug,
+                        updatedAtMs = clock(),
+                    ).mapLeft { err ->
+                        if (validatedSlug is SlugUpdate.Set && isUniqueConstraintViolation(err.cause)) {
+                            MiruError.Conflict("Slug '${validatedSlug.value}' is already in use by another media server")
+                        } else {
+                            err
+                        }
+                    }.bind()
                     ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
-            mediaServerRegistry.notifyServerStatusChanged()
 
-            logger.info(
-                "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",
-                principal.username,
-                updated.id,
-                updated.name,
-                updated.serverType.lowercase(),
-                normalizedExternalUrl ?: "<cleared>",
-            )
+            mediaServerRegistry.notifyServerStatusChanged()
+            logServerUpdate(principal, existing.slug, updated, validatedExternalUrl, validatedSlug)
 
             mediaServerStatusService.adminServerStatus(updated.id)
                 ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
         }
+
+    private fun logServerUpdate(
+        principal: MiruPrincipal,
+        previousSlug: String,
+        updated: MediaServerRecord,
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+    ) {
+        when {
+            externalUrl is ExternalUrlUpdate.Set && slug is SlugUpdate.Unchanged ->
+                logger.info(
+                    "Admin action=update_external_url admin={} serverId={} serverName={} serverType={} externalUrl={}",
+                    principal.username,
+                    updated.id,
+                    updated.name,
+                    updated.serverType.lowercase(),
+                    externalUrl.value ?: "<cleared>",
+                )
+
+            externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Set ->
+                logger.info(
+                    "Admin action=update_slug admin={} serverId={} serverName={} serverType={} previousSlug={} slug={}",
+                    principal.username,
+                    updated.id,
+                    updated.name,
+                    updated.serverType.lowercase(),
+                    previousSlug,
+                    slug.value,
+                )
+
+            externalUrl is ExternalUrlUpdate.Set && slug is SlugUpdate.Set ->
+                logger.info(
+                    "Admin action=update_server admin={} serverId={} serverName={} serverType={} " +
+                        "externalUrl={} previousSlug={} slug={}",
+                    principal.username,
+                    updated.id,
+                    updated.name,
+                    updated.serverType.lowercase(),
+                    externalUrl.value ?: "<cleared>",
+                    previousSlug,
+                    slug.value,
+                )
+
+            else -> Unit
+        }
+    }
 
     private fun validateServerId(serverId: String): Either<MiruError.ValidationError, String> =
         either {

@@ -104,6 +104,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V41 backfills deterministic unique slugs for existing media servers") {
+            assertMediaServerSlugBackfill(
+                SharedPostgresContainer.createDatabaseConfig("miru_server_slug_backfill", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory

@@ -137,6 +137,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V41 backfills deterministic unique slugs for existing media servers") {
+            val dir = Files.createTempDirectory("miru-sqlite-server-slug-")
+            try {
+                assertMediaServerSlugBackfill(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

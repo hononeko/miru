@@ -65,6 +65,8 @@ import io.ktor.http.contentType
 import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
@@ -72,6 +74,7 @@ import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+import java.util.concurrent.atomic.AtomicInteger
 
 private const val SRV_ENC_KEY = "server-routes-encryption-key-32-chars"
 private const val SRV_SESSION_SECRET = "server-routes-session-secret-32-chars"
@@ -464,6 +467,195 @@ class ServerRoutesTest :
                         }
                     adminServersResp.status shouldBe HttpStatusCode.OK
                     adminServersResp.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val adminServers = MiruJson.decodeFromString<AdminServersResponse>(adminServersResp.bodyAsText())
+                    val jfAdmin = adminServers.servers.first { it.id == jfId }
+                    jfAdmin.slug shouldBe "studio-jellyfin"
+                    viewerServers.servers.single().slug shouldBe "studio-jellyfin"
+                }
+            }
+        }
+
+        test(
+            "PATCH /api/v1/admin/servers/{id} updates slug independently or with externalUrl, " +
+                "validates format/reserved/conflicts, and notifies status listeners",
+        ) {
+            createServerRoutesHarness().use { harness ->
+                val (adminKey, _, _) = harness.seedAdminAndViewerKeys()
+                harness.plexRuntime.initialize().shouldBeRight()
+                val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
+
+                val encryptedJf =
+                    CredentialCrypto
+                        .encrypt("jf-token-slug", SRV_ENC_KEY, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "jf-mid-slug")
+                        .shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-slug",
+                            name = "Studio Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mid-slug",
+                            baseUrl = "http://jellyfin-internal:8096",
+                            externalUrl = "https://jf.example.com",
+                            encryptedToken = encryptedJf,
+                            clientIdentifier = "miru-jf",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.jfRuntime.reloadFromStoredCredentials().shouldBeRight()
+
+                val statusNotifications = AtomicInteger(0)
+                val statusCollector =
+                    launch(Dispatchers.Unconfined) {
+                        harness.registry.serverStatusChanges.collect { statusNotifications.incrementAndGet() }
+                    }
+
+                val logAppender = ListAppender<ILoggingEvent>()
+                logAppender.start()
+                val mgmtLogger = LoggerFactory.getLogger(MediaServerManagementService::class.java) as Logger
+                mgmtLogger.addAppender(logAppender)
+
+                try {
+                    testApplication {
+                        harness.setupInto(this)
+
+                        // Initial auto-generated slugs exposed on both /api/v1/servers and /api/v1/admin/servers.
+                        val initialPublic =
+                            MiruJson.decodeFromString<MediaServersResponse>(
+                                client.get("/api/v1/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            )
+                        initialPublic.servers.first { it.id == plexId }.slug shouldBe "env-plex"
+                        initialPublic.servers.first { it.id == "srv-jf-slug" }.slug shouldBe "studio-jellyfin"
+
+                        // 1. Update slug alone: trims/lowercases, keeps externalUrl untouched, emits status notification.
+                        val slugOnlyResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-slug") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"slug":"  JF-Main-4K  "}""")
+                            }
+                        slugOnlyResp.status shouldBe HttpStatusCode.OK
+                        val slugOnlyDto = MiruJson.decodeFromString<AdminServerStatusDto>(slugOnlyResp.bodyAsText())
+                        slugOnlyDto.slug shouldBe "jf-main-4k"
+                        slugOnlyDto.externalUrl shouldBe "https://jf.example.com"
+                        statusNotifications.get() shouldBe 1
+
+                        // 2. Update externalUrl alone: keeps customized slug untouched.
+                        val extOnlyResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-slug") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":"https://media.example.com/jf/"}""")
+                            }
+                        extOnlyResp.status shouldBe HttpStatusCode.OK
+                        val extOnlyDto = MiruJson.decodeFromString<AdminServerStatusDto>(extOnlyResp.bodyAsText())
+                        extOnlyDto.slug shouldBe "jf-main-4k"
+                        extOnlyDto.externalUrl shouldBe "https://media.example.com/jf"
+
+                        // 3. Combined update updates both slug and externalUrl atomically.
+                        val combinedResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"slug":"plex-main","externalUrl":"https://app.plex.tv/"}""")
+                            }
+                        combinedResp.status shouldBe HttpStatusCode.OK
+                        val combinedDto = MiruJson.decodeFromString<AdminServerStatusDto>(combinedResp.bodyAsText())
+                        combinedDto.slug shouldBe "plex-main"
+                        combinedDto.externalUrl shouldBe "https://app.plex.tv"
+
+                        // 4. Idempotent update to server's own current slug succeeds.
+                        val sameSlugResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"slug":"plex-main"}""")
+                            }
+                        sameSlugResp.status shouldBe HttpStatusCode.OK
+
+                        // 5. Empty JSON object is a safe no-op that preserves both fields.
+                        val emptyPatchResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{}""")
+                            }
+                        emptyPatchResp.status shouldBe HttpStatusCode.OK
+                        val afterEmpty = MiruJson.decodeFromString<AdminServerStatusDto>(emptyPatchResp.bodyAsText())
+                        afterEmpty.slug shouldBe "plex-main"
+                        afterEmpty.externalUrl shouldBe "https://app.plex.tv"
+
+                        // 6. Invalid format, null, blank, non-string, and reserved slugs return 400 with fieldErrors["slug"].
+                        val badSlugPayloads =
+                            listOf(
+                                """{"slug":null}""",
+                                """{"slug":"   "}""",
+                                """{"slug":123}""",
+                                """{"slug":"-leading-dash"}""",
+                                """{"slug":"has space"}""",
+                                """{"slug":"admin"}""",
+                                """{"slug":"tautulli"}""",
+                                """{"slug":"API"}""",
+                            )
+                        for (payload in badSlugPayloads) {
+                            val resp =
+                                client.patch("/api/v1/admin/servers/$plexId") {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody(payload)
+                                }
+                            resp.status shouldBe HttpStatusCode.BadRequest
+                            val problem = MiruJson.decodeFromString<ProblemDetails>(resp.bodyAsText())
+                            problem.errors.shouldNotBeNull() shouldContainKey "slug"
+                        }
+
+                        // 7. Non-string externalUrl returns 400 with fieldErrors["externalUrl"].
+                        val badExtTypeResp =
+                            client.patch("/api/v1/admin/servers/$plexId") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"externalUrl":42}""")
+                            }
+                        badExtTypeResp.status shouldBe HttpStatusCode.BadRequest
+                        MiruJson.decodeFromString<ProblemDetails>(badExtTypeResp.bodyAsText()).errors.shouldNotBeNull() shouldContainKey
+                            "externalUrl"
+
+                        // 8. Duplicate slug owned by another server returns 409 Conflict.
+                        val conflictResp =
+                            client.patch("/api/v1/admin/servers/srv-jf-slug") {
+                                header("X-Api-Key", adminKey)
+                                contentType(ContentType.Application.Json)
+                                setBody("""{"slug":"plex-main"}""")
+                            }
+                        conflictResp.status shouldBe HttpStatusCode.Conflict
+                        MiruJson.decodeFromString<ProblemDetails>(conflictResp.bodyAsText()).status shouldBe 409
+
+                        // 9. Updated slugs appear on GET /api/v1/servers and GET /api/v1/admin/servers.
+                        val finalPublic =
+                            MiruJson.decodeFromString<MediaServersResponse>(
+                                client.get("/api/v1/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                            )
+                        finalPublic.servers.first { it.id == plexId }.slug shouldBe "plex-main"
+                        finalPublic.servers.first { it.id == "srv-jf-slug" }.slug shouldBe "jf-main-4k"
+                    }
+
+                    val auditMessages = logAppender.list.map { it.formattedMessage }
+                    auditMessages.any {
+                        it.contains("action=update_slug") &&
+                            it.contains("serverId=srv-jf-slug") &&
+                            it.contains("previousSlug=studio-jellyfin") &&
+                            it.contains("slug=jf-main-4k")
+                    } shouldBe true
+                    auditMessages.any {
+                        it.contains("action=update_server") &&
+                            it.contains("serverId=$plexId") &&
+                            it.contains("slug=plex-main") &&
+                            it.contains("externalUrl=https://app.plex.tv")
+                    } shouldBe true
+                } finally {
+                    statusCollector.cancel()
+                    mgmtLogger.detachAppender(logAppender)
                 }
             }
         }

@@ -6,7 +6,10 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.table.LibrarySectionsTable
 import app.hononeko.miru.persistence.table.MediaServersTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
@@ -20,6 +23,7 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
@@ -27,6 +31,7 @@ import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.sql.SQLException
+import java.util.Locale
 
 data class ServerDataCounts(
     val plays: Long = 0L,
@@ -67,11 +72,28 @@ interface MediaServerRepository {
         updatedAtMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, MediaServerRecord?>
 
+    suspend fun updateSlug(
+        id: String,
+        slug: String,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun updateSettings(
+        id: String,
+        externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
+        slug: SlugUpdate = SlugUpdate.Unchanged,
+        updatedAtMs: Long = System.currentTimeMillis(),
+    ): Either<MiruError.PersistenceError, MediaServerRecord?>
+
     suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts>
 
     suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>>
 
     suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?>
+
+    suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?>
 
     suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?>
 
@@ -110,6 +132,46 @@ class ExposedMediaServerRepository(
         }
 
     private fun upsertLocked(server: MediaServerRecord): MediaServerRecord {
+        updateExistingServerById(server)?.let { return it }
+        updateExistingServerByMachineId(server)?.let { return it }
+
+        val resolvedSlug = resolveNewServerSlug(server)
+        MediaServersTable.upsert(
+            MediaServersTable.machineId,
+            onUpdate = {
+                it[MediaServersTable.name] = insertValue(MediaServersTable.name)
+                it[MediaServersTable.serverType] = insertValue(MediaServersTable.serverType)
+                it[MediaServersTable.baseUrl] = insertValue(MediaServersTable.baseUrl)
+                it[MediaServersTable.externalUrl] =
+                    coalesce(insertValue(MediaServersTable.externalUrl), MediaServersTable.externalUrl)
+                it[MediaServersTable.encryptedToken] =
+                    coalesce(insertValue(MediaServersTable.encryptedToken), MediaServersTable.encryptedToken)
+                it[MediaServersTable.clientIdentifier] =
+                    coalesce(insertValue(MediaServersTable.clientIdentifier), MediaServersTable.clientIdentifier)
+                it[MediaServersTable.updatedAtMs] = insertValue(MediaServersTable.updatedAtMs)
+            },
+        ) {
+            it[id] = server.id
+            it[slug] = resolvedSlug
+            it[name] = server.name
+            it[serverType] = server.serverType
+            it[machineId] = server.machineId
+            it[baseUrl] = server.baseUrl
+            it[externalUrl] = server.externalUrl
+            it[encryptedToken] = server.encryptedToken
+            it[clientIdentifier] = server.clientIdentifier
+            it[createdAtMs] = server.createdAtMs
+            it[updatedAtMs] = server.updatedAtMs
+        }
+        return MediaServersTable
+            .selectAll()
+            .where { MediaServersTable.machineId eq server.machineId }
+            .singleOrNull()
+            ?.toMediaServerRecord()
+            ?: throw SQLException("Upserted media server '${server.machineId}' could not be reloaded")
+    }
+
+    private fun updateExistingServerById(server: MediaServerRecord): MediaServerRecord? {
         val updatedRows =
             MediaServersTable.update({ MediaServersTable.id eq server.id }) {
                 it[name] = server.name
@@ -127,48 +189,56 @@ class ExposedMediaServerRepository(
                 }
                 it[updatedAtMs] = server.updatedAtMs
             }
+        if (updatedRows == 0) {
+            return null
+        }
+        return MediaServersTable
+            .selectAll()
+            .where { MediaServersTable.id eq server.id }
+            .singleOrNull()
+            ?.toMediaServerRecord()
+            ?: throw SQLException("Upserted media server '${server.id}' could not be reloaded")
+    }
 
-        return if (updatedRows > 0) {
-            MediaServersTable
-                .selectAll()
-                .where { MediaServersTable.id eq server.id }
-                .singleOrNull()
-                ?.toMediaServerRecord()
-                ?: throw SQLException("Upserted media server '${server.id}' could not be reloaded")
-        } else {
-            MediaServersTable.upsert(
-                MediaServersTable.machineId,
-                onUpdate = {
-                    it[MediaServersTable.name] = insertValue(MediaServersTable.name)
-                    it[MediaServersTable.serverType] = insertValue(MediaServersTable.serverType)
-                    it[MediaServersTable.baseUrl] = insertValue(MediaServersTable.baseUrl)
-                    it[MediaServersTable.externalUrl] =
-                        coalesce(insertValue(MediaServersTable.externalUrl), MediaServersTable.externalUrl)
-                    it[MediaServersTable.encryptedToken] =
-                        coalesce(insertValue(MediaServersTable.encryptedToken), MediaServersTable.encryptedToken)
-                    it[MediaServersTable.clientIdentifier] =
-                        coalesce(insertValue(MediaServersTable.clientIdentifier), MediaServersTable.clientIdentifier)
-                    it[MediaServersTable.updatedAtMs] = insertValue(MediaServersTable.updatedAtMs)
-                },
-            ) {
-                it[id] = server.id
+    private fun updateExistingServerByMachineId(server: MediaServerRecord): MediaServerRecord? {
+        val updatedRows =
+            MediaServersTable.update({ MediaServersTable.machineId eq server.machineId }) {
                 it[name] = server.name
                 it[serverType] = server.serverType
-                it[machineId] = server.machineId
                 it[baseUrl] = server.baseUrl
-                it[externalUrl] = server.externalUrl
-                it[encryptedToken] = server.encryptedToken
-                it[clientIdentifier] = server.clientIdentifier
-                it[createdAtMs] = server.createdAtMs
+                if (server.externalUrl != null) {
+                    it[externalUrl] = server.externalUrl
+                }
+                if (server.encryptedToken != null) {
+                    it[encryptedToken] = server.encryptedToken
+                }
+                if (server.clientIdentifier != null) {
+                    it[clientIdentifier] = server.clientIdentifier
+                }
                 it[updatedAtMs] = server.updatedAtMs
             }
-            MediaServersTable
-                .selectAll()
-                .where { MediaServersTable.machineId eq server.machineId }
-                .singleOrNull()
-                ?.toMediaServerRecord()
-                ?: throw SQLException("Upserted media server '${server.machineId}' could not be reloaded")
+        if (updatedRows == 0) {
+            return null
         }
+        return MediaServersTable
+            .selectAll()
+            .where { MediaServersTable.machineId eq server.machineId }
+            .singleOrNull()
+            ?.toMediaServerRecord()
+            ?: throw SQLException("Upserted media server '${server.machineId}' could not be reloaded")
+    }
+
+    private fun resolveNewServerSlug(server: MediaServerRecord): String {
+        val explicit = server.slug.trim().lowercase(Locale.ROOT)
+        if (explicit.isNotEmpty()) {
+            return explicit
+        }
+        val existingSlugs =
+            MediaServersTable
+                .select(MediaServersTable.slug)
+                .map { it[MediaServersTable.slug] }
+                .toSet()
+        return MediaServerSlug.generateUnique(server.name, server.serverType, existingSlugs)
     }
 
     override suspend fun updateCredentials(
@@ -225,10 +295,43 @@ class ExposedMediaServerRepository(
         externalUrl: String?,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
-        database.exposedQuery("media_server_update_external_url") {
+        updateSettings(
+            id = id,
+            externalUrl = ExternalUrlUpdate.Set(externalUrl),
+            slug = SlugUpdate.Unchanged,
+            updatedAtMs = updatedAtMs,
+        )
+
+    override suspend fun updateSlug(
+        id: String,
+        slug: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        updateSettings(
+            id = id,
+            externalUrl = ExternalUrlUpdate.Unchanged,
+            slug = SlugUpdate.Set(slug.trim().lowercase(Locale.ROOT)),
+            updatedAtMs = updatedAtMs,
+        )
+
+    override suspend fun updateSettings(
+        id: String,
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        if (externalUrl is ExternalUrlUpdate.Unchanged && slug is SlugUpdate.Unchanged) {
+            return findById(id)
+        }
+        return database.exposedQuery("media_server_update_settings") {
             val updatedRows =
                 MediaServersTable.update({ MediaServersTable.id eq id }) {
-                    it[MediaServersTable.externalUrl] = externalUrl
+                    if (externalUrl is ExternalUrlUpdate.Set) {
+                        it[MediaServersTable.externalUrl] = externalUrl.value
+                    }
+                    if (slug is SlugUpdate.Set) {
+                        it[MediaServersTable.slug] = slug.value.trim().lowercase(Locale.ROOT)
+                    }
                     it[MediaServersTable.updatedAtMs] = updatedAtMs
                 }
             if (updatedRows > 0) {
@@ -241,6 +344,7 @@ class ExposedMediaServerRepository(
                 null
             }
         }
+    }
 
     override suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts> =
         readDatabase.exposedReadQuery("media_server_count_data") {
@@ -292,6 +396,36 @@ class ExposedMediaServerRepository(
                 .singleOrNull()
                 ?.toMediaServerRecord()
         }
+
+    override suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        val normalized = slug.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) {
+            return Either.Right(null)
+        }
+        return readDatabase.exposedReadQuery("media_server_find_by_slug") {
+            MediaServersTable
+                .selectAll()
+                .where { MediaServersTable.slug eq normalized }
+                .singleOrNull()
+                ?.toMediaServerRecord()
+        }
+    }
+
+    override suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        val trimmed = ref.trim()
+        if (trimmed.isEmpty()) {
+            return Either.Right(null)
+        }
+        val normalizedSlug = trimmed.lowercase(Locale.ROOT)
+        return readDatabase.exposedReadQuery("media_server_find_by_id_or_slug") {
+            val matches =
+                MediaServersTable
+                    .selectAll()
+                    .where { (MediaServersTable.id eq trimmed) or (MediaServersTable.slug eq normalizedSlug) }
+                    .map { it.toMediaServerRecord() }
+            matches.firstOrNull { it.id == trimmed } ?: matches.firstOrNull { it.slug == normalizedSlug }
+        }
+    }
 
     override suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
         readDatabase.exposedReadQuery("media_server_find_by_machine_id") {

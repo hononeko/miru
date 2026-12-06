@@ -14,13 +14,13 @@ PostgreSQL, and dual-DB repository tests. Adding a schema change: `flows/add-db-
 | Row mappers | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Shared Exposed `ResultRow` -> persistence model mappers |
 | Stats rollups | `src/main/kotlin/app/hononeko/miru/analytics/rollup/StatsRollupSupport.kt`, `StatsRollupQueries.kt`, `WrappedPatternQueries.kt` | Write-through delta batching (sorted PK order), rollback drift check & atomic rebuild, boundary-split daily/monthly/yearly rollup, rewatch, and Personal Wrapped pattern queries |
 | Analytics queries | `src/main/kotlin/app/hononeko/miru/analytics/persistence/AnalyticsQueryRepository.kt`, `WrappedSnapshotRepository.kt`, `PersonalHighlightsSnapshotRepository.kt` | `AnalyticsQueryRepository` + `ExposedAnalyticsQueryRepository` for SQL-pushed overview, heatmap, clients, wrapped, rewatch, highlights, and pattern queries; `WrappedSnapshotRepository` for persistent Personal Wrapped pattern snapshots; `PersonalHighlightsSnapshotRepository` for persistent Timely Personal Highlights snapshots |
-| Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `AnalyticsPersistenceModels.kt` (SQL pushdown & rollup aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
+| Models | `src/main/kotlin/app/hononeko/miru/persistence/model` | `PersistenceModels.kt` (servers, users, sessions, history, libraries, filters), `MediaServerSlug.kt` (canonical slug validation & collision-free generation), `AnalyticsPersistenceModels.kt` (SQL pushdown & rollup aggregations), `AuthPersistenceModels.kt`, `GuardrailPersistenceModels.kt`, `WebhookPersistenceModels.kt` |
 
 ## Tables & Repositories
 
 | SQL Table | Exposed Object (`persistence/table/`) | Repository (`persistence/repository/`) | Notes |
 |---|---|---|---|
-| `media_servers` | `MediaServersTable` (`Tables.kt`) | `MediaServerRepository.kt` (+ `CachingMediaServerRepository.kt`) | PK `id`, unique `machine_id`, optional `encrypted_token` (AES-GCM), cascade deletes server data |
+| `media_servers` | `MediaServersTable` (`Tables.kt`) | `MediaServerRepository.kt` (+ `CachingMediaServerRepository.kt`) | PK `id`, unique `slug` (persistent URL-safe identifier), unique `machine_id`, optional `encrypted_token` (AES-GCM), cascade deletes server data |
 | `users` | `UsersTable` (`Tables.kt`) | `UserRepository.kt` | PK `id`, unique `(server_id, external_user_id)`, admin-set `alias`, `deactivated_at_ms` for revoked server access |
 | `active_sessions` | `ActiveSessionsTable` (`Tables.kt`) | `ActiveSessionRepository.kt` | Composite PK `(server_id, session_key, rating_key)` |
 | `playback_history` | `PlaybackHistoryTable` (`Tables.kt`) | `PlaybackHistoryRepository.kt` | PK `id`, unique nullable `external_import_key` (idempotent Tautulli import) and partial unique `(server_id, live_session_key, rating_key, started_at_ms)` (atomic claim-and-finalize with `active_sessions`), indexed SQL pushdown for heatmap, clients, rewatch & watch-time queries |
@@ -65,4 +65,4 @@ Exact paths for table files:
 | PostgreSQL migrations | `src/main/resources/db/migration/postgres` | Versioned `V<N>__<desc>.sql`; must match `sqlite/` 1:1 |
 | Shared contract specs | `src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`, `AnalyticsPushdownParitySpec.kt`, `LimitBoundaryContractSpec.kt`, `ReferenceSnapshotContractSpec.kt`, `StatsCacheContractSpec.kt`, `TransactionRunnerContractSpec.kt` | Shared Kotest specs included by both SQLite and PostgreSQL test suites |
 | SQLite & Postgres suites | `src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt`, `SqliteReadPoolTest.kt`, `PostgresRepositoryIntegrationTest.kt` | SQLite runs in `./gradlew test`; PostgreSQL runs in `./gradlew integrationTest` via Testcontainers |
-| Migration checks | `src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`, `QueryIndexMigrationCheck.kt` | Verifies upgrade-path migrations and query indexes across both dialects |
+| Migration checks | `src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`, `MediaServerSlugMigrationCheck.kt`, `QueryIndexMigrationCheck.kt` | Verifies upgrade-path migrations and query indexes across both dialects |

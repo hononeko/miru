@@ -382,6 +382,29 @@ fun escapeLikePattern(raw: String): String =
         }
     }
 
+private const val POSTGRES_UNIQUE_VIOLATION_SQLSTATE = "23505"
+private const val SQLITE_CONSTRAINT_SQLSTATE = "19"
+
+/**
+ * Returns `true` when [cause] (or any exception in its cause chain) represents a SQLite or
+ * PostgreSQL unique-constraint violation.
+ */
+fun isUniqueConstraintViolation(cause: Throwable?): Boolean {
+    var current: Throwable? = cause
+    while (current != null) {
+        if (current is SQLException) {
+            if (current.sqlState == POSTGRES_UNIQUE_VIOLATION_SQLSTATE) return true
+            val msg = current.message.orEmpty()
+            val sqliteUnique = current.sqlState == SQLITE_CONSTRAINT_SQLSTATE && msg.contains("UNIQUE", ignoreCase = true)
+            if (sqliteUnique || msg.contains("UNIQUE constraint failed", ignoreCase = true)) {
+                return true
+            }
+        }
+        current = current.cause
+    }
+    return false
+}
+
 private fun sanitizeDatabaseErrorMessage(
     message: String?,
     operation: String,

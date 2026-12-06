@@ -11,11 +11,28 @@ data class MediaServerRecord(
     val createdAtMs: Long,
     val updatedAtMs: Long,
     val externalUrl: String? = null,
+    val slug: String = "",
 ) {
     override fun toString(): String =
-        "MediaServerRecord(id=$id, name=$name, serverType=$serverType, machineId=$machineId, baseUrl=$baseUrl, " +
+        "MediaServerRecord(id=$id, slug=$slug, name=$name, serverType=$serverType, machineId=$machineId, baseUrl=$baseUrl, " +
             "externalUrl=$externalUrl, encryptedToken=${if (encryptedToken != null) "***" else "null"}, " +
             "clientIdentifier=$clientIdentifier, createdAtMs=$createdAtMs, updatedAtMs=$updatedAtMs)"
+}
+
+sealed interface ExternalUrlUpdate {
+    data object Unchanged : ExternalUrlUpdate
+
+    data class Set(
+        val value: String?,
+    ) : ExternalUrlUpdate
+}
+
+sealed interface SlugUpdate {
+    data object Unchanged : SlugUpdate
+
+    data class Set(
+        val value: String,
+    ) : SlugUpdate
 }
 
 /**

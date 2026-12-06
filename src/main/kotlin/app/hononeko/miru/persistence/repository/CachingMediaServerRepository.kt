@@ -1,9 +1,12 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
+import java.util.Locale
 
 /**
  * Serves `media_servers` lookups from an in-memory snapshot; nearly every history, library, stream and user request
@@ -31,6 +34,25 @@ class CachingMediaServerRepository(
 
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
         snapshot.rows().map { servers -> servers.firstOrNull { it.id == id } }
+
+    override suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        val normalized = slug.trim().lowercase(Locale.ROOT)
+        if (normalized.isEmpty()) {
+            return Either.Right(null)
+        }
+        return snapshot.rows().map { servers -> servers.firstOrNull { it.slug == normalized } }
+    }
+
+    override suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        val trimmed = ref.trim()
+        if (trimmed.isEmpty()) {
+            return Either.Right(null)
+        }
+        val normalized = trimmed.lowercase(Locale.ROOT)
+        return snapshot.rows().map { servers ->
+            servers.firstOrNull { it.id == trimmed } ?: servers.firstOrNull { it.slug == normalized }
+        }
+    }
 
     override suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
         snapshot.rows().map { servers -> servers.firstOrNull { it.machineId == machineId } }
@@ -63,6 +85,21 @@ class CachingMediaServerRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
         invalidatingAfter { delegate.updateExternalUrl(id, externalUrl, updatedAtMs) }
+
+    override suspend fun updateSlug(
+        id: String,
+        slug: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        invalidatingAfter { delegate.updateSlug(id, slug, updatedAtMs) }
+
+    override suspend fun updateSettings(
+        id: String,
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        invalidatingAfter { delegate.updateSettings(id, externalUrl, slug, updatedAtMs) }
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> = invalidatingAfter { delegate.delete(id) }
 

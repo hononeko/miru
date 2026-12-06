@@ -11,9 +11,11 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.WebhookEventType
@@ -60,6 +62,16 @@ private class CountingServers(
     override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
         reads.incrementAndGet()
         return delegate.findById(id)
+    }
+
+    override suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        reads.incrementAndGet()
+        return delegate.findBySlug(slug)
+    }
+
+    override suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
+        reads.incrementAndGet()
+        return delegate.findByIdOrSlug(ref)
     }
 
     override suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?> {
@@ -225,6 +237,9 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
                 servers.findAll().shouldBeRight() shouldContainExactly expected
                 for (record in expected) {
                     servers.findById(record.id).shouldBeRight() shouldBe record
+                    servers.findBySlug(record.slug).shouldBeRight() shouldBe record
+                    servers.findByIdOrSlug(record.id).shouldBeRight() shouldBe record
+                    servers.findByIdOrSlug(record.slug).shouldBeRight() shouldBe record
                     servers.findByMachineId(record.machineId).shouldBeRight() shouldBe record
                 }
             }
@@ -261,6 +276,19 @@ private fun FunSpecRootScope.cachingMediaServerTests(handleProvider: () -> Datab
                 servers.updateExternalUrl("srv-1", null, 360L).shouldBeRight()
             } shouldBe 1
             servers.findById("srv-1").shouldBeRight()?.externalUrl.shouldBeNull()
+            readsAfter {
+                servers.updateSlug("srv-1", "custom-plex-1", 370L).shouldBeRight()
+            } shouldBe 1
+            servers.findBySlug("custom-plex-1").shouldBeRight()?.id shouldBe "srv-1"
+            servers.findByIdOrSlug("CUSTOM-PLEX-1").shouldBeRight()?.id shouldBe "srv-1"
+            servers.findBySlug("   ").shouldBeRight().shouldBeNull()
+            servers.findByIdOrSlug("   ").shouldBeRight().shouldBeNull()
+            readsAfter {
+                servers
+                    .updateSettings("srv-1", ExternalUrlUpdate.Set("https://plex.custom"), SlugUpdate.Set("plex-one"), 380L)
+                    .shouldBeRight()
+            } shouldBe 1
+            servers.findBySlug("plex-one").shouldBeRight()?.externalUrl shouldBe "https://plex.custom"
             readsAfter { servers.clearCredentials("srv-2", 400L).shouldBeRight() } shouldBe 1
             servers.findById("srv-2").shouldBeRight()?.encryptedToken.shouldBeNull()
             readsAfter { servers.delete("srv-2").shouldBeRight() shouldBe true } shouldBe 1

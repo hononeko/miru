@@ -1043,7 +1043,7 @@ export interface paths {
         delete: operations["removeAdminServer"];
         options?: never;
         head?: never;
-        /** Update configurable settings (external URL) for a media server (admin only) */
+        /** Update configurable settings (external URL and/or slug) for a media server (admin only) */
         patch: operations["updateAdminServer"];
         trace?: never;
     };
@@ -3401,6 +3401,8 @@ export interface components {
         };
         MediaServerSummaryDto: {
             id: string;
+            /** @description Persistent, URL-safe server slug for stable external integrations. */
+            slug?: string | null;
             name: string;
             serverType: string;
             configured: boolean;
@@ -3422,6 +3424,8 @@ export interface components {
         };
         AdminServerStatusDto: {
             id?: string | null;
+            /** @description Persistent, URL-safe server slug for stable external integrations. */
+            slug?: string | null;
             name: string;
             serverType: string;
             configured: boolean;
@@ -3444,6 +3448,8 @@ export interface components {
         };
         UpdateMediaServerRequest: {
             externalUrl?: string | null;
+            /** @description Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected). */
+            slug?: string;
         };
         DisconnectServerResponse: {
             serverId: string;
@@ -7337,7 +7343,7 @@ export interface operations {
                     "application/json": components["schemas"]["AdminServerStatusDto"];
                 };
             };
-            /** @description Invalid server ID or external URL */
+            /** @description Invalid server ID, external URL, or slug */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -7366,6 +7372,15 @@ export interface operations {
             };
             /** @description Media server not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Slug is already in use by another media server */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

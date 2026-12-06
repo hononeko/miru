@@ -16,6 +16,8 @@ import javax.crypto.spec.SecretKeySpec
 
 private const val MAX_URL_LENGTH = 2048
 private const val MAX_PORT = 65_535
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
 private const val MAX_HEADER_NAME_LENGTH = 128
 private const val MAX_ERROR_LENGTH = 500
 private const val ASCII_SPACE = 0x20
@@ -46,6 +48,27 @@ private val FORBIDDEN_AUTH_HEADER_NAMES =
         "x-miru-delivery",
         "x-miru-signature-256",
     )
+
+private fun hasBytesPrefix(
+    b: IntArray,
+    vararg expected: Int,
+): Boolean {
+    for (i in expected.indices) {
+        if (b[i] != expected[i]) return false
+    }
+    return true
+}
+
+private fun isAllZero(
+    b: IntArray,
+    fromInclusive: Int,
+    toExclusive: Int,
+): Boolean {
+    for (i in fromInclusive until toExclusive) {
+        if (b[i] != 0) return false
+    }
+    return true
+}
 
 /**
  * URL validation, SSRF IP filtering, secret/query redaction, and HMAC-SHA256 payload signing for outbound webhooks.
@@ -200,6 +223,36 @@ object WebhookUrlSafety {
             trimmed
         }
 
+    fun isSameOrigin(
+        urlA: String,
+        urlB: String,
+    ): Boolean {
+        val originA = parseOrigin(urlA) ?: return false
+        val originB = parseOrigin(urlB) ?: return false
+        return originA == originB
+    }
+
+    private data class NormalizedOrigin(
+        val scheme: String,
+        val host: String,
+        val port: Int,
+    )
+
+    private fun parseOrigin(raw: String): NormalizedOrigin? {
+        val uri = Either.catch { URI(raw.trim()) }.getOrNull() ?: return null
+        val scheme = uri.scheme?.lowercase()?.takeIf { it == "http" || it == "https" } ?: return null
+        val rawHost = uri.host?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val normalizedHost =
+            rawHost
+                .removePrefix("[")
+                .removeSuffix("]")
+                .lowercase()
+                .trimEnd('.')
+        val defaultPort = if (scheme == "https") HTTPS_DEFAULT_PORT else HTTP_DEFAULT_PORT
+        val effectivePort = uri.port.takeIf { it > 0 } ?: defaultPort
+        return NormalizedOrigin(scheme = scheme, host = normalizedHost, port = effectivePort)
+    }
+
     fun redactUrl(raw: String): String {
         val trimmed = raw.trim()
         if (trimmed.isEmpty()) return ""
@@ -315,16 +368,6 @@ object WebhookUrlSafety {
             b[14] == 0x02 &&
             b[15] == 0x54
 
-    private fun hasBytesPrefix(
-        b: IntArray,
-        vararg expected: Int,
-    ): Boolean {
-        for (i in expected.indices) {
-            if (b[i] != expected[i]) return false
-        }
-        return true
-    }
-
     @Suppress("MagicNumber")
     private fun extractEmbeddedIpv4(
         raw: ByteArray,
@@ -363,17 +406,6 @@ object WebhookUrlSafety {
         return !labels.all { label ->
             CANONICAL_IPV4_OCTET_REGEX.matches(label) && (label.toIntOrNull()?.let { it in 0..255 } == true)
         }
-    }
-
-    private fun isAllZero(
-        b: IntArray,
-        fromInclusive: Int,
-        toExclusive: Int,
-    ): Boolean {
-        for (i in fromInclusive until toExclusive) {
-            if (b[i] != 0) return false
-        }
-        return true
     }
 
     private fun parseLiteralIpAddress(host: String): InetAddress? {

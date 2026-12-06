@@ -152,6 +152,14 @@ class WebhookService(
             ).bind()
 
             val (serverScope, serverIds) = resolveUpdatedServerScope(existing, request).bind()
+            validateCrossOriginCredentialReuse(
+                existing = existing,
+                targetUrl = url,
+                newSigningSecret = request.signingSecret,
+                clearSigningSecret = request.clearSigningSecret,
+                newAuthHeaderValue = request.authHeaderValue,
+                clearAuthHeader = request.clearAuthHeader,
+            ).bind()
             val encryptedSecret = resolveUpdatedSigningSecret(existing, request).bind()
             val (headerName, encryptedHeaderValue) = resolveUpdatedAuthHeader(existing, request).bind()
 
@@ -259,6 +267,16 @@ class WebhookService(
                         ),
                     )
             val validUrl = WebhookUrlSafety.validateUrl(rawUrl).bind()
+            if (existing != null) {
+                validateCrossOriginCredentialReuse(
+                    existing = existing,
+                    targetUrl = validUrl,
+                    newSigningSecret = request.signingSecret,
+                    clearSigningSecret = request.clearSigningSecret,
+                    newAuthHeaderValue = request.authHeaderValue,
+                    clearAuthHeader = request.clearAuthHeader,
+                ).bind()
+            }
             val validSecret = resolveDraftTestSigningSecret(existing, request).bind()
             val (validAuthName, validAuthValue) = resolveDraftTestAuthHeader(existing, request).bind()
             val targetName =
@@ -620,6 +638,38 @@ class WebhookService(
                         )
                 }
             effectiveName to effectiveEncryptedValue
+        }
+
+    @Suppress("LongParameterList")
+    private fun validateCrossOriginCredentialReuse(
+        existing: WebhookTargetRecord,
+        targetUrl: String,
+        newSigningSecret: String?,
+        clearSigningSecret: Boolean,
+        newAuthHeaderValue: String?,
+        clearAuthHeader: Boolean,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            if (WebhookUrlSafety.isSameOrigin(existing.url, targetUrl)) {
+                return@either
+            }
+            val errors = linkedMapOf<String, String>()
+            val hasStoredSecret = !existing.encryptedSigningSecret.isNullOrBlank()
+            val suppliedSecret = !newSigningSecret.isNullOrEmpty()
+            if (hasStoredSecret && !suppliedSecret && !clearSigningSecret) {
+                errors["signingSecret"] = "must be re-entered or cleared when changing the webhook URL origin"
+            }
+            val hasStoredAuth = !existing.encryptedAuthHeaderValue.isNullOrBlank()
+            val suppliedAuth = !newAuthHeaderValue.isNullOrEmpty()
+            if (hasStoredAuth && !suppliedAuth && !clearAuthHeader) {
+                errors["authHeaderValue"] = "must be re-entered or cleared when changing the webhook URL origin"
+            }
+            ensure(errors.isEmpty()) {
+                MiruError.ValidationError(
+                    message = "Stored webhook credentials cannot be reused after changing the destination URL origin",
+                    fieldErrors = errors,
+                )
+            }
         }
 
     private fun validateAuthHeaderValue(rawValue: String): Either<MiruError.ValidationError, String> =

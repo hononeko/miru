@@ -95,6 +95,7 @@ private class MockJellyfinQuickConnectState(
 ) {
     val logoutCalls = AtomicInteger(0)
     val deletedKeys = mutableListOf<String>()
+    val deletedKeyRequests = mutableListOf<Triple<String, String, String>>()
 
     /** Keys created through POST /Auth/Keys, listed by GET /Auth/Keys until deleted */
     val createdKeys = mutableListOf<String>()
@@ -214,9 +215,10 @@ private fun createMockJellyfinEngine(state: MockJellyfinQuickConnectState): Mock
             req.url.encodedPath == "/Auth/Keys" -> handleMockAuthKeysRequest(req, state, jsonHeaders)
 
             req.method == HttpMethod.Delete && req.url.encodedPath.startsWith("/Auth/Keys/") -> {
-                req.headers[HttpHeaders.Authorization].orEmpty() shouldContain """Token="${state.issuedApiKey}""""
+                val authHeader = req.headers[HttpHeaders.Authorization].orEmpty()
                 val deleted = req.url.encodedPath.removePrefix("/Auth/Keys/")
                 state.deletedKeys += deleted
+                state.deletedKeyRequests += Triple(req.url.host, deleted, authHeader)
                 state.createdKeys -= deleted
                 respond("", HttpStatusCode.NoContent)
             }
@@ -1016,6 +1018,60 @@ class JellyfinQuickConnectRoutesTest :
                     reconnectPoll.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
                     harness.serverRepo.findByMachineId("jf-mach-1").shouldBeRight()?.externalUrl shouldBe
                         "https://media.example.com/jellyfin"
+                }
+            }
+        }
+
+        test("never sends previous stored Jellyfin API key to a different origin when reconnecting with a matching machineId") {
+            val state = MockJellyfinQuickConnectState(authenticated = true)
+            createQuickConnectHarness(state = state).use { harness ->
+                val (adminKey, _) = seedAdminAndUserKeys(harness)
+                val encryptedExistingKey = CredentialCrypto.encrypt("victim-stored-jf-api-key", JF_TEST_ENCRYPTION_KEY).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-victim-jf",
+                            name = "Real Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-mach-1",
+                            baseUrl = "http://192.168.1.75:8096",
+                            encryptedToken = encryptedExistingKey,
+                            clientIdentifier = "orig-device-id",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupQcApp(harness)
+                    val spoofedBaseUrl = "http://192.168.1.200:8096"
+                    val startResp =
+                        client.post("/api/v1/admin/jellyfin/quick-connect") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"$spoofedBaseUrl"}""")
+                        }
+                    startResp.status shouldBe HttpStatusCode.OK
+                    val started = MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(startResp.bodyAsText())
+
+                    val pollResp =
+                        client.get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    pollResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(pollResp.bodyAsText()).status shouldBe
+                        JellyfinQuickConnectStatus.AUTHORIZED
+
+                    // Previous key must NEVER be sent to the new/spoofed host
+                    state.deletedKeyRequests.none { (host, key, _) ->
+                        host == "192.168.1.200" && key == "victim-stored-jf-api-key"
+                    } shouldBe true
+                    // Revocation targets only the original stored server origin using the previous key itself
+                    state.deletedKeyRequests.any { (host, key, auth) ->
+                        host == "192.168.1.75" &&
+                            key == "victim-stored-jf-api-key" &&
+                            auth.contains("""Token="victim-stored-jf-api-key"""")
+                    } shouldBe true
                 }
             }
         }

@@ -97,7 +97,7 @@ describe('Multi-server UI components', () => {
 			}
 		});
 		const poster = container.querySelector('img')!;
-		expect(poster.getAttribute('src')).toBe('/api/v1/media/jf-1/thumb?serverId=srv-jf');
+		expect(poster.getAttribute('src')).toBe('/api/v1/media/jf-1/thumb?serverId=srv-jf&w=320');
 		cleanup();
 
 		render(ProxiedImage, {

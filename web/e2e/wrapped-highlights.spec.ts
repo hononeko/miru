@@ -447,7 +447,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(peek.getByText('October Ritual')).toBeVisible();
 			await expect(peek.getByText('Milestone')).toBeVisible();
 			await expect(
-				peek.locator(`img[src="/api/v1/media/101/thumb?serverId=${encodeURIComponent(plexServerId)}"]`)
+				peek.locator(`img[src="/api/v1/media/101/thumb?serverId=${encodeURIComponent(plexServerId)}&w=160"]`)
 			).toBeVisible();
 			await expect(peek.locator('[data-pattern-icon="trophy"]')).toBeVisible();
 

@@ -92,8 +92,16 @@ private class RawRowReference(
         fromMs: Long?,
         toMs: Long?,
         includePerDayUsers: Boolean,
+        includeDailyBuckets: Boolean,
     ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> =
-        super<PlaybackHistoryRepository>.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers)
+        super<PlaybackHistoryRepository>.aggregateDailyPlaybackStats(
+            serverId,
+            userIds,
+            fromMs,
+            toMs,
+            includePerDayUsers,
+            includeDailyBuckets,
+        )
 
     override suspend fun aggregateDailyDimensionStats(
         serverId: String?,

@@ -53,8 +53,10 @@ object DatabaseFactory {
 
     private const val SQLITE_LOCATION = "classpath:db/migration/sqlite"
     private const val POSTGRES_LOCATION = "classpath:db/migration/postgres"
+    private const val SQLITE_CACHE_SIZE_KIB = "-16000"
+    private const val SQLITE_MMAP_SIZE_BYTES = "134217728"
     private const val SQLITE_INIT_SQL = "PRAGMA foreign_keys = ON;"
-    private const val SQLITE_READ_INIT_SQL = "PRAGMA query_only = ON; PRAGMA foreign_keys = ON; PRAGMA busy_timeout = 5000;"
+    private const val SQLITE_READ_INIT_SQL = "PRAGMA query_only = ON;"
 
     fun createAndMigrate(config: DatabaseConfig): Either<MiruError.PersistenceError, DatabaseHandle> {
         var dataSource: HikariDataSource? = null
@@ -153,6 +155,9 @@ object DatabaseFactory {
                     addDataSourceProperty("busy_timeout", "5000")
                     addDataSourceProperty("foreign_keys", "true")
                     addDataSourceProperty("synchronous", "NORMAL")
+                    addDataSourceProperty("temp_store", "MEMORY")
+                    addDataSourceProperty("cache_size", SQLITE_CACHE_SIZE_KIB)
+                    addDataSourceProperty("mmap_size", SQLITE_MMAP_SIZE_BYTES)
                 }
             }
 
@@ -178,6 +183,9 @@ object DatabaseFactory {
             connectionInitSql = SQLITE_READ_INIT_SQL
             addDataSourceProperty("busy_timeout", "5000")
             addDataSourceProperty("foreign_keys", "true")
+            addDataSourceProperty("temp_store", "MEMORY")
+            addDataSourceProperty("cache_size", SQLITE_CACHE_SIZE_KIB)
+            addDataSourceProperty("mmap_size", SQLITE_MMAP_SIZE_BYTES)
         }
 
     internal fun isInMemorySqlite(path: String): Boolean {

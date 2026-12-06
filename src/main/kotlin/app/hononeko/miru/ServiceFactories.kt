@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.TautulliCompatService
 
 /*
@@ -65,6 +66,7 @@ internal fun createAnalyticsServices(
     wrappedPatternsService: WrappedPatternsService? = null,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
     personalHighlightsService: PersonalHighlightsService? = null,
+    identityCache: MediaUserIdentityCache? = null,
     clock: () -> Long = System::currentTimeMillis,
 ): AnalyticsServices =
     AnalyticsServices(
@@ -76,6 +78,7 @@ internal fun createAnalyticsServices(
                 authAccountRepository = accountRepository,
                 libraryRepository = libraryRepository,
                 transactionRunner = transactionRunner,
+                identityCache = identityCache,
             ),
         statsOverview =
             StatsOverviewService(
@@ -87,6 +90,7 @@ internal fun createAnalyticsServices(
                 libraryRepository = libraryRepository,
                 watchedThresholdPercent = watchedThresholdPercent,
                 userPreferencesRepository = userPreferencesRepository,
+                transactionRunner = transactionRunner,
             ),
         wrapped =
             WrappedStatsService(

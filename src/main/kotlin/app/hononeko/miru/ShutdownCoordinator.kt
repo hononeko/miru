@@ -12,10 +12,12 @@ import io.ktor.server.application.ApplicationStopping
 import io.ktor.util.AttributeKey
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableJob
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.isActive
@@ -338,6 +340,7 @@ internal fun Application.registerLifecycleHandlers(
     tautulliImportJobManager: TautulliImportJobManager?,
     vararg clients: AutoCloseable?,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+    authActivityScope: CoroutineScope? = null,
 ) {
     ensureSseShutdownJob()
     val shutdownState = lifecycleShutdownState()
@@ -405,6 +408,7 @@ internal fun Application.registerLifecycleHandlers(
         syncServices.sessionCleanupScope?.cancel()
         syncServices.scheduledJobScope?.cancel()
         metricsRuntime?.scope?.cancel()
+        drainAuthActivityScope(authActivityScope)
         metricsRuntime?.dedicatedServer?.let { metricsServer ->
             runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
                 .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener on shutdown: {}", err.message) }
@@ -468,6 +472,7 @@ internal fun cleanupOnStartupFailure(
     tautulliImportJobManager: TautulliImportJobManager?,
     vararg clients: AutoCloseable?,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+    authActivityScope: CoroutineScope? = null,
 ) {
     if (leaderElectionCoordinator != null) {
         runBlocking { leaderElectionCoordinator.stop() }
@@ -500,6 +505,7 @@ internal fun cleanupOnStartupFailure(
     syncServices.sessionCleanupScope?.cancel()
     syncServices.scheduledJobScope?.cancel()
     metricsRuntime?.scope?.cancel()
+    drainAuthActivityScope(authActivityScope)
     metricsRuntime?.dedicatedServer?.let { metricsServer ->
         runCatching { metricsServer.stop(METRICS_SERVER_STOP_GRACE_MS, METRICS_SERVER_STOP_TIMEOUT_MS) }
             .onFailure { err -> logger.warn("Failed to stop Prometheus metrics listener after failure: {}", err.message) }
@@ -516,4 +522,19 @@ internal fun cleanupOnStartupFailure(
     }
     runCatching { databaseHandle.close() }
         .onFailure { err -> logger.warn("Failed to close database handle after server failure: {}", err.message) }
+}
+
+private val AUTH_ACTIVITY_DRAIN_BUDGET = 2.seconds
+
+private fun drainAuthActivityScope(authActivityScope: CoroutineScope?) {
+    val job = authActivityScope?.coroutineContext?.get(Job) ?: return
+    runCatching {
+        runBlocking {
+            withTimeoutOrNull(AUTH_ACTIVITY_DRAIN_BUDGET) {
+                job.cancelAndJoin()
+            }
+        }
+    }.onFailure { err ->
+        logger.warn("Failed to drain auth activity touch scope on shutdown: {}", err.message)
+    }
 }

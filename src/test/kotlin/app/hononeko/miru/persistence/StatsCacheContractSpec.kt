@@ -98,12 +98,20 @@ private class OverviewScanGate(
         fromMs: Long?,
         toMs: Long?,
         includePerDayUsers: Boolean,
+        includeDailyBuckets: Boolean,
     ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
         release?.let { gate ->
             reached.complete(Unit)
             gate.await()
         }
-        return delegate.aggregateDailyPlaybackStats(serverId, userIds, fromMs, toMs, includePerDayUsers)
+        return delegate.aggregateDailyPlaybackStats(
+            serverId,
+            userIds,
+            fromMs,
+            toMs,
+            includePerDayUsers,
+            includeDailyBuckets,
+        )
     }
 }
 

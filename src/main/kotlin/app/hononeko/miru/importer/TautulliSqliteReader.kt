@@ -17,6 +17,9 @@ import java.sql.ResultSet
 import java.sql.SQLException
 
 private val SQLITE_MAGIC_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.US_ASCII)
+private const val TAUTULLI_READER_CACHE_SIZE_KIB = -16_000
+private const val TAUTULLI_READER_MMAP_SIZE_BYTES = 134_217_728L
+private const val SECONDS_TIMESTAMP_THRESHOLD_SQL = 10_000_000_000L
 private val REQUIRED_TABLES =
     listOf(
         "users",
@@ -25,16 +28,126 @@ private val REQUIRED_TABLES =
         "session_history_media_info",
     )
 
-internal data class TautulliHistoryUserHint(
-    val id: Long,
-    val ratingKey: String?,
-    val title: String?,
-    val fullTitle: String?,
-    val started: Long?,
-    val stopped: Long?,
-    val userId: String?,
-    val user: String?,
+internal data class TautulliHistoryUserSummary(
+    val externalUserId: String,
+    val lastSeenAtMs: Long,
+    val fallbackUsername: String?,
 )
+
+private data class HistoryColumnIndices(
+    val id: Int,
+    val referenceId: Int,
+    val started: Int,
+    val stopped: Int,
+    val pausedCounter: Int,
+    val viewOffset: Int,
+    val watchedStatus: Int,
+    val userId: Int,
+    val user: Int,
+    val ratingKey: Int,
+    val mediaType: Int,
+    val sectionId: Int,
+    val player: Int,
+    val product: Int,
+    val platform: Int,
+    val platformVersion: Int,
+    val machineId: Int,
+    val ipAddress: Int,
+    val location: Int,
+    val title: Int,
+    val parentTitle: Int,
+    val grandparentTitle: Int,
+    val parentMediaIndex: Int,
+    val mediaIndex: Int,
+    val fullTitle: Int,
+    val year: Int,
+    val thumb: Int,
+    val duration: Int,
+    val transcodeDecision: Int,
+    val videoDecision: Int,
+    val audioDecision: Int,
+    val transcodeHwDecoding: Int,
+    val transcodeHwEncoding: Int,
+    val videoCodec: Int,
+    val audioCodec: Int,
+    val videoResolution: Int,
+    val streamVideoResolution: Int,
+    val streamVideoCodec: Int,
+    val streamAudioCodec: Int,
+    val container: Int,
+    val streamContainer: Int,
+    val transcodeContainer: Int,
+    val transcodeVideoCodec: Int,
+    val transcodeAudioCodec: Int,
+    val streamSubtitleDecision: Int,
+    val subtitleCodec: Int,
+    val streamSubtitleCodec: Int,
+    val audioChannels: Int,
+    val streamAudioChannels: Int,
+    val videoDynamicRange: Int,
+    val streamVideoDynamicRange: Int,
+    val bandwidth: Int,
+    val bitrate: Int,
+) {
+    companion object {
+        fun resolve(rs: ResultSet): HistoryColumnIndices =
+            HistoryColumnIndices(
+                id = rs.findColumn("id"),
+                referenceId = rs.findColumn("reference_id"),
+                started = rs.findColumn("started"),
+                stopped = rs.findColumn("stopped"),
+                pausedCounter = rs.findColumn("paused_counter"),
+                viewOffset = rs.findColumn("view_offset"),
+                watchedStatus = rs.findColumn("watched_status"),
+                userId = rs.findColumn("user_id"),
+                user = rs.findColumn("user"),
+                ratingKey = rs.findColumn("rating_key"),
+                mediaType = rs.findColumn("media_type"),
+                sectionId = rs.findColumn("section_id"),
+                player = rs.findColumn("player"),
+                product = rs.findColumn("product"),
+                platform = rs.findColumn("platform"),
+                platformVersion = rs.findColumn("platform_version"),
+                machineId = rs.findColumn("machine_id"),
+                ipAddress = rs.findColumn("ip_address"),
+                location = rs.findColumn("location"),
+                title = rs.findColumn("title"),
+                parentTitle = rs.findColumn("parent_title"),
+                grandparentTitle = rs.findColumn("grandparent_title"),
+                parentMediaIndex = rs.findColumn("parent_media_index"),
+                mediaIndex = rs.findColumn("media_index"),
+                fullTitle = rs.findColumn("full_title"),
+                year = rs.findColumn("year"),
+                thumb = rs.findColumn("thumb"),
+                duration = rs.findColumn("duration"),
+                transcodeDecision = rs.findColumn("transcode_decision"),
+                videoDecision = rs.findColumn("video_decision"),
+                audioDecision = rs.findColumn("audio_decision"),
+                transcodeHwDecoding = rs.findColumn("transcode_hw_decoding"),
+                transcodeHwEncoding = rs.findColumn("transcode_hw_encoding"),
+                videoCodec = rs.findColumn("video_codec"),
+                audioCodec = rs.findColumn("audio_codec"),
+                videoResolution = rs.findColumn("video_resolution"),
+                streamVideoResolution = rs.findColumn("stream_video_resolution"),
+                streamVideoCodec = rs.findColumn("stream_video_codec"),
+                streamAudioCodec = rs.findColumn("stream_audio_codec"),
+                container = rs.findColumn("container"),
+                streamContainer = rs.findColumn("stream_container"),
+                transcodeContainer = rs.findColumn("transcode_container"),
+                transcodeVideoCodec = rs.findColumn("transcode_video_codec"),
+                transcodeAudioCodec = rs.findColumn("transcode_audio_codec"),
+                streamSubtitleDecision = rs.findColumn("stream_subtitle_decision"),
+                subtitleCodec = rs.findColumn("subtitle_codec"),
+                streamSubtitleCodec = rs.findColumn("stream_subtitle_codec"),
+                audioChannels = rs.findColumn("audio_channels"),
+                streamAudioChannels = rs.findColumn("stream_audio_channels"),
+                videoDynamicRange = rs.findColumn("video_dynamic_range"),
+                streamVideoDynamicRange = rs.findColumn("stream_video_dynamic_range"),
+                bandwidth = rs.findColumn("bandwidth"),
+                bitrate = rs.findColumn("bitrate"),
+            )
+    }
+}
 
 /**
  * Streaming read-only session over a Tautulli / PlexPy SQLite database so imports stay bounded in memory.
@@ -58,6 +171,12 @@ internal class TautulliSqliteSession(
 
             conn.createStatement().use { stmt ->
                 stmt.executeQuery(sql).use { rs ->
+                    val userIdIdx = rs.findColumn("user_id")
+                    val usernameIdx = rs.findColumn("username")
+                    val friendlyNameIdx = rs.findColumn("friendly_name")
+                    val emailIdx = rs.findColumn("email")
+                    val thumbIdx = rs.findColumn("thumb")
+                    val isAdminIdx = rs.findColumn("is_admin")
                     var rowNum = 0
                     while (rs.next()) {
                         job?.ensureActive()
@@ -65,12 +184,12 @@ internal class TautulliSqliteSession(
                         try {
                             users +=
                                 TautulliUserRow(
-                                    userId = rs.readOptionalString("user_id"),
-                                    username = rs.readOptionalString("username"),
-                                    friendlyName = rs.readOptionalString("friendly_name"),
-                                    email = rs.readOptionalString("email"),
-                                    thumb = rs.readOptionalString("thumb"),
-                                    isAdmin = rs.readOptionalBooleanFlag("is_admin"),
+                                    userId = rs.readOptionalString(userIdIdx),
+                                    username = rs.readOptionalString(usernameIdx),
+                                    friendlyName = rs.readOptionalString(friendlyNameIdx),
+                                    email = rs.readOptionalString(emailIdx),
+                                    thumb = rs.readOptionalString(thumbIdx),
+                                    isAdmin = rs.readOptionalBooleanFlag(isAdminIdx),
                                 )
                         } catch (ex: Exception) {
                             malformed++
@@ -82,61 +201,138 @@ internal class TautulliSqliteSession(
             users to malformed
         }
 
-    suspend fun scanHistoryUsers(onRow: (TautulliHistoryUserHint) -> Unit): Either<MiruError.ValidationError, Unit> =
+    suspend fun aggregateHistoryUsers(): Either<MiruError.ValidationError, List<TautulliHistoryUserSummary>> =
         runSqlite {
             val job = currentCoroutineContext()[Job]
-            val shCols = tableColumns.getValue("session_history")
-            val shmCols = tableColumns.getValue("session_history_metadata")
-            val sh = "sh" to shCols
-            val shm = "shm" to shmCols
-            val selectList =
-                listOf(
-                    selectExpr("id", listOf(sh)),
-                    selectExpr("started", listOf(sh)),
-                    selectExpr("stopped", listOf(sh)),
-                    selectExpr("user_id", listOf(sh)),
-                    selectExpr("user", listOf(sh)),
-                    selectExpr("rating_key", listOf(sh, shm)),
-                    selectExpr("title", listOf(shm)),
-                    selectExpr("full_title", listOf(shm)),
-                ).joinToString(", ")
-            val joinMetadata =
-                if ("id" in shCols && "id" in shmCols) {
-                    "LEFT JOIN session_history_metadata shm ON shm.id = sh.id"
-                } else {
-                    "LEFT JOIN session_history_metadata shm ON 1 = 0"
-                }
             val sql =
-                """
-                SELECT $selectList
-                FROM session_history sh
-                $joinMetadata
-                """.trimIndent()
+                buildAggregateHistoryUsersSql(
+                    shCols = tableColumns.getValue("session_history"),
+                    shmCols = tableColumns.getValue("session_history_metadata"),
+                )
 
+            val summaries = mutableListOf<TautulliHistoryUserSummary>()
             conn.createStatement().use { stmt ->
                 stmt.executeQuery(sql).use { rs ->
                     while (rs.next()) {
                         job?.ensureActive()
-                        val hint =
-                            runCatching {
-                                TautulliHistoryUserHint(
-                                    id = rs.readRequiredLong("id"),
-                                    ratingKey = rs.readOptionalString("rating_key"),
-                                    title = rs.readOptionalString("title"),
-                                    fullTitle = rs.readOptionalString("full_title"),
-                                    started = rs.readOptionalStrictLong("started"),
-                                    stopped = rs.readOptionalStrictLong("stopped"),
-                                    userId = rs.readOptionalString("user_id"),
-                                    user = rs.readOptionalString("user"),
-                                )
-                            }.getOrNull()
-                        if (hint != null) {
-                            onRow(hint)
-                        }
+                        val externalUserId = rs.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown"
+                        val lastSeenAtMs = rs.getLong(2)
+                        val fallbackUsername = rs.getString(3)?.trim()?.takeIf { it.isNotEmpty() }
+                        summaries +=
+                            TautulliHistoryUserSummary(
+                                externalUserId = externalUserId,
+                                lastSeenAtMs = lastSeenAtMs,
+                                fallbackUsername = fallbackUsername,
+                            )
                     }
                 }
             }
+            summaries
         }
+
+    private fun buildAggregateHistoryUsersSql(
+        shCols: Set<String>,
+        shmCols: Set<String>,
+    ): String {
+        val sh = "sh" to shCols
+        val shm = "shm" to shmCols
+        val idExpr = rawSelectExpr("id", listOf(sh))
+        val startedExpr = rawSelectExpr("started", listOf(sh))
+        val stoppedExpr = rawSelectExpr("stopped", listOf(sh))
+        val userIdExpr = rawSelectExpr("user_id", listOf(sh))
+        val userExpr = rawSelectExpr("user", listOf(sh))
+        val ratingKeyExpr = rawSelectExpr("rating_key", listOf(sh, shm))
+        val titleExpr = rawSelectExpr("title", listOf(shm))
+        val fullTitleExpr = rawSelectExpr("full_title", listOf(shm))
+        val joinMetadata =
+            if ("id" in shCols && "id" in shmCols) {
+                "LEFT JOIN session_history_metadata shm ON shm.id = sh.id"
+            } else {
+                "LEFT JOIN session_history_metadata shm ON 1 = 0"
+            }
+        return """
+            SELECT
+                external_user_id,
+                MAX(stopped_ms) AS last_seen_at_ms,
+                MIN(fallback_username) AS fallback_username
+            FROM (
+                SELECT
+                    COALESCE(
+                        NULLIF(TRIM(CAST(raw_user_id AS TEXT)), ''),
+                        NULLIF(TRIM(CAST(raw_user AS TEXT)), ''),
+                        'unknown'
+                    ) AS external_user_id,
+                    NULLIF(TRIM(CAST(raw_user AS TEXT)), '') AS fallback_username,
+                    started_ms,
+                    CASE
+                        WHEN raw_stopped IS NULL OR TRIM(CAST(raw_stopped AS TEXT)) = '' THEN started_ms
+                        WHEN CAST(raw_stopped AS INTEGER) <= 0 THEN started_ms
+                        WHEN CAST(raw_stopped AS INTEGER) < $SECONDS_TIMESTAMP_THRESHOLD_SQL
+                            THEN CAST(raw_stopped AS INTEGER) * 1000
+                        ELSE CAST(raw_stopped AS INTEGER)
+                    END AS stopped_ms
+                FROM (
+                    SELECT
+                        $idExpr AS raw_id,
+                        $startedExpr AS raw_started,
+                        $stoppedExpr AS raw_stopped,
+                        $userIdExpr AS raw_user_id,
+                        $userExpr AS raw_user,
+                        $ratingKeyExpr AS raw_rating_key,
+                        $titleExpr AS raw_title,
+                        $fullTitleExpr AS raw_full_title,
+                        CASE
+                            WHEN $startedExpr IS NULL OR TRIM(CAST($startedExpr AS TEXT)) = '' THEN 0
+                            WHEN CAST($startedExpr AS INTEGER) <= 0 THEN 0
+                            WHEN CAST($startedExpr AS INTEGER) < $SECONDS_TIMESTAMP_THRESHOLD_SQL
+                                THEN CAST($startedExpr AS INTEGER) * 1000
+                            ELSE CAST($startedExpr AS INTEGER)
+                        END AS started_ms
+                    FROM session_history sh
+                    $joinMetadata
+                )
+                WHERE raw_id IS NOT NULL
+                  AND (
+                      TYPEOF(raw_id) IN ('integer', 'real')
+                      OR (
+                          TYPEOF(raw_id) = 'text'
+                          AND TRIM(raw_id) != ''
+                          AND NOT (TRIM(raw_id) GLOB '*[^0-9.+-]*')
+                      )
+                  )
+                  AND TRIM(CAST(COALESCE(raw_rating_key, '') AS TEXT)) != ''
+                  AND TRIM(
+                      CAST(
+                          COALESCE(
+                              NULLIF(TRIM(CAST(raw_title AS TEXT)), ''),
+                              raw_full_title,
+                              ''
+                          ) AS TEXT
+                      )
+                  ) != ''
+                  AND started_ms > 0
+                  AND (
+                      TYPEOF(raw_started) IN ('integer', 'real')
+                      OR (
+                          TYPEOF(raw_started) = 'text'
+                          AND TRIM(raw_started) != ''
+                          AND NOT (TRIM(raw_started) GLOB '*[^0-9.+]*')
+                      )
+                  )
+                  AND (
+                      raw_stopped IS NULL
+                      OR TRIM(CAST(raw_stopped AS TEXT)) = ''
+                      OR TYPEOF(raw_stopped) IN ('integer', 'real')
+                      OR (
+                          TYPEOF(raw_stopped) = 'text'
+                          AND NOT (TRIM(raw_stopped) GLOB '*[^0-9.+-]*')
+                      )
+                  )
+            )
+            WHERE stopped_ms >= started_ms
+            GROUP BY external_user_id
+        """.trimIndent()
+    }
 
     /**
      * Streams history rows ordered so all rows sharing an effective group key (`reference_id` when positive, else `id`)
@@ -195,15 +391,16 @@ internal class TautulliSqliteSession(
             try {
                 conn.createStatement().use { stmt ->
                     stmt.executeQuery(sql).use { rs ->
+                        val cols = HistoryColumnIndices.resolve(rs)
                         while (rs.next()) {
                             job?.ensureActive()
                             totalRead++
                             val parsed =
                                 try {
-                                    parseHistoryRow(rs)
+                                    parseHistoryRow(rs, cols)
                                 } catch (ex: Exception) {
                                     malformed++
-                                    val idHint = runCatching { rs.readOptionalString("id") }.getOrNull() ?: "#$totalRead"
+                                    val idHint = runCatching { rs.readOptionalString(cols.id) }.getOrNull() ?: "#$totalRead"
                                     warnings.addBoundedWarning(
                                         "Malformed Tautulli history row $idHint: ${ex.message ?: "parse error"}",
                                     )
@@ -255,11 +452,18 @@ object TautulliSqliteReader {
                 SQLiteConfig().apply {
                     setReadOnly(true)
                     setOpenMode(SQLiteOpenMode.READONLY)
+                    setTempStore(SQLiteConfig.TempStore.MEMORY)
+                    setCacheSize(TAUTULLI_READER_CACHE_SIZE_KIB)
                 }
 
             var conn: Connection? = null
             try {
                 conn = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}", config.toProperties())
+                runCatching {
+                    conn.createStatement().use { stmt ->
+                        stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
+                    }
+                }
                 val tableColumns = inspectRequiredTables(conn).bind()
                 TautulliSqliteSession(conn = conn, tableColumns = tableColumns)
             } catch (ex: SQLException) {
@@ -394,104 +598,123 @@ private fun buildHistorySelectList(sources: List<Pair<String, Set<String>>>): St
     return expressions.joinToString(", ")
 }
 
-private fun selectExpr(
+private fun rawSelectExpr(
     column: String,
     candidates: List<Pair<String, Set<String>>>,
 ): String {
     val matching = candidates.filter { (_, cols) -> column in cols }.map { (alias, _) -> "$alias.$column" }
     return when (matching.size) {
-        0 -> "NULL AS $column"
-        1 -> "${matching.first()} AS $column"
-        else -> "COALESCE(${matching.joinToString(", ")}) AS $column"
+        0 -> "NULL"
+        1 -> matching.first()
+        else -> "COALESCE(${matching.joinToString(", ")})"
     }
 }
 
-private fun parseHistoryRow(rs: ResultSet): TautulliHistoryRow {
-    val id = rs.readRequiredLong("id")
+private fun selectExpr(
+    column: String,
+    candidates: List<Pair<String, Set<String>>>,
+): String = "${rawSelectExpr(column, candidates)} AS $column"
+
+private fun parseHistoryRow(
+    rs: ResultSet,
+    cols: HistoryColumnIndices,
+): TautulliHistoryRow {
+    val id = rs.readRequiredLong(cols.id, "id")
     return TautulliHistoryRow(
         id = id,
-        referenceId = rs.readOptionalLenientLong("reference_id"),
-        started = rs.readOptionalStrictLong("started"),
-        stopped = rs.readOptionalStrictLong("stopped"),
-        pausedCounter = rs.readOptionalLenientLong("paused_counter"),
-        viewOffset = rs.readOptionalLenientLong("view_offset"),
-        watchedStatus = rs.readOptionalLenientInt("watched_status"),
-        userId = rs.readOptionalString("user_id"),
-        user = rs.readOptionalString("user"),
-        ratingKey = rs.readOptionalString("rating_key"),
-        mediaType = rs.readOptionalString("media_type"),
-        sectionId = rs.readOptionalString("section_id"),
-        player = rs.readOptionalString("player"),
-        product = rs.readOptionalString("product"),
-        platform = rs.readOptionalString("platform"),
-        platformVersion = rs.readOptionalString("platform_version"),
-        machineId = rs.readOptionalString("machine_id"),
-        ipAddress = rs.readOptionalString("ip_address"),
-        location = rs.readOptionalString("location"),
-        title = rs.readOptionalString("title"),
-        parentTitle = rs.readOptionalString("parent_title"),
-        grandparentTitle = rs.readOptionalString("grandparent_title"),
-        parentMediaIndex = rs.readOptionalLenientInt("parent_media_index"),
-        mediaIndex = rs.readOptionalLenientInt("media_index"),
-        fullTitle = rs.readOptionalString("full_title"),
-        year = rs.readOptionalLenientInt("year"),
-        thumb = rs.readOptionalString("thumb"),
-        duration = rs.readOptionalLenientLong("duration"),
-        transcodeDecision = rs.readOptionalString("transcode_decision"),
-        videoDecision = rs.readOptionalString("video_decision"),
-        audioDecision = rs.readOptionalString("audio_decision"),
-        transcodeHwDecoding = rs.readOptionalLenientInt("transcode_hw_decoding"),
-        transcodeHwEncoding = rs.readOptionalLenientInt("transcode_hw_encoding"),
-        videoCodec = rs.readOptionalString("video_codec"),
-        audioCodec = rs.readOptionalString("audio_codec"),
-        videoResolution = rs.readOptionalString("video_resolution"),
-        streamVideoResolution = rs.readOptionalString("stream_video_resolution"),
-        streamVideoCodec = rs.readOptionalString("stream_video_codec"),
-        streamAudioCodec = rs.readOptionalString("stream_audio_codec"),
-        container = rs.readOptionalString("container"),
-        streamContainer = rs.readOptionalString("stream_container"),
-        transcodeContainer = rs.readOptionalString("transcode_container"),
-        transcodeVideoCodec = rs.readOptionalString("transcode_video_codec"),
-        transcodeAudioCodec = rs.readOptionalString("transcode_audio_codec"),
-        streamSubtitleDecision = rs.readOptionalString("stream_subtitle_decision"),
-        subtitleCodec = rs.readOptionalString("subtitle_codec"),
-        streamSubtitleCodec = rs.readOptionalString("stream_subtitle_codec"),
-        audioChannels = rs.readOptionalLenientInt("audio_channels"),
-        streamAudioChannels = rs.readOptionalLenientInt("stream_audio_channels"),
-        videoDynamicRange = rs.readOptionalString("video_dynamic_range"),
-        streamVideoDynamicRange = rs.readOptionalString("stream_video_dynamic_range"),
-        bandwidth = rs.readOptionalLenientInt("bandwidth"),
-        bitrate = rs.readOptionalLenientInt("bitrate"),
+        referenceId = rs.readOptionalLenientLong(cols.referenceId, "reference_id"),
+        started = rs.readOptionalStrictLong(cols.started, "started"),
+        stopped = rs.readOptionalStrictLong(cols.stopped, "stopped"),
+        pausedCounter = rs.readOptionalLenientLong(cols.pausedCounter, "paused_counter"),
+        viewOffset = rs.readOptionalLenientLong(cols.viewOffset, "view_offset"),
+        watchedStatus = rs.readOptionalLenientInt(cols.watchedStatus, "watched_status"),
+        userId = rs.readOptionalString(cols.userId),
+        user = rs.readOptionalString(cols.user),
+        ratingKey = rs.readOptionalString(cols.ratingKey),
+        mediaType = rs.readOptionalString(cols.mediaType),
+        sectionId = rs.readOptionalString(cols.sectionId),
+        player = rs.readOptionalString(cols.player),
+        product = rs.readOptionalString(cols.product),
+        platform = rs.readOptionalString(cols.platform),
+        platformVersion = rs.readOptionalString(cols.platformVersion),
+        machineId = rs.readOptionalString(cols.machineId),
+        ipAddress = rs.readOptionalString(cols.ipAddress),
+        location = rs.readOptionalString(cols.location),
+        title = rs.readOptionalString(cols.title),
+        parentTitle = rs.readOptionalString(cols.parentTitle),
+        grandparentTitle = rs.readOptionalString(cols.grandparentTitle),
+        parentMediaIndex = rs.readOptionalLenientInt(cols.parentMediaIndex, "parent_media_index"),
+        mediaIndex = rs.readOptionalLenientInt(cols.mediaIndex, "media_index"),
+        fullTitle = rs.readOptionalString(cols.fullTitle),
+        year = rs.readOptionalLenientInt(cols.year, "year"),
+        thumb = rs.readOptionalString(cols.thumb),
+        duration = rs.readOptionalLenientLong(cols.duration, "duration"),
+        transcodeDecision = rs.readOptionalString(cols.transcodeDecision),
+        videoDecision = rs.readOptionalString(cols.videoDecision),
+        audioDecision = rs.readOptionalString(cols.audioDecision),
+        transcodeHwDecoding = rs.readOptionalLenientInt(cols.transcodeHwDecoding, "transcode_hw_decoding"),
+        transcodeHwEncoding = rs.readOptionalLenientInt(cols.transcodeHwEncoding, "transcode_hw_encoding"),
+        videoCodec = rs.readOptionalString(cols.videoCodec),
+        audioCodec = rs.readOptionalString(cols.audioCodec),
+        videoResolution = rs.readOptionalString(cols.videoResolution),
+        streamVideoResolution = rs.readOptionalString(cols.streamVideoResolution),
+        streamVideoCodec = rs.readOptionalString(cols.streamVideoCodec),
+        streamAudioCodec = rs.readOptionalString(cols.streamAudioCodec),
+        container = rs.readOptionalString(cols.container),
+        streamContainer = rs.readOptionalString(cols.streamContainer),
+        transcodeContainer = rs.readOptionalString(cols.transcodeContainer),
+        transcodeVideoCodec = rs.readOptionalString(cols.transcodeVideoCodec),
+        transcodeAudioCodec = rs.readOptionalString(cols.transcodeAudioCodec),
+        streamSubtitleDecision = rs.readOptionalString(cols.streamSubtitleDecision),
+        subtitleCodec = rs.readOptionalString(cols.subtitleCodec),
+        streamSubtitleCodec = rs.readOptionalString(cols.streamSubtitleCodec),
+        audioChannels = rs.readOptionalLenientInt(cols.audioChannels, "audio_channels"),
+        streamAudioChannels = rs.readOptionalLenientInt(cols.streamAudioChannels, "stream_audio_channels"),
+        videoDynamicRange = rs.readOptionalString(cols.videoDynamicRange),
+        streamVideoDynamicRange = rs.readOptionalString(cols.streamVideoDynamicRange),
+        bandwidth = rs.readOptionalLenientInt(cols.bandwidth, "bandwidth"),
+        bitrate = rs.readOptionalLenientInt(cols.bitrate, "bitrate"),
     )
 }
 
-private fun ResultSet.readOptionalString(column: String): String? {
-    val raw = getObject(column) ?: return null
+private fun ResultSet.readOptionalString(colIndex: Int): String? {
+    val raw = getObject(colIndex) ?: return null
     return raw.toString().trim().takeIf { it.isNotEmpty() }
 }
 
-private fun ResultSet.readRequiredLong(column: String): Long {
-    val raw = getObject(column) ?: error("Missing required '$column'")
+private fun ResultSet.readRequiredLong(
+    colIndex: Int,
+    column: String,
+): Long {
+    val raw = getObject(colIndex) ?: error("Missing required '$column'")
     return parseNumericLong(raw, column) ?: error("Invalid integer '$column'")
 }
 
-private fun ResultSet.readOptionalStrictLong(column: String): Long? {
-    val raw = getObject(column) ?: return null
+private fun ResultSet.readOptionalStrictLong(
+    colIndex: Int,
+    column: String,
+): Long? {
+    val raw = getObject(colIndex) ?: return null
     if (raw is String && raw.isBlank()) return null
     return parseNumericLong(raw, column) ?: error("Invalid timestamp '$column'")
 }
 
-private fun ResultSet.readOptionalLenientLong(column: String): Long? {
-    val raw = getObject(column) ?: return null
+private fun ResultSet.readOptionalLenientLong(
+    colIndex: Int,
+    column: String,
+): Long? {
+    val raw = getObject(colIndex) ?: return null
     if (raw is String && raw.isBlank()) return null
     return parseNumericLong(raw, column)
 }
 
-private fun ResultSet.readOptionalLenientInt(column: String): Int? =
-    readOptionalLenientLong(column)?.toInt()
+private fun ResultSet.readOptionalLenientInt(
+    colIndex: Int,
+    column: String,
+): Int? = readOptionalLenientLong(colIndex, column)?.toInt()
 
-private fun ResultSet.readOptionalBooleanFlag(column: String): Boolean {
-    val raw = getObject(column) ?: return false
+private fun ResultSet.readOptionalBooleanFlag(colIndex: Int): Boolean {
+    val raw = getObject(colIndex) ?: return false
     return when (raw) {
         is Boolean -> raw
         is Number -> raw.toInt() != 0

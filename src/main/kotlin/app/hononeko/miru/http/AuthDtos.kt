@@ -20,6 +20,7 @@ data class AuthProvidersResponse(
     val oidcLoginUrl: String? = null,
     val oidcLogoutUrl: String? = null,
     val setupRequired: Boolean,
+    val version: String? = null,
 )
 
 @Serializable
@@ -253,7 +254,7 @@ internal fun MiruPrincipal.toResponse(
         hasCustomAvatar = hasCustomAvatar,
     )
 
-internal fun AuthProvidersInfo.toResponse(): AuthProvidersResponse =
+internal fun AuthProvidersInfo.toResponse(version: String? = null): AuthProvidersResponse =
     AuthProvidersResponse(
         authMode = authMode,
         localEnabled = localEnabled,
@@ -262,6 +263,7 @@ internal fun AuthProvidersInfo.toResponse(): AuthProvidersResponse =
         oidcLoginUrl = oidcLoginUrl,
         oidcLogoutUrl = oidcLogoutUrl,
         setupRequired = setupRequired,
+        version = version,
     )
 
 internal fun AccountWithLinks.toResponse(avatarUrl: String?): AccountResponse =

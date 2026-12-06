@@ -1,6 +1,5 @@
 package app.hononeko.miru.analytics.cache
 
-import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
@@ -16,7 +15,12 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
+import kotlinx.serialization.descriptors.SerialDescriptor
+import kotlinx.serialization.encoding.AbstractEncoder
+import kotlinx.serialization.modules.EmptySerializersModule
+import kotlinx.serialization.modules.SerializersModule
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 
@@ -39,7 +43,12 @@ sealed class StatsCacheEndpoint<T : Any>(
 ) {
     internal fun cast(value: Any): T = type.cast(value)
 
-    internal fun encodedLength(value: Any): Long = MiruJson.encodeToString(serializer, cast(value)).length.toLong()
+    internal fun encodedLength(value: Any): Long {
+        val typed = cast(value)
+        val counter = JsonLengthCountingEncoder()
+        serializer.serialize(counter, typed)
+        return counter.length
+    }
 
     override fun toString(): String = label
 
@@ -291,8 +300,86 @@ class StatsResultCache(
     }
 }
 
-/** Approximate heap a payload holds, from its JSON length. */
+/** Approximate heap a payload holds, estimated without allocating an intermediate JSON string. */
 internal fun estimatedRetainedBytes(
     endpoint: StatsCacheEndpoint<*>,
     value: Any,
 ): Long = endpoint.encodedLength(value) * HEAP_BYTES_PER_JSON_CHAR
+
+/**
+ * Zero-allocation [AbstractEncoder] that approximates JSON character length during `StatsResultCache.store`
+ * without materializing a JSON string twice.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+private class JsonLengthCountingEncoder : AbstractEncoder() {
+    override val serializersModule: SerializersModule = EmptySerializersModule()
+    var length: Long = 0L
+        private set
+
+    override fun encodeElement(
+        descriptor: SerialDescriptor,
+        index: Int,
+    ): Boolean {
+        length += descriptor.getElementName(index).length + ELEMENT_OVERHEAD_CHARS
+        return true
+    }
+
+    override fun encodeNull() {
+        length += NULL_LITERAL_CHARS
+    }
+
+    override fun encodeBoolean(value: Boolean) {
+        length += if (value) TRUE_LITERAL_CHARS else FALSE_LITERAL_CHARS
+    }
+
+    override fun encodeByte(value: Byte) {
+        length += SHORT_NUMBER_CHARS
+    }
+
+    override fun encodeShort(value: Short) {
+        length += SHORT_NUMBER_CHARS
+    }
+
+    override fun encodeInt(value: Int) {
+        length += INT_NUMBER_CHARS
+    }
+
+    override fun encodeLong(value: Long) {
+        length += LONG_NUMBER_CHARS
+    }
+
+    override fun encodeFloat(value: Float) {
+        length += LONG_NUMBER_CHARS
+    }
+
+    override fun encodeDouble(value: Double) {
+        length += LONG_NUMBER_CHARS
+    }
+
+    override fun encodeChar(value: Char) {
+        length += CHAR_LITERAL_CHARS
+    }
+
+    override fun encodeString(value: String) {
+        length += value.length + STRING_QUOTES_CHARS
+    }
+
+    override fun encodeEnum(
+        enumDescriptor: SerialDescriptor,
+        index: Int,
+    ) {
+        length += enumDescriptor.getElementName(index).length + STRING_QUOTES_CHARS
+    }
+
+    companion object {
+        private const val ELEMENT_OVERHEAD_CHARS = 4L
+        private const val NULL_LITERAL_CHARS = 4L
+        private const val TRUE_LITERAL_CHARS = 4L
+        private const val FALSE_LITERAL_CHARS = 5L
+        private const val SHORT_NUMBER_CHARS = 4L
+        private const val INT_NUMBER_CHARS = 8L
+        private const val LONG_NUMBER_CHARS = 12L
+        private const val CHAR_LITERAL_CHARS = 3L
+        private const val STRING_QUOTES_CHARS = 2L
+    }
+}

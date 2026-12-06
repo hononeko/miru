@@ -108,10 +108,59 @@ describe('ProxiedImage', () => {
 		});
 
 		const img = screen.getByRole('img', { name: 'Spirited Away' });
+		expect(img.getAttribute('src')).toBe('/api/v1/media/42/thumb?w=320');
 		await fireEvent.error(img);
 
 		expect(screen.queryByRole('img')).toBeNull();
 		expect(container.textContent).toContain('Spirited Away');
+	});
+
+	it('quantizes poster width requests to 160, 320, or 960 and preserves explicit dimensions', () => {
+		const { rerender } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/42/thumb',
+				serverId: 'srv-1',
+				alt: 'Poster',
+				variant: 'poster',
+				width: 120
+			}
+		});
+		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
+			'/api/v1/media/42/thumb?serverId=srv-1&w=160'
+		);
+
+		rerender({
+			src: '/api/v1/media/42/thumb',
+			serverId: 'srv-1',
+			alt: 'Poster',
+			variant: 'poster',
+			width: 240
+		});
+		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
+			'/api/v1/media/42/thumb?serverId=srv-1&w=320'
+		);
+
+		rerender({
+			src: '/api/v1/media/42/art',
+			serverId: 'srv-1',
+			alt: 'Poster',
+			variant: 'poster',
+			width: 800
+		});
+		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
+			'/api/v1/media/42/art?serverId=srv-1&w=960'
+		);
+
+		rerender({
+			src: '/api/v1/media/42/thumb?h=200',
+			serverId: 'srv-1',
+			alt: 'Poster',
+			variant: 'poster',
+			width: 160
+		});
+		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
+			'/api/v1/media/42/thumb?h=200&serverId=srv-1'
+		);
 	});
 
 	it('resets failed/loaded state when serverId changes on the same src', async () => {

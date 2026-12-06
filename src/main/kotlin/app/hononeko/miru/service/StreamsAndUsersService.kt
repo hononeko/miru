@@ -64,6 +64,7 @@ class StreamsAndUsersService(
     private val onAccountProfileChanged: (accountId: String) -> Unit = {},
     private val libraryRepository: LibraryRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    private val identityCache: MediaUserIdentityCache? = null,
 ) {
     private data class ActiveStreamsDbSnapshot(
         val serversById: Map<String, MediaServerRecord>,
@@ -125,6 +126,7 @@ class StreamsAndUsersService(
                                         userRepository = userRepository,
                                         authAccountRepository = authAccountRepository,
                                         mediaUserIds = sessions.map { it.userId },
+                                        identityCache = identityCache,
                                     ).bind()
                             }
                         ActiveStreamsDbSnapshot(
@@ -192,16 +194,21 @@ class StreamsAndUsersService(
             ActiveStreamsResponse(streams = streams, totalCount = streams.size, serverName = serverName)
         }
 
-    suspend fun toActiveStreamDto(session: ActiveSessionRecord): Either<MiruError, ActiveStreamDto> =
+    suspend fun toActiveStreamDto(
+        session: ActiveSessionRecord,
+        liveTechOverride: StreamTechnicalInfo? = null,
+    ): Either<MiruError, ActiveStreamDto> =
         either {
             val identity =
-                ViewerIdentityResolver
-                    .resolveMediaUserIdentities(
-                        userRepository = userRepository,
-                        authAccountRepository = authAccountRepository,
-                        mediaUserIds = listOf(session.userId),
-                    ).bind()[session.userId]
-            val liveTech = liveTechnicalProvider()[session.key]
+                identityCache?.get(session.userId)
+                    ?: ViewerIdentityResolver
+                        .resolveMediaUserIdentities(
+                            userRepository = userRepository,
+                            authAccountRepository = authAccountRepository,
+                            mediaUserIds = listOf(session.userId),
+                            identityCache = identityCache,
+                        ).bind()[session.userId]
+            val liveTech = liveTechOverride ?: liveTechnicalProvider()[session.key]
             val server = mediaServerRepository?.findById(session.serverId)?.getOrNull()
             toActiveStreamDto(session = session, identity = identity, liveTech = liveTech, server = server)
         }

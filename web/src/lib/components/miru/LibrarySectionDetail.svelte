@@ -1020,6 +1020,7 @@
 									alt={item.title}
 									fallbackLabel={item.title}
 									variant="poster"
+									width={160}
 									class={cn('shrink-0', isMusicItem ? 'h-16 w-16' : 'h-20 w-14')}
 								/>
 								<div class="flex min-w-0 flex-1 flex-col gap-1">

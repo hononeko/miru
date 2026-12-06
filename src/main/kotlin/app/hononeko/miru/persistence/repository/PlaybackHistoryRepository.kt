@@ -42,10 +42,13 @@ import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.Case
 import org.jetbrains.exposed.v1.core.Coalesce
 import org.jetbrains.exposed.v1.core.Expression
+import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
+import org.jetbrains.exposed.v1.core.IColumnType
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
+import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
@@ -69,6 +72,8 @@ import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
+import org.jetbrains.exposed.v1.jdbc.Query
+import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
 import org.jetbrains.exposed.v1.jdbc.insertIgnore
@@ -325,16 +330,69 @@ class ExposedPlaybackHistoryRepository(
             return Either.Right(0)
         }
         return database.exposedQuery("playback_history_insert_batch_if_absent") {
-            val insertedRecords = ArrayList<PlaybackHistoryRecord>(records.size)
+            val seenIds = HashSet<String>(records.size)
+            val seenImportKeys = HashSet<String>(records.size)
+            val deduped = ArrayList<PlaybackHistoryRecord>(records.size)
             for (record in records) {
-                if (PlaybackHistoryTable.insertIgnore { populateInsert(it, record) }.insertedCount > 0) {
-                    insertedRecords += record
+                val key = record.externalImportKey
+                if (!seenIds.add(record.id)) continue
+                if (key != null && !seenImportKeys.add(key)) continue
+                deduped += record
+            }
+
+            val existingImportKeys = HashSet<String>()
+            val importKeys = deduped.mapNotNull { it.externalImportKey }
+            for (chunk in importKeys.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.externalImportKey)
+                    .where { PlaybackHistoryTable.externalImportKey inList chunk }
+                    .forEach { row ->
+                        row[PlaybackHistoryTable.externalImportKey]?.let { existingImportKeys.add(it) }
+                    }
+            }
+
+            val candidatesAfterKeyFilter =
+                if (existingImportKeys.isEmpty()) {
+                    deduped
+                } else {
+                    deduped.filter { record ->
+                        val key = record.externalImportKey
+                        key == null || key !in existingImportKeys
+                    }
+                }
+            if (candidatesAfterKeyFilter.isEmpty()) {
+                return@exposedQuery 0
+            }
+
+            val existingIds = HashSet<String>()
+            for (chunk in candidatesAfterKeyFilter.map { it.id }.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.id)
+                    .where { PlaybackHistoryTable.id inList chunk }
+                    .forEach { row -> existingIds.add(row[PlaybackHistoryTable.id]) }
+            }
+
+            val toInsert =
+                if (existingIds.isEmpty()) {
+                    candidatesAfterKeyFilter
+                } else {
+                    candidatesAfterKeyFilter.filter { it.id !in existingIds }
+                }
+            if (toInsert.isEmpty()) {
+                return@exposedQuery 0
+            }
+
+            for (chunk in toInsert.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+                PlaybackHistoryTable.batchInsert(
+                    data = chunk,
+                    ignore = true,
+                    shouldReturnGeneratedValues = false,
+                ) { record ->
+                    populateInsert(this, record)
                 }
             }
-            if (insertedRecords.isNotEmpty()) {
-                applyRollupInsertForRecords(insertedRecords)
-            }
-            insertedRecords.size
+            applyRollupInsertForRecords(toInsert)
+            toInsert.size
         }
     }
 
@@ -503,110 +561,212 @@ class ExposedPlaybackHistoryRepository(
             updated
         }
 
+    private data class HistoryPushdownPlan(
+        val condition: Op<Boolean>,
+        val needsPlatformPostFilter: Boolean,
+        val needsCausePostFilter: Boolean,
+    ) {
+        val needsPostFilter: Boolean
+            get() = needsPlatformPostFilter || needsCausePostFilter
+    }
+
     override suspend fun query(filter: HistoryFilter): Either<MiruError.PersistenceError, HistoryPage> {
         val safeLimit = filter.limit.coerceAtLeast(0)
         val safeOffset = filter.offset.coerceAtLeast(0)
-        val hasEmptySet =
-            listOfNotNull(
-                filter.userIds,
-                filter.ratingKeys,
-                filter.librarySectionKeys,
-                filter.mediaTypes,
-                filter.streamDecisions,
-                filter.transcodeCauses,
-                filter.players,
-                filter.platforms,
-            ).any { it.isEmpty() }
-        if (hasEmptySet) {
+        if (hasEmptyFilterSet(filter)) {
+            return Either.Right(HistoryPage(emptyList(), 0L, safeLimit, safeOffset))
+        }
+        val parsedFilters = ParsedPostFilters.from(filter)
+        if (parsedFilters.isImpossible) {
             return Either.Right(HistoryPage(emptyList(), 0L, safeLimit, safeOffset))
         }
 
         return readDatabase.exposedReadQuery("playback_history_query") {
-            val condition = buildFilterCondition(filter)
-            val sortOrder =
-                when (filter.sortDir) {
-                    HistorySortDirection.ASC -> SortOrder.ASC
-                    HistorySortDirection.DESC -> SortOrder.DESC
-                }
-            val sortExpressions: List<Expression<*>> =
-                when (filter.sortBy) {
-                    HistorySortField.STOPPED_AT -> listOf(PlaybackHistoryTable.stoppedAtMs)
-                    HistorySortField.STARTED_AT -> listOf(PlaybackHistoryTable.startedAtMs)
-                    HistorySortField.WATCHED_DURATION -> listOf(PlaybackHistoryTable.watchedDurationSec)
-                    HistorySortField.COMPLETION_PERCENT -> listOf(PlaybackHistoryTable.completionPercent)
-                    HistorySortField.TITLE -> displayTitleSortExpressions()
-                }
-
-            val needsPostFilter = hasPostFilterCriteria(filter)
-
-            if (!needsPostFilter) {
-                val totalCount =
-                    PlaybackHistoryTable
-                        .selectAll()
-                        .where { condition }
-                        .count()
-
-                val items =
-                    if (safeLimit == 0) {
-                        emptyList()
-                    } else {
-                        val matching = PlaybackHistoryTable.selectAll().where { condition }
-                        sortExpressions
-                            .fold(matching) { query, expression -> query.orderBy(expression to sortOrder) }
-                            // Plays that tie, e.g. rewatches or 100% completions, are listed newest first. Repeating the
-                            // stopped_at_ms key would keep SQLite from reading the default page in index order.
-                            .let { sorted ->
-                                if (filter.sortBy == HistorySortField.STOPPED_AT) {
-                                    sorted
-                                } else {
-                                    sorted.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
-                                }
-                            }.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
-                            .limit(safeLimit)
-                            .offset(safeOffset.toLong())
-                            .map { it.toPlaybackHistoryRecord() }
-                    }
-
-                return@exposedReadQuery HistoryPage(
-                    items = items,
-                    totalCount = totalCount,
-                    limit = safeLimit,
-                    offset = safeOffset,
+            val baseCondition = buildFilterCondition(filter, parsedFilters)
+            val plan = resolveHistoryPushdownPlan(baseCondition, parsedFilters)
+            if (!plan.needsPostFilter) {
+                queryDirectHistoryPage(
+                    condition = plan.condition,
+                    filter = filter,
+                    safeLimit = safeLimit,
+                    safeOffset = safeOffset,
+                )
+            } else {
+                queryPostFilteredHistoryPage(
+                    plan = plan,
+                    parsedFilters = parsedFilters,
+                    filter = filter,
+                    safeLimit = safeLimit,
+                    safeOffset = safeOffset,
                 )
             }
-
-            val matching = PlaybackHistoryTable.selectAll().where { condition }
-            val ordered =
-                sortExpressions
-                    .fold(matching) { query, expression -> query.orderBy(expression to sortOrder) }
-                    .let { sorted ->
-                        if (filter.sortBy == HistorySortField.STOPPED_AT) {
-                            sorted
-                        } else {
-                            sorted.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
-                        }
-                    }.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
-                    .fetchSize(STATS_STREAM_FETCH_SIZE)
-
-            var totalCount = 0L
-            val pageItems = if (safeLimit > 0) ArrayList<PlaybackHistoryRecord>(safeLimit) else mutableListOf()
-            val endExclusive = safeOffset.toLong() + safeLimit.toLong()
-            for (row in ordered) {
-                val record = row.toPlaybackHistoryRecord()
-                if (!matchesPostFilter(record, filter)) continue
-                if (totalCount >= safeOffset.toLong() && totalCount < endExclusive) {
-                    pageItems += record
-                }
-                totalCount++
-            }
-
-            HistoryPage(
-                items = pageItems,
-                totalCount = totalCount,
-                limit = safeLimit,
-                offset = safeOffset,
-            )
         }
+    }
+
+    private fun hasEmptyFilterSet(filter: HistoryFilter): Boolean =
+        listOfNotNull(
+            filter.userIds,
+            filter.ratingKeys,
+            filter.librarySectionKeys,
+            filter.mediaTypes,
+            filter.streamDecisions,
+            filter.transcodeCauses,
+            filter.players,
+            filter.platforms,
+        ).any { it.isEmpty() }
+
+    private fun resolveHistoryPushdownPlan(
+        baseCondition: Op<Boolean>,
+        parsedFilters: ParsedPostFilters,
+    ): HistoryPushdownPlan {
+        val hasNullNormalizedPlatform =
+            parsedFilters.platformSets.isNotEmpty() &&
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.id)
+                    .where { baseCondition and PlaybackHistoryTable.normalizedPlatform.isNull() }
+                    .limit(1)
+                    .any()
+        val hasNullTranscodeCauses =
+            parsedFilters.transcodeCauseSets.isNotEmpty() &&
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.id)
+                    .where {
+                        baseCondition and
+                            (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
+                            (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
+                            PlaybackHistoryTable.transcodeCauses.isNull()
+                    }.limit(1)
+                    .any()
+
+        var condition = baseCondition
+        if (parsedFilters.platformSets.isNotEmpty() && !hasNullNormalizedPlatform) {
+            for (platformSet in parsedFilters.platformSets) {
+                condition = condition and (PlaybackHistoryTable.normalizedPlatform.lowerCase() inList platformSet.toList())
+            }
+        }
+        if (parsedFilters.transcodeCauseSets.isNotEmpty()) {
+            for (causeSet in parsedFilters.transcodeCauseSets) {
+                condition =
+                    condition and
+                    buildTranscodeCauseSqlCondition(
+                        causes = causeSet,
+                        includeNullFallback = hasNullTranscodeCauses,
+                    )
+            }
+        }
+
+        return HistoryPushdownPlan(
+            condition = condition,
+            needsPlatformPostFilter = parsedFilters.platformSets.isNotEmpty() && hasNullNormalizedPlatform,
+            needsCausePostFilter = parsedFilters.transcodeCauseSets.isNotEmpty() && hasNullTranscodeCauses,
+        )
+    }
+
+    private fun applyHistoryOrdering(
+        query: Query,
+        sortBy: HistorySortField,
+        sortDir: HistorySortDirection,
+    ): Query {
+        val sortOrder =
+            when (sortDir) {
+                HistorySortDirection.ASC -> SortOrder.ASC
+                HistorySortDirection.DESC -> SortOrder.DESC
+            }
+        val sortExpressions: List<Expression<*>> =
+            when (sortBy) {
+                HistorySortField.STOPPED_AT -> listOf(PlaybackHistoryTable.stoppedAtMs)
+                HistorySortField.STARTED_AT -> listOf(PlaybackHistoryTable.startedAtMs)
+                HistorySortField.WATCHED_DURATION -> listOf(PlaybackHistoryTable.watchedDurationSec)
+                HistorySortField.COMPLETION_PERCENT -> listOf(PlaybackHistoryTable.completionPercent)
+                HistorySortField.TITLE -> displayTitleSortExpressions()
+            }
+        // Plays that tie, e.g. rewatches or 100% completions, are listed newest first. Repeating the
+        // stopped_at_ms key would keep SQLite from reading the default page in index order.
+        val primaryOrdered = sortExpressions.fold(query) { acc, expr -> acc.orderBy(expr to sortOrder) }
+        val tieBroken =
+            if (sortBy == HistorySortField.STOPPED_AT) {
+                primaryOrdered
+            } else {
+                primaryOrdered.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC)
+            }
+        return tieBroken.orderBy(PlaybackHistoryTable.id to SortOrder.ASC)
+    }
+
+    private fun queryDirectHistoryPage(
+        condition: Op<Boolean>,
+        filter: HistoryFilter,
+        safeLimit: Int,
+        safeOffset: Int,
+    ): HistoryPage {
+        val totalCount =
+            if (filter.includeTotal) {
+                PlaybackHistoryTable
+                    .selectAll()
+                    .where { condition }
+                    .count()
+            } else {
+                0L
+            }
+        val items =
+            if (safeLimit == 0) {
+                emptyList()
+            } else {
+                applyHistoryOrdering(
+                    query = PlaybackHistoryTable.selectAll().where { condition },
+                    sortBy = filter.sortBy,
+                    sortDir = filter.sortDir,
+                ).limit(safeLimit)
+                    .offset(safeOffset.toLong())
+                    .map { it.toPlaybackHistoryRecord() }
+            }
+        return HistoryPage(
+            items = items,
+            totalCount = totalCount,
+            limit = safeLimit,
+            offset = safeOffset,
+        )
+    }
+
+    private fun queryPostFilteredHistoryPage(
+        plan: HistoryPushdownPlan,
+        parsedFilters: ParsedPostFilters,
+        filter: HistoryFilter,
+        safeLimit: Int,
+        safeOffset: Int,
+    ): HistoryPage {
+        val ordered =
+            applyHistoryOrdering(
+                query = PlaybackHistoryTable.selectAll().where { plan.condition },
+                sortBy = filter.sortBy,
+                sortDir = filter.sortDir,
+            ).fetchSize(STATS_STREAM_FETCH_SIZE)
+
+        var totalCount = 0L
+        val pageItems = if (safeLimit > 0) ArrayList<PlaybackHistoryRecord>(safeLimit) else mutableListOf()
+        val endExclusive = safeOffset.toLong() + safeLimit.toLong()
+        for (row in ordered) {
+            val record = row.toPlaybackHistoryRecord()
+            val matches =
+                parsedFilters.matchesPostFilter(
+                    record = record,
+                    checkCauses = plan.needsCausePostFilter,
+                    checkPlatforms = plan.needsPlatformPostFilter,
+                )
+            if (!matches) continue
+            if (totalCount >= safeOffset.toLong() && totalCount < endExclusive) {
+                pageItems += record
+            }
+            totalCount++
+            if (!filter.includeTotal && totalCount >= endExclusive) {
+                break
+            }
+        }
+        return HistoryPage(
+            items = pageItems,
+            totalCount = if (filter.includeTotal) totalCount else 0L,
+            limit = safeLimit,
+            offset = safeOffset,
+        )
     }
 
     override suspend fun forEachMediaPlay(
@@ -1349,7 +1509,10 @@ class ExposedPlaybackHistoryRepository(
     private fun Op<Boolean>.onServer(serverId: String?): Op<Boolean> =
         if (serverId != null) this and (PlaybackHistoryTable.serverId eq serverId) else this
 
-    private fun buildFilterCondition(filter: HistoryFilter): Op<Boolean> {
+    private fun buildFilterCondition(
+        filter: HistoryFilter,
+        parsedFilters: ParsedPostFilters,
+    ): Op<Boolean> {
         val predicates = mutableListOf<Op<Boolean>>()
         filter.serverId?.let { predicates += PlaybackHistoryTable.serverId eq it }
         filter.userId?.let { predicates += PlaybackHistoryTable.userId eq it }
@@ -1367,8 +1530,9 @@ class ExposedPlaybackHistoryRepository(
         filter.mediaTypes?.let { predicates += PlaybackHistoryTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }
         filter.startedBeforeMs?.let { predicates += PlaybackHistoryTable.startedAtMs less it }
-        filter.transcodeCause?.let { buildTranscodeCausePreFilter(listOf(it)) }?.let { predicates += it }
-        filter.transcodeCauses?.let { buildTranscodeCausePreFilter(it) }?.let { predicates += it }
+        for (playerSet in parsedFilters.playerSets) {
+            predicates += NormalizedPlayerExpression inList playerSet.toList()
+        }
         filter.q?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
             val pattern = LikePattern("%${escapeLikePattern(raw.lowercase())}%", escapeChar = '\\')
             predicates +=
@@ -1469,6 +1633,12 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
         stmt[PlaybackHistoryTable.playerName] = record.player.playerName
         stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
+        stmt[PlaybackHistoryTable.normalizedPlatform] =
+            normalizePlatformKey(
+                playerPlatform = record.player.playerPlatform,
+                playerProduct = record.player.playerProduct,
+                playerName = record.player.playerName,
+            )
         stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
         stmt[PlaybackHistoryTable.playerMachineId] = record.player.playerMachineId
         stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
@@ -1478,11 +1648,92 @@ class ExposedPlaybackHistoryRepository(
     }
 }
 
-private fun buildTranscodeCausePreFilter(rawCauseCodes: Collection<String>): Op<Boolean>? {
-    val normalized = rawCauseCodes.mapNotNull { it.trim().lowercase().takeIf { s -> s.isNotEmpty() } }.distinct()
-    if (normalized.isEmpty()) return null
-    val persistedMatch =
-        normalized
+private object NormalizedPlayerExpression : ExpressionWithColumnType<String>() {
+    override val columnType: IColumnType<String> = TextColumnType()
+
+    override fun toQueryBuilder(queryBuilder: QueryBuilder) {
+        queryBuilder.append(
+            "LOWER(COALESCE(NULLIF(TRIM(playback_history.player_product), ''), " +
+                "NULLIF(TRIM(playback_history.player_name), ''), 'Unknown'))",
+        )
+    }
+}
+
+private class ParsedPostFilters(
+    val transcodeCauseSets: List<Set<TranscodeCause>>,
+    val playerSets: List<Set<String>>,
+    val platformSets: List<Set<String>>,
+    val isImpossible: Boolean,
+) {
+    fun matchesPostFilter(
+        record: PlaybackHistoryRecord,
+        checkCauses: Boolean,
+        checkPlatforms: Boolean,
+    ): Boolean {
+        if (checkCauses && transcodeCauseSets.isNotEmpty()) {
+            val actual =
+                if (!record.transcodeCauses.isNullOrBlank()) {
+                    TranscodeCauseClassifier.parsePersistedCauses(record.transcodeCauses)
+                } else {
+                    TranscodeCauseClassifier.classify(record.streamTech, record.media.mediaType).causes
+                }
+            for (expected in transcodeCauseSets) {
+                if (actual.none { it in expected }) return false
+            }
+        }
+        if (checkPlatforms && platformSets.isNotEmpty()) {
+            val actualPlatform =
+                normalizePlatformKey(
+                    playerPlatform = record.player.playerPlatform,
+                    playerProduct = record.player.playerProduct,
+                    playerName = record.player.playerName,
+                ).lowercase()
+            for (expected in platformSets) {
+                if (actualPlatform !in expected) return false
+            }
+        }
+        return true
+    }
+
+    companion object {
+        fun from(filter: HistoryFilter): ParsedPostFilters {
+            var impossible = false
+            val causeSets = mutableListOf<Set<TranscodeCause>>()
+            for (raw in listOfNotNull(filter.transcodeCause?.let(::listOf), filter.transcodeCauses)) {
+                val trimmed = raw.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
+                if (trimmed.isEmpty()) continue
+                val parsed = trimmed.mapNotNull { TranscodeCause.fromCode(it) }.toSet()
+                if (parsed.isEmpty()) {
+                    impossible = true
+                } else {
+                    causeSets += parsed
+                }
+            }
+            val playerSets =
+                listOfNotNull(filter.player?.let(::listOf), filter.players)
+                    .map { raw -> raw.mapNotNull { it.trim().lowercase().takeIf { s -> s.isNotEmpty() } }.toSet() }
+                    .filter { it.isNotEmpty() }
+            val platformSets =
+                listOfNotNull(filter.platform?.let(::listOf), filter.platforms)
+                    .map { raw -> raw.mapNotNull { it.trim().lowercase().takeIf { s -> s.isNotEmpty() } }.toSet() }
+                    .filter { it.isNotEmpty() }
+            return ParsedPostFilters(
+                transcodeCauseSets = causeSets,
+                playerSets = playerSets,
+                platformSets = platformSets,
+                isImpossible = impossible,
+            )
+        }
+    }
+}
+
+private fun buildTranscodeCauseSqlCondition(
+    causes: Set<TranscodeCause>,
+    includeNullFallback: Boolean,
+): Op<Boolean> {
+    val codes = causes.map { it.code }.distinct()
+    val secondaryMatch =
+        codes
             .map { causeCode ->
                 val escaped = escapeLikePattern(causeCode)
                 (PlaybackHistoryTable.transcodeCauses eq causeCode) or
@@ -1490,76 +1741,16 @@ private fun buildTranscodeCausePreFilter(rawCauseCodes: Collection<String>): Op<
                     (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
                     (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
             }.reduce { acc, next -> acc or next }
+    val persistedMatch = (PlaybackHistoryTable.primaryTranscodeCause inList codes) or secondaryMatch
+    val causeMatch =
+        if (includeNullFallback) {
+            PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch
+        } else {
+            persistedMatch
+        }
     return (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
         (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
-        (PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch)
-}
-
-private fun hasPostFilterCriteria(filter: HistoryFilter): Boolean =
-    !filter.transcodeCause.isNullOrBlank() ||
-        !filter.transcodeCauses.isNullOrEmpty() ||
-        !filter.player.isNullOrBlank() ||
-        !filter.players.isNullOrEmpty() ||
-        !filter.platform.isNullOrBlank() ||
-        !filter.platforms.isNullOrEmpty()
-
-private fun matchesPostFilter(
-    record: PlaybackHistoryRecord,
-    filter: HistoryFilter,
-): Boolean =
-    matchesTranscodeCauseFilter(record, filter.transcodeCause?.let(::listOf)) &&
-        matchesTranscodeCauseFilter(record, filter.transcodeCauses) &&
-        matchesPlayerFilter(record, filter.player?.let(::listOf)) &&
-        matchesPlayerFilter(record, filter.players) &&
-        matchesPlatformFilter(record, filter.platform?.let(::listOf)) &&
-        matchesPlatformFilter(record, filter.platforms)
-
-private fun matchesTranscodeCauseFilter(
-    record: PlaybackHistoryRecord,
-    rawCauses: Collection<String>?,
-): Boolean {
-    if (rawCauses == null) return true
-    val trimmed = rawCauses.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
-    if (trimmed.isEmpty()) return true
-    val expected = trimmed.mapNotNull { TranscodeCause.fromCode(it) }.toSet()
-    if (expected.isEmpty()) return false
-    val actual =
-        if (!record.transcodeCauses.isNullOrBlank()) {
-            TranscodeCauseClassifier.parsePersistedCauses(record.transcodeCauses)
-        } else {
-            TranscodeCauseClassifier.classify(record.streamTech, record.media.mediaType).causes
-        }
-    return actual.any { it in expected }
-}
-
-private fun matchesPlayerFilter(
-    record: PlaybackHistoryRecord,
-    rawPlayers: Collection<String>?,
-): Boolean {
-    if (rawPlayers == null) return true
-    val expected = rawPlayers.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
-    if (expected.isEmpty()) return true
-    val actualPlayer =
-        record.player.playerProduct?.trim()?.takeIf { it.isNotEmpty() }
-            ?: record.player.playerName?.trim()?.takeIf { it.isNotEmpty() }
-            ?: "Unknown"
-    return expected.any { actualPlayer.equals(it, ignoreCase = true) }
-}
-
-private fun matchesPlatformFilter(
-    record: PlaybackHistoryRecord,
-    rawPlatforms: Collection<String>?,
-): Boolean {
-    if (rawPlatforms == null) return true
-    val expected = rawPlatforms.mapNotNull { it.trim().takeIf { s -> s.isNotEmpty() } }
-    if (expected.isEmpty()) return true
-    val actualPlatform =
-        normalizePlatformKey(
-            playerPlatform = record.player.playerPlatform,
-            playerProduct = record.player.playerProduct,
-            playerName = record.player.playerName,
-        )
-    return expected.any { actualPlatform.equals(it, ignoreCase = true) }
+        causeMatch
 }
 
 private fun populateMergeUpdate(
@@ -1595,6 +1786,12 @@ private fun populateMergeUpdate(
     stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
     stmt[PlaybackHistoryTable.playerName] = record.player.playerName
     stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
+    stmt[PlaybackHistoryTable.normalizedPlatform] =
+        normalizePlatformKey(
+            playerPlatform = record.player.playerPlatform,
+            playerProduct = record.player.playerProduct,
+            playerName = record.player.playerName,
+        )
     stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
     stmt[PlaybackHistoryTable.playerMachineId] = record.player.playerMachineId
     stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress

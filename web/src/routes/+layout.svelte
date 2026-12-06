@@ -80,7 +80,7 @@
 		}
 		if (!authStore.isUnlinkedUser) {
 			if (!serversStore.loaded) void serversStore.refresh();
-			serversStore.startPolling();
+			serversStore.startPolling(undefined, () => !streamsStore.isLive);
 		}
 
 		if (pathname === '/login' || pathname === '/setup') {

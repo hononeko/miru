@@ -1,0 +1,762 @@
+package app.hononeko.miru
+
+import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.ServerAdapterResolver
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.StreamMedia
+import app.hononeko.miru.adapter.StreamPlayer
+import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
+import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
+import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
+import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.analytics.service.DailyMediaAccumulator
+import app.hononeko.miru.analytics.service.HistoryQueryParams
+import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.artwork.ArtworkKind
+import app.hononeko.miru.artwork.ArtworkProxyService
+import app.hononeko.miru.artwork.BoundedArtworkCache
+import app.hononeko.miru.auth.Argon2idPasswordHasher
+import app.hononeko.miru.auth.AuthService
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.auth.TokenCrypto
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.JellyfinConfig
+import app.hononeko.miru.config.PlexConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.DailyMediaPlayRow
+import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
+import app.hononeko.miru.persistence.model.UserPreferencesRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
+import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.service.MediaUserIdentityCache
+import app.hononeko.miru.session.ReconcileTrigger
+import app.hononeko.miru.session.SessionEvent
+import app.hononeko.miru.session.SessionStateEngine
+import arrow.core.Either
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.nondeterministic.eventually
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.mockk.coEvery
+import io.mockk.every
+import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import java.nio.file.Files
+import java.time.ZoneId
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.seconds
+
+class PerformanceHotPathOptimizationTest :
+    FunSpec({
+        val adminPrincipal =
+            MiruPrincipal(
+                accountId = "acc-admin",
+                username = "admin",
+                email = null,
+                role = MiruRole.ADMIN,
+                linkedMediaUserIds = emptySet(),
+                authSource = AuthSource.SESSION_COOKIE,
+            )
+
+        fun openTempDb(): Pair<java.nio.file.Path, app.hononeko.miru.persistence.DatabaseHandle> {
+            val dir = Files.createTempDirectory("miru-perf-test-")
+            val dbPath = dir.resolve("miru.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            return dir to handle
+        }
+
+        test("Plex and Jellyfin adapters reject oversized artwork payloads before buffering") {
+            val oversizedDeclared = 9 * 1024 * 1024
+            val plexEngine =
+                MockEngine {
+                    respond(
+                        content = byteArrayOf(1, 2, 3),
+                        status = HttpStatusCode.OK,
+                        headers =
+                            headersOf(
+                                HttpHeaders.ContentType to listOf(ContentType.Image.JPEG.toString()),
+                                HttpHeaders.ContentLength to listOf(oversizedDeclared.toString()),
+                            ),
+                    )
+                }
+            val plexClient = createPlexHttpClient(engine = plexEngine)
+            val plexAdapter =
+                PlexMediaServerAdapter(
+                    config = PlexConfig(baseUrl = "http://plex.local:32400", token = "secret-token"),
+                    httpClient = plexClient,
+                )
+            try {
+                val err = plexAdapter.fetchArtwork("/library/metadata/1/thumb/1", width = 320).shouldBeLeft()
+                err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                err.message shouldContain "exceeds maximum size"
+
+                val dimErr = plexAdapter.fetchArtwork("/library/metadata/1/thumb/1", width = 2_001).shouldBeLeft()
+                dimErr.shouldBeInstanceOf<MiruError.ValidationError>()
+            } finally {
+                plexClient.close()
+            }
+
+            val jfEngine =
+                MockEngine {
+                    respond(
+                        content = ByteArray(oversizedDeclared),
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType to listOf(ContentType.Image.PNG.toString())),
+                    )
+                }
+            val jfClient = createJellyfinHttpClient(engine = jfEngine)
+            val jfAdapter =
+                JellyfinMediaServerAdapter(
+                    config = JellyfinConfig(baseUrl = "http://jf.local:8096", apiKey = "secret-key"),
+                    httpClient = jfClient,
+                )
+            try {
+                val err = jfAdapter.fetchArtwork("/Items/1/Images/Primary", width = 320).shouldBeLeft()
+                err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                err.message shouldContain "exceeds maximum size"
+
+                val dimErr = jfAdapter.fetchArtwork("/Items/1/Images/Primary", height = 2_500).shouldBeLeft()
+                dimErr.shouldBeInstanceOf<MiruError.ValidationError>()
+            } finally {
+                jfClient.close()
+            }
+        }
+
+        test("ArtworkProxyService coalesces concurrent misses and caches Miru account avatars") {
+            val (dir, handle) = openTempDb()
+            try {
+                val accounts = ExposedAuthAccountRepository(handle)
+                val users = ExposedUserRepository(handle)
+                val libraries = ExposedLibraryRepository(handle)
+                val fetchCalls = AtomicInteger(0)
+                val gate = CompletableDeferred<Unit>()
+                val entered = CompletableDeferred<Unit>()
+
+                val adapter = mockk<MediaServerAdapter>()
+                every { adapter.serverType } returns "plex"
+                every { adapter.mediaArtworkPath("rk-1", false) } returns "/library/metadata/rk-1/thumb"
+                coEvery { adapter.fetchArtwork("/library/metadata/rk-1/thumb", 320, null) } coAnswers {
+                    fetchCalls.incrementAndGet()
+                    entered.complete(Unit)
+                    gate.await()
+                    ArtworkData(byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47), "image/png").right()
+                }
+
+                val resolver = ServerAdapterResolver.single(adapter, serverId = "srv-1")
+                val checker = MediaSectionAccessChecker(libraries, resolver)
+                val service =
+                    ArtworkProxyService(
+                        adapterResolver = resolver,
+                        userRepository = users,
+                        libraryRepository = libraries,
+                        sectionAccessChecker = checker,
+                        authAccountRepository = accounts,
+                        cache = BoundedArtworkCache(),
+                    )
+
+                coroutineScope {
+                    val req1 = async { service.getMediaArtwork(adminPrincipal, "rk-1", ArtworkKind.THUMB, width = 320, serverId = "srv-1") }
+                    entered.await()
+                    val req2 = async { service.getMediaArtwork(adminPrincipal, "rk-1", ArtworkKind.THUMB, width = 320, serverId = "srv-1") }
+                    delay(25)
+                    gate.complete(Unit)
+                    val results = awaitAll(req1, req2)
+                    results.forEach { it.shouldBeRight().bytes.size shouldBe 4 }
+                }
+                fetchCalls.get() shouldBe 1
+
+                val avatarReads = AtomicInteger(0)
+                val countingAccounts =
+                    object : AuthAccountRepository by accounts {
+                        override suspend fun findAvatarById(id: String) =
+                            accounts.findAvatarById(id).also { avatarReads.incrementAndGet() }
+                    }
+                accounts
+                    .insert(
+                        AuthAccountRecord(
+                            id = "acc-admin",
+                            username = "admin",
+                            usernameNormalized = "admin",
+                            email = null,
+                            passwordHash = "hash",
+                            role = "ADMIN",
+                            disabled = false,
+                            authProvider = "LOCAL",
+                            externalSubject = null,
+                            avatarBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
+                            avatarContentType = "image/png",
+                            avatarUpdatedAtMs = 1_700_000_000_000L,
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                accounts
+                    .updateProfile(
+                        id = "acc-admin",
+                        displayName = app.hononeko.miru.persistence.model.DisplayNameMutation.Keep,
+                        avatar =
+                            app.hononeko.miru.persistence.model.AvatarMutation.Set(
+                                bytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47),
+                                contentType = "image/png",
+                                sourceServerId = null,
+                                avatarUpdatedAtMs = 1_700_000_000_000L,
+                            ),
+                        updatedAtMs = 1_700_000_000_000L,
+                    ).shouldBeRight()
+
+                val avatarService =
+                    ArtworkProxyService(
+                        adapterResolver = resolver,
+                        userRepository = users,
+                        libraryRepository = libraries,
+                        sectionAccessChecker = checker,
+                        authAccountRepository = countingAccounts,
+                        cache = BoundedArtworkCache(),
+                    )
+                val first = avatarService.getUserAvatar(adminPrincipal, "acc-admin").shouldBeRight()
+                val second = avatarService.getUserAvatar(adminPrincipal, "acc-admin").shouldBeRight()
+                first.etag shouldBe second.etag
+                avatarReads.get() shouldBe 1
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("SessionStateEngine fast-paths empty reconciles, throttles progress-only writes, and exposes lock-free snapshots") {
+            val (dir, handle) = openTempDb()
+            try {
+                val servers = ExposedMediaServerRepository(handle)
+                val users = ExposedUserRepository(handle)
+                val activeSessions = ExposedActiveSessionRepository(handle)
+                val history = ExposedPlaybackHistoryRepository(handle)
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            serverType = "plex",
+                            name = "Plex",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val writeTxCount = AtomicInteger(0)
+                val realRunner = ExposedTransactionRunner(handle)
+                val countingRunner =
+                    object : DatabaseTransactionRunner by realRunner {
+                        override suspend fun <T> withTransaction(
+                            operation: String,
+                            block: suspend arrow.core.raise.Raise<MiruError>.() -> T,
+                        ): Either<MiruError, T> {
+                            writeTxCount.incrementAndGet()
+                            return realRunner.withTransaction(operation, block)
+                        }
+                    }
+
+                val nowMs = AtomicLong(10_000L)
+                val engine =
+                    SessionStateEngine(
+                        serverIdProvider = { "srv-1".right() },
+                        userRepository = users,
+                        activeSessionRepository = activeSessions,
+                        playbackHistoryRepository = history,
+                        clock = { nowMs.get() },
+                        transactionRunner = countingRunner,
+                        activeSessionPersistThrottleMs = 10_000L,
+                    )
+
+                engine.recoverFromPersistence().shouldBeRight()
+                // Empty reconcile after recovery should not open a DB write transaction
+                engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight().shouldHaveSize(0)
+                writeTxCount.get() shouldBe 0
+
+                val tech =
+                    StreamTechnicalInfo(
+                        decision = StreamDecision.DIRECT_PLAY,
+                        videoCodec = "hevc",
+                        audioCodec = "aac",
+                        videoResolution = "1080p",
+                        bitrateKbps = 8_500,
+                    )
+                val snap =
+                    ActiveStreamSnapshot(
+                        sessionKey = "s-1",
+                        state = PlaybackState.PLAYING,
+                        viewOffsetMs = 5_000L,
+                        user = StreamUser(externalId = "u-1", username = "alice"),
+                        media =
+                            StreamMedia(
+                                ratingKey = "rk-1",
+                                mediaType = MediaType.MOVIE,
+                                title = "Spirited Away",
+                                durationMs = 7_200_000L,
+                            ),
+                        player =
+                            StreamPlayer(
+                                machineIdentifier = "atv-1",
+                                title = "Apple TV",
+                                platform = "tvOS",
+                                product = "Plex for Apple TV",
+                                location = StreamLocation.LAN,
+                                isLocal = true,
+                            ),
+                        technical = tech,
+                    )
+
+                // Start opens 1 write tx
+                val started = engine.reconcile(listOf(snap), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                started.single().liveTechnical shouldBe tech
+                writeTxCount.get() shouldBe 1
+                engine.currentSessions().shouldHaveSize(1)
+                engine.currentLiveTechnical().values.single() shouldBe tech
+
+                // Progress-only update 2s later (< 10s throttle): 0 write tx, still updates snapshot & emits SSE with liveTechnical
+                nowMs.set(12_000L)
+                val updated =
+                    engine.reconcile(listOf(snap.copy(viewOffsetMs = 7_000L)), ReconcileTrigger.NOTIFICATION).shouldBeRight()
+                val updatedEvent = updated.single().shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                updatedEvent.session.viewOffsetMs shouldBe 7_000L
+                updatedEvent.liveTechnical shouldBe tech
+                writeTxCount.get() shouldBe 1
+                engine.currentSessions().single().viewOffsetMs shouldBe 7_000L
+
+                // State change to PAUSED immediately persists despite < 10s
+                nowMs.set(14_000L)
+                engine
+                    .reconcile(
+                        listOf(snap.copy(state = PlaybackState.PAUSED, viewOffsetMs = 9_000L)),
+                        ReconcileTrigger.NOTIFICATION,
+                    ).shouldBeRight()
+                writeTxCount.get() shouldBe 2
+                activeSessions.findByServer("srv-1").shouldBeRight().single().state shouldBe "paused"
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("HistoryQueryService includeTotal=false skips totals and validates invalid values") {
+            val (dir, handle) = openTempDb()
+            try {
+                val servers = ExposedMediaServerRepository(handle)
+                val users = ExposedUserRepository(handle)
+                val history = ExposedPlaybackHistoryRepository(handle)
+                val libraries = ExposedLibraryRepository(handle, isCacheActive = { true })
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            serverType = "plex",
+                            name = "Plex",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                users
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "ext-1",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                libraries
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 1,
+                            lastSyncedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                libraries
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-1",
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            capturedAtMs = 1_000L,
+                            itemCount = 1,
+                            childCount = 0,
+                            leafCount = 1,
+                            totalSizeBytes = 1_000L,
+                            totalDurationMs = 3_600_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val records =
+                    (1..5).map { idx ->
+                        PlaybackHistoryRecord(
+                            id = "h-$idx",
+                            serverId = "srv-1",
+                            userId = "u-1",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-$idx",
+                                    mediaType = "movie",
+                                    title = "Movie $idx",
+                                    durationMs = 3_600_000L,
+                                ),
+                            viewOffsetMs = 3_000_000L,
+                            watchedDurationSec = 3_000,
+                            completionPercent = 83.3,
+                            isWatched = false,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Living Room", playerPlatform = "tvOS", playerProduct = "Plex for Apple TV"),
+                            startedAtMs = 1_700_000_000_000L + idx * 10_000L,
+                            stoppedAtMs = 1_700_000_003_000L + idx * 10_000L,
+                        )
+                    }
+                history.insertBatchIfAbsentByImportKey(records).shouldBeRight() shouldBe 5
+
+                val service =
+                    HistoryQueryService(
+                        playbackHistoryRepository = history,
+                        userRepository = users,
+                        mediaServerRepository = servers,
+                        libraryRepository = libraries,
+                        identityCache = MediaUserIdentityCache(),
+                    )
+                val peek =
+                    service
+                        .queryHistory(
+                            principal = adminPrincipal,
+                            params = HistoryQueryParams(page = 1, pageSize = 2, includeTotalRaw = "false"),
+                        ).shouldBeRight()
+                peek.items.shouldHaveSize(2)
+                peek.totalCount.shouldBeNull()
+                peek.totalPages.shouldBeNull()
+
+                val full =
+                    service
+                        .queryHistory(
+                            principal = adminPrincipal,
+                            params =
+                                HistoryQueryParams(
+                                    page = 1,
+                                    pageSize = 2,
+                                    players = listOf("Plex for Apple TV"),
+                                    platforms = listOf("tvOS"),
+                                ),
+                        ).shouldBeRight()
+                full.items.shouldHaveSize(2)
+                full.totalCount shouldBe 5L
+                full.totalPages shouldBe 3
+
+                // Impossible transcodeCause short-circuits cleanly
+                val impossible =
+                    history.query(HistoryFilter(transcodeCause = "nonexistent_cause")).shouldBeRight()
+                impossible.items.shouldHaveSize(0)
+                impossible.totalCount shouldBe 0L
+
+                val badParam =
+                    service
+                        .queryHistory(
+                            principal = adminPrincipal,
+                            params = HistoryQueryParams(includeTotalRaw = "maybe"),
+                        ).shouldBeLeft()
+                badParam.shouldBeInstanceOf<MiruError.ValidationError>()
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("TokenCrypto ThreadLocal, PrincipalCache miss coalescing, and async activity touch work reliably") {
+            val (dir, handle) = openTempDb()
+            val touchScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                // Verify ThreadLocal HMAC handles switching secrets cleanly
+                val signedA = TokenCrypto.signSessionToken("tok-1", "secret-alpha-012345678901234567890123456789")
+                val signedB = TokenCrypto.signSessionToken("tok-1", "secret-bravo-012345678901234567890123456789")
+                TokenCrypto.verifySignedSessionToken(signedA, "secret-alpha-012345678901234567890123456789") shouldBe "tok-1"
+                TokenCrypto.verifySignedSessionToken(signedB, "secret-bravo-012345678901234567890123456789") shouldBe "tok-1"
+                TokenCrypto.verifySignedSessionToken(signedA, "secret-bravo-012345678901234567890123456789").shouldBeNull()
+
+                val accounts = ExposedAuthAccountRepository(handle)
+                val rawSessions = ExposedAuthSessionRepository(handle)
+                val apiKeys = ExposedApiKeyRepository(handle)
+                val users = ExposedUserRepository(handle)
+                val rawPrefs = ExposedUserPreferencesRepository(handle)
+                val cachingPrefs = CachingUserPreferencesRepository(rawPrefs)
+                val cachingLinks = CachingAuthAccountLinksRepository(accounts)
+
+                val contextReads = AtomicInteger(0)
+                val lookupEntered = CompletableDeferred<Unit>()
+                val lookupGate = CompletableDeferred<Unit>()
+                val gatedSessions =
+                    object : app.hononeko.miru.persistence.repository.AuthSessionRepository by rawSessions {
+                        override suspend fun findSessionAuthContextByTokenHash(tokenHash: String) =
+                            run {
+                                if (contextReads.incrementAndGet() == 1) {
+                                    lookupEntered.complete(Unit)
+                                    lookupGate.await()
+                                }
+                                rawSessions.findSessionAuthContextByTokenHash(tokenHash)
+                            }
+                    }
+
+                val nowMs = AtomicLong(1_000_000L)
+                val authService =
+                    AuthService(
+                        accountRepository = cachingLinks,
+                        sessionRepository = gatedSessions,
+                        apiKeyRepository = apiKeys,
+                        userRepository = users,
+                        passwordHasher = Argon2idPasswordHasher(),
+                        authConfig =
+                            AuthConfig(
+                                mode = AuthMode.LOCAL,
+                                sessionSecret = "unit-test-session-secret-0123456789abcdef",
+                            ),
+                        clock = { nowMs.get() },
+                        preferencesRepository = cachingPrefs,
+                        lastSeenTouchThresholdMs = 60_000L,
+                        principalCacheTtlMs = 120_000L,
+                        activityTouchScope = touchScope,
+                    )
+
+                val setup = authService.setupInitialAdmin("admin", "StrongPass123!").shouldBeRight()
+
+                // Two concurrent cold-cache cookie auth calls coalesce into 1 DB lookup
+                coroutineScope {
+                    val c1 = async { authService.authenticateCookie(setup.signedToken) }
+                    lookupEntered.await()
+                    val c2 = async { authService.authenticateCookie(setup.signedToken) }
+                    delay(25)
+                    lookupGate.complete(Unit)
+                    awaitAll(c1, c2).forEach { it.shouldBeRight().username shouldBe "admin" }
+                }
+                contextReads.get() shouldBe 1
+
+                // Async activity touch updates DB in background after threshold elapses
+                nowMs.set(1_070_000L)
+                authService.authenticateCookie(setup.signedToken).shouldBeRight()
+                val rawToken =
+                    TokenCrypto
+                        .verifySignedSessionToken(
+                            setup.signedToken,
+                            "unit-test-session-secret-0123456789abcdef",
+                        ).shouldNotBeNull()
+                val tokenHash = TokenCrypto.sha256Hex(rawToken)
+                eventually(3.seconds) {
+                    rawSessions.findByTokenHash(tokenHash).shouldBeRight()?.lastSeenAtMs shouldBe 1_070_000L
+                }
+
+                // CachingUserPreferencesRepository hit + invalidation on upsert
+                val prefRecord =
+                    UserPreferencesRecord(
+                        accountId = setup.principal.accountId,
+                        theme = "dark",
+                        timeFormat = "24h",
+                        dateFormat = "iso",
+                        defaultStatsRange = "30d",
+                        relativeTimestamps = true,
+                        analyticsMetric = "plays",
+                        motionPreference = "system",
+                        smoothLiveProgress = true,
+                        showDashboardHighlights = true,
+                        timeZone = "America/New_York",
+                        updatedAtMs = 1_000L,
+                    )
+                cachingPrefs.findByAccountId(setup.principal.accountId).shouldBeRight().shouldBeNull()
+                cachingPrefs.upsert(prefRecord).shouldBeRight()
+                cachingPrefs.findByAccountId(setup.principal.accountId).shouldBeRight()?.timeZone shouldBe "America/New_York"
+                cachingPrefs.invalidateCache()
+                cachingPrefs.findByAccountId(setup.principal.accountId).shouldBeRight()?.timeZone shouldBe "America/New_York"
+
+                // CachingAuthAccountLinksRepository hit + invalidation
+                cachingLinks.findAllMediaUserLinks().shouldBeRight() shouldBe emptyMap()
+                cachingLinks.invalidateCache()
+            } finally {
+                touchScope.cancel()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("DailyMediaAccumulator is order-independent across DESC and ASC streams") {
+            val rows =
+                listOf(
+                    DailyMediaPlayRow("u-1", "movie", "rk-1", "Old Title", null, null, 100, 1_700_000_000_000L, "srv-1", id = "a"),
+                    DailyMediaPlayRow("u-1", "movie", "rk-1", "New Title", null, "/thumb", 200, 1_700_000_000_000L, "srv-1", id = "b"),
+                )
+            val ascAcc = DailyMediaAccumulator({ it }, ZoneId.of("UTC"))
+            rows.forEach { ascAcc.record(it) }
+            val descAcc = DailyMediaAccumulator({ it }, ZoneId.of("UTC"))
+            rows.reversed().forEach { descAcc.record(it) }
+
+            val ascStats =
+                app.hononeko.miru.analytics.service.buildDailyPlayStatsFromRollup(
+                    dailyBuckets = ascAcc.toDailyUserRollupBuckets(includePerDayUsers = true),
+                    usersById = emptyMap(),
+                    metric = app.hononeko.miru.analytics.service.AnalyticsMetric.PLAYS,
+                    dailyMedia = ascAcc,
+                )
+            val descStats =
+                app.hononeko.miru.analytics.service.buildDailyPlayStatsFromRollup(
+                    dailyBuckets = descAcc.toDailyUserRollupBuckets(includePerDayUsers = true),
+                    usersById = emptyMap(),
+                    metric = app.hononeko.miru.analytics.service.AnalyticsMetric.PLAYS,
+                    dailyMedia = descAcc,
+                )
+            descStats shouldContainExactly ascStats
+            descStats.single().media.single().title shouldBe "New Title"
+        }
+
+        test("MediaSectionAccessChecker caches user library access and invalidates cleanly") {
+            val (dir, handle) = openTempDb()
+            try {
+                val servers = ExposedMediaServerRepository(handle)
+                val libraries = ExposedLibraryRepository(handle)
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            serverType = "plex",
+                            name = "Plex",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                libraries
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 1,
+                            lastSyncedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val users = ExposedUserRepository(handle)
+                users
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "ext-1",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                libraries
+                    .replaceUserLibraryAccess(
+                        "srv-1",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-1",
+                                externalUserId = "ext-1",
+                                allLibraries = false,
+                                sectionKeys = setOf("1"),
+                                updatedAtMs = 1_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val accessReads = AtomicInteger(0)
+                val countingLibs =
+                    object : app.hononeko.miru.persistence.repository.LibraryRepository by libraries {
+                        override suspend fun findAccessibleLibrariesForMediaUsers(mediaUserIds: Set<String>) =
+                            libraries.findAccessibleLibrariesForMediaUsers(mediaUserIds).also { accessReads.incrementAndGet() }
+                    }
+                val adapter = mockk<MediaServerAdapter>()
+                coEvery { adapter.fetchMediaSectionKey("rk-9") } returns "1".right()
+                val checker = MediaSectionAccessChecker(countingLibs, ServerAdapterResolver.single(adapter, "srv-1"))
+                val userPrincipal =
+                    MiruPrincipal(
+                        accountId = "acc-u",
+                        username = "alice",
+                        email = null,
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-1"),
+                        authSource = AuthSource.SESSION_COOKIE,
+                    )
+
+                checker.requireAccessForRatingKey(userPrincipal, "rk-9", "srv-1").shouldBeRight()
+                checker.requireAccessForRatingKey(userPrincipal, "rk-9", "srv-1").shouldBeRight()
+                accessReads.get() shouldBe 1
+
+                checker.invalidateCache()
+                checker.requireAccessForRatingKey(userPrincipal, "rk-9", "srv-1").shouldBeRight()
+                accessReads.get() shouldBe 2
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

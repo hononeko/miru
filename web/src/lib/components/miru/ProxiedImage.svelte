@@ -8,10 +8,20 @@
 		alt: string;
 		fallbackLabel?: string;
 		variant?: 'poster' | 'avatar';
+		/** Target display width in CSS/device pixels for poster requests; quantized to 160, 320, or 960. */
+		width?: number;
 		/** Load immediately (e.g. inside an opening modal whose poster is likely already cached). */
 		eager?: boolean;
 		class?: string;
 	};
+
+	const DEFAULT_POSTER_WIDTH = 320;
+
+	function quantizePosterWidth(requested: number): 160 | 320 | 960 {
+		if (requested <= 160) return 160;
+		if (requested <= 320) return 320;
+		return 960;
+	}
 
 	let {
 		src = null,
@@ -19,6 +29,7 @@
 		alt,
 		fallbackLabel = '',
 		variant = 'poster',
+		width,
 		eager = false,
 		class: className = ''
 	}: Props = $props();
@@ -30,12 +41,20 @@
 	// Security guard: only allow same-origin Miru artwork/avatar proxy URLs
 	const resolvedSrc = $derived.by(() => {
 		if (!src || !src.startsWith('/api/v1/')) return null;
+		if (!src.startsWith('/api/v1/media/')) return src;
+
+		let url = src;
 		const sid = serverId?.trim();
-		if (!sid || !src.startsWith('/api/v1/media/') || src.includes('serverId=')) {
-			return src;
+		if (sid && !/[?&]serverId=/.test(url)) {
+			const sep = url.includes('?') ? '&' : '?';
+			url = `${url}${sep}serverId=${encodeURIComponent(sid)}`;
 		}
-		const sep = src.includes('?') ? '&' : '?';
-		return `${src}${sep}serverId=${encodeURIComponent(sid)}`;
+		if (variant === 'poster' && !/[?&][wh]=/.test(url)) {
+			const targetWidth = quantizePosterWidth(width ?? DEFAULT_POSTER_WIDTH);
+			const sep = url.includes('?') ? '&' : '?';
+			url = `${url}${sep}w=${targetWidth}`;
+		}
+		return url;
 	});
 
 	const safeSrc = $derived.by(() => {

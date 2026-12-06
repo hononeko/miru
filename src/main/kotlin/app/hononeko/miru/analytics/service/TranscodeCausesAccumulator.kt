@@ -75,6 +75,10 @@ internal class TranscodeCausesAccumulator(
     private val clientCauses = HashMap<Triple<String, String?, TranscodeCause>, ClientCauseBucket>()
     private val affectedFormats = HashMap<Pair<String, String>, CountDuration>()
 
+    fun setTotalPlays(total: Long) {
+        totalPlays = total.coerceAtLeast(0L)
+    }
+
     fun record(group: TranscodeCauseStatsGroup) {
         val row = group.row
         val plays = group.playCount

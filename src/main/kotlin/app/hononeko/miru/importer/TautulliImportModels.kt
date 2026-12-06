@@ -4,7 +4,7 @@ import app.hononeko.miru.http.ProblemDetails
 import kotlinx.serialization.Serializable
 
 const val DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT = 85
-const val DEFAULT_TAUTULLI_BATCH_SIZE = 500
+const val DEFAULT_TAUTULLI_BATCH_SIZE = 2_500
 const val MAX_TAUTULLI_IMPORT_WARNINGS = 50
 
 @Serializable

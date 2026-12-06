@@ -160,7 +160,7 @@ describe('PersonalHighlightsPeek', () => {
 		expect(within(region).getByText('4K Cinema')).toBeTruthy();
 
 		// Mini-poster rendered for mediaRef with thumbUrl/thumbPath
-		const posterImg = region.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex"]');
+		const posterImg = region.querySelector('img[src="/api/v1/media/rk-thing/thumb?serverId=srv-plex&w=160"]');
 		expect(posterImg).toBeTruthy();
 
 		// Per-kind icons rendered for non-poster cards

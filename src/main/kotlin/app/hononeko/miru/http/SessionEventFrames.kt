@@ -76,7 +76,7 @@ private suspend fun buildSessionEventFrame(
             is SessionEvent.SessionStopped -> event.session
         }
     val streamDto =
-        streamsAndUsersService.toActiveStreamDto(session).fold(
+        streamsAndUsersService.toActiveStreamDto(session, liveTechOverride = event.liveTechnical).fold(
             ifLeft = { error ->
                 logger.warn("Failed to map SSE session event '{}': {}", event.key, error.message)
                 return null

@@ -13,6 +13,12 @@ import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
+import java.util.concurrent.atomic.AtomicLong
+
+private const val DEFAULT_IDENTITY_CACHE_MAX_ENTRIES = 1_024
+private const val DEFAULT_IDENTITY_CACHE_TTL_MS = 60_000L
+private const val IDENTITY_CACHE_INITIAL_CAPACITY = 16
+private const val IDENTITY_CACHE_LOAD_FACTOR = 0.75f
 
 internal data class ResolvedViewer(
     val canonicalId: String,
@@ -26,12 +32,90 @@ internal data class ResolvedViewer(
     val avatarUrl: String? = null,
 )
 
-internal data class ResolvedMediaUserIdentity(
+data class ResolvedMediaUserIdentity(
     val user: UserRecord?,
     val displayName: String?,
     val avatarUrl: String?,
     val accountId: String? = null,
 )
+
+/**
+ * Bounded, generation-tagged in-memory cache of [ResolvedMediaUserIdentity] keyed by raw media user ID.
+ * Eliminates repeated 2–5 query identity lookups on live SSE events, active stream lists, and history pages.
+ */
+class MediaUserIdentityCache(
+    private val isCacheActive: () -> Boolean = { true },
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val ttlMs: Long = DEFAULT_IDENTITY_CACHE_TTL_MS,
+    maxEntries: Int = DEFAULT_IDENTITY_CACHE_MAX_ENTRIES,
+) {
+    private data class Entry(
+        val identity: ResolvedMediaUserIdentity,
+        val expiresAtMs: Long,
+    )
+
+    private val lock = Any()
+    private val generation = AtomicLong(0L)
+    private val entries =
+        object : LinkedHashMap<String, Entry>(IDENTITY_CACHE_INITIAL_CAPACITY, IDENTITY_CACHE_LOAD_FACTOR, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Entry>?): Boolean = size > maxEntries
+        }
+
+    fun currentGeneration(): Long = generation.get()
+
+    fun get(mediaUserId: String): ResolvedMediaUserIdentity? {
+        if (!isCacheActive()) return null
+        val nowMs = clock()
+        return synchronized(lock) {
+            if (!isCacheActive()) return null
+            val entry = entries[mediaUserId] ?: return null
+            if (nowMs >= entry.expiresAtMs) {
+                entries.remove(mediaUserId)
+                return null
+            }
+            entry.identity
+        }
+    }
+
+    fun getAll(mediaUserIds: Collection<String>): Map<String, ResolvedMediaUserIdentity> {
+        if (!isCacheActive() || mediaUserIds.isEmpty()) return emptyMap()
+        val nowMs = clock()
+        return synchronized(lock) {
+            if (!isCacheActive()) return emptyMap()
+            val found = HashMap<String, ResolvedMediaUserIdentity>(mediaUserIds.size)
+            for (id in mediaUserIds) {
+                val entry = entries[id] ?: continue
+                if (nowMs >= entry.expiresAtMs) {
+                    entries.remove(id)
+                } else {
+                    found[id] = entry.identity
+                }
+            }
+            found
+        }
+    }
+
+    fun putIfGeneration(
+        expectedGeneration: Long,
+        values: Map<String, ResolvedMediaUserIdentity>,
+    ) {
+        if (!isCacheActive() || values.isEmpty()) return
+        val expiresAtMs = clock() + ttlMs
+        synchronized(lock) {
+            if (!isCacheActive() || generation.get() != expectedGeneration) return
+            for ((id, identity) in values) {
+                entries[id] = Entry(identity, expiresAtMs)
+            }
+        }
+    }
+
+    fun invalidate() {
+        synchronized(lock) {
+            generation.incrementAndGet()
+            entries.clear()
+        }
+    }
+}
 
 internal object ViewerIdentityResolver {
     val stableProfileComparator: Comparator<UserRecord> =
@@ -136,6 +220,49 @@ internal object ViewerIdentityResolver {
             )
         }
 
+    suspend fun resolveScopedFilterUserIdsBatch(
+        authAccountRepository: AuthAccountRepository?,
+        targetIds: Collection<String>,
+    ): Either<MiruError, Set<String>> =
+        either {
+            val unique = targetIds.distinct()
+            if (unique.isEmpty()) return@either emptySet()
+            if (authAccountRepository == null) return@either unique.toCollection(LinkedHashSet())
+            if (unique.size == 1) {
+                return@either resolveScopedFilterUserIds(authAccountRepository, unique.single()).bind()
+            }
+            val allLinks = authAccountRepository.findAllMediaUserLinks().bind()
+            val mediaIdsByAccount = HashMap<String, MutableSet<String>>()
+            for ((mediaUserId, accountId) in allLinks) {
+                mediaIdsByAccount.getOrPut(accountId) { LinkedHashSet() }.add(mediaUserId)
+            }
+            val result = LinkedHashSet<String>()
+            val unresolved = mutableListOf<String>()
+            for (targetId in unique) {
+                val ownerAccountId = allLinks[targetId]
+                if (ownerAccountId != null) {
+                    val linked = mediaIdsByAccount[ownerAccountId].orEmpty()
+                    if (linked.isEmpty()) result += targetId else result.addAll(linked)
+                    continue
+                }
+                val linkedForAccount = mediaIdsByAccount[targetId].orEmpty()
+                if (linkedForAccount.isNotEmpty()) {
+                    result.addAll(linkedForAccount)
+                } else {
+                    unresolved += targetId
+                }
+            }
+            if (unresolved.isNotEmpty()) {
+                val existingAccounts = authAccountRepository.findProfilesByIds(unresolved).bind().keys
+                for (targetId in unresolved) {
+                    if (targetId !in existingAccounts) {
+                        result += targetId
+                    }
+                }
+            }
+            result
+        }
+
     suspend fun resolveScopedFilterUserIds(
         authAccountRepository: AuthAccountRepository?,
         targetId: String,
@@ -237,37 +364,61 @@ internal object ViewerIdentityResolver {
         authAccountRepository: AuthAccountRepository?,
         mediaUserIds: Collection<String>,
         preloadedUsersById: Map<String, UserRecord>? = null,
+        identityCache: MediaUserIdentityCache? = null,
     ): Either<MiruError, Map<String, ResolvedMediaUserIdentity>> =
         either {
             val uniqueIds = mediaUserIds.distinct()
             if (uniqueIds.isEmpty()) return@either emptyMap()
 
-            val directUsers =
-                preloadedUsersById
-                    ?: userRepository.findByIds(uniqueIds).bind().associateBy { it.id }
-
-            if (authAccountRepository == null) {
-                return@either uniqueIds.associateWith { uid ->
-                    val user = directUsers[uid]
-                    ResolvedMediaUserIdentity(
-                        user = user,
-                        displayName = user?.shownName,
-                        avatarUrl = user?.avatarProxyUrl(),
-                    )
+            val cacheGen = identityCache?.currentGeneration() ?: 0L
+            val cached =
+                if (preloadedUsersById == null && identityCache != null) {
+                    identityCache.getAll(uniqueIds)
+                } else {
+                    emptyMap()
                 }
+            val uncachedIds =
+                if (cached.isEmpty()) {
+                    uniqueIds
+                } else {
+                    uniqueIds.filter { it !in cached }
+                }
+            if (uncachedIds.isEmpty()) {
+                return@either cached
             }
 
-            val linksByTarget = authAccountRepository.findAccountIdsByMediaUserIds(uniqueIds).bind()
+            val directUsers =
+                preloadedUsersById
+                    ?: userRepository.findByIds(uncachedIds).bind().associateBy { it.id }
+
+            if (authAccountRepository == null) {
+                val resolved =
+                    uncachedIds.associateWith { uid ->
+                        val user = directUsers[uid]
+                        ResolvedMediaUserIdentity(
+                            user = user,
+                            displayName = user?.shownName,
+                            avatarUrl = user?.avatarProxyUrl(),
+                        )
+                    }
+                identityCache?.putIfGeneration(cacheGen, resolved)
+                return@either if (cached.isEmpty()) resolved else cached + resolved
+            }
+
+            val linksByTarget = authAccountRepository.findAccountIdsByMediaUserIds(uncachedIds).bind()
             val accountIds = linksByTarget.values.toSet()
             if (accountIds.isEmpty()) {
-                return@either uniqueIds.associateWith { uid ->
-                    val user = directUsers[uid]
-                    ResolvedMediaUserIdentity(
-                        user = user,
-                        displayName = user?.shownName,
-                        avatarUrl = user?.avatarProxyUrl(),
-                    )
-                }
+                val resolved =
+                    uncachedIds.associateWith { uid ->
+                        val user = directUsers[uid]
+                        ResolvedMediaUserIdentity(
+                            user = user,
+                            displayName = user?.shownName,
+                            avatarUrl = user?.avatarProxyUrl(),
+                        )
+                    }
+                identityCache?.putIfGeneration(cacheGen, resolved)
+                return@either if (cached.isEmpty()) resolved else cached + resolved
             }
 
             val accountProfilesById = authAccountRepository.findProfilesByIds(accountIds).bind()
@@ -292,32 +443,35 @@ internal object ViewerIdentityResolver {
                     directUsers + userRepository.findByIds(missingIds).bind().associateBy { it.id }
                 }
 
-            uniqueIds.associateWith { uid ->
-                val direct = directUsers[uid]
-                val accountId = linksByTarget[uid]
-                val accountProfile = accountId?.let { accountProfilesById[it] }
-                val orderedSiblings =
-                    if (accountId != null) {
-                        linkedIdsByAccount[accountId]
-                            .orEmpty()
-                            .mapNotNull { allUsersById[it] }
-                            .ifEmpty { listOfNotNull(direct) }
-                            .sortedWith(stableProfileComparator)
-                    } else {
-                        listOfNotNull(direct)
-                    }
-                ResolvedMediaUserIdentity(
-                    user = direct,
-                    displayName = resolveDisplayName(accountProfile?.displayName, orderedSiblings),
-                    avatarUrl =
-                        resolveAvatarUrl(
-                            accountProfile = accountProfile,
-                            profiles = orderedSiblings,
-                            preferredUser = direct,
-                        ),
-                    accountId = accountId,
-                )
-            }
+            val resolved =
+                uncachedIds.associateWith { uid ->
+                    val direct = directUsers[uid]
+                    val accountId = linksByTarget[uid]
+                    val accountProfile = accountId?.let { accountProfilesById[it] }
+                    val orderedSiblings =
+                        if (accountId != null) {
+                            linkedIdsByAccount[accountId]
+                                .orEmpty()
+                                .mapNotNull { allUsersById[it] }
+                                .ifEmpty { listOfNotNull(direct) }
+                                .sortedWith(stableProfileComparator)
+                        } else {
+                            listOfNotNull(direct)
+                        }
+                    ResolvedMediaUserIdentity(
+                        user = direct,
+                        displayName = resolveDisplayName(accountProfile?.displayName, orderedSiblings),
+                        avatarUrl =
+                            resolveAvatarUrl(
+                                accountProfile = accountProfile,
+                                profiles = orderedSiblings,
+                                preferredUser = direct,
+                            ),
+                        accountId = accountId,
+                    )
+                }
+            identityCache?.putIfGeneration(cacheGen, resolved)
+            if (cached.isEmpty()) resolved else cached + resolved
         }
 
     /**

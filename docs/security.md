@@ -67,10 +67,10 @@ Miru isolates untrusted browser/API clients from the Plex Media Server, database
 
 ## 4. HTTP Security Headers, SSRF, XML & Upload Boundaries
 
-- **Global HTTP security headers & strict CSP ([`SecurityHeaders.kt`](../src/main/kotlin/app/hononeko/miru/http/SecurityHeaders.kt), [`web/src/app.html`](../web/src/app.html), [`web/static/theme-init.js`](../web/static/theme-init.js))**:
+- **Global HTTP security headers & strict CSP ([`SecurityHeaders.kt`](../src/main/kotlin/app/hononeko/miru/http/SecurityHeaders.kt), [`web/src/app.html`](../web/src/app.html))**:
   - Sets `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: strict-origin-when-cross-origin`, `Permissions-Policy: camera=(), microphone=(), geolocation=()`, and `Content-Security-Policy` on every response.
   - API & probe paths (`/api/*`, `/healthz`, `/readyz`, `/metrics`): `default-src 'none'; frame-ancestors 'none'`.
-  - Web SPA routes: `default-src 'self'`, `script-src 'self'` plus SHA-256 hashes of SvelteKit's bootstrap inline script extracted automatically at startup (`resolveWebContentSecurityPolicy`), `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, and `frame-ancestors 'none'`. Theme initialization is served as an external `/theme-init.js` script to eliminate inline script execution.
+  - Web SPA routes: `default-src 'self'`, `script-src 'self'` plus SHA-256 hashes of SvelteKit's bootstrap and anti-FOUC theme-init inline scripts extracted automatically at startup (`resolveWebContentSecurityPolicy`), `style-src 'self' 'unsafe-inline'`, `font-src 'self'` (self-hosted fonts), `object-src 'none'`, `base-uri 'self'`, `form-action 'self'`, and `frame-ancestors 'none'`.
 - **External avatar proxy SSRF & DNS-rebinding defense ([`ArtworkProxyService.kt`](../src/main/kotlin/app/hononeko/miru/artwork/ArtworkProxyService.kt), [`IpAddressSafety.kt`](../src/main/kotlin/app/hononeko/miru/artwork/IpAddressSafety.kt), [`PinnedHttpsAvatarFetcher.kt`](../src/main/kotlin/app/hononeko/miru/artwork/PinnedHttpsAvatarFetcher.kt))**:
   - Restricts targets to relative Plex paths (`/library/...`), the active Plex origin, or allowlisted HTTPS hosts (`plex.tv`, `gravatar.com`, `secure.gravatar.com`, plus Gravatar Photon `/plex.tv/avatars/` on `i0`–`i3.wp.com`).
   - Rejects plain HTTP external URLs, IP literals (IPv4, bracketed/unbracketed IPv6, decimal/hex), userinfo (`@`), fragments (`#`), backslashes/control characters, and path traversal (`..`, `%2e%2e`).

@@ -44,6 +44,7 @@ import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
+import app.hononeko.miru.persistence.model.HourlyUserPlayBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
@@ -82,6 +83,8 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.lowerCase
+import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
@@ -196,6 +199,48 @@ interface AnalyticsQueryRepository {
         }
     }
 
+    /** Plays and watch time per UTC hour and raw media user id, in no particular order. */
+    suspend fun aggregatePlaysByUtcHourAndUser(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+    ): Either<MiruError.PersistenceError, List<HourlyUserPlayBucket>> {
+        val totalsByKey = LinkedHashMap<Pair<Long, String>, LongArray>()
+        return forEachLocalDayUserSample(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+        ) { stoppedAtMs, userId, watchedSec ->
+            val key = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_HOUR) to userId
+            val totals = totalsByKey.getOrPut(key) { LongArray(2) }
+            totals[0] += 1L
+            totals[1] += watchedSec.toLong()
+        }.map {
+            totalsByKey.map { (key, totals) ->
+                HourlyUserPlayBucket(
+                    utcHour = key.first,
+                    userId = key.second,
+                    playCount = totals[0],
+                    watchDurationSec = totals[1],
+                )
+            }
+        }
+    }
+
+    /** Lightweight unordered stream of `(stoppedAtMs, userId, watchedDurationSec)` for fractional-hour local-day bucketing. */
+    suspend fun forEachLocalDayUserSample(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        onRow: (stoppedAtMs: Long, userId: String, watchedDurationSec: Int) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            onRow(row.stoppedAtMs, row.userId, row.watchedDurationSec)
+        }
+
     /** The plays [forEachClientStatsRow] streams, grouped where every column except the watch time is the same. */
     suspend fun forEachClientStatsGroup(
         serverId: String? = null,
@@ -214,9 +259,14 @@ interface AnalyticsQueryRepository {
         userIds: Set<String>? = null,
         fromMs: Long? = null,
         toMs: Long? = null,
+        excludeDirectPlay: Boolean = false,
         onGroup: (TranscodeCauseStatsGroup) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
         forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            if (excludeDirectPlay) {
+                val decision = row.streamDecision.trim().lowercase()
+                if (decision == "direct_play" || decision == "directplay") return@forEachStatsRow
+            }
             onGroup(
                 TranscodeCauseStatsGroup(
                     row =
@@ -259,6 +309,7 @@ interface AnalyticsQueryRepository {
         fromMs: Long? = null,
         toMs: Long? = null,
         includePerDayUsers: Boolean = true,
+        includeDailyBuckets: Boolean = true,
     ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
         val decisions = HashMap<Pair<String, Boolean>, LongArray>()
         val daily = HashMap<Pair<Long, String?>, LongArray>()
@@ -281,10 +332,12 @@ interface AnalyticsQueryRepository {
             if (row.isWatched) dArr[2] += 1L
             dArr[3] += completionPercentToBp(row.completionPercent)
 
-            val dayKey = rollupUtcDay(row.stoppedAtMs) to if (includePerDayUsers) row.userId else null
-            val dayArr = daily.getOrPut(dayKey) { LongArray(2) }
-            dayArr[0] += 1L
-            dayArr[1] += watchSec
+            if (includeDailyBuckets) {
+                val dayKey = rollupUtcDay(row.stoppedAtMs) to if (includePerDayUsers) row.userId else null
+                val dayArr = daily.getOrPut(dayKey) { LongArray(2) }
+                dayArr[0] += 1L
+                dayArr[1] += watchSec
+            }
         }.map {
             DailyPlaybackStatsRollup(
                 decisions =
@@ -292,8 +345,12 @@ interface AnalyticsQueryRepository {
                         DecisionRollupBucket(key.first, key.second, vals[0], vals[1], vals[2], vals[3])
                     },
                 dailyBuckets =
-                    daily.entries.map { (key, vals) ->
-                        DailyUserRollupBucket(key.first, key.second, vals[0], vals[1])
+                    if (includeDailyBuckets) {
+                        daily.entries.map { (key, vals) ->
+                            DailyUserRollupBucket(key.first, key.second, vals[0], vals[1])
+                        }
+                    } else {
+                        emptyList()
                     },
             )
         }
@@ -857,12 +914,69 @@ class ExposedAnalyticsQueryRepository(
         }
     }
 
+    override suspend fun aggregatePlaysByUtcHourAndUser(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, List<HourlyUserPlayBucket>> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(emptyList())
+        }
+        return readDatabase.exposedReadQuery("playback_history_aggregate_hourly_user_plays") {
+            val utcHour = UtcBucketIndex(PlaybackHistoryTable.stoppedAtMs, MILLIS_PER_UTC_HOUR)
+            val plays = PlaybackHistoryTable.id.count()
+            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+            PlaybackHistoryTable
+                .select(utcHour, PlaybackHistoryTable.userId, plays, watchedSec)
+                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
+                .groupBy(utcHour, PlaybackHistoryTable.userId)
+                .map { row ->
+                    HourlyUserPlayBucket(
+                        utcHour = row[utcHour],
+                        userId = row[PlaybackHistoryTable.userId],
+                        playCount = row[plays],
+                        watchDurationSec = row[watchedSec] ?: 0L,
+                    )
+                }
+        }
+    }
+
+    override suspend fun forEachLocalDayUserSample(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        onRow: (stoppedAtMs: Long, userId: String, watchedDurationSec: Int) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(Unit)
+        }
+        return readDatabase.exposedReadQuery("playback_history_stream_local_day_user_samples") {
+            PlaybackHistoryTable
+                .select(
+                    PlaybackHistoryTable.stoppedAtMs,
+                    PlaybackHistoryTable.userId,
+                    PlaybackHistoryTable.watchedDurationSec,
+                ).where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
+                .fetchSize(STATS_STREAM_FETCH_SIZE)
+                .forEach { row ->
+                    onRow(
+                        row[PlaybackHistoryTable.stoppedAtMs],
+                        row[PlaybackHistoryTable.userId],
+                        row[PlaybackHistoryTable.watchedDurationSec],
+                    )
+                }
+        }
+    }
+
     override suspend fun aggregateDailyPlaybackStats(
         serverId: String?,
         userIds: Set<String>?,
         fromMs: Long?,
         toMs: Long?,
         includePerDayUsers: Boolean,
+        includeDailyBuckets: Boolean,
     ): Either<MiruError.PersistenceError, DailyPlaybackStatsRollup> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(DailyPlaybackStatsRollup.EMPTY)
@@ -872,6 +986,7 @@ class ExposedAnalyticsQueryRepository(
                 tx = this,
                 scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
                 includePerDayUsers = includePerDayUsers,
+                includeDailyBuckets = includeDailyBuckets,
             )
         }
     }
@@ -992,6 +1107,7 @@ class ExposedAnalyticsQueryRepository(
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
                 .select(
+                    PlaybackHistoryTable.id,
                     PlaybackHistoryTable.serverId,
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
@@ -1002,7 +1118,7 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.stoppedAtMs,
                 ).where { condition }
-                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
+                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row ->
                     onRow(
@@ -1016,6 +1132,7 @@ class ExposedAnalyticsQueryRepository(
                             watchedDurationSec = row[PlaybackHistoryTable.watchedDurationSec],
                             stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs],
                             serverId = row[PlaybackHistoryTable.serverId],
+                            id = row[PlaybackHistoryTable.id],
                         ),
                     )
                 }
@@ -1152,6 +1269,7 @@ class ExposedAnalyticsQueryRepository(
         userIds: Set<String>?,
         fromMs: Long?,
         toMs: Long?,
+        excludeDirectPlay: Boolean,
         onGroup: (TranscodeCauseStatsGroup) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> {
         if (userIds != null && userIds.isEmpty()) {
@@ -1159,6 +1277,15 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_group_transcode_cause_stats") {
+            val baseCondition = buildStatsCondition(serverId, userIds, fromMs, toMs)
+            val condition =
+                if (excludeDirectPlay) {
+                    baseCondition and
+                        (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
+                        (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay")
+                } else {
+                    baseCondition
+                }
             val groupedBy =
                 listOf(
                     PlaybackHistoryTable.streamDecision,
@@ -1190,7 +1317,7 @@ class ExposedAnalyticsQueryRepository(
             val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
             PlaybackHistoryTable
                 .select(groupedBy + plays + watchedSec)
-                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
+                .where { condition }
                 .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row ->

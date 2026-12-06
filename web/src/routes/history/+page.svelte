@@ -600,11 +600,12 @@
 
 			const probe = unwrap(probeRes);
 			const overall = overallRes ? unwrap(overallRes) : null;
-			const knownTotalCount = overall ? overall.totalCount : totalCount;
+			const overallTotal = overall?.totalCount ?? 0;
+			const knownTotalCount = overall ? overallTotal : totalCount;
 			const knownTotalPages = overall
-				? Math.ceil(overall.totalCount / pageSize)
+				? Math.ceil(overallTotal / pageSize)
 				: totalPages;
-			const countBefore = probe.totalCount;
+			const countBefore = probe.totalCount ?? 0;
 			const rawPage = Math.floor(countBefore / pageSize) + 1;
 			const targetPage = knownTotalPages > 0 ? Math.min(Math.max(1, rawPage), knownTotalPages) : 1;
 
@@ -993,8 +994,8 @@
 					.then(unwrap)
 					.then((res) => ({
 						items: res.items,
-						totalCount: res.totalCount,
-						totalPages: res.totalPages
+						totalCount: res.totalCount ?? res.items.length,
+						totalPages: res.totalPages ?? (res.items.length > 0 ? 1 : 0)
 					})),
 			onSuccess: (res) => {
 				jumpError = null;

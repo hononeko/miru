@@ -88,7 +88,9 @@ import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -109,6 +111,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.scheduler.ScheduledJobService
@@ -118,6 +121,7 @@ import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -233,6 +237,7 @@ internal data class CoreServiceWiring(
     val jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     val jellyfinQuickConnectService: JellyfinQuickConnectService,
     val artworkProxyService: ArtworkProxyService,
+    val sectionAccessChecker: MediaSectionAccessChecker,
     val liveActiveSessionRepository: LiveActiveSessionRepository,
     val streamsAndUsersService: StreamsAndUsersService,
     val streamControlService: StreamControlService,
@@ -262,6 +267,7 @@ internal data class ServerRuntime(
     val tautulliImportJobManager: TautulliImportJobManager,
     val oidcClient: OidcClient?,
     val leaderElectionCoordinator: LeaderElectionCoordinator?,
+    val authActivityScope: CoroutineScope? = null,
 )
 
 private fun runServer() {
@@ -293,6 +299,7 @@ private fun runServer() {
             runtime.wiring.releaseCheckHttpClient,
             runtime.oidcClient,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
+            authActivityScope = runtime.authActivityScope,
         )
         throw e
     }
@@ -312,10 +319,18 @@ internal fun createServerRuntime(
             if (appConfig.leaderElection.enabled) INITIAL_FOLLOWER_STATE else LeadershipState.ALWAYS_LEADER,
         )
     val isLeader: () -> Boolean = { leadershipRef.get().isLeader }
+    val singleReplicaCacheActive: () -> Boolean = { !appConfig.leaderElection.enabled && isLeader() }
     val transactionRunner = ExposedTransactionRunner(databaseHandle)
     val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
+    val identityCache = MediaUserIdentityCache(isCacheActive = singleReplicaCacheActive)
     val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
     val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(databaseHandle)
+    val exposedLibraryRepository = ExposedLibraryRepository(databaseHandle, isCacheActive = isLeader)
+    val cachingAccountLinksRepository =
+        CachingAuthAccountLinksRepository(
+            delegate = ExposedAuthAccountRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
     val mediaServerRepository =
         CachingMediaServerRepository(
             delegate =
@@ -324,11 +339,18 @@ internal fun createServerRuntime(
                     onServerDeleted = {
                         wrappedSnapshotRepository.deleteAll()
                         personalHighlightsSnapshotRepository.deleteAll()
+                        exposedLibraryRepository.invalidateDeepSyncCache()
+                        cachingAccountLinksRepository.invalidateCache()
                     },
+                    onMutated = { identityCache.invalidate() },
                 ),
             isCacheActive = isLeader,
         )
-    val userRepository = ExposedUserRepository(databaseHandle).invalidatingStats(statsCache)
+    val userRepository =
+        ExposedUserRepository(databaseHandle).invalidatingStats(
+            cache = statsCache,
+            onMutated = { identityCache.invalidate() },
+        )
     val playbackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle).invalidatingStats(statsCache)
     val reconcileRollups: suspend (String) -> Unit = { phase ->
         playbackHistoryRepository.reconcileStatsRollupsIfNeeded().fold(
@@ -346,17 +368,23 @@ internal fun createServerRuntime(
         runBlocking { reconcileRollups("startup") }
     }
     val accountRepository =
-        ExposedAuthAccountRepository(databaseHandle).invalidatingStats(
+        cachingAccountLinksRepository.invalidatingStats(
             cache = statsCache,
             onAccountLinksChanged = { accountId ->
                 val scopeKey = accountViewerScopeKey(accountId)
                 wrappedSnapshotRepository.deleteByViewerScopeKey(scopeKey)
                 personalHighlightsSnapshotRepository.deleteByViewerScopeKey(scopeKey)
             },
+            onMutated = { identityCache.invalidate() },
         )
     val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
-    val userPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle)
-    val libraryRepository = ExposedLibraryRepository(databaseHandle).invalidatingStats(statsCache)
+    val cachingUserPreferencesRepository =
+        CachingUserPreferencesRepository(
+            delegate = ExposedUserPreferencesRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
+    val userPreferencesRepository = cachingUserPreferencesRepository
+    val libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache)
     val wrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = playbackHistoryRepository,
@@ -376,6 +404,7 @@ internal fun createServerRuntime(
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         )
     val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
+    val authActivityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-activity-touch"))
     val authService =
         initAuthService(
             appConfig = appConfig,
@@ -384,9 +413,10 @@ internal fun createServerRuntime(
             sessionRepository = sessionRepository,
             userRepository = userRepository,
             emailLinker = emailLinker,
-            principalCacheActive = { !appConfig.leaderElection.enabled && isLeader() },
+            principalCacheActive = singleReplicaCacheActive,
             transactionRunner = transactionRunner,
             userPreferencesRepository = userPreferencesRepository,
+            activityTouchScope = authActivityScope,
         )
     val wiring =
         createCoreServiceWiring(
@@ -400,13 +430,17 @@ internal fun createServerRuntime(
             emailLinker = emailLinker,
             accountRepository = accountRepository,
             onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
-            onAccountProfileChanged = authService::invalidateAccount,
+            onAccountProfileChanged = { accountId ->
+                authService.invalidateAccount(accountId)
+                identityCache.invalidate()
+            },
             isCacheActive = isLeader,
             transactionRunner = transactionRunner,
             refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
             refreshPersonalHighlights = { personalHighlightsService.refreshCurrentSnapshots() },
             statsCache = statsCache,
             libraryRepository = libraryRepository,
+            identityCache = identityCache,
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
@@ -445,6 +479,7 @@ internal fun createServerRuntime(
             wrappedPatternsService = wrappedPatternsService,
             personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
             personalHighlightsService = personalHighlightsService,
+            identityCache = identityCache,
         )
     attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
     val metricsRuntime =
@@ -472,6 +507,14 @@ internal fun createServerRuntime(
             mediaServerRepository = mediaServerRepository,
             webhookTargetRepository = wiring.webhookBundle.targetRepository,
             liveActiveSessionRepository = wiring.liveActiveSessionRepository,
+            extraInvalidators =
+                listOf(
+                    { identityCache.invalidate() },
+                    { exposedLibraryRepository.invalidateDeepSyncCache() },
+                    { cachingAccountLinksRepository.invalidateCache() },
+                    { cachingUserPreferencesRepository.invalidateCache() },
+                    { wiring.sectionAccessChecker.invalidateCache() },
+                ),
         )
     val leaderElectionCoordinator =
         createLeaderElectionCoordinator(
@@ -503,6 +546,7 @@ internal fun createServerRuntime(
             tautulliImportJobManager = tautulliImportJobManager,
             leadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER,
             leaderElectionCoordinator = leaderElectionCoordinator,
+            authActivityScope = authActivityScope,
             onApplicationCreated = { applicationRef.set(it) },
         )
     return ServerRuntime(
@@ -515,6 +559,7 @@ internal fun createServerRuntime(
         tautulliImportJobManager = tautulliImportJobManager,
         oidcClient = oidcClient,
         leaderElectionCoordinator = leaderElectionCoordinator,
+        authActivityScope = authActivityScope,
     )
 }
 
@@ -534,6 +579,7 @@ internal fun buildMainServer(
     tautulliImportJobManager: TautulliImportJobManager? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+    authActivityScope: CoroutineScope? = null,
     onApplicationCreated: (Application) -> Unit = {},
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
@@ -561,6 +607,7 @@ internal fun buildMainServer(
             wiring.releaseCheckHttpClient,
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
+            authActivityScope = authActivityScope,
         )
         miruModule(
             config = appConfig,
@@ -620,6 +667,7 @@ internal fun createCoreServiceWiring(
         ExposedLibraryRepository(databaseHandle).let { repo ->
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
         },
+    identityCache: MediaUserIdentityCache? = null,
 ): CoreServiceWiring {
     val mediaServerHttpEngine = SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -654,6 +702,7 @@ internal fun createCoreServiceWiring(
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
             adapterResolver = mediaServerRegistry,
+            isCacheActive = isCacheActive,
         )
     val plexOAuthHttpClient =
         LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }
@@ -699,6 +748,7 @@ internal fun createCoreServiceWiring(
             onAccountProfileChanged,
             libraryRepository,
             transactionRunner,
+            identityCache,
         )
     val webhookBundle =
         createWebhookServices(
@@ -778,6 +828,7 @@ internal fun createCoreServiceWiring(
         jellyfinQuickConnectClient = jellyfinQuickConnectClient,
         jellyfinQuickConnectService = jellyfinQuickConnectService,
         artworkProxyService = artworkProxyService,
+        sectionAccessChecker = sectionAccessChecker,
         liveActiveSessionRepository = liveActiveSessionRepository,
         streamsAndUsersService = streamsAndUsersService,
         streamControlService = streamControlService,
@@ -1057,6 +1108,7 @@ internal fun createCacheInvalidator(
     mediaServerRepository: CachingMediaServerRepository,
     webhookTargetRepository: CachingWebhookTargetRepository,
     liveActiveSessionRepository: LiveActiveSessionRepository,
+    extraInvalidators: List<() -> Unit> = emptyList(),
 ): () -> Unit =
     {
         authService.invalidateAll()
@@ -1064,6 +1116,7 @@ internal fun createCacheInvalidator(
         mediaServerRepository.invalidateCache()
         webhookTargetRepository.invalidateCache()
         liveActiveSessionRepository.invalidateCache()
+        extraInvalidators.forEach { it() }
     }
 
 @Suppress("LongParameterList")
@@ -1128,6 +1181,7 @@ private fun createStreamsAndUsersService(
     onAccountProfileChanged: (String) -> Unit = {},
     libraryRepository: LibraryRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    identityCache: MediaUserIdentityCache? = null,
 ): StreamsAndUsersService =
     StreamsAndUsersService(
         activeSessionRepository = activeSessionRepository,
@@ -1140,6 +1194,7 @@ private fun createStreamsAndUsersService(
         onAccountProfileChanged = onAccountProfileChanged,
         libraryRepository = libraryRepository,
         transactionRunner = transactionRunner,
+        identityCache = identityCache,
     )
 
 @Suppress("LongParameterList")
@@ -1418,7 +1473,8 @@ private fun initAuthService(
     emailLinker: EmailMediaUserLinker,
     principalCacheActive: () -> Boolean = { true },
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
-    userPreferencesRepository: ExposedUserPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
+    userPreferencesRepository: UserPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
+    activityTouchScope: CoroutineScope? = null,
 ): AuthService {
     val authService =
         AuthService(
@@ -1432,6 +1488,7 @@ private fun initAuthService(
             emailLinker = emailLinker,
             principalCacheActive = principalCacheActive,
             transactionRunner = transactionRunner,
+            activityTouchScope = activityTouchScope,
         )
     runBlocking {
         authService.bootstrapAdminIfConfigured()
@@ -1655,6 +1712,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         profileImport = ProfileImportSources(artworkProxyService = artworkProxyService, syncServerUsers = syncServerUsers ?: {}),
         webhookEmitter = webhookEmitter,
         leadershipState = leadershipState,
+        appVersion = appVersion,
     )
     if (plexOAuthService != null) {
         plexOAuthRoutes(

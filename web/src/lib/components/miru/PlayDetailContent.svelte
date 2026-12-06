@@ -90,6 +90,7 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
+				width={160}
 				class={isTrack ? 'h-20 w-20' : 'h-24 w-16'}
 			/>
 		</button>

@@ -72,7 +72,7 @@ describe('PlayRow', () => {
 			showPoster: true
 		});
 		const img = container.querySelector('img');
-		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1');
+		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1&w=160');
 		await fireEvent.click(screen.getByRole('button', { name: 'View media details for Severance' }));
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 

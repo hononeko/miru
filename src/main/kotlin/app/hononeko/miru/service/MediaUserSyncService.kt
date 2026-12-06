@@ -127,7 +127,12 @@ class MediaUserSyncService(
                         existing = existing,
                         nowMs = nowMs,
                     )
-                val saved = userRepository.upsert(merged).bind()
+                val saved =
+                    if (existing != null && existing == merged) {
+                        existing
+                    } else {
+                        userRepository.upsert(merged).bind()
+                    }
                 if (existing == null && hadExistingUsers) {
                     newlyAddedUsers += saved
                 }

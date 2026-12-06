@@ -1,5 +1,6 @@
 package app.hononeko.miru.session
 
+import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -16,12 +17,14 @@ sealed interface SessionEvent {
     val serverId: String
     val key: ActiveSessionKey
     val timestampMs: Long
+    val liveTechnical: StreamTechnicalInfo?
 
     data class SessionStarted(
         override val serverId: String,
         override val key: ActiveSessionKey,
         override val timestampMs: Long,
         val session: ActiveSessionRecord,
+        override val liveTechnical: StreamTechnicalInfo? = null,
     ) : SessionEvent
 
     data class SessionUpdated(
@@ -32,6 +35,7 @@ sealed interface SessionEvent {
         val previousState: String,
         val previousStreamDecision: String,
         val streamDecisionChanged: Boolean,
+        override val liveTechnical: StreamTechnicalInfo? = null,
     ) : SessionEvent
 
     data class SessionStopped(
@@ -43,5 +47,6 @@ sealed interface SessionEvent {
         val mergedIntoHistory: Boolean,
         val reason: StopReason,
         val newlyWatched: Boolean = false,
+        override val liveTechnical: StreamTechnicalInfo? = null,
     ) : SessionEvent
 }

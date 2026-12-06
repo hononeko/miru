@@ -132,7 +132,7 @@
 						signal
 					})
 					.then(unwrap)
-					.then((res) => ({ items: res.items, totalCount: res.totalCount }))
+					.then((res) => ({ items: res.items, totalCount: res.totalCount ?? res.items.length }))
 		};
 	});
 

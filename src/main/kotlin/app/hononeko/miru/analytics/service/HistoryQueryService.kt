@@ -17,6 +17,7 @@ import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
@@ -54,6 +55,8 @@ data class HistoryQueryParams(
     val pageSize: Int = DEFAULT_PAGE_SIZE,
     val pageRaw: String? = null,
     val pageSizeRaw: String? = null,
+    val includeTotal: Boolean = true,
+    val includeTotalRaw: String? = null,
 )
 
 private data class ValidatedHistoryQuery(
@@ -73,6 +76,7 @@ private data class ValidatedHistoryQuery(
     val page: Int,
     val pageSize: Int,
     val offset: Int,
+    val includeTotal: Boolean,
 )
 
 class HistoryQueryService(
@@ -82,6 +86,7 @@ class HistoryQueryService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val libraryRepository: LibraryRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    private val identityCache: MediaUserIdentityCache? = null,
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -97,12 +102,9 @@ class HistoryQueryService(
                 .withReadTransaction("history_query") {
                     val scopedUserIds =
                         if (validated.userIds.isNotEmpty()) {
-                            validated.userIds
-                                .flatMapTo(LinkedHashSet()) { requestedUserId ->
-                                    ViewerIdentityResolver
-                                        .resolveScopedFilterUserIds(authAccountRepository, requestedUserId)
-                                        .bind()
-                                }
+                            ViewerIdentityResolver
+                                .resolveScopedFilterUserIdsBatch(authAccountRepository, validated.userIds)
+                                .bind()
                         } else if (!principal.isAdmin()) {
                             principal.linkedMediaUserIds
                         } else {
@@ -127,6 +129,7 @@ class HistoryQueryService(
                             sortDir = validated.sortDir,
                             limit = validated.pageSize,
                             offset = validated.offset,
+                            includeTotal = validated.includeTotal,
                         )
 
                     val resultPage = playbackHistoryRepository.query(filter).bind()
@@ -137,11 +140,14 @@ class HistoryQueryService(
                             resultPage.items.mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
                         )
 
+                    val totalCount = if (validated.includeTotal) resultPage.totalCount else null
                     val totalPages =
-                        if (resultPage.totalCount == 0L) {
-                            0
-                        } else {
-                            ((resultPage.totalCount + validated.pageSize - 1L) / validated.pageSize).toInt()
+                        totalCount?.let { count ->
+                            if (count == 0L) {
+                                0
+                            } else {
+                                ((count + validated.pageSize - 1L) / validated.pageSize).toInt()
+                            }
                         }
 
                     HistoryListResponse(
@@ -155,7 +161,7 @@ class HistoryQueryService(
                             },
                         page = validated.page,
                         pageSize = validated.pageSize,
-                        totalCount = resultPage.totalCount,
+                        totalCount = totalCount,
                         totalPages = totalPages,
                     )
                 }.bind()
@@ -214,6 +220,7 @@ class HistoryQueryService(
                         userRepository = userRepository,
                         authAccountRepository = authAccountRepository,
                         mediaUserIds = userIds,
+                        identityCache = identityCache,
                     ).bind()
             identities.mapNotNull { (uid, identity) ->
                 identity.user?.let { user ->
@@ -322,6 +329,8 @@ class HistoryQueryService(
                 fieldErrors["page"] = "Page offset exceeds supported range"
             }
 
+            val includeTotal = parseIncludeTotal(params.includeTotalRaw, params.includeTotal, fieldErrors)
+
             ensure(fieldErrors.isEmpty()) {
                 MiruError.ValidationError("Invalid history query parameters", fieldErrors)
             }
@@ -343,6 +352,7 @@ class HistoryQueryService(
                 page = page,
                 pageSize = pageSize,
                 offset = offsetLong.toInt(),
+                includeTotal = includeTotal,
             )
         }
 
@@ -399,6 +409,22 @@ class HistoryQueryService(
                 item.trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
         }
+
+    private fun parseIncludeTotal(
+        raw: String?,
+        defaultValue: Boolean,
+        fieldErrors: MutableMap<String, String>,
+    ): Boolean {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return defaultValue
+        return when (trimmed.lowercase()) {
+            "true" -> true
+            "false" -> false
+            else -> {
+                fieldErrors["includeTotal"] = "Must be a boolean (true or false)"
+                defaultValue
+            }
+        }
+    }
 
     private fun parsePositiveInt(
         raw: String?,

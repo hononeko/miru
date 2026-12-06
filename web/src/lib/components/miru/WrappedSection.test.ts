@@ -324,7 +324,7 @@ describe('WrappedSection', () => {
 
 		expect(screen.getByRole('heading', { name: 'Highlights' })).toBeTruthy();
 		expect(screen.getByText('Director Spotlight')).toBeTruthy();
-		expect(container.querySelector('img[src="/api/v1/media/m-dune/thumb?serverId=srv-plex"]')).toBeTruthy();
+		expect(container.querySelector('img[src="/api/v1/media/m-dune/thumb?serverId=srv-plex&w=160"]')).toBeTruthy();
 
 		cleanup();
 		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (Year in Review season)

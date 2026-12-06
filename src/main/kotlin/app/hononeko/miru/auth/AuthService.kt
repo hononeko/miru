@@ -35,7 +35,13 @@ import app.hononeko.miru.service.ViewerIdentityResolver
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
@@ -45,6 +51,7 @@ import org.slf4j.LoggerFactory
 import java.sql.SQLException
 import java.time.ZoneId
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.CopyOnWriteArrayList
 
 data class LoginResult(
@@ -115,13 +122,28 @@ class AuthService(
     private val principalCacheMaxEntries: Int = DEFAULT_PRINCIPAL_CACHE_MAX_ENTRIES,
     principalCacheActive: () -> Boolean = { true },
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    private val activityTouchScope: CoroutineScope? = null,
 ) {
+    private data class InFlightAuthKey(
+        val kind: CachedCredentialKind,
+        val hash: String,
+        val generation: Long,
+    )
+
+    private data class ActivityTouchKey(
+        val kind: CachedCredentialKind,
+        val credentialId: String,
+    )
+
     private val principalCache =
         BoundedPrincipalCache(
             ttlMs = principalCacheTtlMs,
             maxEntries = principalCacheMaxEntries,
             isCacheActive = principalCacheActive,
         )
+    private val inFlightAuthLookups =
+        ConcurrentHashMap<InFlightAuthKey, CompletableDeferred<Either<MiruError, MiruPrincipal>>>()
+    private val activeActivityTouches = ConcurrentHashMap.newKeySet<ActivityTouchKey>()
 
     init {
         require(maxConcurrentPasswordHashes >= 1) { "maxConcurrentPasswordHashes must be >= 1" }
@@ -176,28 +198,32 @@ class AuthService(
             }
 
             val generation = principalCache.currentGeneration()
-            val preferredUsername = authConfig.adminUsername?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
-            val existingLoginAdmin = accountRepository.findPrimaryActiveLoginAdmin(preferredUsername).bind()
-            val account = existingLoginAdmin ?: ensureSystemNoAuthAdminAccount().bind()
-            val linkedMediaUserIds = accountRepository.findLinkedMediaUserIds(account.id).bind()
-            val principal = account.toPrincipal(linkedMediaUserIds, AuthSource.NO_AUTH)
+            coalescePrincipalMiss(CachedCredentialKind.NO_AUTH, NO_AUTH_CACHE_KEY, generation) {
+                either {
+                    val preferredUsername = authConfig.adminUsername?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+                    val existingLoginAdmin = accountRepository.findPrimaryActiveLoginAdmin(preferredUsername).bind()
+                    val account = existingLoginAdmin ?: ensureSystemNoAuthAdminAccount().bind()
+                    val linkedMediaUserIds = accountRepository.findLinkedMediaUserIds(account.id).bind()
+                    val principal = account.toPrincipal(linkedMediaUserIds, AuthSource.NO_AUTH)
 
-            principalCache.putIfGeneration(
-                entry =
-                    CachedAuthEntry(
-                        kind = CachedCredentialKind.NO_AUTH,
-                        credentialHash = NO_AUTH_CACHE_KEY,
-                        credentialId = account.id,
-                        accountId = account.id,
-                        principal = principal,
-                        credentialExpiresAtMs = null,
-                        cachedAtMs = now,
-                        cacheExpiresAtMs = now + principalCacheTtlMs,
-                        lastActivityAtMs = now,
-                    ),
-                expectedGeneration = generation,
-            )
-            principal
+                    principalCache.putIfGeneration(
+                        entry =
+                            CachedAuthEntry(
+                                kind = CachedCredentialKind.NO_AUTH,
+                                credentialHash = NO_AUTH_CACHE_KEY,
+                                credentialId = account.id,
+                                accountId = account.id,
+                                principal = principal,
+                                credentialExpiresAtMs = null,
+                                cachedAtMs = now,
+                                cacheExpiresAtMs = now + principalCacheTtlMs,
+                                lastActivityAtMs = now,
+                            ),
+                        expectedGeneration = generation,
+                    )
+                    principal
+                }
+            }.bind()
         }
 
     private suspend fun ensureSystemNoAuthAdminAccount(): Either<MiruError, AuthAccountRecord> =
@@ -496,7 +522,11 @@ class AuthService(
             ) {
                 is PrincipalCacheLookup.Hit -> {
                     if (cached.shouldPersistActivity) {
-                        persistActivityWrite(CachedCredentialKind.SESSION, tokenHash) {
+                        dispatchOrPersistActivityWrite(
+                            kind = CachedCredentialKind.SESSION,
+                            credentialId = cached.entry.credentialId,
+                            hash = tokenHash,
+                        ) {
                             sessionRepository.touchLastSeen(cached.entry.credentialId, now)
                         }.bind()
                     }
@@ -512,49 +542,59 @@ class AuthService(
             }
 
             val generation = principalCache.currentGeneration()
-            val context =
-                sessionRepository.findSessionAuthContextByTokenHash(tokenHash).bind()
-                    ?: raise(MiruError.Unauthorized("Session not found"))
+            coalescePrincipalMiss(CachedCredentialKind.SESSION, tokenHash, generation) {
+                either {
+                    val context =
+                        sessionRepository.findSessionAuthContextByTokenHash(tokenHash).bind()
+                            ?: raise(MiruError.Unauthorized("Session not found"))
 
-            if (context.session.expiresAtMs <= now) {
-                sessionRepository.deleteByTokenHash(tokenHash).bind()
-                raise(MiruError.Unauthorized("Session expired"))
-            }
+                    if (context.session.expiresAtMs <= now) {
+                        sessionRepository.deleteByTokenHash(tokenHash).bind()
+                        raise(MiruError.Unauthorized("Session expired"))
+                    }
 
-            if (!context.account.isLoginAccount()) {
-                principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
-            }
-            if (context.account.disabled) {
-                principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Account is disabled"))
-            }
+                    if (!context.account.isLoginAccount()) {
+                        principalCache.invalidateByAccountId(context.account.id)
+                        raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
+                    }
+                    if (context.account.disabled) {
+                        principalCache.invalidateByAccountId(context.account.id)
+                        raise(MiruError.Unauthorized("Account is disabled"))
+                    }
 
-            val effectiveLastSeenAtMs =
-                if (BoundedPrincipalCache.shouldPersistActivity(context.session.lastSeenAtMs, now, lastSeenTouchThresholdMs)) {
-                    sessionRepository.touchLastSeen(context.session.id, now).bind()
-                    now
-                } else {
-                    context.session.lastSeenAtMs
+                    val effectiveLastSeenAtMs =
+                        if (BoundedPrincipalCache.shouldPersistActivity(context.session.lastSeenAtMs, now, lastSeenTouchThresholdMs)) {
+                            dispatchOrPersistMissActivityWrite(
+                                kind = CachedCredentialKind.SESSION,
+                                credentialId = context.session.id,
+                                hash = tokenHash,
+                            ) {
+                                sessionRepository.touchLastSeen(context.session.id, now)
+                            }.bind()
+                            now
+                        } else {
+                            context.session.lastSeenAtMs
+                        }
+
+                    val principal = context.account.toPrincipal(context.linkedMediaUserIds, AuthSource.SESSION_COOKIE)
+                    principalCache.putIfGeneration(
+                        entry =
+                            CachedAuthEntry(
+                                kind = CachedCredentialKind.SESSION,
+                                credentialHash = tokenHash,
+                                credentialId = context.session.id,
+                                accountId = context.account.id,
+                                principal = principal,
+                                credentialExpiresAtMs = context.session.expiresAtMs,
+                                cachedAtMs = now,
+                                cacheExpiresAtMs = now + principalCacheTtlMs,
+                                lastActivityAtMs = effectiveLastSeenAtMs,
+                            ),
+                        expectedGeneration = generation,
+                    )
+                    principal
                 }
-
-            val principal = context.account.toPrincipal(context.linkedMediaUserIds, AuthSource.SESSION_COOKIE)
-            principalCache.putIfGeneration(
-                entry =
-                    CachedAuthEntry(
-                        kind = CachedCredentialKind.SESSION,
-                        credentialHash = tokenHash,
-                        credentialId = context.session.id,
-                        accountId = context.account.id,
-                        principal = principal,
-                        credentialExpiresAtMs = context.session.expiresAtMs,
-                        cachedAtMs = now,
-                        cacheExpiresAtMs = now + principalCacheTtlMs,
-                        lastActivityAtMs = effectiveLastSeenAtMs,
-                    ),
-                expectedGeneration = generation,
-            )
-            principal
+            }.bind()
         }
 
     suspend fun authenticateApiKey(rawKey: String): Either<MiruError, MiruPrincipal> =
@@ -578,7 +618,11 @@ class AuthService(
             ) {
                 is PrincipalCacheLookup.Hit -> {
                     if (cached.shouldPersistActivity) {
-                        persistActivityWrite(CachedCredentialKind.API_KEY, keyHash) {
+                        dispatchOrPersistActivityWrite(
+                            kind = CachedCredentialKind.API_KEY,
+                            credentialId = cached.entry.credentialId,
+                            hash = keyHash,
+                        ) {
                             apiKeyRepository.updateLastUsed(cached.entry.credentialId, now)
                         }.bind()
                     }
@@ -593,72 +637,171 @@ class AuthService(
             }
 
             val generation = principalCache.currentGeneration()
-            val context =
-                apiKeyRepository.findApiKeyAuthContextByKeyHash(keyHash).bind()
-                    ?: raise(MiruError.Unauthorized("Invalid API key"))
+            coalescePrincipalMiss(CachedCredentialKind.API_KEY, keyHash, generation) {
+                either {
+                    val context =
+                        apiKeyRepository.findApiKeyAuthContextByKeyHash(keyHash).bind()
+                            ?: raise(MiruError.Unauthorized("Invalid API key"))
 
-            ensure(context.apiKey.revokedAtMs == null) {
-                MiruError.Unauthorized("API key has been revoked")
-            }
-            ensure(context.apiKey.expiresAtMs == null || context.apiKey.expiresAtMs > now) {
-                MiruError.Unauthorized("API key has expired")
-            }
-            if (!context.account.isLoginAccount()) {
-                principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
-            }
-            if (context.account.disabled) {
-                principalCache.invalidateByAccountId(context.account.id)
-                raise(MiruError.Unauthorized("Account is disabled"))
-            }
+                    ensure(context.apiKey.revokedAtMs == null) {
+                        MiruError.Unauthorized("API key has been revoked")
+                    }
+                    ensure(context.apiKey.expiresAtMs == null || context.apiKey.expiresAtMs > now) {
+                        MiruError.Unauthorized("API key has expired")
+                    }
+                    if (!context.account.isLoginAccount()) {
+                        principalCache.invalidateByAccountId(context.account.id)
+                        raise(MiruError.Unauthorized("Non-login accounts cannot authenticate"))
+                    }
+                    if (context.account.disabled) {
+                        principalCache.invalidateByAccountId(context.account.id)
+                        raise(MiruError.Unauthorized("Account is disabled"))
+                    }
 
-            val effectiveLastUsedAtMs =
-                if (BoundedPrincipalCache.shouldPersistActivity(context.apiKey.lastUsedAtMs, now, lastSeenTouchThresholdMs)) {
-                    apiKeyRepository.updateLastUsed(context.apiKey.id, now).bind()
-                    now
-                } else {
-                    context.apiKey.lastUsedAtMs
+                    val effectiveLastUsedAtMs =
+                        if (BoundedPrincipalCache.shouldPersistActivity(context.apiKey.lastUsedAtMs, now, lastSeenTouchThresholdMs)) {
+                            dispatchOrPersistMissActivityWrite(
+                                kind = CachedCredentialKind.API_KEY,
+                                credentialId = context.apiKey.id,
+                                hash = keyHash,
+                            ) {
+                                apiKeyRepository.updateLastUsed(context.apiKey.id, now)
+                            }.bind()
+                            now
+                        } else {
+                            context.apiKey.lastUsedAtMs
+                        }
+
+                    val accountRole = parseRole(context.account.role)
+                    val keyRole = parseRole(context.apiKey.role)
+                    val effectiveRole =
+                        if (accountRole == MiruRole.USER) {
+                            MiruRole.USER
+                        } else {
+                            keyRole
+                        }
+
+                    val principal =
+                        MiruPrincipal(
+                            accountId = context.account.id,
+                            username = context.account.username,
+                            email = context.account.email,
+                            role = effectiveRole,
+                            linkedMediaUserIds = context.linkedMediaUserIds,
+                            authSource = AuthSource.API_KEY,
+                            authProvider = context.account.authProvider,
+                            displayName = context.account.displayName,
+                            avatarSourceServerId = context.account.avatarSourceServerId,
+                            avatarUpdatedAtMs = context.account.avatarUpdatedAtMs,
+                        )
+                    principalCache.putIfGeneration(
+                        entry =
+                            CachedAuthEntry(
+                                kind = CachedCredentialKind.API_KEY,
+                                credentialHash = keyHash,
+                                credentialId = context.apiKey.id,
+                                accountId = context.account.id,
+                                principal = principal,
+                                credentialExpiresAtMs = context.apiKey.expiresAtMs,
+                                cachedAtMs = now,
+                                cacheExpiresAtMs = now + principalCacheTtlMs,
+                                lastActivityAtMs = effectiveLastUsedAtMs,
+                            ),
+                        expectedGeneration = generation,
+                    )
+                    principal
                 }
-
-            val accountRole = parseRole(context.account.role)
-            val keyRole = parseRole(context.apiKey.role)
-            val effectiveRole =
-                if (accountRole == MiruRole.USER) {
-                    MiruRole.USER
-                } else {
-                    keyRole
-                }
-
-            val principal =
-                MiruPrincipal(
-                    accountId = context.account.id,
-                    username = context.account.username,
-                    email = context.account.email,
-                    role = effectiveRole,
-                    linkedMediaUserIds = context.linkedMediaUserIds,
-                    authSource = AuthSource.API_KEY,
-                    authProvider = context.account.authProvider,
-                    displayName = context.account.displayName,
-                    avatarSourceServerId = context.account.avatarSourceServerId,
-                    avatarUpdatedAtMs = context.account.avatarUpdatedAtMs,
-                )
-            principalCache.putIfGeneration(
-                entry =
-                    CachedAuthEntry(
-                        kind = CachedCredentialKind.API_KEY,
-                        credentialHash = keyHash,
-                        credentialId = context.apiKey.id,
-                        accountId = context.account.id,
-                        principal = principal,
-                        credentialExpiresAtMs = context.apiKey.expiresAtMs,
-                        cachedAtMs = now,
-                        cacheExpiresAtMs = now + principalCacheTtlMs,
-                        lastActivityAtMs = effectiveLastUsedAtMs,
-                    ),
-                expectedGeneration = generation,
-            )
-            principal
+            }.bind()
         }
+
+    private suspend fun coalescePrincipalMiss(
+        kind: CachedCredentialKind,
+        hash: String,
+        generation: Long,
+        load: suspend () -> Either<MiruError, MiruPrincipal>,
+    ): Either<MiruError, MiruPrincipal> {
+        if (!principalCache.enabled) {
+            return load()
+        }
+        val key = InFlightAuthKey(kind = kind, hash = hash, generation = generation)
+        while (true) {
+            val mine = CompletableDeferred<Either<MiruError, MiruPrincipal>>()
+            val running = inFlightAuthLookups.putIfAbsent(key, mine)
+            if (running != null) {
+                try {
+                    return running.await()
+                } catch (e: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            }
+            return try {
+                val result = load()
+                mine.complete(result)
+                result
+            } catch (e: Throwable) {
+                mine.completeExceptionally(e)
+                throw e
+            } finally {
+                inFlightAuthLookups.remove(key, mine)
+            }
+        }
+    }
+
+    private suspend fun dispatchOrPersistActivityWrite(
+        kind: CachedCredentialKind,
+        credentialId: String,
+        hash: String,
+        block: suspend () -> Either<MiruError.PersistenceError, Boolean>,
+    ): Either<MiruError, Unit> {
+        val scope = activityTouchScope ?: return persistActivityWrite(kind, hash, block)
+        launchActivityTouch(scope, kind, credentialId, hash, block)
+        return Either.Right(Unit)
+    }
+
+    private suspend fun dispatchOrPersistMissActivityWrite(
+        kind: CachedCredentialKind,
+        credentialId: String,
+        hash: String,
+        block: suspend () -> Either<MiruError.PersistenceError, Boolean>,
+    ): Either<MiruError, Unit> {
+        val scope = activityTouchScope ?: return block().map {}
+        launchActivityTouch(scope, kind, credentialId, hash, block)
+        return Either.Right(Unit)
+    }
+
+    private fun launchActivityTouch(
+        scope: CoroutineScope,
+        kind: CachedCredentialKind,
+        credentialId: String,
+        hash: String,
+        block: suspend () -> Either<MiruError.PersistenceError, Boolean>,
+    ) {
+        val touchKey = ActivityTouchKey(kind = kind, credentialId = credentialId)
+        if (!activeActivityTouches.add(touchKey)) return
+        scope.launch {
+            try {
+                when (val result = block()) {
+                    is Either.Left -> {
+                        principalCache.invalidateByKey(kind, hash)
+                        logger.debug("Async auth activity touch failed for {}: {}", kind, result.value.message)
+                    }
+                    is Either.Right -> {
+                        if (!result.value) {
+                            principalCache.invalidateByKey(kind, hash)
+                        }
+                    }
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                principalCache.invalidateByKey(kind, hash)
+                logger.debug("Async auth activity touch threw for {}: {}", kind, e.message)
+            } finally {
+                activeActivityTouches.remove(touchKey)
+            }
+        }
+    }
 
     private suspend inline fun persistActivityWrite(
         kind: CachedCredentialKind,

@@ -97,6 +97,7 @@ internal fun queryDailyPlaybackRollup(
     tx: JdbcTransaction,
     scope: StatsQueryScope,
     includePerDayUsers: Boolean,
+    includeDailyBuckets: Boolean = true,
 ): DailyPlaybackStatsRollup {
     val daySplit = splitRangeByUtcDay(scope.fromMs, scope.toMs)
     if (daySplit.isEmpty) return DailyPlaybackStatsRollup.EMPTY
@@ -106,7 +107,12 @@ internal fun queryDailyPlaybackRollup(
     val cast = bigintCast(jdbc)
 
     val decisions = queryDecisionsRollup(jdbc, cast, scope, monthSplit)
-    val dailyBuckets = queryDailyBucketsRollup(jdbc, cast, scope, daySplit, includePerDayUsers)
+    val dailyBuckets =
+        if (includeDailyBuckets) {
+            queryDailyBucketsRollup(jdbc, cast, scope, daySplit, includePerDayUsers)
+        } else {
+            emptyList()
+        }
 
     return DailyPlaybackStatsRollup(
         decisions = decisions,

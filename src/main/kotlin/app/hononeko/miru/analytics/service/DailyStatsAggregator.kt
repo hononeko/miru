@@ -21,8 +21,8 @@ private const val LINEAR_DAY_USER_THRESHOLD = 32
 
 /**
  * Accumulates short-range (`7d`/`30d`/`90d`) per-day media tooltips and local-day play totals from plays
- * streamed in `(stopped_at_ms ASC, id ASC)` order so the latest play (and latest play with a non-blank thumb)
- * deterministically supplies representative title and ratingKey.
+ * in any order, choosing the play with the highest `(stoppedAtMs, id)` (and highest `(stoppedAtMs, id)`
+ * with a non-blank thumb) as the deterministic representative title and ratingKey.
  */
 internal class DailyMediaAccumulator(
     private val canonicalUserIdFor: (String) -> String,
@@ -56,23 +56,48 @@ internal class DailyMediaAccumulator(
                     lastServerId = row.serverId,
                     lastTitle = displayTitle,
                     lastGrandparentTitle = artist,
+                    lastStoppedAtMs = row.stoppedAtMs,
+                    lastId = row.id,
                 )
             }
         mediaBucket.playCount++
         mediaBucket.watchDurationSec += duration
-        mediaBucket.lastRatingKey = row.ratingKey
-        mediaBucket.lastServerId = row.serverId
-        mediaBucket.lastTitle = displayTitle
-        if (artist != null) {
+        if (isLaterOrEqualPlay(row.stoppedAtMs, row.id, mediaBucket.lastStoppedAtMs, mediaBucket.lastId)) {
+            mediaBucket.lastStoppedAtMs = row.stoppedAtMs
+            mediaBucket.lastId = row.id
+            mediaBucket.lastRatingKey = row.ratingKey
+            mediaBucket.lastServerId = row.serverId
+            mediaBucket.lastTitle = displayTitle
+            if (artist != null) {
+                mediaBucket.lastGrandparentTitle = artist
+            }
+        } else if (artist != null && mediaBucket.lastGrandparentTitle == null) {
             mediaBucket.lastGrandparentTitle = artist
         }
-        if (!row.thumbPath.isNullOrBlank()) {
+        if (
+            !row.thumbPath.isNullOrBlank() &&
+            isLaterOrEqualPlay(row.stoppedAtMs, row.id, mediaBucket.latestThumbStoppedAtMs, mediaBucket.latestThumbId)
+        ) {
+            mediaBucket.latestThumbStoppedAtMs = row.stoppedAtMs
+            mediaBucket.latestThumbId = row.id
             mediaBucket.latestThumbRatingKey = row.ratingKey
             mediaBucket.latestThumbServerId = row.serverId
         }
         val viewerId = canonicalUserIdFor(row.userId)
         mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(duration)
     }
+
+    private fun isLaterOrEqualPlay(
+        candidateStoppedAtMs: Long,
+        candidateId: String,
+        currentStoppedAtMs: Long,
+        currentId: String,
+    ): Boolean =
+        when {
+            candidateStoppedAtMs != currentStoppedAtMs -> candidateStoppedAtMs > currentStoppedAtMs
+            candidateId.isEmpty() && currentId.isEmpty() -> true
+            else -> candidateId >= currentId
+        }
 
     /** Returns local-calendar-day playback buckets matching the accumulated plays in [zone]. */
     fun toDailyUserRollupBuckets(includePerDayUsers: Boolean): List<DailyUserRollupBucket> {
@@ -213,9 +238,13 @@ internal class DailyMediaAccumulator(
         var lastServerId: String?,
         var lastTitle: String,
         var lastGrandparentTitle: String? = null,
+        var lastStoppedAtMs: Long = Long.MIN_VALUE,
+        var lastId: String = "",
     ) {
         var latestThumbRatingKey: String? = null
         var latestThumbServerId: String? = null
+        var latestThumbStoppedAtMs: Long = Long.MIN_VALUE
+        var latestThumbId: String = ""
         var resolvedServerId: String? = null
         var resolvedRatingKey: String? = null
         var playCount: Long = 0L

@@ -139,6 +139,7 @@ object PlaybackHistoryTable : Table("playback_history") {
     val transcodeCauses = text("transcode_causes").nullable()
     val playerName = text("player_name").nullable()
     val playerPlatform = text("player_platform").nullable()
+    val normalizedPlatform = text("normalized_platform").nullable()
     val playerProduct = text("player_product").nullable()
     val playerMachineId = text("player_machine_id").nullable()
     val ipAddress = text("ip_address").nullable()

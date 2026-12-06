@@ -227,6 +227,27 @@ internal fun localHourBoundsMs(
     }
 }
 
+private const val MILLIS_PER_APPROX_YEAR = 366L * 86_400_000L
+
+/**
+ * Returns `true` when [zone] uses strictly whole-hour UTC offsets and whole-hour transition boundaries
+ * across `[fromMs, toMs]` (or across the modern era `1969..now+1y` when either bound is open).
+ */
+internal fun isWholeHourZoneForQuery(
+    zone: ZoneId,
+    fromMs: Long?,
+    toMs: Long?,
+    nowMs: Long = System.currentTimeMillis(),
+): Boolean {
+    if (zone is ZoneOffset) {
+        return zone.totalSeconds % SECONDS_PER_HOUR == 0L
+    }
+    val effectiveFrom = fromMs ?: -MILLIS_PER_APPROX_YEAR
+    val effectiveTo = toMs ?: (nowMs + MILLIS_PER_APPROX_YEAR)
+    if (effectiveFrom > effectiveTo) return true
+    return isWholeHourZoneInWindow(zone, effectiveFrom, effectiveTo)
+}
+
 /**
  * Aggregates local-calendar-day playback totals (without per-user breakdown) for a non-UTC [zone].
  * Uses SQL UTC-hour pushdown for whole-hour zones and streams raw `(stoppedAtMs, watchedSec)` samples
@@ -240,10 +261,10 @@ internal suspend fun aggregateLocalDailyBuckets(
     fromMs: Long?,
     toMs: Long?,
     zone: ZoneId,
+    nowMs: Long = System.currentTimeMillis(),
 ): Either<MiruError.PersistenceError, List<DailyUserRollupBucket>> {
     val byDay = HashMap<Long, CountDuration>()
-    val useHourlyPushdown =
-        fromMs != null && toMs != null && isWholeHourZoneInWindow(zone, fromMs, toMs)
+    val useHourlyPushdown = isWholeHourZoneForQuery(zone, fromMs, toMs, nowMs)
     val result =
         if (useHourlyPushdown) {
             analyticsQueryRepository
@@ -270,6 +291,56 @@ internal suspend fun aggregateLocalDailyBuckets(
             DailyUserRollupBucket(
                 utcDay = epochDay,
                 userId = null,
+                playCount = totals.playCount,
+                watchDurationSec = totals.watchDurationSec,
+            )
+        }
+    }
+}
+
+/**
+ * Aggregates local-calendar-day per-user playback totals for a non-UTC [zone] (`365d`/`all` overview).
+ * Uses SQL `GROUP BY utc_hour, user_id` pushdown for whole-hour zones and an unordered 3-column scan
+ * for fractional-hour zones.
+ */
+@Suppress("LongParameterList")
+internal suspend fun aggregateLocalDailyUserBuckets(
+    analyticsQueryRepository: AnalyticsQueryRepository,
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMs: Long?,
+    toMs: Long?,
+    zone: ZoneId,
+    nowMs: Long = System.currentTimeMillis(),
+): Either<MiruError.PersistenceError, List<DailyUserRollupBucket>> {
+    val byDayUser = HashMap<Pair<Long, String>, CountDuration>()
+    val useHourlyPushdown = isWholeHourZoneForQuery(zone, fromMs, toMs, nowMs)
+    val result =
+        if (useHourlyPushdown) {
+            analyticsQueryRepository
+                .aggregatePlaysByUtcHourAndUser(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs)
+                .map { buckets ->
+                    for (bucket in buckets) {
+                        val epochDay = Instant.ofEpochSecond(bucket.utcHour * SECONDS_PER_HOUR).atZone(zone).toLocalDate().toEpochDay()
+                        byDayUser.getOrPut(epochDay to bucket.userId) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
+                    }
+                }
+        } else {
+            analyticsQueryRepository.forEachLocalDayUserSample(
+                serverId = serverId,
+                userIds = userIds,
+                fromMs = fromMs,
+                toMs = toMs,
+            ) { stoppedAtMs, userId, watchedSec ->
+                val epochDay = localEpochDay(stoppedAtMs, zone)
+                byDayUser.getOrPut(epochDay to userId) { CountDuration() }.add(1L, watchedSec.toLong())
+            }
+        }
+    return result.map {
+        byDayUser.entries.map { (key, totals) ->
+            DailyUserRollupBucket(
+                utcDay = key.first,
+                userId = key.second,
                 playCount = totals.playCount,
                 watchDurationSec = totals.watchDurationSec,
             )
@@ -324,6 +395,20 @@ internal class AnalyticsScopeSupport(
         val generation = cache.currentGeneration()
         val key = either { resolveKey(generation) }.getOrNull() ?: return compute()
         return cache.getOrCompute(key, nowMs = clock(), compute = compute)
+    }
+
+    /**
+     * Variant of [cachedStats] that passes resolved key-building context (such as caller timezone,
+     * viewer scope, or parsed range) straight into [compute] on a cache miss so DB lookups are not repeated.
+     */
+    suspend fun <C, T : Any> cachedStatsWithContext(
+        resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
+        compute: suspend (C?) -> Either<MiruError, T>,
+    ): Either<MiruError, T> {
+        val cache = statsCache?.takeIf { it.enabled } ?: return compute(null)
+        val generation = cache.currentGeneration()
+        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return compute(null)
+        return cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
     }
 
     suspend fun resolveScopedStatsUserIds(

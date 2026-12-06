@@ -1653,4 +1653,73 @@ class OidcAuthRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/auth/oidc/login and /callback enforce per-IP rate limits using rightmost multi-header XFF") {
+            createOidcHarness(mode = AuthMode.OIDC, allowLocalLogin = false, oidcEnabled = true).use { harness ->
+                val rateLimiter =
+                    app.hononeko.miru.auth.AuthRateLimiter(
+                        config =
+                            app.hononeko.miru.config.AuthRateLimitConfig(
+                                enabled = true,
+                                windowSeconds = 60,
+                                loginMaxPerIp = 2,
+                                loginMaxFailuresPerAccount = 2,
+                                setupMaxPerIp = 2,
+                            ),
+                        clock = { harness.nowMs.get() },
+                    )
+                val configWithProxy =
+                    harness.appConfig.copy(
+                        server = harness.appConfig.server.copy(trustProxyHeaders = true),
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = configWithProxy,
+                            authService = harness.authService,
+                            oidcAuthService = harness.oidcAuthService,
+                            authRateLimiter = rateLimiter,
+                        )
+                    }
+                    val noRedirectClient = createClient { followRedirects = false }
+
+                    // 2 login starts allowed from 198.51.100.10 (even with varying spoofed first XFF header)
+                    repeat(2) { idx ->
+                        val resp =
+                            noRedirectClient.get("/api/v1/auth/oidc/login") {
+                                headers.append(HttpHeaders.XForwardedFor, "203.0.113.$idx")
+                                headers.append(HttpHeaders.XForwardedFor, "198.51.100.10")
+                            }
+                        resp.status shouldBe HttpStatusCode.Found
+                    }
+                    val blockedLogin =
+                        noRedirectClient.get("/api/v1/auth/oidc/login") {
+                            headers.append(HttpHeaders.XForwardedFor, "203.0.113.99")
+                            headers.append(HttpHeaders.XForwardedFor, "198.51.100.10")
+                        }
+                    blockedLogin.status shouldBe HttpStatusCode.TooManyRequests
+                    blockedLogin.headers[HttpHeaders.RetryAfter] shouldBe "60"
+
+                    // Callback has its own per-IP bucket and blocks after 2 calls without mutating cookies
+                    repeat(2) { idx ->
+                        val resp =
+                            noRedirectClient.get("/api/v1/auth/oidc/callback?code=bad-$idx&state=bad-$idx") {
+                                headers.append(HttpHeaders.XForwardedFor, "203.0.113.$idx")
+                                headers.append(HttpHeaders.XForwardedFor, "198.51.100.10")
+                                header(HttpHeaders.Accept, "application/json")
+                            }
+                        resp.status shouldBe HttpStatusCode.Unauthorized
+                    }
+                    val blockedCallback =
+                        noRedirectClient.get("/api/v1/auth/oidc/callback?code=bad-3&state=bad-3") {
+                            headers.append(HttpHeaders.XForwardedFor, "203.0.113.200")
+                            headers.append(HttpHeaders.XForwardedFor, "198.51.100.10")
+                            header(HttpHeaders.Accept, "application/json")
+                        }
+                    blockedCallback.status shouldBe HttpStatusCode.TooManyRequests
+                    blockedCallback.headers[HttpHeaders.RetryAfter] shouldBe "60"
+                }
+            }
+        }
     })

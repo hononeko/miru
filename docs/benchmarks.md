@@ -1,9 +1,9 @@
 # Miru vs. Tautulli vs. Tracearr Performance Benchmarks
 
-Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `jlink` on Distroless, tested with both **SQLite** and **PostgreSQL 17**), **Tautulli** (`v2.19.1`, Python / CherryPy, SQLite), and **Tracearr** (`v3.3.0`, Node.js / Fastify, TimescaleDB PG 18 + Redis 8) on a shared **10,000-play** dataset under identical app container CPU and memory limits (`2 vCPU`, `512 MiB` RAM).
+Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `jlink` + native Rust `libmiru_img.so` on Distroless, tested with both **SQLite** and **PostgreSQL 17**), **Tautulli** (`v2.19.1`, Python / CherryPy, SQLite), and **Tracearr** (`v3.3.0`, Node.js / Fastify, TimescaleDB PG 18 + Redis 8) on a shared **10,000-play** dataset under identical app container CPU and memory limits (`2 vCPU`, `512 MiB` RAM).
 
 > [!NOTE]
-> All benchmarks were run on 2026-12-06 with the modular [`benchmarks/run.mjs`](../benchmarks/run.mjs) Docker + Playwright harness against Miru `main` (`9787309`, local `amd64` OCI digest `sha256:77095d8d8`), Tautulli `v2.19.1` (`sha256:96eaa1659`), and Tracearr `v3.3.0` (`sha256:96ad2b887` + `timescale/timescaledb-ha:pg18.4-ts2.29.1` + `redis:8-alpine`). All four targets were measured in the same run on the same deterministic 10,000-play / 10-user dataset. Precompressed `.br`/`.gz` static assets, API `gzip` compression (`GZIP_ENABLED=true` enabled on Tracearr for fair direct-access parity), and authentication were enabled on all targets.
+> All benchmarks were run on 2026-12-07 with the modular [`benchmarks/run.mjs`](../benchmarks/run.mjs) Docker + Playwright harness against Miru `main` (`fa9a31bb`, local `amd64` OCI digest `sha256:5c2f875df`), Tautulli `v2.19.1` (`sha256:96eaa1659`), and Tracearr `v3.3.0` (`sha256:96ad2b887` + `timescale/timescaledb-ha:pg18.4-ts2.29.1` + `redis:8-alpine`). All four targets were measured in the same run on the same deterministic 10,000-play / 10-user dataset. Precompressed `.br`/`.gz` static assets, API `gzip` compression (`GZIP_ENABLED=true` enabled on Tracearr for fair direct-access parity), and authentication were enabled on all targets.
 
 > [!IMPORTANT]
 > **Uncached vs. cached transparency:** This suite measures **both** uncached database computation (`c=1`, explicitly invalidating Miru's `StatsResultCache` before every trial and varying timezones to bypass Tracearr's Redis dashboard cache) **and** warm repeated load (`c=1` and `c=10`, 200 requests after 20 warm-up requests). History pagination (page 1, deep page 20, and filtered search) and artwork cache misses are **always uncached** across every target.
@@ -12,16 +12,17 @@ Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `
 
 ## Executive Summary
 
-- **11×–25× smaller container footprint & 3.2×–4.4× less stack RAM than Tracearr:** Miru's Distroless image is **76.9 MiB** compressed / **194.8 MiB** unpacked (`amd64`), compared to Tautulli's **72.8 MiB / 296.1 MiB** and Tracearr's **862.6 MiB / 2,358.6 MiB** app image (**1,444.5 MiB / 4,927.1 MiB** full stack with TimescaleDB + Redis). At idle and under 3 active streams, Miru uses **196–199 MiB** (SQLite) or **255–257 MiB** full stack (PostgreSQL 17), versus **812–883 MiB** full stack for Tracearr and **109–110 MiB** for Tautulli.
-- **5×–26× higher concurrent history throughput than Tracearr & Tautulli (all uncached):** Under `c=10` concurrency on 10,000 plays, Miru SQLite serves page-1 history at **4.11 ms p50 (`2,223 req/s`)** and deep page-20 history at **3.62 ms p50 (`2,516 req/s`)** — **5.3×–5.5×** Tracearr's cursor-paginated `416–461 req/s` (`21.2–23.0 ms`) and **12.7×–25.8×** Tautulli's `97–175 req/s` (`45.4–92.8 ms`). On filtered movie search (`mediaType=movie` + title substring), Miru PG hits **`1,219 req/s` (`7.45 ms`)** vs Tracearr's `430 req/s` (`22.43 ms`) and Tautulli's `26.8 req/s` (`378.5 ms`).
-- **Fastest uncached all-time & user analytics, and 7,000+ req/s warm stats:** Even with its stats cache forcibly invalidated before every single request, Miru SQLite computes all-time overview stats in **2.18 ms p50** (Miru PG **3.03 ms**) via Rollups v3 — **7.8× faster** than Tracearr (`17.04 ms` `top-content` + `11.50 ms` `plays`) and **35.8× faster** than Tautulli (`78.08 ms`). Uncached user stats take **4.00 ms** (SQLite) / **4.84 ms** (PG) vs Tracearr's **9.18 ms**. Under warm `c=10` load, Miru serves **3,477–7,120 req/s** (`1.20–2.53 ms` p50).
-- **3.0× lighter frontend cold-load & 9.2× smaller JS bundle than Tracearr:** Miru's Svelte 5 PWA ships **418.3 KiB** gzipped JS (`19.9 KiB` CSS) vs Tracearr's **3,844.7 KiB** JS (`78.5 KiB` CSS), transferring **453.5 KiB** uncached on initial Dashboard load (`252 ms` LCP) vs Tautulli's **499.4 KiB** (`196 ms` LCP) and Tracearr's **1,360.1 KiB** (`316 ms` LCP, `1,184.8 KiB` scripts).
-- **Fastest cold startup & 10k-play migration:** Miru reaches `/readyz` in **1.09 s** (SQLite) / **1.20 s** (PG 17) vs **1.29 s** for Tautulli and **1.78 s** for Tracearr (`/api/v1/setup/status` readiness), and imports a 10,000-play Tautulli database in **1.41 s** (SQLite) / **2.74 s** (PG) vs **8.29 s** for Tracearr.
+- **11×–25× smaller container footprint & 3.2×–4.2× less stack RAM than Tracearr:** Miru's Distroless image (including the native Rust `libmiru_img.so` image transcoder) is **78.7 MiB** compressed / **200.4 MiB** unpacked (`amd64`), compared to Tautulli's **72.8 MiB / 296.1 MiB** and Tracearr's **862.6 MiB / 2,358.6 MiB** app image (**1,444.5 MiB / 4,927.1 MiB** full stack with TimescaleDB + Redis). At idle and under 3 active streams, Miru uses **205.5–206.0 MiB** (SQLite) or **261.3–274.4 MiB** full stack (PostgreSQL 17), versus **827.6–871.3 MiB** full stack for Tracearr and **109.3–110.3 MiB** for Tautulli.
+- **6×–25× higher concurrent history throughput than Tracearr & Tautulli (all uncached):** Under `c=10` concurrency on 10,000 plays, Miru SQLite serves page-1 history at **3.71 ms p50 (`2,467 req/s`)** and deep page-20 history at **3.56 ms p50 (`2,608 req/s`)** — **6.3×–6.5×** Tracearr's cursor-paginated `379–414 req/s` (`24.1–25.6 ms`) and **14.0×–25.5×** Tautulli's `102–176 req/s` (`39.9–76.6 ms`). On filtered movie search (`mediaType=movie` + title substring), Miru SQLite hits **`1,363 req/s` (`7.10 ms`)** and Miru PG hits **`1,184 req/s` (`7.18 ms`)** vs Tracearr's `367 req/s` (`26.05 ms`) and Tautulli's `26.6 req/s` (`379.9 ms`).
+- **Fastest uncached all-time & user analytics, and 8,000+ req/s warm stats:** Even with its stats cache forcibly invalidated before every single request, Miru SQLite computes all-time overview stats in **2.15 ms p50** (Miru PG **2.75 ms**) via Rollups v3 — **7.9× faster** than Tracearr (`16.97 ms` `top-content` + `11.97 ms` `plays`) and **37.8× faster** than Tautulli (`81.37 ms`). Uncached user stats take **3.33 ms** (SQLite) / **3.90 ms** (PG) vs Tracearr's **9.52 ms**. Under warm `c=10` load, Miru serves **3,609–8,352 req/s** (`1.05–2.51 ms` p50).
+- **Fastest artwork proxy cache hit (`17,525 req/s`) & 3.1× faster local transcoding than Tracearr:** Miru's tiered L1/L2 artwork cache + native Rust `libmiru_img.so` transcoder serves cache hits at **0.42 ms p50 (`17,525 req/s`)** under `c=10` concurrency (vs Tracearr `0.71 ms` / `11,601 req/s` and Tautulli `4.55 ms` / `195 req/s`) and handles cache-miss transcoding in **3.11 ms** vs Tracearr's **9.70 ms** (`sharp`).
+- **Lightest frontend cold load (`366.4 KiB`) & fastest LCP (`120 ms`):** Miru's Svelte 5 PWA ships **433.1 KiB** gzipped JS (`20.2 KiB` CSS) vs Tracearr's **3,844.7 KiB** JS (`78.5 KiB` CSS, **8.9× larger**), transferring **366.4 KiB** uncached on initial Dashboard load (**`120 ms` LCP**, **`17.7 ms` DCL**) — **3.7× lighter** and **2.7× faster LCP** than Tracearr (`1,360.1 KiB` / `324 ms` LCP) and **33% faster LCP** than Tautulli's server-rendered HTML (`499.4 KiB` / `180 ms` LCP).
+- **Fastest cold startup & sub-second 10k-play migration:** Miru reaches `/readyz` in **1.11 s** (SQLite) / **1.20 s** (PG 17) vs **1.30 s** for Tautulli and **1.78 s** for Tracearr (`/api/v1/setup/status` readiness), and imports a 10,000-play Tautulli database in **936.5 ms** (SQLite) / **2.16 s** (PG) vs **8.58 s** for Tracearr (**9.2× faster** on SQLite).
 - **Honest trade-offs:**
-  - **Lowest RAM & fastest first paint:** Tautulli uses roughly half Miru's RAM (**109–110 MiB**) and paints earlier on cold load (**52 ms FCP / 196 ms LCP**) via server-rendered HTML.
-  - **Lowest live start/stop DOM latency & live wire bytes:** Tracearr's Plex SSE → Socket.io pipeline has no debounce window, updating the browser DOM in **33.9 ms** (`start`) and **31.3 ms** (`stop`) with **4.1 KiB** over 30 s (vs Miru's intentional `500 ms` burst debounce at **516–527 ms** / **9.6 KiB** SSE, though Tracearr's `pause` DOM settled at **2.03 s**).
-  - **Uncached 30d stats:** Miru's uncached `30d` overview (`22.2 ms` PG / `35.9 ms` SQLite) includes per-day hover media lists, making it slower on a cold miss than Tracearr's narrower `top-content` (`17.5 ms`) or `plays` (`10.6 ms`) endpoints.
-  - **Artwork re-encoding:** Tracearr re-encodes proxied posters to WebP (`4.9 KiB` vs `18.4 KiB` PNG), trading slower cache misses (**8.43 ms** vs Miru's **2.09 ms**) for smaller cached transfers at matching `c=10` hit speed (**0.72 ms** vs Miru's **0.78 ms**).
+  - **Lowest RAM & earliest FCP:** Tautulli uses roughly half Miru's RAM (**109–110 MiB**) and paints initial text earlier (**40 ms FCP** vs Miru's **96 ms FCP**), though Miru finishes Largest Contentful Paint faster (**120 ms** vs **180 ms**).
+  - **Lowest live start/stop DOM latency & live wire bytes:** Tracearr's Plex SSE → Socket.io pipeline has no debounce window, updating the browser DOM in **47.0 ms** (`start`) and **36.7 ms** (`stop`) with **4.2 KiB** over 30 s (vs Miru's intentional `500 ms` burst debounce at **515–517 ms** / **8.6 KiB** SSE, though Tracearr's `pause` DOM settled at **2.04 s**).
+  - **Uncached 30d stats:** Miru's uncached `30d` overview (`26.5 ms` PG / `29.6 ms` SQLite) includes per-day hover media lists, making it slower on a cold miss than Tracearr's narrower `top-content` (`17.8 ms`) or `plays` (`10.9 ms`) endpoints.
+  - **Artwork wire size without WebP negotiation:** When clients omit `Accept: image/webp` (as in the API benchmark), Miru transcodes PNG posters to JPEG (**10.9 KiB**) while Tracearr always outputs WebP (**4.9 KiB**); in Chromium (which sends `Accept: image/webp`), Miru negotiates WebP automatically, contributing to the **366.4 KiB** cold load.
 
 ---
 
@@ -32,7 +33,7 @@ Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `
 | **Host Hardware** | Intel Core i9-14900K (32 CPUs), 62.5 GiB RAM, Linux `7.3.6-1-cachyos-custom` |
 | **Docker Engine** | `29.10.1` (isolated bridge network `miru-bench-net`) |
 | **Container Limits** | `--cpus=2 --memory=512m` applied identically to every app container (`miru-sqlite`, `miru-pg`, `tautulli-bench`, `tracearr-bench`); database/cache companions (`postgres:17-alpine`, `timescale/timescaledb-ha:pg18.4-ts2.29.1`, `redis:8-alpine`) run alongside and are summed into **full stack** totals |
-| **Miru Version** | `main` `9787309` (`miru:bench`, local `amd64` OCI `sha256:77095d8d8`, Distroless `base-nossl-debian13:nonroot`, 14-module Temurin JDK 25 `jlink`, `-XX:+UseCompactObjectHeaders`, G1GC periodic uncommit, `.br`/`.gz` precompressed web assets, Ktor `Compression`) |
+| **Miru Version** | `main` `fa9a31bb` (`miru:bench`, local `amd64` OCI `sha256:5c2f875df`, Distroless `base-nossl-debian13:nonroot`, 14-module Temurin JDK 25 `jlink`, native Rust `libmiru_img.so` transcoder, `-XX:+UseCompactObjectHeaders`, G1GC periodic uncommit, `.br`/`.gz` precompressed web assets, Ktor `Compression`) |
 | **Tautulli Version** | `ghcr.io/tautulli/tautulli:latest` (`v2.19.1`, `amd64` digest `sha256:96eaa1659`) |
 | **Tracearr Version** | `ghcr.io/connorgallopo/tracearr:latest` (`v3.3.0`, `amd64` digest `sha256:96ad2b887`) + `timescale/timescaledb-ha:pg18.4-ts2.29.1` + `redis:8-alpine`, `GZIP_ENABLED=true` |
 | **Mock Plex Server** | Local Bun server serving JSON (Miru/Tracearr) & XML (Tautulli), Plex WebSocket `/:/websockets/notifications` (Miru/Tautulli), Plex EventSource SSE `/:/eventsource/notifications` (Tracearr), isolated mock `https://plex.tv` TLS for Tracearr user sync, and deterministic `300×450` PNG posters (`18.4 KiB`) |
@@ -47,19 +48,19 @@ Sampled at 1-second intervals for **30 seconds** starting 5 seconds after 10k-pl
 
 | Workload / Metric | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) | Tracearr (TimescaleDB + Redis) |
 | :--- | :---: | :---: | :---: | :---: |
-| **App image — compressed (`amd64`)** | `76.9 MiB` | `76.9 MiB` | **`72.8 MiB`** | `862.6 MiB` |
-| **App image — unpacked (`amd64`)** | **`194.8 MiB`** | **`194.8 MiB`** | `296.1 MiB` | `2,358.6 MiB` |
-| **Full stack image — compressed (`amd64`)** | `76.9 MiB` | `188.8 MiB` *(+ `111.9` PG)* | **`72.8 MiB`** | `1,444.5 MiB` *(+ `538.5` TS + `43.3` Redis)* |
-| **Full stack image — unpacked (`amd64`)** | **`194.8 MiB`** | `599.2 MiB` *(+ `404.4` PG)* | `296.1 MiB` | `4,927.1 MiB` *(+ `2,393.6` TS + `174.8` Redis)* |
-| **Idle 30s working set — app (median)** | `199.3 MiB` | `184.0 MiB` | **`109.4 MiB`** | `243.6 MiB` |
-| **Idle 30s working set — full stack (median)** | `199.3 MiB` | `255.1 MiB` *(+ `71.1` PG)* | **`109.4 MiB`** | `883.3 MiB` *(+ `631.3` TS + `8.4` Redis)* |
-| **Idle 30s anon RSS — app / stack** | `175.0 MiB` | `181.4` / `206.4 MiB` | **`106.3 MiB`** | `230.8` / `291.7 MiB` |
-| **Idle CPU % — app (median / mean)** | `0.11%` / `0.66%` | `0.13%` / `0.62%` | **`0.02%`** / **`0.13%`** | `0.12%` / `0.49%` |
-| **Active 3-stream working set — app / stack** | `196.4 MiB` | `184.8` / `256.8 MiB` | **`110.3 MiB`** | `195.0` / `812.1 MiB` *(+ `608.7` TS + `8.5` Redis)* |
-| **Active 3-stream anon RSS — app / stack** | `172.3 MiB` | `182.3` / `208.1 MiB` | **`107.3 MiB`** | `183.0` / `221.4 MiB` |
-| **Active 3-stream CPU % — app (median / mean)** | `0.11%` / `0.61%` | `0.11%` / `0.65%` | **`0.02%`** / **`0.14%`** | `0.11%` / `0.47%` |
+| **App image — compressed (`amd64`)** | `78.7 MiB` | `78.7 MiB` | **`72.8 MiB`** | `862.6 MiB` |
+| **App image — unpacked (`amd64`)** | **`200.4 MiB`** | **`200.4 MiB`** | `296.1 MiB` | `2,358.6 MiB` |
+| **Full stack image — compressed (`amd64`)** | `78.7 MiB` | `190.6 MiB` *(+ `111.9` PG)* | **`72.8 MiB`** | `1,444.5 MiB` *(+ `538.5` TS + `43.3` Redis)* |
+| **Full stack image — unpacked (`amd64`)** | **`200.4 MiB`** | `604.8 MiB` *(+ `404.4` PG)* | `296.1 MiB` | `4,927.1 MiB` *(+ `2,393.6` TS + `174.8` Redis)* |
+| **Idle 30s working set — app (median)** | `205.5 MiB` | `180.5 MiB` | **`109.3 MiB`** | `240.2 MiB` |
+| **Idle 30s working set — full stack (median)** | `205.5 MiB` | `274.4 MiB` *(+ `93.9` PG)* | **`109.3 MiB`** | `871.3 MiB` *(+ `622.4` TS + `8.7` Redis)* |
+| **Idle 30s anon RSS — app / stack** | `178.8 MiB` | `178.2` / `225.8 MiB` | **`106.2 MiB`** | `221.9` / `273.6 MiB` |
+| **Idle CPU % — app (median / mean)** | `0.10%` / `0.45%` | `0.10%` / `0.46%` | **`0.01%`** / **`0.11%`** | `0.07%` / `0.18%` |
+| **Active 3-stream working set — app / stack** | `206.0 MiB` | `181.1` / `261.3 MiB` | **`110.3 MiB`** | `199.6` / `827.6 MiB` *(+ `619.5` TS + `8.6` Redis)* |
+| **Active 3-stream anon RSS — app / stack** | `179.4 MiB` | `178.9` / `212.2 MiB` | **`107.1 MiB`** | `182.5` / `230.9 MiB` |
+| **Active 3-stream CPU % — app (median / mean)** | `0.09%` / `0.49%` | `0.10%` / `0.36%` | **`0.02%`** / **`0.18%`** | `0.12%` / `0.68%` |
 
-- **Takeaway:** Miru's single-container SQLite stack is **18.8× smaller compressed / 25.3× smaller unpacked** than Tracearr's required TimescaleDB + Redis stack and uses **4.1×–4.4× less working-set RAM** (`196–199 MiB` vs `812–883 MiB`). Even with PostgreSQL 17, Miru's full stack stays at **255–257 MiB** (less than a third of Tracearr's stack). Tautulli remains the lowest-RAM option at **109–110 MiB**.
+- **Takeaway:** Miru's single-container SQLite stack is **18.4× smaller compressed / 24.6× smaller unpacked** than Tracearr's required TimescaleDB + Redis stack and uses **4.0×–4.2× less working-set RAM** (`205.5–206.0 MiB` vs `827.6–871.3 MiB`). Even with PostgreSQL 17, Miru's full stack stays at **261–274 MiB** (under a third of Tracearr's stack). Tautulli remains the lowest-RAM option at **109–110 MiB**.
 
 ---
 
@@ -69,13 +70,13 @@ Cold startup measured across **5 `docker run` trials** per target up to HTTP `20
 
 | Target / Configuration | Cold Start Median | Min | Max | 10k-Play Tautulli Import |
 | :--- | :---: | :---: | :---: | :---: |
-| **Miru SQLite (10k-play DB)** | **`1,092.6 ms`** | `1,029.6 ms` | `1,114.7 ms` | **`1,411.1 ms`** *(direct SQLite stream)* |
-| **Miru SQLite (empty DB + Flyway)** | `1,244.4 ms` | `1,217.2 ms` | `1,311.2 ms` | — |
-| **Miru PostgreSQL 17 (10k DB, warm PG)** | `1,204.0 ms` | `1,164.2 ms` | `1,229.5 ms` | `2,741.9 ms` *(direct SQLite stream)* |
-| **Tautulli SQLite (10k-play DB)** | `1,287.4 ms` | `1,273.3 ms` | `1,303.7 ms` | — *(source DB)* |
-| **Tracearr (10k DB, warm TS + Redis)** | `1,783.6 ms` | `1,739.5 ms` | `1,833.9 ms` | `8,291.1 ms` *(via Tautulli HTTP API)* |
+| **Miru SQLite (10k-play DB)** | **`1,105.4 ms`** | `1,079.3 ms` | `1,167.5 ms` | **`936.5 ms`** *(direct SQLite stream)* |
+| **Miru SQLite (empty DB + Flyway)** | `1,275.9 ms` | `1,244.1 ms` | `1,313.5 ms` | — |
+| **Miru PostgreSQL 17 (10k DB, warm PG)** | `1,196.9 ms` | `1,130.4 ms` | `1,265.3 ms` | `2,159.6 ms` *(direct SQLite stream)* |
+| **Tautulli SQLite (10k-play DB)** | `1,298.8 ms` | `1,291.1 ms` | `1,415.2 ms` | — *(source DB)* |
+| **Tracearr (10k DB, warm TS + Redis)** | `1,778.5 ms` | `1,750.8 ms` | `1,788.4 ms` | `8,578.9 ms` *(via Tautulli HTTP API)* |
 
-- **Takeaway:** Miru boots faster than both Tautulli and Tracearr, and imports 10,000 plays **5.9× faster** on SQLite (**3.0× faster** on PostgreSQL) than Tracearr's HTTP-API importer, with `0` skipped or malformed rows across all targets.
+- **Takeaway:** Miru boots faster than both Tautulli and Tracearr, and imports 10,000 plays in under a second on SQLite — **9.2× faster** (**4.0× faster** on PostgreSQL) than Tracearr's HTTP-API importer, with `0` skipped or malformed rows across all targets.
 
 ---
 
@@ -85,17 +86,17 @@ Measured over **5 trials each** for `start`, `pause`, and `stop` triggered by Mo
 
 | Stage & Event (median) | Miru (WS → SSE / DOM) | Tautulli (WS → SQLite / 10s Poll) | Tracearr (SSE → Socket.io / DOM) |
 | :--- | :---: | :---: | :---: |
-| **Backend reaction — `start`** | `518.05 ms` *(SSE event)* | `17.41 ms` *(SQLite row)* | **`14.29 ms`** *(Socket.io event)* |
-| **Backend reaction — `pause`** | `512.24 ms` *(SSE event)* | `16.91 ms` *(SQLite row)* | **`11.98 ms`** *(Socket.io event)* |
-| **Backend reaction — `stop`** | `510.65 ms` *(SSE event)* | `16.39 ms` *(SQLite delete)* | **`10.03 ms`** *(Socket.io event)* |
-| **Browser UI DOM — `start`** | `527.35 ms` | `9.51 s` | **`33.85 ms`** |
-| **Browser UI DOM — `pause`** | **`515.74 ms`** | `9.49 s` | `2.03 s` |
-| **Browser UI DOM — `stop`** | `516.38 ms` | `9.50 s` | **`31.33 ms`** |
+| **Backend reaction — `start`** | `506.33 ms` *(SSE event)* | `16.47 ms` *(SQLite row)* | **`8.28 ms`** *(Socket.io event)* |
+| **Backend reaction — `pause`** | `505.93 ms` *(SSE event)* | `16.34 ms` *(SQLite row)* | **`10.14 ms`** *(Socket.io event)* |
+| **Backend reaction — `stop`** | `506.77 ms` *(SSE event)* | `16.44 ms` *(SQLite delete)* | **`9.76 ms`** *(Socket.io event)* |
+| **Browser UI DOM — `start`** | `516.72 ms` | `9.50 s` | **`47.04 ms`** |
+| **Browser UI DOM — `pause`** | **`514.60 ms`** | `9.49 s` | `2.04 s` |
+| **Browser UI DOM — `stop`** | `516.13 ms` | `9.50 s` | **`36.67 ms`** |
 
 - **Architectural comparison:**
-  - **Tracearr** forwards Plex SSE events immediately over Socket.io with no debounce, delivering **~31–34 ms** `start`/`stop` DOM updates (though `pause` UI badge updates took **2.03 s** in Playwright despite `11.98 ms` Socket.io delivery).
-  - **Miru** intentionally applies a `500 ms` burst debounce window (`SessionReconciler.DEFAULT_DEBOUNCE_WINDOW`) to coalesce noisy seek/buffer storms before pushing shared pre-encoded SSE frames, yielding consistent **516–527 ms** end-to-end updates across all three transitions (~`10–18 ms` of real overhead above the debounce) — **18× faster** than Tautulli's `10 s` poll.
-  - **Tautulli** ingests Plex WS frames quickly (`16–17 ms` to SQLite) but relies on a `10 s` browser polling loop (`~9.5 s` DOM latency).
+  - **Tracearr** forwards Plex SSE events immediately over Socket.io with no debounce, delivering **~37–47 ms** `start`/`stop` DOM updates (though `pause` UI badge updates took **2.04 s** in Playwright despite `10.14 ms` Socket.io delivery).
+  - **Miru** intentionally applies a `500 ms` burst debounce window (`SessionReconciler.DEFAULT_DEBOUNCE_WINDOW`) to coalesce noisy seek/buffer storms before pushing shared pre-encoded SSE frames, yielding consistent **515–517 ms** end-to-end updates across all three transitions (~`6–17 ms` of real overhead above the debounce) — **18× faster** than Tautulli's `10 s` poll.
+  - **Tautulli** ingests Plex WS frames quickly (`16 ms` to SQLite) but relies on a `10 s` browser polling loop (`~9.5 s` DOM latency).
 
 ---
 
@@ -107,14 +108,14 @@ Every row below executes real database computation (no cache hits): Miru's stats
 
 | Workload (p50 / p95 / p99) | Miru SQLite | Miru PostgreSQL 17 | Tautulli SQLite | Tracearr (TimescaleDB) |
 | :--- | :---: | :---: | :---: | :---: |
-| **History p.1** *(50 rows)* | **`2.27`** / `3.69` / `5.31 ms` | `2.74` / `5.23` / `6.79 ms` | `2.85` / `3.52` / `4.71 ms` | `8.07` / `11.58` / `15.37 ms` |
-| **History deep p.20** *(offset 950 / cursor)* | **`2.52`** / `3.80` / `5.29 ms` | `2.67` / `9.94` / `10.61 ms` | `7.83` / `8.45` / `8.71 ms` | `8.13` / `10.33` / `11.17 ms` *(cursor)* |
-| **History filtered** *(movies + search)* | **`3.91`** / `5.22` / `6.73 ms` | `5.05` / `6.86` / `8.76 ms` | `16.07` / `16.45` / `16.68 ms` | `9.60` / `10.85` / `12.73 ms` |
-| **30d overview stats (uncached)** | `35.88` / `45.65` / `46.95 ms` | `22.16` / `33.14` / `36.84 ms` | `78.89` / `94.63` / `98.03 ms` | `17.48 ms` *(top)* / **`10.59 ms`** *(plays)* |
-| **All-time overview stats (uncached)** | **`2.18`** / `4.03` / `5.19 ms` | `3.03` / `4.11` / `4.52 ms` | `78.08` / `94.01` / `95.52 ms` | `17.04 ms` *(top)* / `11.50 ms` *(plays)* |
-| **User stats (uncached)** | **`4.00`** / `5.69` / `5.94 ms` | `4.84` / `8.00` / `8.24 ms` | `1.91 ms` *(watch)* / `1.37 ms` *(player)* | `9.18` / `10.32` / `11.26 ms` |
-| **Dashboard summary (Redis miss)** | — | — | — | `1.86` / `2.55` / `2.80 ms` |
-| **Artwork proxy — cache miss** *(20 items)* | **`2.09`** / `4.19` / `13.68 ms` | — | `2.15` / `3.81` / `4.37 ms` | `8.43` / `9.31` / `9.60 ms` *(sharp WebP)* |
+| **History p.1** *(50 rows)* | **`2.74`** / `3.91` / `4.97 ms` | `2.77` / `4.58` / `6.46 ms` | `2.97` / `3.30` / `4.06 ms` | `9.48` / `11.85` / `13.32 ms` |
+| **History deep p.20** *(offset 950 / cursor)* | **`2.06`** / `2.53` / `2.69 ms` | `2.33` / `2.79` / `3.14 ms` | `7.87` / `8.34` / `8.80 ms` | `8.82` / `10.69` / `12.07 ms` *(cursor)* |
+| **History filtered** *(movies + search)* | **`2.91`** / `4.59` / `5.54 ms` | `4.70` / `5.14` / `6.23 ms` | `16.31` / `16.77` / `17.09 ms` | `10.96` / `12.76` / `14.16 ms` |
+| **30d overview stats (uncached)** | `29.59` / `38.03` / `43.28 ms` | `26.47` / `38.05` / `42.18 ms` | `80.02` / `95.60` / `97.10 ms` | `17.80 ms` *(top)* / **`10.92 ms`** *(plays)* |
+| **All-time overview stats (uncached)** | **`2.15`** / `3.00` / `4.21 ms` | `2.75` / `4.81` / `5.92 ms` | `81.37` / `98.69` / `101.66 ms` | `16.97 ms` *(top)* / `11.97 ms` *(plays)* |
+| **User stats (uncached)** | **`3.33`** / `3.67` / `5.99 ms` | `3.90` / `5.20` / `5.40 ms` | `1.57 ms` *(watch)* / `1.31 ms` *(player)* | `9.52` / `11.07` / `11.95 ms` |
+| **Dashboard summary (Redis miss)** | — | — | — | `1.98` / `3.02` / `3.07 ms` |
+| **Artwork proxy — cache miss** *(20 items)* | `3.11` / `4.95` / `24.60 ms` *(native Rust)* | — | **`1.22`** / `2.04` / `2.33 ms` *(passthrough)* | `9.70` / `10.72` / `10.95 ms` *(sharp WebP)* |
 
 ### Warm / Repeated Single-Client (`c = 1`)
 
@@ -122,34 +123,34 @@ Every row below executes real database computation (no cache hits): Miru's stats
 
 | Workload (`c = 1`, p50 / p99 & req/s) | Miru SQLite | Miru PostgreSQL 17 | Tautulli SQLite | Tracearr |
 | :--- | :---: | :---: | :---: | :---: |
-| **30d overview stats** | `1.11` / `2.69 ms` (`828 req/s`) | **`1.03`** / `1.76 ms` (`913 req/s`) | `78.89` / `98.03 ms` (`12.4 req/s`) | `17.48 ms` (`57 req/s`, *top*) / `10.59 ms` (`94 req/s`, *plays*) |
-| **All-time overview stats** | **`0.48`** / `1.60 ms` (`1,871 req/s`) | `0.60` / `1.49 ms` (`1,535 req/s`) | `78.08` / `95.52 ms` (`12.5 req/s`) | `17.04 ms` (`58 req/s`, *top*) / `11.50 ms` (`86 req/s`, *plays*) |
-| **User stats** | **`0.56`** / `1.31 ms` (`1,674 req/s`) | `0.68` / `1.41 ms` (`1,440 req/s`) | `1.91 ms` (`442`) / `1.37 ms` (`571`) | `9.18` / `11.26 ms` (`110 req/s`) |
-| **Dashboard summary (Redis hit)** | — | — | — | `0.70` / `1.38 ms` (`1,267 req/s`) |
-| **Artwork proxy — cache hit** | `0.41` / `0.68 ms` (`2,267 req/s`) | — | `0.54` / `0.65 ms` (`1,818 req/s`) | **`0.17`** / `0.45 ms` (`5,560 req/s`) |
+| **30d overview stats** | **`0.87`** / `2.39 ms` (**`1,028 req/s`**) | `0.93` / `2.41 ms` (`986 req/s`) | `80.02` / `97.10 ms` (`12.2 req/s`) | `17.80 ms` (`56 req/s`, *top*) / `10.92 ms` (`90 req/s`, *plays*) |
+| **All-time overview stats** | **`0.46`** / `1.44 ms` (**`2,020 req/s`**) | `0.49` / `1.88 ms` (`1,850 req/s`) | `81.37` / `101.66 ms` (`12.0 req/s`) | `16.97 ms` (`58 req/s`, *top*) / `11.97 ms` (`83 req/s`, *plays*) |
+| **User stats** | **`0.48`** / `1.29 ms` (**`1,946 req/s`**) | `0.54` / `1.41 ms` (`1,754 req/s`) | `1.57 ms` (`626`) / `1.31 ms` (`671`) | `9.52` / `11.95 ms` (`104 req/s`) |
+| **Dashboard summary (Redis hit)** | — | — | — | `0.97` / `1.64 ms` (`1,038 req/s`) |
+| **Artwork proxy — cache hit** | **`0.22`** / `0.55 ms` (**`4,279 req/s`**) | — | `0.64` / `1.72 ms` (`1,333 req/s`) | `0.22` / `0.80 ms` (`4,225 req/s`) |
 
 ### Concurrent Load (`c = 10`)
 
 | Workload (`c = 10`, p50 / p99 & req/s) | Miru SQLite | Miru PostgreSQL 17 | Tautulli SQLite | Tracearr |
 | :--- | :---: | :---: | :---: | :---: |
-| **History p.1** *(50 rows, uncached)* | **`4.11`** / `9.22 ms` (**`2,223 req/s`**) | `4.99` / `12.77 ms` (`1,752 req/s`) | `45.38` / `65.16 ms` (`175 req/s`) | `23.01` / `38.96 ms` (`416 req/s`) |
-| **History deep p.20** *(uncached)* | **`3.62`** / `6.81 ms` (**`2,516 req/s`**) | `4.22` / `11.06 ms` (`1,957 req/s`) | `92.84` / `235.93 ms` (`97 req/s`) | `21.20` / `31.19 ms` (`461 req/s`) *(cursor)* |
-| **History filtered** *(uncached)* | `9.35` / `13.78 ms` (`1,026 req/s`) | **`7.45`** / `15.38 ms` (**`1,219 req/s`**) | `378.46` / `1,452.7 ms` (`27 req/s`) | `22.43` / `33.73 ms` (`430 req/s`) |
-| **30d stats** | `2.53` / `6.09 ms` (`3,477 req/s`) | **`2.42`** / `5.16 ms` (**`3,806 req/s`**) | `884.86` / `1,476.2 ms` (`11 req/s`) | `22.53 ms` (`423 req/s`, *top*) / `13.06 ms` (`728 req/s`, *plays*) |
-| **All-time stats** | **`1.20`** / `3.05 ms` (`7,062 req/s`) | `1.29` / `2.72 ms` (**`7,120 req/s`**) | `996.66` / `1,607.4 ms` (`9.8 req/s`) | `21.85 ms` (`434 req/s`, *top*) / `13.31 ms` (`711 req/s`, *plays*) |
-| **User stats** | `1.44` / `5.24 ms` (`5,813 req/s`) | **`1.28`** / `3.24 ms` (**`6,876 req/s`**) | `6.16 ms` (`198`) / `4.82 ms` (`193`) | `22.55` / `76.55 ms` (`382 req/s`) |
-| **Dashboard summary (Redis hit)** | — | — | — | `4.75` / `7.83 ms` (`2,077 req/s`) |
-| **Artwork proxy — cache hit** | `0.78` / `1.50 ms` (`12,079 req/s`) | — | `5.31` / `1,041.9 ms` (`191 req/s`) | **`0.72`** / `1.94 ms` (**`12,260 req/s`**) |
+| **History p.1** *(50 rows, uncached)* | **`3.71`** / `7.67 ms` (**`2,467 req/s`**) | `4.55` / `10.48 ms` (`1,948 req/s`) | `39.92` / `1,098.0 ms` (`176 req/s`) | `25.63` / `39.43 ms` (`379 req/s`) |
+| **History deep p.20** *(uncached)* | `3.56` / `7.07 ms` (**`2,608 req/s`**) | **`3.39`** / `7.30 ms` (`2,579 req/s`) | `76.55` / `1,154.7 ms` (`102 req/s`) | `24.09` / `33.88 ms` (`414 req/s`) *(cursor)* |
+| **History filtered** *(uncached)* | **`7.10`** / `10.28 ms` (**`1,363 req/s`**) | `7.18` / `16.19 ms` (`1,184 req/s`) | `379.85` / `438.92 ms` (`26.6 req/s`) | `26.05` / `39.23 ms` (`367 req/s`) |
+| **30d stats** | `2.51` / `5.61 ms` (`3,609 req/s`) | **`2.30`** / `5.26 ms` (**`3,801 req/s`**) | `976.80` / `1,578.4 ms` (`9.7 req/s`) | `22.91 ms` (`405 req/s`, *top*) / `14.08 ms` (`663 req/s`, *plays*) |
+| **All-time stats** | **`1.05`** / `3.00 ms` (`7,489 req/s`) | `1.13` / `2.23 ms` (**`8,242 req/s`**) | `1,133.6` / `1,816.7 ms` (`9.1 req/s`) | `23.00 ms` (`411 req/s`, *top*) / `13.66 ms` (`680 req/s`, *plays*) |
+| **User stats** | `1.29` / `2.93 ms` (`6,686 req/s`) | **`1.07`** / `2.89 ms` (**`8,352 req/s`**) | `4.95 ms` (`197`) / `5.38 ms` (`189`) | `24.72` / `65.29 ms` (`360 req/s`) |
+| **Dashboard summary (Redis hit)** | — | — | — | `5.20` / `8.07 ms` (`1,885 req/s`) |
+| **Artwork proxy — cache hit** | **`0.42`** / `1.96 ms` (**`17,525 req/s`**) | — | `4.55` / `1,026.0 ms` (`195 req/s`) | `0.71` / `1.82 ms` (`11,601 req/s`) |
 
 ### Wire Payload Sizes (`c = 1` Average Wire Bytes)
 
 | Workload | Miru SQLite | Tautulli | Tracearr |
 | :--- | :---: | :---: | :---: |
-| **History p.1 (50 rows)** | `4.7 KiB` *(gzip)* | `4.9 KiB` *(gzip)* | `6.7 KiB` *(gzip)* |
-| **30d stats** | `5.9 KiB` *(gzip, full overview)* | `3.6 KiB` *(gzip)* | `596 B` *(top-content)* + `197 B` *(plays)* |
-| **All-time stats** | `2.6 KiB` *(gzip, full overview)* | `3.6 KiB` *(gzip)* | `596 B` *(top-content)* + `198 B` *(plays)* |
-| **User stats** | `1.6 KiB` *(gzip, combined)* | `154 B` *(watch)* + `292 B` *(player)* | `1.1 KiB` *(gzip, combined)* |
-| **Artwork cache hit** | `18.4 KiB` *(PNG)* | `18.4 KiB` *(PNG)* | `4.9 KiB` *(WebP)* |
+| **History p.1 (50 rows)** | `4.7 KiB` *(gzip)* | `4.9 KiB` *(gzip)* | `7.0 KiB` *(gzip)* |
+| **30d stats** | `5.9 KiB` *(gzip, full overview)* | `3.6 KiB` *(gzip)* | `592 B` *(top-content)* + `193 B` *(plays)* |
+| **All-time stats** | `2.6 KiB` *(gzip, full overview)* | `3.6 KiB` *(gzip)* | `592 B` *(top-content)* + `289 B` *(plays)* |
+| **User stats** | `1.7 KiB` *(gzip, combined)* | `154 B` *(watch)* + `292 B` *(player)* | `1.2 KiB` *(gzip, combined)* |
+| **Artwork cache hit** | `10.9 KiB` *(JPEG; WebP on `Accept: image/webp`)* | `18.4 KiB` *(PNG)* | `4.9 KiB` *(WebP)* |
 
 ---
 
@@ -159,16 +160,16 @@ Measured in headless Playwright Chromium (`1440×900`, HTTP cache disabled, 5 co
 
 | Metric (median) | Miru (Svelte 5 SPA) | Tautulli (Mako / jQuery) | Tracearr (React SPA) |
 | :--- | :---: | :---: | :---: |
-| **Static bundle on disk (gzipped)** | **`418.3 KiB` JS + `19.9 KiB` CSS** (`55` files; `374.0 KiB` `.br` precompressed) | *Server-rendered HTML/static* | `3,844.7 KiB` JS + `78.5 KiB` CSS (`1,361` files) |
-| **Cold load requests** | `39` | `52` | **`28`** |
-| **Cold load wire transfer** | **`453.5 KiB`** *(precompressed `.br` + 6 posters)* | `499.4 KiB` *(gzip)* | `1,360.1 KiB` *(gzip)* |
-| **Script wire transfer** | **`171.7 KiB`** | `183.8 KiB` | `1,184.8 KiB` |
-| **DOMContentLoaded** | `148.2 ms` | **`67.4 ms`** | `206.1 ms` |
-| **First Contentful Paint (FCP)** | `228 ms` | **`52 ms`** | `224 ms` |
-| **Largest Contentful Paint (LCP)** | `252 ms` | **`196 ms`** | `316 ms` |
-| **30s live overhead (3 streams)** | `1` SSE connection / `9.6 KiB` | `3` HTTP polls / `64.8 KiB` | **`4` HTTP + `2` WS frames / `4.1 KiB`** |
+| **Static bundle on disk (gzipped)** | **`433.1 KiB` JS + `20.2 KiB` CSS** (`64` files; `391.8 KiB` `.br` precompressed) | *Server-rendered HTML/static* | `3,844.7 KiB` JS + `78.5 KiB` CSS (`1,361` files) |
+| **Cold load requests** | `36` | `52` | **`28`** |
+| **Cold load wire transfer** | **`366.4 KiB`** *(precompressed `.br` + WebP posters)* | `499.4 KiB` *(gzip)* | `1,360.1 KiB` *(gzip)* |
+| **Script wire transfer** | **`173.8 KiB`** | `183.8 KiB` | `1,184.8 KiB` |
+| **DOMContentLoaded** | **`17.7 ms`** | `63.6 ms` | `209.5 ms` |
+| **First Contentful Paint (FCP)** | `96 ms` | **`40 ms`** | `228 ms` |
+| **Largest Contentful Paint (LCP)** | **`120 ms`** | `180 ms` | `324 ms` |
+| **30s live overhead (3 streams)** | `1` SSE connection / `8.6 KiB` | `3` HTTP polls / `64.8 KiB` | **`4` HTTP + `2` WS frames / `4.2 KiB`** |
 
-- **Takeaway:** Miru's Svelte 5 PWA delivers a **3.0× lighter cold load** (`453.5 KiB` vs `1,360.1 KiB`), **6.9× less initial JavaScript** (`171.7 KiB` vs `1,184.8 KiB`), and **20% faster LCP** (`252 ms` vs `316 ms`) than Tracearr's React SPA, while beating Tautulli on total cold transfer (`453.5 KiB` vs `499.4 KiB`) and cutting 30-second live monitoring traffic by **6.7×** compared to Tautulli's polling.
+- **Takeaway:** Miru's Svelte 5 PWA delivers a **3.7× lighter cold load** (`366.4 KiB` vs `1,360.1 KiB`), **6.8× less initial JavaScript** (`173.8 KiB` vs `1,184.8 KiB`), and **2.7× faster LCP** (`120 ms` vs `324 ms`) than Tracearr's React SPA, while also beating Tautulli on total cold transfer (`366.4 KiB` vs `499.4 KiB`), DCL (`17.7 ms` vs `63.6 ms`), and LCP (`120 ms` vs `180 ms`), and cutting 30-second live monitoring traffic by **7.5×** compared to Tautulli's polling.
 
 ---
 

@@ -3,6 +3,10 @@ import {
 	buildPaginationItems,
 	dateFormatPlaceholder,
 	fillDailyPlaySeries,
+	formatActivityBucketHeading,
+	formatActivityBucketShort,
+	getActivityBucketAxisParts,
+	zonedDateRangeBoundsMs,
 	formatActiveStreamBadge,
 	formatStatPercent,
 	statBarWidth,
@@ -251,6 +255,44 @@ describe('Miru telemetry formatters', () => {
 			'2026-11-13',
 			'2026-11-14'
 		]);
+	});
+
+	it('fills zero-play coarse week and month buckets and formats their labels and range bounds', () => {
+		const sparseWeeks = [
+			{ date: '2026-01-05', endDate: '2026-01-11', playCount: 4, watchDurationSec: 3_600, media: [], users: [] },
+			{ date: '2026-01-19', endDate: '2026-01-25', playCount: 2, watchDurationSec: 1_800, media: [], users: [] }
+		];
+		const filledWeeks = fillDailyPlaySeries(sparseWeeks, 'all', Date.UTC(2026, 1, 1), 'UTC', 'week');
+		expect(filledWeeks.map((b) => `${b.date}..${b.endDate}:${b.playCount}`)).toEqual([
+			'2026-01-05..2026-01-11:4',
+			'2026-01-12..2026-01-18:0',
+			'2026-01-19..2026-01-25:2'
+		]);
+
+		const sparseMonths = [
+			{ date: '2024-01-01', endDate: '2024-01-31', playCount: 10, watchDurationSec: 7_200, media: [], users: [] },
+			{ date: '2024-03-01', endDate: '2024-03-31', playCount: 5, watchDurationSec: 3_600, media: [], users: [] }
+		];
+		const filledMonths = fillDailyPlaySeries(sparseMonths, 'all', Date.UTC(2024, 3, 1), 'UTC', 'month');
+		expect(filledMonths.map((b) => `${b.date}..${b.endDate}:${b.playCount}`)).toEqual([
+			'2024-01-01..2024-01-31:10',
+			'2024-02-01..2024-02-29:0',
+			'2024-03-01..2024-03-31:5'
+		]);
+
+		expect(getActivityBucketAxisParts('2024-01-01', null, 'month')).toEqual({ dayLabel: 'Jan', monthLabel: '2024' });
+		expect(getActivityBucketAxisParts('2024-02-01', '2024-01-01', 'month')).toEqual({ dayLabel: 'Feb' });
+		expect(getActivityBucketAxisParts('2025-01-01', '2024-12-01', 'month')).toEqual({ dayLabel: 'Jan', monthLabel: '2025' });
+		expect(formatActivityBucketHeading(sparseMonths[0], 'month', 'iso')).toBe('Jan 2024');
+		expect(formatActivityBucketShort(sparseMonths[0], 'month', 'iso')).toBe('Jan 2024');
+		expect(formatActivityBucketHeading(sparseWeeks[0], 'week', 'iso')).toBe('2026-01-05 – 2026-01-11');
+		expect(formatActivityBucketShort(sparseWeeks[0], 'week', 'mdy')).toBe('Jan 5–Jan 11');
+
+		const bounds = zonedDateRangeBoundsMs('2026-02-01', '2026-02-28', 'UTC');
+		expect(bounds).toEqual({
+			fromMs: Date.UTC(2026, 1, 1, 0, 0, 0, 0),
+			toMs: Date.UTC(2026, 1, 28, 23, 59, 59, 999)
+		});
 	});
 
 	it('formats episode, movie, and track titles', () => {

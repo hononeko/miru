@@ -438,7 +438,7 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		await expect(page.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeVisible();
 
 		await rangeGroup.getByRole('radio', { name: 'all' }).click();
-		await expect(page.getByRole('heading', { name: 'Plays Per Day (all)' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Plays Per Month (all)' })).toBeVisible();
 
 		await rangeGroup.getByRole('radio', { name: '7d' }).click();
 		await expect(page.getByRole('heading', { name: 'Plays Per Day (7d)' })).toBeVisible();

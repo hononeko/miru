@@ -169,23 +169,28 @@ class PostgresRepositoryIntegrationTest :
                 val sampleUserId = "bench-u-0"
 
                 val overviewAll = overviewService.getOverviewStats(admin, "all").shouldBeRight()
+                overviewAll.granularity shouldBe "month"
                 overviewAll.totalPlays shouldBe BENCH_PLAY_COUNT.toLong()
                 overviewAll.topMovies shouldHaveSize 10
                 overviewAll.topShows shouldHaveSize 10
-                overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+                overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isEmpty() && it.endDate != null } shouldBe true
 
                 val overview365d = overviewService.getOverviewStats(admin, "365d").shouldBeRight()
+                overview365d.granularity shouldBe "week"
                 overview365d.totalPlays shouldBeGreaterThan 25_000L
                 overview365d.topMovies shouldHaveSize 10
                 overview365d.topShows shouldHaveSize 10
+                overview365d.playsPerDay.all { it.media.isEmpty() && it.users.isEmpty() && it.endDate != null } shouldBe true
 
                 val userAll = overviewService.getUserStats(admin, sampleUserId, "all").shouldBeRight()
+                userAll.granularity shouldBe "month"
                 userAll.totalPlays shouldBeGreaterThan 8_000L
                 userAll.mostRewatched.shouldNotBeEmpty()
                 userAll.topPlatforms.shouldNotBeEmpty()
                 userAll.libraryBreakdown.shouldNotBeEmpty()
 
                 val user365d = overviewService.getUserStats(admin, sampleUserId, "365d").shouldBeRight()
+                user365d.granularity shouldBe "week"
                 user365d.totalPlays shouldBeGreaterThan 2_000L
 
                 val wrapped2025 = wrappedService.getWrappedStats(admin, "2025").shouldBeRight()

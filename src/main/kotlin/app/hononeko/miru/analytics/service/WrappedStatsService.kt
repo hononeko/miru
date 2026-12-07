@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
@@ -89,6 +90,35 @@ class WrappedStatsService(
         tzRaw: String? = null,
     ): Either<MiruError, WrappedStatsResponse> =
         scopeSupport.cachedStats(compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) }) { generation ->
+            resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun getWrappedStatsEncoded(
+        principal: MiruPrincipal,
+        yearRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        serverId: String? = null,
+        tzRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<WrappedStatsResponse>> =
+        scopeSupport.cachedStatsEncoded(
+            compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) },
+        ) { generation ->
+            resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveWrappedCacheKey(
+        principal: MiruPrincipal,
+        yearRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        generation: Long,
+    ): Either<MiruError, StatsCacheKey<WrappedStatsResponse>> =
+        either {
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))

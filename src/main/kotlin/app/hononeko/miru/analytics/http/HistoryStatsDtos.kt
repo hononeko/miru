@@ -175,6 +175,8 @@ data class DailyUserPlayDto(
 @Serializable
 data class DailyPlayStatDto(
     val date: String,
+    /** Inclusive ISO-8601 end date of this bucket when granularity is `week` or `month`; omitted for `day`. */
+    val endDate: String? = null,
     val playCount: Long,
     val watchDurationSec: Long,
     val media: List<DailyMediaPlayDto> = emptyList(),
@@ -582,6 +584,8 @@ data class OverviewStatsResponse(
     val fromMs: Long? = null,
     /** Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`). */
     val timeZone: String = "UTC",
+    /** Resolved time-series bucket granularity for `playsPerDay` (`day`, `week`, or `month`). */
+    val granularity: String = "day",
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
     val activeUsers: Int,
@@ -601,6 +605,8 @@ data class UserStatsResponse(
     val fromMs: Long? = null,
     /** Effective IANA time zone used to bucket `playsPerDay` and streaks (e.g. `Europe/Berlin`, `UTC`). */
     val timeZone: String = "UTC",
+    /** Resolved time-series bucket granularity for `playsPerDay` (`day`, `week`, or `month`). */
+    val granularity: String = "day",
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
     val averageCompletionPercent: Double = 0.0,

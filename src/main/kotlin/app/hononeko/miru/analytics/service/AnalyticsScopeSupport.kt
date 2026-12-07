@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.auth.AuthSource
@@ -42,6 +43,14 @@ enum class AnalyticsMetric(
 ) {
     PLAYS("plays"),
     DURATION("duration"),
+}
+
+enum class StatsGranularity(
+    val code: String,
+) {
+    DAY("day"),
+    WEEK("week"),
+    MONTH("month"),
 }
 
 internal fun AnalyticsMetric.toTopMediaSortMetric(): TopMediaSortMetric =
@@ -103,6 +112,32 @@ internal fun parseStatsRange(
                     )
             }
         StatsRange(label = normalized, fromMs = fromMs)
+    }
+
+internal fun parseStatsGranularity(
+    granularityRaw: String?,
+    range: StatsRange,
+): Either<MiruError.ValidationError, StatsGranularity> =
+    either {
+        val normalized = granularityRaw?.trim()?.takeIf { it.isNotEmpty() }?.lowercase() ?: "auto"
+        when (normalized) {
+            "auto" ->
+                when (range.label) {
+                    "365d" -> StatsGranularity.WEEK
+                    "all" -> StatsGranularity.MONTH
+                    else -> StatsGranularity.DAY
+                }
+            StatsGranularity.DAY.code -> StatsGranularity.DAY
+            StatsGranularity.WEEK.code -> StatsGranularity.WEEK
+            StatsGranularity.MONTH.code -> StatsGranularity.MONTH
+            else ->
+                raise(
+                    MiruError.ValidationError(
+                        message = "Invalid granularity parameter",
+                        fieldErrors = mapOf("granularity" to "Must be one of: auto, day, week, month"),
+                    ),
+                )
+        }
     }
 
 internal fun parseHeatmapRange(rangeRaw: String?): Either<MiruError.ValidationError, Pair<String, Int>> =
@@ -409,6 +444,28 @@ internal class AnalyticsScopeSupport(
         val generation = cache.currentGeneration()
         val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return compute(null)
         return cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
+    }
+
+    /** Pre-encoded HTTP fast-path variant of [cachedStats]. */
+    suspend fun <T : Any> cachedStatsEncoded(
+        compute: suspend () -> Either<MiruError, T>,
+        resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
+    ): Either<MiruError, StatsHttpResponse<T>> {
+        val cache = statsCache?.takeIf { it.enabled } ?: return compute().map { StatsHttpResponse.Direct(it) }
+        val generation = cache.currentGeneration()
+        val key = either { resolveKey(generation) }.getOrNull() ?: return compute().map { StatsHttpResponse.Direct(it) }
+        return cache.getOrComputeEncoded(key, nowMs = clock(), compute = compute)
+    }
+
+    /** Pre-encoded HTTP fast-path variant of [cachedStatsWithContext]. */
+    suspend fun <C, T : Any> cachedStatsEncodedWithContext(
+        resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
+        compute: suspend (C?) -> Either<MiruError, T>,
+    ): Either<MiruError, StatsHttpResponse<T>> {
+        val cache = statsCache?.takeIf { it.enabled } ?: return compute(null).map { StatsHttpResponse.Direct(it) }
+        val generation = cache.currentGeneration()
+        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return compute(null).map { StatsHttpResponse.Direct(it) }
+        return cache.getOrComputeEncoded(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
     }
 
     suspend fun resolveScopedStatsUserIds(

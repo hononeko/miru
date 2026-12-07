@@ -1,5 +1,7 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.analytics.cache.EncodedStatsPayload
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import io.ktor.http.ContentType
@@ -10,6 +12,8 @@ import io.ktor.server.request.path
 import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
+import io.ktor.server.response.respondBytes
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
@@ -226,4 +230,77 @@ suspend inline fun <reified T : Any> ApplicationCall.respondEither(
         ifLeft = { error -> respondError(error) },
         ifRight = { value -> respond(successStatus, value) },
     )
+}
+
+/**
+ * Responds with either an RFC 7807 error or a [StatsHttpResponse]: serves pre-gzipped JSON directly when
+ * the client accepts gzip (skipping re-serialization and Ktor re-compression), streams gunzipped JSON when
+ * the client does not accept gzip, or delegates to normal Ktor serialization for [StatsHttpResponse.Direct].
+ */
+suspend inline fun <reified T : Any> ApplicationCall.respondCachedStats(
+    result: Either<MiruError, StatsHttpResponse<T>>,
+    successStatus: HttpStatusCode = HttpStatusCode.OK,
+) {
+    result.fold(
+        ifLeft = { error -> respondError(error) },
+        ifRight = { stats ->
+            when (stats) {
+                is StatsHttpResponse.Direct -> respond(successStatus, stats.value)
+                is StatsHttpResponse.PreEncoded -> respondEncodedJson(stats.payload, successStatus)
+            }
+        },
+    )
+}
+
+@PublishedApi
+internal suspend fun ApplicationCall.respondEncodedJson(
+    payload: EncodedStatsPayload,
+    successStatus: HttpStatusCode = HttpStatusCode.OK,
+) {
+    val raw = payload.rawBytes
+    if (raw != null) {
+        respondBytes(bytes = raw, contentType = ContentType.Application.Json, status = successStatus)
+        return
+    }
+    val gz = payload.gzipBytes ?: ByteArray(0)
+    response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
+    if (acceptsGzipEncoding(request.headers[HttpHeaders.AcceptEncoding])) {
+        response.header(HttpHeaders.ContentEncoding, "gzip")
+        respondBytes(bytes = gz, contentType = ContentType.Application.Json, status = successStatus)
+    } else {
+        respondOutputStream(contentType = ContentType.Application.Json, status = successStatus) {
+            payload.writeUncompressedTo(this)
+        }
+    }
+}
+
+/** RFC 9110 §12.5.3 `Accept-Encoding` check for gzip (`gzip` / `x-gzip` / `*`, respecting explicit `q=0`). */
+internal fun acceptsGzipEncoding(acceptEncodingHeader: String?): Boolean {
+    if (acceptEncodingHeader.isNullOrBlank()) return false
+    var explicitGzipQ: Double? = null
+    var wildcardQ: Double? = null
+    for (rawPart in acceptEncodingHeader.split(',')) {
+        val tokens = rawPart.split(';')
+        val coding = tokens.firstOrNull()?.trim()?.lowercase() ?: continue
+        if (coding != "gzip" && coding != "x-gzip" && coding != "*") continue
+        val qValue = parseAcceptEncodingQ(tokens.drop(1))
+        if (coding == "*") {
+            wildcardQ = maxOf(wildcardQ ?: 0.0, qValue)
+        } else {
+            explicitGzipQ = if (explicitGzipQ == null) qValue else maxOf(explicitGzipQ, qValue)
+        }
+    }
+    val effectiveQ = explicitGzipQ ?: wildcardQ ?: 0.0
+    return effectiveQ > 0.0
+}
+
+private fun parseAcceptEncodingQ(params: List<String>): Double {
+    for (param in params) {
+        val parts = param.split('=', limit = 2)
+        if (parts.size == 2 && parts[0].trim().equals("q", ignoreCase = true)) {
+            val parsed = parts[1].trim().toDoubleOrNull() ?: return 0.0
+            return if (parsed in 0.0..1.0) parsed else 0.0
+        }
+    }
+    return 1.0
 }

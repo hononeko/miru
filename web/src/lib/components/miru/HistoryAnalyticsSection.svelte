@@ -306,6 +306,7 @@
 				playsPerDay={overview?.playsPerDay ?? []}
 				{range}
 				metric={analyticsMetric}
+				granularity={overview?.granularity ?? 'day'}
 				{selectedServerId}
 				timeZone={overview?.timeZone ?? effectiveTimeZone}
 				loading={loadingStats && !overview}

@@ -112,6 +112,46 @@ internal fun queryDailyPlaybackRollup(
     )
 }
 
+/**
+ * Returns distinct raw `user_id`s with at least one play matching [scope], using `monthly_decision_rollups`
+ * for whole UTC months and `playback_history` only for boundary partial months.
+ */
+internal fun queryActiveUserIdsRollup(
+    tx: JdbcTransaction,
+    scope: StatsQueryScope,
+): Set<String> {
+    val monthSplit = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
+    if (monthSplit.isEmpty) return emptySet()
+
+    val jdbc = tx.connection.connection as Connection
+    val activeUserIds = HashSet<String>()
+    if (monthSplit.isFullMonthsOnly || monthSplit.hasFullMonths) {
+        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, monthSplit.fullFromMonth, monthSplit.fullToMonth)
+        val sql = "SELECT DISTINCT user_id FROM monthly_decision_rollups ${filter.whereSql}"
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    activeUserIds += rs.getString(1)
+                }
+            }
+        }
+    }
+    for (partial in listOfNotNull(monthSplit.partialStart, monthSplit.partialEnd)) {
+        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+        val sql = "SELECT DISTINCT user_id FROM playback_history ${filter.whereSql}"
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    activeUserIds += rs.getString(1)
+                }
+            }
+        }
+    }
+    return activeUserIds
+}
+
 private fun queryDecisionsRollup(
     jdbc: Connection,
     cast: String,

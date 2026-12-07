@@ -3,6 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.auth.MiruPrincipal
@@ -374,23 +375,51 @@ class LibraryQueryService(
             if (cache == null) {
                 computeStorageRoi(principal, normalizedServerId, parsedRange).bind()
             } else {
-                val generation = cache.currentGeneration()
-                val key =
-                    StatsCacheKey(
-                        generation = generation,
-                        endpoint = StatsCacheEndpoint.LibraryStorageRoi,
-                        serverId = normalizedServerId,
-                        scopedUserIds = null,
-                        viewerId = null,
-                        period = parsedRange.label,
-                        metric = AnalyticsMetric.DURATION,
-                        utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
-                    )
+                val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs)
                 cache.getOrCompute(key, nowMs = nowMs) {
                     computeStorageRoi(principal, normalizedServerId, parsedRange)
                 }.bind()
             }
         }
+
+    /** Pre-encoded HTTP fast-path variant of [getStorageRoi]. */
+    suspend fun getStorageRoiEncoded(
+        principal: MiruPrincipal,
+        serverId: String? = null,
+        rangeRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<LibraryStorageRoiResponse>> =
+        either {
+            principal.requireAdmin().bind()
+            val nowMs = clock()
+            val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
+            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val cache = statsCache?.takeIf { it.enabled }
+            if (cache == null) {
+                StatsHttpResponse.Direct(computeStorageRoi(principal, normalizedServerId, parsedRange).bind())
+            } else {
+                val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs)
+                cache.getOrComputeEncoded(key, nowMs = nowMs) {
+                    computeStorageRoi(principal, normalizedServerId, parsedRange)
+                }.bind()
+            }
+        }
+
+    private fun storageRoiCacheKey(
+        generation: Long,
+        normalizedServerId: String?,
+        parsedRange: StorageRoiRange,
+        nowMs: Long,
+    ): StatsCacheKey<LibraryStorageRoiResponse> =
+        StatsCacheKey(
+            generation = generation,
+            endpoint = StatsCacheEndpoint.LibraryStorageRoi,
+            serverId = normalizedServerId,
+            scopedUserIds = null,
+            viewerId = null,
+            period = parsedRange.label,
+            metric = AnalyticsMetric.DURATION,
+            utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
+        )
 
     /** Admin only: computes Storage ROI for a single library section (and video-only quality tiers). */
     suspend fun getSectionStorageRoi(
@@ -409,23 +438,54 @@ class LibraryQueryService(
             if (cache == null || generation == null) {
                 computeSectionStorageRoi(section, parsedRange).bind()
             } else {
-                val key =
-                    StatsCacheKey(
-                        generation = generation,
-                        endpoint = StatsCacheEndpoint.SectionStorageRoi,
-                        serverId = section.serverId,
-                        scopedUserIds = null,
-                        viewerId = null,
-                        period = parsedRange.label,
-                        metric = AnalyticsMetric.DURATION,
-                        utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
-                        variant = section.sectionKey,
-                    )
+                val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
                 cache.getOrCompute(key, nowMs = nowMs) {
                     computeSectionStorageRoi(section, parsedRange)
                 }.bind()
             }
         }
+
+    /** Pre-encoded HTTP fast-path variant of [getSectionStorageRoi]. */
+    suspend fun getSectionStorageRoiEncoded(
+        principal: MiruPrincipal,
+        sectionId: String,
+        serverId: String? = null,
+        rangeRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<SectionStorageRoiResponse>> =
+        either {
+            principal.requireAdmin().bind()
+            val nowMs = clock()
+            val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
+            val cache = statsCache?.takeIf { it.enabled }
+            val generation = cache?.currentGeneration()
+            val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
+            if (cache == null || generation == null) {
+                StatsHttpResponse.Direct(computeSectionStorageRoi(section, parsedRange).bind())
+            } else {
+                val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
+                cache.getOrComputeEncoded(key, nowMs = nowMs) {
+                    computeSectionStorageRoi(section, parsedRange)
+                }.bind()
+            }
+        }
+
+    private fun sectionStorageRoiCacheKey(
+        generation: Long,
+        section: LibrarySectionRecord,
+        parsedRange: StorageRoiRange,
+        nowMs: Long,
+    ): StatsCacheKey<SectionStorageRoiResponse> =
+        StatsCacheKey(
+            generation = generation,
+            endpoint = StatsCacheEndpoint.SectionStorageRoi,
+            serverId = section.serverId,
+            scopedUserIds = null,
+            viewerId = null,
+            period = parsedRange.label,
+            metric = AnalyticsMetric.DURATION,
+            utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
+            variant = section.sectionKey,
+        )
 
     private suspend fun computeStorageRoi(
         principal: MiruPrincipal,

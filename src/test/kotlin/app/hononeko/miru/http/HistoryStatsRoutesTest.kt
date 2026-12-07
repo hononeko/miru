@@ -70,17 +70,22 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
+import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
+import java.io.ByteArrayInputStream
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId
+import java.util.zip.GZIPInputStream
 
 private class HistoryTestHarness(
     val tempDir: Path,
@@ -3032,7 +3037,23 @@ class HistoryStatsRoutesTest :
                             }.bodyAsText(),
                         )
                     overviewBerlinAll.timeZone shouldBe "Asia/Tokyo"
-                    overviewBerlinAll.playsPerDay.map { it.date } shouldContainExactly
+                    overviewBerlinAll.granularity shouldBe "month"
+                    overviewBerlinAll.playsPerDay.map { it.date to it.endDate } shouldContainExactly
+                        listOf(
+                            "2025-01-01" to "2025-01-31",
+                            "2025-06-01" to "2025-06-30",
+                            "2026-01-01" to "2026-01-31",
+                            "2026-11-01" to "2026-11-30",
+                        )
+
+                    val overviewTokyoAllDaily =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=all&tz=Asia/Tokyo&granularity=day") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    overviewTokyoAllDaily.granularity shouldBe "day"
+                    overviewTokyoAllDaily.playsPerDay.map { it.date } shouldContainExactly
                         listOf("2025-01-01", "2025-06-15", "2026-01-01", "2026-11-21")
 
                     val userStatsBerlin =
@@ -3042,6 +3063,7 @@ class HistoryStatsRoutesTest :
                             }.bodyAsText(),
                         )
                     userStatsBerlin.timeZone shouldBe "Europe/Berlin"
+                    userStatsBerlin.granularity shouldBe "day"
                     userStatsBerlin.playsPerDay.map { it.date } shouldContainExactly listOf("2026-11-21")
 
                     val userStatsTokyoAll =
@@ -3051,7 +3073,23 @@ class HistoryStatsRoutesTest :
                             }.bodyAsText(),
                         )
                     userStatsTokyoAll.timeZone shouldBe "Asia/Tokyo"
-                    userStatsTokyoAll.playsPerDay.map { it.date } shouldContainExactly
+                    userStatsTokyoAll.granularity shouldBe "month"
+                    userStatsTokyoAll.playsPerDay.map { it.date to it.endDate } shouldContainExactly
+                        listOf(
+                            "2025-01-01" to "2025-01-31",
+                            "2025-06-01" to "2025-06-30",
+                            "2026-01-01" to "2026-01-31",
+                            "2026-11-01" to "2026-11-30",
+                        )
+
+                    val userStatsTokyoAllDaily =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/${aliceAccount.account.id}/stats?range=all&tz=Asia/Tokyo&granularity=day") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    userStatsTokyoAllDaily.granularity shouldBe "day"
+                    userStatsTokyoAllDaily.playsPerDay.map { it.date } shouldContainExactly
                         listOf("2025-01-01", "2025-06-15", "2026-01-01", "2026-11-21")
 
                     // 5. Saved user_preferences.timeZone acts as fallback when ?tz= is omitted on heatmap & overview
@@ -3835,6 +3873,222 @@ class HistoryStatsRoutesTest :
                         )
                     unlinkedOptions.players shouldBe emptyList()
                     unlinkedOptions.platforms shouldBe emptyList()
+                }
+            }
+        }
+
+        test("resolution-aware granularity and pre-compressed stats cache negotiation work end-to-end") {
+            val fixedNowMs = Instant.parse("2026-04-15T12:00:00Z").toEpochMilli()
+            createHistoryHarness(clock = { fixedNowMs }).use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            serverType = "plex",
+                            name = "Plex Primary",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-1",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-bob",
+                            serverId = "srv-1",
+                            externalUserId = "ext-bob",
+                            username = "bob",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val directPlay =
+                    StreamTechRecord(
+                        streamDecision = "direct_play",
+                        videoDecision = "direct_play",
+                        audioDecision = "direct_play",
+                        hwTranscode = false,
+                        videoCodec = "hevc",
+                        audioCodec = "aac",
+                        videoResolution = "1080p",
+                    )
+                val player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS", playerProduct = "Plex")
+                // 3-day consecutive streak for Alice in Feb 2026 (2 plays on Feb 10 -> maxDailyPlays = 2), plus Bob in Jan 2026
+                listOf(
+                    historyMovieRecord(
+                        id = "gran-1",
+                        userId = "u-bob",
+                        ratingKey = "m-1",
+                        title = "Dune",
+                        year = 2021,
+                        thumbPath = null,
+                        watchedDurationSec = 1_800,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = player,
+                        startedAt = "2026-01-12T18:00:00Z",
+                        stoppedAt = "2026-01-12T18:30:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "gran-2",
+                        userId = "u-alice",
+                        ratingKey = "m-2",
+                        title = "Arrival",
+                        year = 2016,
+                        thumbPath = null,
+                        watchedDurationSec = 1_200,
+                        pausedDurationSec = 0,
+                        completionPercent = 90.0,
+                        streamTech = directPlay,
+                        player = player,
+                        startedAt = "2026-02-09T18:00:00Z",
+                        stoppedAt = "2026-02-09T18:20:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "gran-3",
+                        userId = "u-alice",
+                        ratingKey = "m-3",
+                        title = "Interstellar",
+                        year = 2014,
+                        thumbPath = null,
+                        watchedDurationSec = 1_500,
+                        pausedDurationSec = 0,
+                        completionPercent = 92.0,
+                        streamTech = directPlay,
+                        player = player,
+                        startedAt = "2026-02-10T18:00:00Z",
+                        stoppedAt = "2026-02-10T18:25:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "gran-4",
+                        userId = "u-alice",
+                        ratingKey = "m-4",
+                        title = "Tenet",
+                        year = 2020,
+                        thumbPath = null,
+                        watchedDurationSec = 1_500,
+                        pausedDurationSec = 0,
+                        completionPercent = 92.0,
+                        streamTech = directPlay,
+                        player = player,
+                        startedAt = "2026-02-10T20:00:00Z",
+                        stoppedAt = "2026-02-10T20:25:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "gran-5",
+                        userId = "u-alice",
+                        ratingKey = "m-5",
+                        title = "Inception",
+                        year = 2010,
+                        thumbPath = null,
+                        watchedDurationSec = 1_500,
+                        pausedDurationSec = 0,
+                        completionPercent = 92.0,
+                        streamTech = directPlay,
+                        player = player,
+                        startedAt = "2026-02-11T18:00:00Z",
+                        stoppedAt = "2026-02-11T18:25:00Z",
+                    ),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 365d defaults to ISO week buckets, omits per-bucket users, preserves exact activeUsers
+                    val overview365d =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=365d") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                        )
+                    overview365d.granularity shouldBe "week"
+                    overview365d.activeUsers shouldBe 2
+                    overview365d.playsPerDay.map { Triple(it.date, it.endDate, it.playCount) } shouldContainExactly
+                        listOf(
+                            Triple("2026-01-12", "2026-01-18", 1L),
+                            Triple("2026-02-09", "2026-02-15", 4L),
+                        )
+                    overview365d.playsPerDay.forEach { it.users.shouldBeEmpty() }
+
+                    // all defaults to monthly buckets, omits per-bucket users, preserves exact activeUsers
+                    val overviewAll =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client.get("/api/v1/stats/overview?range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                        )
+                    overviewAll.granularity shouldBe "month"
+                    overviewAll.activeUsers shouldBe 2
+                    overviewAll.playsPerDay.map { Triple(it.date, it.endDate, it.playCount) } shouldContainExactly
+                        listOf(
+                            Triple("2026-01-01", "2026-01-31", 1L),
+                            Triple("2026-02-01", "2026-02-28", 4L),
+                        )
+                    overviewAll.playsPerDay.forEach { it.users.shouldBeEmpty() }
+
+                    // User stats with range=all returns monthly buckets while keeping daily streak and maxDailyPlays exact
+                    val aliceAll =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client.get("/api/v1/users/u-alice/stats?range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                        )
+                    aliceAll.granularity shouldBe "month"
+                    aliceAll.longestBingeStreakDays shouldBe 3
+                    aliceAll.maxDailyPlays shouldBe 2
+                    aliceAll.playsPerDay.map { Triple(it.date, it.endDate, it.playCount) } shouldContainExactly
+                        listOf(Triple("2026-02-01", "2026-02-28", 4L))
+
+                    // Invalid granularity -> 400 Problem Details
+                    val badResp =
+                        client.get("/api/v1/stats/overview?range=all&granularity=quarter") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    badResp.status shouldBe HttpStatusCode.BadRequest
+                    val badProblem = MiruJson.decodeFromString<ProblemDetails>(badResp.bodyAsText())
+                    badProblem.errors?.shouldContainKey("granularity")
+
+                    // Pre-compressed HTTP response negotiation on heatmap (> 1024 bytes): gzip vs identity
+                    val gzResp =
+                        client.get("/api/v1/stats/heatmap?range=7d") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            header(HttpHeaders.AcceptEncoding, "gzip, deflate")
+                        }
+                    gzResp.status shouldBe HttpStatusCode.OK
+                    gzResp.headers[HttpHeaders.ContentEncoding] shouldBe "gzip"
+                    gzResp.headers[HttpHeaders.Vary] shouldBe HttpHeaders.AcceptEncoding
+                    val gunzippedJson =
+                        GZIPInputStream(ByteArrayInputStream(gzResp.bodyAsBytes())).use {
+                            it.readBytes().toString(StandardCharsets.UTF_8)
+                        }
+                    val decodedFromGz = MiruJson.decodeFromString<HeatmapStatsResponse>(gunzippedJson)
+                    decodedFromGz.range shouldBe "7d"
+
+                    // Cache hit served uncompressed when client explicitly declines gzip
+                    val plainResp =
+                        client.get("/api/v1/stats/heatmap?range=7d") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            header(HttpHeaders.AcceptEncoding, "gzip;q=0")
+                        }
+                    plainResp.status shouldBe HttpStatusCode.OK
+                    plainResp.headers[HttpHeaders.ContentEncoding].shouldBeNull()
+                    plainResp.headers[HttpHeaders.Vary] shouldBe HttpHeaders.AcceptEncoding
+                    MiruJson.decodeFromString<HeatmapStatsResponse>(plainResp.bodyAsText()) shouldBe decodedFromGz
                 }
             }
         }

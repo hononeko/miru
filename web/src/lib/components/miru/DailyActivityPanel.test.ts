@@ -287,4 +287,67 @@ describe('DailyActivityPanel', () => {
 			})
 		);
 	});
+
+	it('renders monthly coarse buckets on desktop and mobile with full-month log drill-down links', async () => {
+		const monthlyBuckets: DailyPlayStatDto[] = [
+			{
+				date: '2026-01-01',
+				endDate: '2026-01-31',
+				playCount: 42,
+				watchDurationSec: 36_000,
+				media: [],
+				users: []
+			},
+			{
+				date: '2026-03-01',
+				endDate: '2026-03-31',
+				playCount: 15,
+				watchDurationSec: 12_000,
+				media: [],
+				users: []
+			}
+		];
+
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: monthlyBuckets,
+				range: 'all',
+				metric: 'plays',
+				granularity: 'month',
+				selectedServerId: 'srv-plex',
+				userId: 'u-1',
+				timeZone: 'UTC'
+			}
+		});
+
+		expect(screen.getByRole('heading', { name: 'Plays Per Month (all)' })).toBeTruthy();
+		// Coarse buckets omit per-bucket users so By viewer is hidden
+		expect(screen.queryByRole('button', { name: 'By viewer' })).toBeNull();
+		// Peak badge formats the month and opens its detail popover with a full-month history link
+		await fireEvent.click(screen.getByRole('button', { name: /Peak: 42 plays \(Jan 2026\)/ }));
+		const desktopLink = await screen.findByRole('link', { name: 'View plays in log →' });
+		const expectedHref =
+			`/history?from=${encodeURIComponent('2026-01-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-01-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`;
+		expect(desktopLink.getAttribute('href')).toBe(expectedHref);
+
+		cleanup();
+		mockMobileViewport(true);
+		render(DailyActivityPanel, {
+			props: {
+				playsPerDay: monthlyBuckets,
+				range: 'all',
+				metric: 'plays',
+				granularity: 'month',
+				selectedServerId: 'srv-plex',
+				userId: 'u-1',
+				timeZone: 'UTC'
+			}
+		});
+		expect(screen.getByRole('heading', { name: 'Plays Per Month (all)' })).toBeTruthy();
+		const mobileDetail = screen.getByTestId('daily-mobile-detail');
+		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log →' });
+		expect(mobileLink.getAttribute('href')).toBe(
+			`/history?from=${encodeURIComponent('2026-03-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-03-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`
+		);
+	});
 });

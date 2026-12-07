@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapCellDto
@@ -71,37 +72,73 @@ class StatsOverviewService(
             clock = clock,
         )
 
+    @Suppress("LongParameterList")
     suspend fun getOverviewStats(
         principal: MiruPrincipal,
         rangeRaw: String?,
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
+        granularityRaw: String? = null,
     ): Either<MiruError, OverviewStatsResponse> =
         scopeSupport.cachedStatsWithContext(
             resolveKeyAndContext = { generation ->
-                val nowMs = clock()
-                val range = parseStatsRange(rangeRaw, nowMs = nowMs).bind()
-                val metric = parseMetric(metricRaw).bind()
-                val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
-                val key =
-                    StatsCacheKey(
-                        generation = generation,
-                        endpoint = StatsCacheEndpoint.Overview,
-                        serverId = normalizeOptionalId(serverId),
-                        scopedUserIds = principal.scopedMediaUserIds(),
-                        viewerId = null,
-                        period = range.label,
-                        metric = metric,
-                        utcDay = scopeSupport.rollingWindowDay(range, effectiveZone),
-                        timeZoneId = normalizedTimeZoneId(effectiveZone),
-                    )
-                key to effectiveZone
+                resolveOverviewKeyAndZone(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, generation).bind()
             },
             compute = { preloadedZone ->
-                computeOverviewStats(principal, rangeRaw, metricRaw, serverId, tzRaw, preloadedZone)
+                computeOverviewStats(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, preloadedZone)
             },
         )
+
+    @Suppress("LongParameterList")
+    suspend fun getOverviewStatsEncoded(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        metricRaw: String? = null,
+        serverId: String? = null,
+        tzRaw: String? = null,
+        granularityRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<OverviewStatsResponse>> =
+        scopeSupport.cachedStatsEncodedWithContext(
+            resolveKeyAndContext = { generation ->
+                resolveOverviewKeyAndZone(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, generation).bind()
+            },
+            compute = { preloadedZone ->
+                computeOverviewStats(principal, rangeRaw, metricRaw, serverId, tzRaw, granularityRaw, preloadedZone)
+            },
+        )
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveOverviewKeyAndZone(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        granularityRaw: String?,
+        generation: Long,
+    ): Either<MiruError, Pair<StatsCacheKey<OverviewStatsResponse>, ZoneId>> =
+        either {
+            val nowMs = clock()
+            val range = parseStatsRange(rangeRaw, nowMs = nowMs).bind()
+            val metric = parseMetric(metricRaw).bind()
+            val granularity = parseStatsGranularity(granularityRaw, range).bind()
+            val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+            val key =
+                StatsCacheKey(
+                    generation = generation,
+                    endpoint = StatsCacheEndpoint.Overview,
+                    serverId = normalizeOptionalId(serverId),
+                    scopedUserIds = principal.scopedMediaUserIds(),
+                    viewerId = null,
+                    period = range.label,
+                    metric = metric,
+                    utcDay = scopeSupport.rollingWindowDay(range, effectiveZone),
+                    timeZoneId = normalizedTimeZoneId(effectiveZone),
+                    variant = granularity.code,
+                )
+            key to effectiveZone
+        }
 
     @Suppress("LongParameterList")
     suspend fun getUserStats(
@@ -111,27 +148,20 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
+        granularityRaw: String? = null,
     ): Either<MiruError, UserStatsResponse> =
         scopeSupport.cachedStatsWithContext(
             resolveKeyAndContext = { generation ->
-                val viewerId = userId.trim().takeIf { it.isNotEmpty() } ?: raise(MiruError.ValidationError("Invalid user id"))
-                val normalizedServerId = normalizeOptionalId(serverId)
-                val range = parseStatsRange(rangeRaw, nowMs = clock()).bind()
-                val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
-                val resolvedViewer = scopeSupport.resolveViewer(principal, viewerId, normalizedServerId).bind()
-                val key =
-                    StatsCacheKey(
-                        generation = generation,
-                        endpoint = StatsCacheEndpoint.User,
-                        serverId = normalizedServerId,
-                        scopedUserIds = resolvedViewer.targetMediaUserIds,
-                        viewerId = viewerId,
-                        period = range.label,
-                        metric = parseMetric(metricRaw).bind(),
-                        utcDay = scopeSupport.rollingWindowDay(range, effectiveZone),
-                        timeZoneId = normalizedTimeZoneId(effectiveZone),
-                    )
-                key to (effectiveZone to resolvedViewer)
+                resolveUserStatsKeyAndContext(
+                    principal,
+                    userId,
+                    rangeRaw,
+                    metricRaw,
+                    serverId,
+                    tzRaw,
+                    granularityRaw,
+                    generation,
+                ).bind()
             },
             compute = { ctx ->
                 computeUserStats(
@@ -141,11 +171,84 @@ class StatsOverviewService(
                     metricRaw = metricRaw,
                     serverId = serverId,
                     tzRaw = tzRaw,
+                    granularityRaw = granularityRaw,
                     preloadedZone = ctx?.first,
                     preloadedViewer = ctx?.second,
                 )
             },
         )
+
+    @Suppress("LongParameterList")
+    suspend fun getUserStatsEncoded(
+        principal: MiruPrincipal,
+        userId: String,
+        rangeRaw: String?,
+        metricRaw: String? = null,
+        serverId: String? = null,
+        tzRaw: String? = null,
+        granularityRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<UserStatsResponse>> =
+        scopeSupport.cachedStatsEncodedWithContext(
+            resolveKeyAndContext = { generation ->
+                resolveUserStatsKeyAndContext(
+                    principal,
+                    userId,
+                    rangeRaw,
+                    metricRaw,
+                    serverId,
+                    tzRaw,
+                    granularityRaw,
+                    generation,
+                ).bind()
+            },
+            compute = { ctx ->
+                computeUserStats(
+                    principal = principal,
+                    userId = userId,
+                    rangeRaw = rangeRaw,
+                    metricRaw = metricRaw,
+                    serverId = serverId,
+                    tzRaw = tzRaw,
+                    granularityRaw = granularityRaw,
+                    preloadedZone = ctx?.first,
+                    preloadedViewer = ctx?.second,
+                )
+            },
+        )
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveUserStatsKeyAndContext(
+        principal: MiruPrincipal,
+        userId: String,
+        rangeRaw: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        granularityRaw: String?,
+        generation: Long,
+    ): Either<MiruError, Pair<StatsCacheKey<UserStatsResponse>, Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>>> =
+        either {
+            val viewerId = userId.trim().takeIf { it.isNotEmpty() } ?: raise(MiruError.ValidationError("Invalid user id"))
+            val normalizedServerId = normalizeOptionalId(serverId)
+            val range = parseStatsRange(rangeRaw, nowMs = clock()).bind()
+            val granularity = parseStatsGranularity(granularityRaw, range).bind()
+            val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
+            val resolvedViewer = scopeSupport.resolveViewer(principal, viewerId, normalizedServerId).bind()
+            val key =
+                StatsCacheKey(
+                    generation = generation,
+                    endpoint = StatsCacheEndpoint.User,
+                    serverId = normalizedServerId,
+                    scopedUserIds = resolvedViewer.targetMediaUserIds,
+                    viewerId = viewerId,
+                    period = range.label,
+                    metric = parseMetric(metricRaw).bind(),
+                    utcDay = scopeSupport.rollingWindowDay(range, effectiveZone),
+                    timeZoneId = normalizedTimeZoneId(effectiveZone),
+                    variant = granularity.code,
+                )
+            key to (effectiveZone to resolvedViewer)
+        }
 
     @Suppress("LongParameterList")
     suspend fun getHeatmapStats(
@@ -157,6 +260,35 @@ class StatsOverviewService(
         tzRaw: String? = null,
     ): Either<MiruError, HeatmapStatsResponse> =
         scopeSupport.cachedStats(compute = { computeHeatmapStats(principal, rangeRaw, userId, metricRaw, serverId, tzRaw) }) { generation ->
+            resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun getHeatmapStatsEncoded(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        serverId: String? = null,
+        tzRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<HeatmapStatsResponse>> =
+        scopeSupport.cachedStatsEncoded(
+            compute = { computeHeatmapStats(principal, rangeRaw, userId, metricRaw, serverId, tzRaw) },
+        ) { generation ->
+            resolveHeatmapCacheKey(principal, rangeRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveHeatmapCacheKey(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        serverId: String?,
+        tzRaw: String?,
+        generation: Long,
+    ): Either<MiruError, StatsCacheKey<HeatmapStatsResponse>> =
+        either {
             val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
             StatsCacheKey(
                 generation = generation,
@@ -180,6 +312,30 @@ class StatsOverviewService(
         serverId: String? = null,
     ): Either<MiruError, ClientStatsResponse> =
         scopeSupport.cachedStats(compute = { computeClientStats(principal, rangeRaw, userId, metricRaw, serverId) }) { generation ->
+            resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind()
+        }
+
+    suspend fun getClientStatsEncoded(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError, StatsHttpResponse<ClientStatsResponse>> =
+        scopeSupport.cachedStatsEncoded(compute = { computeClientStats(principal, rangeRaw, userId, metricRaw, serverId) }) { generation ->
+            resolveClientCacheKey(principal, rangeRaw, userId, metricRaw, serverId, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveClientCacheKey(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        serverId: String?,
+        generation: Long,
+    ): Either<MiruError, StatsCacheKey<ClientStatsResponse>> =
+        either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             StatsCacheKey(
                 generation = generation,
@@ -205,6 +361,35 @@ class StatsOverviewService(
         scopeSupport.cachedStats(
             compute = { computeTranscodeCausesStats(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId) },
         ) { generation ->
+            resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    suspend fun getTranscodeCausesStatsEncoded(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String? = null,
+        metricRaw: String? = null,
+        scopeRaw: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError, StatsHttpResponse<TranscodeCausesStatsResponse>> =
+        scopeSupport.cachedStatsEncoded(
+            compute = { computeTranscodeCausesStats(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId) },
+        ) { generation ->
+            resolveTranscodeCausesCacheKey(principal, rangeRaw, userId, metricRaw, scopeRaw, serverId, generation).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveTranscodeCausesCacheKey(
+        principal: MiruPrincipal,
+        rangeRaw: String?,
+        userId: String?,
+        metricRaw: String?,
+        scopeRaw: String?,
+        serverId: String?,
+        generation: Long,
+    ): Either<MiruError, StatsCacheKey<TranscodeCausesStatsResponse>> =
+        either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             val scope =
                 TranscodeCausesScope.parse(scopeRaw)
@@ -234,18 +419,22 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
+        granularityRaw: String? = null,
         preloadedZone: ZoneId? = null,
     ): Either<MiruError, OverviewStatsResponse> =
         either {
             val nowMs = clock()
             val range = parseStatsRange(rangeRaw, nowMs = nowMs).bind()
             val metric = parseMetric(metricRaw).bind()
+            val granularity = parseStatsGranularity(granularityRaw, range).bind()
+            val isDaily = granularity == StatsGranularity.DAY
             val effectiveZone = preloadedZone ?: scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
             val useLocalDailyBuckets = !isUtcZone(effectiveZone)
             val normalizedServerId = normalizeOptionalId(serverId)
             val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
             val sortMetric = metric.toTopMediaSortMetric()
-            val includeDailyMedia = range.label in SHORT_DAILY_MEDIA_RANGES
+            val includeDailyMedia = isDaily && range.label in SHORT_DAILY_MEDIA_RANGES
+            val includePerDayUsers = isDaily
 
             // Run overview DB reads on a single read-pool connection (consistent snapshot and avoids exhausting SQLite's read pool).
             transactionRunner
@@ -263,7 +452,7 @@ class StatsOverviewService(
                                 serverId = normalizedServerId,
                                 userIds = scopedUserIds,
                                 fromMs = range.fromMs,
-                                includePerDayUsers = true,
+                                includePerDayUsers = includePerDayUsers,
                                 includeDailyBuckets = !useLocalDailyBuckets,
                             ).bind()
                     val topMedia =
@@ -291,15 +480,27 @@ class StatsOverviewService(
                         }
                     val localLongRangeBuckets =
                         if (!includeDailyMedia && useLocalDailyBuckets) {
-                            aggregateLocalDailyUserBuckets(
-                                analyticsQueryRepository = analyticsQueryRepository,
-                                serverId = normalizedServerId,
-                                userIds = scopedUserIds,
-                                fromMs = range.fromMs,
-                                toMs = null,
-                                zone = effectiveZone,
-                                nowMs = nowMs,
-                            ).bind()
+                            if (includePerDayUsers) {
+                                aggregateLocalDailyUserBuckets(
+                                    analyticsQueryRepository = analyticsQueryRepository,
+                                    serverId = normalizedServerId,
+                                    userIds = scopedUserIds,
+                                    fromMs = range.fromMs,
+                                    toMs = null,
+                                    zone = effectiveZone,
+                                    nowMs = nowMs,
+                                ).bind()
+                            } else {
+                                aggregateLocalDailyBuckets(
+                                    analyticsQueryRepository = analyticsQueryRepository,
+                                    serverId = normalizedServerId,
+                                    userIds = scopedUserIds,
+                                    fromMs = range.fromMs,
+                                    toMs = null,
+                                    zone = effectiveZone,
+                                    nowMs = nowMs,
+                                ).bind()
+                            }
                         } else {
                             null
                         }
@@ -310,17 +511,31 @@ class StatsOverviewService(
                             else -> localLongRangeBuckets ?: dailyPlayback.dailyBuckets
                         }
 
-                    val rawActiveUserIds = effectiveDailyBuckets.mapNotNullTo(HashSet()) { it.userId }
+                    val rawActiveUserIds =
+                        if (includePerDayUsers) {
+                            effectiveDailyBuckets.mapNotNullTo(HashSet()) { it.userId }
+                        } else {
+                            analyticsQueryRepository
+                                .listActiveUserIds(
+                                    serverId = normalizedServerId,
+                                    userIds = scopedUserIds,
+                                    fromMs = range.fromMs,
+                                ).bind()
+                        }
                     val activeUserCount = rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
                     val usersById =
-                        ViewerIdentityResolver
-                            .resolveOverviewViewerMap(
-                                userRepository = userRepository,
-                                authAccountRepository = authAccountRepository,
-                                rawUserIds = rawActiveUserIds,
-                                serverId = normalizedServerId,
-                                preloadedLinks = allLinks,
-                            ).bind()
+                        if (includePerDayUsers) {
+                            ViewerIdentityResolver
+                                .resolveOverviewViewerMap(
+                                    userRepository = userRepository,
+                                    authAccountRepository = authAccountRepository,
+                                    rawUserIds = rawActiveUserIds,
+                                    serverId = normalizedServerId,
+                                    preloadedLinks = allLinks,
+                                ).bind()
+                        } else {
+                            emptyMap()
+                        }
                     val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
 
                     // Batch top-media and daily-media live target lookups into a single pass over media_items_cache.
@@ -343,20 +558,28 @@ class StatsOverviewService(
                     val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
 
                     val playsPerDay =
-                        buildDailyPlayStatsFromRollup(
-                            dailyBuckets = effectiveDailyBuckets,
-                            usersById = usersById,
-                            metric = metric,
-                            canonicalUserIdFor = canonicalUserIdFor,
-                            dailyMedia = dailyMedia,
-                            mediaAvailability = mediaAvailability,
-                            fallbackServerId = normalizedServerId,
-                        )
+                        if (isDaily) {
+                            buildDailyPlayStatsFromRollup(
+                                dailyBuckets = effectiveDailyBuckets,
+                                usersById = usersById,
+                                metric = metric,
+                                canonicalUserIdFor = canonicalUserIdFor,
+                                dailyMedia = dailyMedia,
+                                mediaAvailability = mediaAvailability,
+                                fallbackServerId = normalizedServerId,
+                            )
+                        } else {
+                            buildCoarsePlayStatsFromRollup(
+                                dailyBuckets = effectiveDailyBuckets,
+                                granularity = granularity,
+                            )
+                        }
 
                     OverviewStatsResponse(
                         range = range.label,
                         fromMs = range.fromMs,
                         timeZone = normalizedTimeZoneId(effectiveZone),
+                        granularity = granularity.code,
                         totalPlays = decisionSummary.totalPlays,
                         totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                         activeUsers = activeUserCount,
@@ -376,6 +599,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
+        granularityRaw: String? = null,
         preloadedZone: ZoneId? = null,
         preloadedViewer: app.hononeko.miru.service.ResolvedViewer? = null,
     ): Either<MiruError, UserStatsResponse> =
@@ -400,6 +624,8 @@ class StatsOverviewService(
 
             val range = parseStatsRange(rangeRaw, nowMs = clock()).bind()
             val metric = parseMetric(metricRaw).bind()
+            val granularity = parseStatsGranularity(granularityRaw, range).bind()
+            val isDaily = granularity == StatsGranularity.DAY
             val effectiveZone = preloadedZone ?: scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
             val useLocalDailyBuckets = !isUtcZone(effectiveZone)
             val userBundle =
@@ -410,6 +636,7 @@ class StatsOverviewService(
                     range = range,
                     sortMetric = metric.toTopMediaSortMetric(),
                     zone = effectiveZone,
+                    includeDailyMedia = isDaily && range.label in SHORT_DAILY_MEDIA_RANGES,
                 ).bind()
             val dailyPlayback = userBundle.daily.bind()
             val dimensions = userBundle.dimensions.bind()
@@ -451,19 +678,26 @@ class StatsOverviewService(
             dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
             val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
 
-            val playsPerDay =
-                buildDailyPlayStatsFromRollup(
-                    dailyBuckets = effectiveDailyBuckets,
-                    usersById = mapOf(resolved.canonicalId to canonicalViewerRecord),
-                    metric = metric,
-                    fixedCanonicalUserId = resolved.canonicalId,
-                    dailyMedia = dailyMedia,
-                    mediaAvailability = mediaAvailability,
-                    fallbackServerId = normalizedServerId,
-                )
             val epochDays = effectiveDailyBuckets.mapTo(HashSet()) { it.utcDay }
             val longestStreak = computeLongestStreakFromEpochDays(epochDays)
-            val maxDailyPlays = playsPerDay.maxOfOrNull { it.playCount.toInt() } ?: 0
+            val maxDailyPlays = computeMaxDailyPlays(effectiveDailyBuckets)
+            val playsPerDay =
+                if (isDaily) {
+                    buildDailyPlayStatsFromRollup(
+                        dailyBuckets = effectiveDailyBuckets,
+                        usersById = mapOf(resolved.canonicalId to canonicalViewerRecord),
+                        metric = metric,
+                        fixedCanonicalUserId = resolved.canonicalId,
+                        dailyMedia = dailyMedia,
+                        mediaAvailability = mediaAvailability,
+                        fallbackServerId = normalizedServerId,
+                    )
+                } else {
+                    buildCoarsePlayStatsFromRollup(
+                        dailyBuckets = effectiveDailyBuckets,
+                        granularity = granularity,
+                    )
+                }
 
             UserStatsResponse(
                 userId = resolved.canonicalId,
@@ -473,6 +707,7 @@ class StatsOverviewService(
                 range = range.label,
                 fromMs = range.fromMs,
                 timeZone = normalizedTimeZoneId(effectiveZone),
+                granularity = granularity.code,
                 totalPlays = decisionSummary.totalPlays,
                 totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
                 averageCompletionPercent = decisionSummary.averageCompletionPercent,
@@ -728,8 +963,8 @@ class StatsOverviewService(
         range: StatsRange,
         sortMetric: TopMediaSortMetric,
         zone: ZoneId,
+        includeDailyMedia: Boolean,
     ): Either<MiruError, UserStatsQueryResults> {
-        val includeDailyMedia = range.label in SHORT_DAILY_MEDIA_RANGES
         val useLocalDailyBuckets = !isUtcZone(zone)
         val nowMs = clock()
         // Run user-stats queries on a single read-pool connection (atomic snapshot, avoids exhausting SQLite's read pool).

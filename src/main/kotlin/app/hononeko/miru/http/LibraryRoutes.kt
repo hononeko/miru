@@ -196,13 +196,13 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 libraryQueryService
-                    .getStorageRoi(
+                    .getStorageRoiEncoded(
                         principal = principal,
                         serverId = query["serverId"],
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondEither(result)
+        call.respondCachedStats(result)
     }
 
     get("/{id}/storage-roi") {
@@ -212,14 +212,14 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 libraryQueryService
-                    .getSectionStorageRoi(
+                    .getSectionStorageRoiEncoded(
                         principal = principal,
                         sectionId = sectionId,
                         serverId = query["serverId"],
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondEither(result)
+        call.respondCachedStats(result)
     }
 
     get("/{id}/stale") {

@@ -75,6 +75,7 @@ export type HistoryListResponse = Schemas['HistoryListResponse'];
 export type HistoryFilterOptionsResponse = Schemas['HistoryFilterOptionsResponse'];
 export type HistoryDetailResponse = Schemas['HistoryDetailResponse'];
 
+export type StatsGranularity = Schemas['StatsGranularity'];
 export type DailyMediaPlayDto = Schemas['DailyMediaPlayDto'];
 export type DailyUserPlayDto = Schemas['DailyUserPlayDto'];
 export type DailyPlayStatDto = Schemas['DailyPlayStatDto'];

@@ -38,11 +38,12 @@ data class ServerInstanceConnectionConfig(
     val pollIntervalSeconds: Int,
     val websocketEnabled: Boolean,
     val clientIdentifier: String? = null,
+    val requestTimeoutSeconds: Int = ServerRuntimeOptions.DEFAULT_REQUEST_TIMEOUT_SECONDS,
 ) {
     override fun toString(): String =
         "ServerInstanceConnectionConfig(baseUrl=$baseUrl, secret=***, " +
-            "pollIntervalSeconds=$pollIntervalSeconds, websocketEnabled=$websocketEnabled, " +
-            "clientIdentifier=$clientIdentifier)"
+            "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
+            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
 }
 
 /**
@@ -57,12 +58,15 @@ data class StaticServerConfig(
     val slug: String? = null,
     val externalUrl: String? = null,
     val pollIntervalOverrideSeconds: Int? = null,
+    val requestTimeoutOverrideSeconds: Int? = null,
     val websocketEnabledOverride: Boolean? = null,
 ) {
     override fun toString(): String =
         "StaticServerConfig(envKey=$envKey, baseUrl=$baseUrl, secret=***, " +
             "name=$name, slug=$slug, externalUrl=$externalUrl, clientIdentifier=$clientIdentifier, " +
-            "pollIntervalOverrideSeconds=$pollIntervalOverrideSeconds, websocketEnabledOverride=$websocketEnabledOverride)"
+            "pollIntervalOverrideSeconds=$pollIntervalOverrideSeconds, " +
+            "requestTimeoutOverrideSeconds=$requestTimeoutOverrideSeconds, " +
+            "websocketEnabledOverride=$websocketEnabledOverride)"
 }
 
 /**
@@ -70,6 +74,7 @@ data class StaticServerConfig(
  */
 data class ServerRuntimeOptions(
     val pollIntervalSeconds: Int = DEFAULT_POLL_INTERVAL_SECONDS,
+    val requestTimeoutSeconds: Int = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     val websocketEnabled: Boolean = true,
     val defaultClientIdentifier: String? = null,
     val staticConfig: StaticServerConfig? = null,
@@ -77,6 +82,7 @@ data class ServerRuntimeOptions(
 ) {
     companion object {
         const val DEFAULT_POLL_INTERVAL_SECONDS = 15
+        const val DEFAULT_REQUEST_TIMEOUT_SECONDS = 15
     }
 }
 

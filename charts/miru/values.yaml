@@ -285,6 +285,8 @@ security:
 mediaServers:
   # -- Global default session poll interval in seconds when a server does not set its own override (>= 5).
   pollIntervalSeconds: 20
+  # -- Global default HTTP request timeout in seconds for upstream media server API calls (5..120).
+  requestTimeoutSeconds: 15
   # -- Global default for real-time WebSocket listeners when a server does not set its own override.
   websocketEnabled: true
   # -- Maximum number of simultaneously monitored media servers (1..50).
@@ -302,6 +304,7 @@ mediaServers:
   #     slug: "home"
   #     externalUrl: ""
   #     # pollIntervalSeconds: 20
+  #     # requestTimeoutSeconds: 15
   #     # websocketEnabled: true
   #     # clientIdentifier: ""
 

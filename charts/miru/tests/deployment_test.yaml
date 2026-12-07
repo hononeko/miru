@@ -287,6 +287,7 @@ tests:
     set:
       mediaServers:
         pollIntervalSeconds: 15
+        requestTimeoutSeconds: 30
         websocketEnabled: true
         maxServers: 8
         plexTvBaseUrl: https://plex.tv
@@ -298,6 +299,7 @@ tests:
             name: Home Plex
             slug: home
             pollIntervalSeconds: 10
+            requestTimeoutSeconds: 45
           - key: studio
             type: jellyfin
             url: http://jellyfin:8096
@@ -308,6 +310,10 @@ tests:
         equal:
           path: data.MEDIA_SERVERS_POLL_INTERVAL_SECONDS
           value: "15"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS
+          value: "30"
       - template: templates/configmap.yaml
         equal:
           path: data.MIRU_MAX_MEDIA_SERVERS
@@ -332,6 +338,10 @@ tests:
         equal:
           path: data.MEDIA_SERVER_HOME_POLL_INTERVAL_SECONDS
           value: "10"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.MEDIA_SERVER_HOME_REQUEST_TIMEOUT_SECONDS
+          value: "45"
       - template: templates/configmap.yaml
         equal:
           path: data.MEDIA_SERVER_STUDIO_TYPE

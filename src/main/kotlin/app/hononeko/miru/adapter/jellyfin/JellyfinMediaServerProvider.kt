@@ -25,6 +25,7 @@ private val jellyfinProviderLogger =
 fun JellyfinConfig.toRuntimeOptions(): ServerRuntimeOptions =
     ServerRuntimeOptions(
         pollIntervalSeconds = pollIntervalSeconds,
+        requestTimeoutSeconds = requestTimeoutSeconds,
         websocketEnabled = websocketEnabled,
         defaultClientIdentifier = clientIdentifier,
         staticConfig =
@@ -67,6 +68,7 @@ class JellyfinMediaServerProvider(
                 baseUrl = config.baseUrl,
                 apiKey = config.secret,
                 pollIntervalSeconds = config.pollIntervalSeconds,
+                requestTimeoutSeconds = config.requestTimeoutSeconds,
                 websocketEnabled = config.websocketEnabled,
                 clientIdentifier = config.clientIdentifier ?: defaultDeviceId,
             )
@@ -74,6 +76,7 @@ class JellyfinMediaServerProvider(
         val restClient =
             createJellyfinHttpClient(
                 engine = restEngine,
+                requestTimeoutMs = config.requestTimeoutSeconds * MILLIS_PER_SECOND,
                 allowedOrigins = jellyfinAllowedRestOrigins(runtimeConfig.baseUrl),
             )
         val wsClient =
@@ -153,5 +156,6 @@ class JellyfinMediaServerProvider(
 
     companion object {
         const val DISPLAY_NAME = "Jellyfin"
+        private const val MILLIS_PER_SECOND = 1_000L
     }
 }

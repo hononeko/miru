@@ -67,6 +67,7 @@ data class PlexConfig(
     val baseUrl: String = "",
     val token: String = "",
     val pollIntervalSeconds: Int = 20,
+    val requestTimeoutSeconds: Int = MediaServersConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS,
     val websocketEnabled: Boolean = true,
     val clientIdentifier: String? = null,
     val plexTvBaseUrl: String = DEFAULT_PLEX_TV_BASE_URL,
@@ -76,7 +77,7 @@ data class PlexConfig(
 
     override fun toString(): String =
         "PlexConfig(baseUrl=$baseUrl, token=***, pollIntervalSeconds=$pollIntervalSeconds, " +
-            "websocketEnabled=$websocketEnabled, " +
+            "requestTimeoutSeconds=$requestTimeoutSeconds, websocketEnabled=$websocketEnabled, " +
             "clientIdentifier=$clientIdentifier, plexTvBaseUrl=$plexTvBaseUrl)"
 
     companion object {
@@ -88,6 +89,7 @@ data class JellyfinConfig(
     val baseUrl: String = "",
     val apiKey: String = "",
     val pollIntervalSeconds: Int = 20,
+    val requestTimeoutSeconds: Int = MediaServersConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS,
     val websocketEnabled: Boolean = true,
     val clientIdentifier: String? = null,
 ) {
@@ -96,7 +98,8 @@ data class JellyfinConfig(
 
     override fun toString(): String =
         "JellyfinConfig(baseUrl=$baseUrl, apiKey=***, pollIntervalSeconds=$pollIntervalSeconds, " +
-            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
+            "requestTimeoutSeconds=$requestTimeoutSeconds, websocketEnabled=$websocketEnabled, " +
+            "clientIdentifier=$clientIdentifier)"
 }
 
 data class SessionConfig(

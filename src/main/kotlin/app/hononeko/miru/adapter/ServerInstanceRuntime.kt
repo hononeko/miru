@@ -53,6 +53,153 @@ import kotlin.time.Duration.Companion.seconds
 
 private val runtimeLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.ServerInstanceRuntime")
 
+internal data class ReachabilityTransition(
+    val previousReachable: Boolean?,
+    val effectiveSignal: ReconcileHealthSignal,
+    val recoveredFromFailure: Boolean,
+)
+
+/**
+ * Hysteresis state machine for UI/API server reachability.
+ *
+ * Background reconcile failures on a previously-healthy server keep `reachable = true` until
+ * [failureThreshold] consecutive failures or [failureWindowMs] of sustained failures elapse,
+ * preventing transient timeouts from flapping servers offline. Auth failures, initial failures
+ * before a server has ever succeeded, and explicit live admin health checks update reachability
+ * immediately.
+ */
+internal class ServerReachabilityTracker(
+    private val failureThreshold: Int = DEFAULT_UNHEALTHY_FAILURE_THRESHOLD,
+    private val failureWindowMs: Long = DEFAULT_UNHEALTHY_WINDOW_MS,
+) {
+    init {
+        require(failureThreshold >= 1) { "failureThreshold must be >= 1" }
+        require(failureWindowMs >= 0L) { "failureWindowMs must be >= 0" }
+    }
+
+    private val lock = Any()
+    private var hasEverSucceeded = false
+    private var consecutiveFailures = 0
+    private var firstFailureAtMs: Long? = null
+    private var current: ReconcileHealthSignal? = null
+
+    fun currentHealth(): ReconcileHealthSignal? = synchronized(lock) { current }
+
+    fun hasPendingFailuresOrOffline(): Boolean =
+        synchronized(lock) {
+            current?.reachable == false || consecutiveFailures > 0
+        }
+
+    fun reset() {
+        synchronized(lock) {
+            hasEverSucceeded = false
+            consecutiveFailures = 0
+            firstFailureAtMs = null
+            current = null
+        }
+    }
+
+    fun recordReconcileOutcome(
+        outcome: Either<MiruError, Unit>,
+        nowMs: Long,
+        serverId: String?,
+    ): ReachabilityTransition =
+        synchronized(lock) {
+            val previousReachable = current?.reachable
+            val hadPriorFailure = previousReachable == false || consecutiveFailures > 0
+            val next =
+                outcome.fold(
+                    ifRight = {
+                        hasEverSucceeded = true
+                        consecutiveFailures = 0
+                        firstFailureAtMs = null
+                        ReconcileHealthSignal(
+                            reachable = true,
+                            errorMessage = null,
+                            timestampMs = nowMs,
+                            serverId = serverId,
+                        )
+                    },
+                    ifLeft = { err ->
+                        consecutiveFailures++
+                        val firstFail = firstFailureAtMs ?: nowMs.also { firstFailureAtMs = it }
+                        val isAuthError = err is MiruError.UpstreamAuthError
+                        val thresholdReached =
+                            consecutiveFailures >= failureThreshold ||
+                                (nowMs - firstFail) >= failureWindowMs
+                        if (isAuthError || !hasEverSucceeded || thresholdReached) {
+                            ReconcileHealthSignal(
+                                reachable = false,
+                                errorMessage = err.message,
+                                timestampMs = nowMs,
+                                serverId = serverId,
+                            )
+                        } else {
+                            ReconcileHealthSignal(
+                                reachable = true,
+                                errorMessage = null,
+                                timestampMs = current?.timestampMs ?: nowMs,
+                                serverId = serverId ?: current?.serverId,
+                            )
+                        }
+                    },
+                )
+            current = next
+            ReachabilityTransition(
+                previousReachable = previousReachable,
+                effectiveSignal = next,
+                recoveredFromFailure = outcome.isRight() && hadPriorFailure,
+            )
+        }
+
+    fun recordLiveHealthCheck(
+        outcome: Either<MiruError, ServerIdentity>,
+        nowMs: Long,
+        serverId: String?,
+    ): ReachabilityTransition =
+        synchronized(lock) {
+            val previousReachable = current?.reachable
+            val hadPriorFailure = previousReachable == false || consecutiveFailures > 0
+            val next =
+                outcome.fold(
+                    ifRight = {
+                        hasEverSucceeded = true
+                        consecutiveFailures = 0
+                        firstFailureAtMs = null
+                        ReconcileHealthSignal(
+                            reachable = true,
+                            errorMessage = null,
+                            timestampMs = nowMs,
+                            serverId = serverId,
+                        )
+                    },
+                    ifLeft = { err ->
+                        consecutiveFailures = maxOf(consecutiveFailures + 1, failureThreshold)
+                        if (firstFailureAtMs == null) {
+                            firstFailureAtMs = nowMs
+                        }
+                        ReconcileHealthSignal(
+                            reachable = false,
+                            errorMessage = err.message,
+                            timestampMs = nowMs,
+                            serverId = serverId,
+                        )
+                    },
+                )
+            current = next
+            ReachabilityTransition(
+                previousReachable = previousReachable,
+                effectiveSignal = next,
+                recoveredFromFailure = outcome.isRight() && hadPriorFailure,
+            )
+        }
+
+    companion object {
+        const val DEFAULT_UNHEALTHY_FAILURE_THRESHOLD = 3
+        const val DEFAULT_UNHEALTHY_WINDOW_MS = 60_000L
+    }
+}
+
 /**
  * Provider-agnostic runtime managing a single media server instance's adapter, notification source,
  * [SessionReconciler], [SessionStateEngine], and attached sync workers ([LibraryStatsCollector] and
@@ -159,8 +306,7 @@ class ServerInstanceRuntime(
     @Volatile
     private var activeWebsocketEnabled: Boolean = options.websocketEnabled
 
-    @Volatile
-    private var latestReconcileHealth: ReconcileHealthSignal? = null
+    private val reachabilityTracker = ServerReachabilityTracker()
 
     @Volatile
     private var activeCredentialSource: CredentialSource = CredentialSource.NOT_CONFIGURED
@@ -258,7 +404,7 @@ class ServerInstanceRuntime(
     override fun connectionState(): ConnectionState =
         activePipeline?.connection?.notificationSource?.connectionState?.value ?: ConnectionState.Disconnected
 
-    override fun lastReconcileHealth(): ReconcileHealthSignal? = latestReconcileHealth
+    override fun lastReconcileHealth(): ReconcileHealthSignal? = reachabilityTracker.currentHealth()
 
     override suspend fun currentServerName(): String? = currentServerSummary()?.name ?: options.staticConfig?.name
 
@@ -416,31 +562,11 @@ class ServerInstanceRuntime(
         if (!isConfigured()) return
         val nowMs = clock()
         val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
-        val previousHealth = latestReconcileHealth
-        val signal =
-            outcome.fold(
-                ifLeft = { err ->
-                    ReconcileHealthSignal(
-                        reachable = false,
-                        errorMessage = err.message,
-                        timestampMs = nowMs,
-                        serverId = resolvedServerId,
-                    )
-                },
-                ifRight = {
-                    ReconcileHealthSignal(
-                        reachable = true,
-                        errorMessage = null,
-                        timestampMs = nowMs,
-                        serverId = resolvedServerId,
-                    )
-                },
-            )
-        latestReconcileHealth = signal
-        if (previousHealth?.reachable != signal.reachable) {
+        val transition = reachabilityTracker.recordLiveHealthCheck(outcome = outcome, nowMs = nowMs, serverId = resolvedServerId)
+        if (transition.previousReachable != transition.effectiveSignal.reachable) {
             _statusChanges.tryEmit(Unit)
         }
-        if (previousHealth?.reachable == false && signal.reachable) {
+        if (transition.recoveredFromFailure) {
             activePipeline?.connection?.notificationSource?.wakeUp()
         }
     }
@@ -460,7 +586,7 @@ class ServerInstanceRuntime(
         activeBaseUrl = null
         activeMachineId = null
         cachedServerId = targetServerId
-        latestReconcileHealth = null
+        reachabilityTracker.reset()
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
         activePollIntervalSeconds = options.pollIntervalSeconds
         activeWebsocketEnabled = options.websocketEnabled
@@ -535,6 +661,7 @@ class ServerInstanceRuntime(
                 pollIntervalSeconds = pollIntervalSeconds,
                 websocketEnabled = websocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
+                requestTimeoutSeconds = options.staticConfig?.requestTimeoutOverrideSeconds ?: options.requestTimeoutSeconds,
             )
         val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
@@ -574,7 +701,7 @@ class ServerInstanceRuntime(
         activePollIntervalSeconds = pollIntervalSeconds
         activeWebsocketEnabled = websocketEnabled
         cachedServerId = serverId
-        latestReconcileHealth = null
+        reachabilityTracker.reset()
         adapter.setDelegate(connection.adapter)
 
         notificationSource?.start()
@@ -642,7 +769,7 @@ class ServerInstanceRuntime(
                         wsDisconnectSignals.tryEmit(Unit)
                     }
                     if (state == ConnectionState.Connected && prev != ConnectionState.Connected &&
-                        latestReconcileHealth?.reachable == false
+                        reachabilityTracker.hasPendingFailuresOrOffline()
                     ) {
                         wsConnectSignals.tryEmit(Unit)
                     }
@@ -681,8 +808,7 @@ class ServerInstanceRuntime(
             onReconcileOutcome = { outcome ->
                 val nowMs = clock()
                 val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
-                val previousHealth = latestReconcileHealth
-                val signal =
+                val rawSignal =
                     outcome.fold(
                         ifLeft = { err ->
                             ReconcileHealthSignal(
@@ -701,12 +827,17 @@ class ServerInstanceRuntime(
                             )
                         },
                     )
-                latestReconcileHealth = signal
-                _reconcileHealth.tryEmit(signal)
-                if (previousHealth?.reachable != signal.reachable) {
+                val transition =
+                    reachabilityTracker.recordReconcileOutcome(
+                        outcome = outcome,
+                        nowMs = nowMs,
+                        serverId = resolvedServerId,
+                    )
+                _reconcileHealth.tryEmit(rawSignal)
+                if (transition.previousReachable != transition.effectiveSignal.reachable) {
                     _statusChanges.tryEmit(Unit)
                 }
-                if (previousHealth?.reachable == false && signal.reachable) {
+                if (transition.recoveredFromFailure) {
                     notificationSource?.wakeUp()
                 }
             },

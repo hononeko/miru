@@ -941,24 +941,53 @@ class LibraryStatsCollector(
             }
 
             launch(CoroutineName("library-sync-actor")) {
-                runSafeSync("initial sync") { syncInitial() }
+                var consecutiveTimelineFailures = 0
+                var timelineBackoffUntilMs = 0L
+                if (runSafeSync("initial sync") { syncInitial() }) {
+                    consecutiveTimelineFailures = 0
+                    timelineBackoffUntilMs = 0L
+                }
                 while (true) {
                     select {
                         deepScanSignals.onReceive {
-                            runSafeSync("periodic deep scan") { syncDeep(sectionKeyFilter = null) }
+                            if (runSafeSync("periodic deep scan") { syncDeep(sectionKeyFilter = null) }) {
+                                consecutiveTimelineFailures = 0
+                                timelineBackoffUntilMs = 0L
+                            }
                         }
                         accessSyncSignals.onReceive {
                             runSafeAccessSync("periodic library access sync") { syncLibraryAccess() }
                         }
                         timelineSignals.onReceive {
-                            val (allSections, sections) = drainPendingSections()
-                            if (allSections) {
-                                runSafeSync("timeline fast count sync") { syncFastCounts(sectionKeyFilter = null) }
+                            val nowMs = clock()
+                            if (nowMs < timelineBackoffUntilMs) {
+                                logger.debug(
+                                    "Deferring library timeline sync during failure backoff (remainingMs={})",
+                                    timelineBackoffUntilMs - nowMs,
+                                )
                             } else {
-                                for (sectionKey in sections) {
-                                    runSafeSync("timeline incremental sync ($sectionKey)") {
-                                        syncTimelineIncremental(sectionKeyFilter = sectionKey)
+                                val (allSections, sections) = drainPendingSections()
+                                val allSucceeded =
+                                    if (allSections) {
+                                        runSafeSync("timeline fast count sync") { syncFastCounts(sectionKeyFilter = null) }
+                                    } else {
+                                        var ok = true
+                                        for (sectionKey in sections) {
+                                            if (!runSafeSync("timeline incremental sync ($sectionKey)") {
+                                                    syncTimelineIncremental(sectionKeyFilter = sectionKey)
+                                                }
+                                            ) {
+                                                ok = false
+                                            }
+                                        }
+                                        ok
                                     }
+                                if (allSucceeded) {
+                                    consecutiveTimelineFailures = 0
+                                    timelineBackoffUntilMs = 0L
+                                } else {
+                                    consecutiveTimelineFailures++
+                                    timelineBackoffUntilMs = clock() + computeTimelineBackoffMs(consecutiveTimelineFailures)
                                 }
                             }
                         }
@@ -1005,11 +1034,16 @@ class LibraryStatsCollector(
             all to keys
         }
 
+    private fun computeTimelineBackoffMs(consecutiveFailures: Int): Long {
+        val shift = minOf((consecutiveFailures - 1).coerceAtLeast(0), MAX_TIMELINE_BACKOFF_SHIFT)
+        return minOf(MAX_TIMELINE_FAILURE_BACKOFF_MS, BASE_TIMELINE_FAILURE_BACKOFF_MS shl shift)
+    }
+
     private suspend fun runSafeSync(
         label: String,
         block: suspend () -> Either<MiruError, LibrarySyncSummary>,
-    ) {
-        try {
+    ): Boolean {
+        return try {
             block().fold(
                 ifLeft = { error ->
                     if (error is MiruError.UpstreamUnavailable && error.message.contains("not configured", ignoreCase = true)) {
@@ -1017,6 +1051,7 @@ class LibraryStatsCollector(
                     } else {
                         logger.warn("Library {} failed: {}", label, error.message)
                     }
+                    false
                 },
                 ifRight = { summary ->
                     logger.debug(
@@ -1025,12 +1060,14 @@ class LibraryStatsCollector(
                         kv("sections", summary.syncedSections),
                         kv("items", summary.totalItemsSynced),
                     )
+                    true
                 },
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
             logger.error("Unexpected error during library {}", label, e)
+            false
         }
     }
 
@@ -1151,5 +1188,8 @@ class LibraryStatsCollector(
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
         private const val MILLIS_PER_SECOND = 1_000L
+        private const val BASE_TIMELINE_FAILURE_BACKOFF_MS = 30_000L
+        private const val MAX_TIMELINE_FAILURE_BACKOFF_MS = 300_000L
+        private const val MAX_TIMELINE_BACKOFF_SHIFT = 4
     }
 }

@@ -60,6 +60,7 @@ Miru can monitor multiple Plex and Jellyfin servers concurrently up to `MIRU_MAX
 | Variable | Default | Description |
 | --- | --- | --- |
 | `MEDIA_SERVERS_POLL_INTERVAL_SECONDS` | `20` | Default interval, in seconds, at which Miru re-fetches active sessions when a server's notification socket has been quiet. At least 5. Can be overridden per server. |
+| `MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS` | `15` | Default HTTP request timeout, in seconds, for upstream Plex and Jellyfin API calls. From `5` to `120`. Can be overridden per server. |
 | `MEDIA_SERVERS_WEBSOCKET_ENABLED` | `true` | `true` to receive live updates over each server's real-time WebSocket. `false` runs servers in polling-only mode by default. Can be overridden per server. |
 | `MIRU_MAX_MEDIA_SERVERS` | `10` | Maximum number of simultaneously monitored media servers (declarative + UI-connected combined), from `1` to `50`. Exceeding this limit fails startup for declarative servers and returns `409 Conflict` when adding servers via the Admin UI/API. |
 | `PLEX_TV_BASE_URL` | `https://plex.tv` | Base URL of the plex.tv API, used for sign-in, server discovery, users and avatars. Change it only to route plex.tv traffic through a proxy or a test double. |
@@ -77,6 +78,7 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 | `MEDIA_SERVER_<KEY>_SLUG` | *(auto-generated)* | Optional persistent URL-safe slug (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`) for external integrations. Must be unique across servers. |
 | `MEDIA_SERVER_<KEY>_EXTERNAL_URL` | *(none)* | Optional public `http://` or `https://` URL shown in deep links and webhook payloads. |
 | `MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS` | `MEDIA_SERVERS_POLL_INTERVAL_SECONDS` | Optional per-server polling interval override, in seconds. At least 5. |
+| `MEDIA_SERVER_<KEY>_REQUEST_TIMEOUT_SECONDS` | `MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS` | Optional per-server HTTP request timeout override, in seconds. From `5` to `120`. |
 | `MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED` | `MEDIA_SERVERS_WEBSOCKET_ENABLED` | Optional per-server WebSocket toggle (`true` or `false`). |
 | `MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER` | *(generated / `miru`)* | Optional client/device identifier presented to the media server. |
 

@@ -1,6 +1,7 @@
 package app.hononeko.miru.session
 
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
@@ -41,6 +42,8 @@ import java.util.concurrent.atomic.AtomicReference
 private const val MILLIS_PER_SECOND = 1_000L
 private const val SESSION_EVENT_BUFFER_CAPACITY = 256
 private const val DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS = 10_000L
+private val PLAYING_STATE = PlaybackState.PLAYING.name.lowercase()
+private val BUFFERING_STATE = PlaybackState.BUFFERING.name.lowercase()
 private val PAUSED_STATE = PlaybackState.PAUSED.name.lowercase()
 private val STOPPED_STATE = PlaybackState.STOPPED.name.lowercase()
 
@@ -69,11 +72,13 @@ class SessionStateEngine(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val userLastSeenThrottleMs: Long = DEFAULT_USER_LAST_SEEN_THROTTLE_MS,
     private val activeSessionPersistThrottleMs: Long = DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS,
+    private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
         require(userLastSeenThrottleMs >= 0L) { "userLastSeenThrottleMs must be >= 0" }
         require(activeSessionPersistThrottleMs >= 0L) { "activeSessionPersistThrottleMs must be >= 0" }
+        require(fastPathRevalidateIntervalMs >= 0L) { "fastPathRevalidateIntervalMs must be >= 0" }
     }
 
     private data class PublishedSnapshot(
@@ -87,6 +92,7 @@ class SessionStateEngine(
         val fromCrashRecovery: Boolean = false,
         val peakStreamTech: StreamTechRecord = record.streamTech,
         val lastPersistedAtMs: Long = record.lastSeenAtMs,
+        val lastFullReconcileAtMs: Long = record.lastSeenAtMs,
     )
 
     private class WorkingState(
@@ -162,6 +168,119 @@ class SessionStateEngine(
                 )
             },
             ifRight = { /* Events emitted after persistence succeeds */ },
+        )
+    }
+
+    /**
+     * Fast path for WebSocket progress/buffering notifications on an already-tracked session:
+     * updates `viewOffsetMs` and `playing`/`buffering` state in-place without forcing an upstream
+     * `/status/sessions` fetch, while still requiring a full revalidation every
+     * [fastPathRevalidateIntervalMs] and on session starts, stops, item changes, or pause transitions.
+     */
+    override suspend fun tryApplyPlayingEvent(event: MediaServerEvent.PlayingEvent): Boolean {
+        if (fastPathRevalidateIntervalMs <= 0L || event.state == PlaybackState.STOPPED) {
+            return false
+        }
+        val emitted =
+            mutex.withLock {
+                if (!recovered || tracked.isEmpty()) return false
+                val match = findUniqueTrackedSessionLocked(event) ?: return false
+                val (key, prev) = match
+                if (prev.fromCrashRecovery) return false
+                val nowMs = clock()
+                if (nowMs - prev.lastFullReconcileAtMs >= fastPathRevalidateIntervalMs) return false
+
+                val nextState = event.state.name.lowercase()
+                if (!isFastPathStateTransition(prev.record.state, nextState)) return false
+
+                applyFastPathPlayingUpdateLocked(key, prev, event, nextState, nowMs)
+            } ?: return true
+
+        _sessionEvents.emit(emitted)
+        return true
+    }
+
+    private fun findUniqueTrackedSessionLocked(
+        event: MediaServerEvent.PlayingEvent,
+    ): Map.Entry<ActiveSessionKey, TrackedSession>? {
+        var found: Map.Entry<ActiveSessionKey, TrackedSession>? = null
+        for (entry in tracked.entries) {
+            val key = entry.key
+            val matchesKey = key.sessionKey == event.sessionKey
+            val matchesRating = event.ratingKey == null || key.ratingKey == event.ratingKey
+            if (matchesKey && matchesRating) {
+                if (found != null) return null
+                found = entry
+            }
+        }
+        return found
+    }
+
+    private fun isFastPathStateTransition(
+        previousState: String,
+        nextState: String,
+    ): Boolean =
+        previousState == nextState ||
+            (previousState == PLAYING_STATE && nextState == BUFFERING_STATE) ||
+            (previousState == BUFFERING_STATE && nextState == PLAYING_STATE)
+
+    private suspend fun applyFastPathPlayingUpdateLocked(
+        key: ActiveSessionKey,
+        prev: TrackedSession,
+        event: MediaServerEvent.PlayingEvent,
+        nextState: String,
+        nowMs: Long,
+    ): SessionEvent.SessionUpdated? {
+        val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
+        val updated =
+            prev.record.copy(
+                state = nextState,
+                viewOffsetMs = event.viewOffsetMs ?: prev.record.viewOffsetMs,
+                lastSeenAtMs = nowMs,
+                pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                missedPolls = 0,
+            )
+        val shouldPersistSession = requiresActiveSessionPersist(prev, updated, nowMs)
+        val lastUserSeen = lastPersistedUserSeenMs[prev.record.userId]
+        val shouldPersistUser = lastUserSeen == null || nowMs - lastUserSeen >= userLastSeenThrottleMs
+
+        val working = snapshotWorkingStateLocked()
+        if (shouldPersistSession || shouldPersistUser) {
+            val persisted =
+                transactionRunner.withTransaction("session_fast_progress") {
+                    if (shouldPersistUser) {
+                        userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).bind()
+                    }
+                    if (shouldPersistSession) {
+                        activeSessionRepository.upsert(updated).bind()
+                    }
+                }
+            persisted.onLeft { error ->
+                logger.warn("Fast-path session progress persistence failed: {}", error.message)
+                return null
+            }
+            if (shouldPersistUser) {
+                working.lastPersistedUserSeenMs[prev.record.userId] = nowMs
+            }
+        }
+
+        working.tracked[key] =
+            prev.copy(
+                record = updated,
+                pausedDurationMs = totalPausedMs,
+                lastPersistedAtMs = if (shouldPersistSession) nowMs else prev.lastPersistedAtMs,
+            )
+        commitWorkingStateLocked(working)
+
+        return SessionEvent.SessionUpdated(
+            serverId = key.serverId,
+            key = key,
+            timestampMs = nowMs,
+            session = updated,
+            previousState = prev.record.state,
+            previousStreamDecision = prev.record.streamTech.streamDecision,
+            streamDecisionChanged = false,
+            liveTechnical = liveTechByKey[key],
         )
     }
 
@@ -404,6 +523,7 @@ class SessionStateEngine(
                     fromCrashRecovery = false,
                     peakStreamTech = moreConverted(prev.peakStreamTech, updated.streamTech),
                     lastPersistedAtMs = prev.lastPersistedAtMs,
+                    lastFullReconcileAtMs = nowMs,
                 )
             updatedEntries += key to (nextTracked to snapshot.technical)
             events +=
@@ -493,6 +613,7 @@ class SessionStateEngine(
                 pausedDurationMs = 0L,
                 fromCrashRecovery = false,
                 lastPersistedAtMs = nowMs,
+                lastFullReconcileAtMs = nowMs,
             )
         working.liveTechByKey[key] = snapshot.technical
         working.sessionSetChanged = true
@@ -567,6 +688,7 @@ class SessionStateEngine(
                 fromCrashRecovery = false,
                 peakStreamTech = moreConverted(prev.peakStreamTech, updated.streamTech),
                 lastPersistedAtMs = if (shouldPersist) nowMs else prev.lastPersistedAtMs,
+                lastFullReconcileAtMs = nowMs,
             )
         working.liveTechByKey[prev.record.key] = snapshot.technical
 
@@ -948,6 +1070,7 @@ class SessionStateEngine(
     companion object {
         const val DEFAULT_MISSED_POLLS_THRESHOLD = 2
         const val DEFAULT_USER_LAST_SEEN_THROTTLE_MS = 60_000L
+        const val DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS = 60_000L
         private const val LOCAL_OWNER_EXTERNAL_ID = "1"
     }
 }

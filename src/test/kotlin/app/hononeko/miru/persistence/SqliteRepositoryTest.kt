@@ -177,15 +177,25 @@ class SqliteRepositoryTest :
             ) shouldContain "USING INDEX idx_playback_history_stopped_at"
             plan(
                 "SELECT stopped_at_ms, watched_duration_sec FROM playback_history WHERE stopped_at_ms >= 1 AND stopped_at_ms <= 2",
-            ) shouldContain "USING COVERING INDEX idx_playback_history_stopped_"
+            ) shouldContain "USING COVERING INDEX idx_playback_history_stopped_dims"
             plan(
-                "SELECT rating_key, COUNT(*), SUM(watched_duration_sec) FROM playback_history " +
-                    "WHERE stopped_at_ms >= 1 AND stopped_at_ms <= 2 GROUP BY rating_key HAVING COUNT(*) >= 2",
-            ) shouldContain "USING COVERING INDEX idx_playback_history_stopped_rewatch"
+                "SELECT server_id, rating_key FROM playback_history " +
+                    "WHERE is_watched = 1 AND stopped_at_ms >= 1 AND stopped_at_ms <= 2 " +
+                    "GROUP BY server_id, rating_key HAVING COUNT(*) >= 2",
+            ) shouldContain "USING COVERING INDEX idx_playback_history_watched_rewatch"
             plan(
-                "SELECT rating_key, COUNT(*), SUM(watched_duration_sec) FROM playback_history " +
-                    "WHERE user_id = 'u-1' AND stopped_at_ms >= 1 GROUP BY rating_key HAVING COUNT(*) >= 2",
-            ) shouldContain "USING COVERING INDEX idx_playback_history_user_stopped_rewatch"
+                "SELECT server_id, rating_key FROM playback_history " +
+                    "WHERE user_id = 'u-1' AND is_watched = 1 AND stopped_at_ms >= 1 " +
+                    "GROUP BY server_id, rating_key HAVING COUNT(*) >= 2",
+            ) shouldContain "USING COVERING INDEX idx_playback_history_user_watched_rewatch"
+            val sectionFallbackPlan =
+                plan(
+                    "SELECT DISTINCT m.server_id, m.library_section_key " +
+                        "FROM history_media_dim m INNER JOIN playback_history p ON p.media_dim_id = m.id " +
+                        "WHERE m.rating_key = 'rk-1'",
+                )
+            sectionFallbackPlan shouldContain "idx_history_media_dim_rating_key"
+            sectionFallbackPlan shouldContain "USING COVERING INDEX idx_playback_history_media_stopped"
             plan("SELECT server_id, section_key FROM media_items_cache WHERE rating_key = 'rk-1'") shouldContain
                 "USING COVERING INDEX idx_media_items_cache_rating_key"
             // The plays that the stale media report aggregates per item, read in rating key order from the index alone

@@ -1,6 +1,7 @@
 package app.hononeko.miru
 
 import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -13,7 +14,16 @@ import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedPatternsService
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.resolveTautulliImportStagingDir
+import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.AdminImportRuntime
+import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
+import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
+import app.hononeko.miru.importer.tracearr.TracearrImporterService
+import app.hononeko.miru.importer.tracearr.TracearrPublicApiClient
+import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -24,6 +34,10 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.webhook.WebhookEmitter
+import org.slf4j.LoggerFactory
+
+private val serviceFactoryLogger = LoggerFactory.getLogger("app.hononeko.miru.ServiceFactories")
 
 /*
  * Factories of the services that name people across Miru's API, history and imports, kept apart from
@@ -145,9 +159,89 @@ internal fun createTautulliImporterService(
         defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         authAccountRepository = authAccountRepository,
         onAccountProfileChanged = onAccountProfileChanged,
-        onHistoryImported = {
-            wrappedSnapshotRepository?.deleteAll()
-            personalHighlightsSnapshotRepository?.deleteAll()
-            onHistoryOptimized()
-        },
+        onHistoryImported =
+            createPostImportInvalidator(
+                wrappedSnapshotRepository = wrappedSnapshotRepository,
+                personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+                onHistoryOptimized = onHistoryOptimized,
+                logger = serviceFactoryLogger,
+            ),
     )
+
+@Suppress("LongParameterList")
+internal fun createAdminImportRuntime(
+    appConfig: AppConfig,
+    databaseHandle: DatabaseHandle,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    mediaServerRepository: MediaServerRepository,
+    userRepository: UserRepository,
+    playbackHistoryRepository: PlaybackHistoryRepository,
+    authAccountRepository: AuthAccountRepository,
+    wrappedSnapshotRepository: WrappedSnapshotRepository,
+    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
+    webhookEmitter: WebhookEmitter,
+    onAccountProfileChanged: (String) -> Unit,
+): AdminImportRuntime {
+    val onHistoryOptimized: suspend () -> Unit = {
+        databaseHandle.optimizeQueryPlanner().fold(
+            ifLeft = { error ->
+                serviceFactoryLogger.warn("Failed to optimize SQLite query planner after import: {}", error.message)
+            },
+            ifRight = {},
+        )
+    }
+    val onHistoryImported =
+        createPostImportInvalidator(
+            wrappedSnapshotRepository = wrappedSnapshotRepository,
+            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+            onHistoryOptimized = onHistoryOptimized,
+            logger = serviceFactoryLogger,
+        )
+    val tautulliImporterService =
+        TautulliImporterService(
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            playbackHistoryRepository = playbackHistoryRepository,
+            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            authAccountRepository = authAccountRepository,
+            onAccountProfileChanged = onAccountProfileChanged,
+            onHistoryImported = onHistoryImported,
+        )
+    val tautulliImportJobManager =
+        TautulliImportJobManager(
+            tautulliImporterService = tautulliImporterService,
+            stagingDir = resolveTautulliImportStagingDir(appConfig),
+            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            webhookEmitter = webhookEmitter,
+        )
+    val tracearrImporterService =
+        TracearrImporterService(
+            dataSourceFactory =
+                TracearrDataSourceFactory { rawBaseUrl, rawApiToken ->
+                    TracearrPublicApiClient.create(
+                        rawBaseUrl = rawBaseUrl,
+                        rawApiToken = rawApiToken,
+                        engine = mediaServerHttpEngine.engine,
+                    )
+                },
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            playbackHistoryRepository = playbackHistoryRepository,
+            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            authAccountRepository = authAccountRepository,
+            onAccountProfileChanged = onAccountProfileChanged,
+            onHistoryImported = onHistoryImported,
+        )
+    val tracearrImportJobManager =
+        TracearrImportJobManager(
+            tracearrImporterService = tracearrImporterService,
+            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            webhookEmitter = webhookEmitter,
+        )
+    return AdminImportRuntime(
+        tautulliImporterService = tautulliImporterService,
+        tautulliImportJobManager = tautulliImportJobManager,
+        tracearrImportJobManager = tracearrImportJobManager,
+    )
+}

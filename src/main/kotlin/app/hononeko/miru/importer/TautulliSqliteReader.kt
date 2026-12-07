@@ -28,7 +28,7 @@ private val REQUIRED_TABLES =
         "session_history_media_info",
     )
 
-internal data class TautulliHistoryUserSummary(
+data class TautulliHistoryUserSummary(
     val externalUserId: String,
     val lastSeenAtMs: Long,
     val fallbackUsername: String?,
@@ -155,8 +155,10 @@ private data class HistoryColumnIndices(
 internal class TautulliSqliteSession(
     private val conn: Connection,
     private val tableColumns: Map<String, Set<String>>,
-) : AutoCloseable {
-    suspend fun readUsers(warnings: MutableList<String>): Either<MiruError.ValidationError, Pair<List<TautulliUserRow>, Int>> =
+) : TautulliDataSession {
+    override suspend fun readUsers(
+        warnings: MutableList<String>,
+    ): Either<MiruError.ValidationError, Pair<List<TautulliUserRow>, Int>> =
         runSqlite {
             val job = currentCoroutineContext()[Job]
             val userCols = tableColumns.getValue("users")
@@ -201,7 +203,7 @@ internal class TautulliSqliteSession(
             users to malformed
         }
 
-    suspend fun aggregateHistoryUsers(): Either<MiruError.ValidationError, List<TautulliHistoryUserSummary>> =
+    override suspend fun aggregateHistoryUsers(): Either<MiruError.ValidationError, List<TautulliHistoryUserSummary>> =
         runSqlite {
             val job = currentCoroutineContext()[Job]
             val sql =
@@ -338,9 +340,9 @@ internal class TautulliSqliteSession(
      * Streams history rows ordered so all rows sharing an effective group key (`reference_id` when positive, else `id`)
      * arrive contiguously in ascending `id` order.
      */
-    suspend fun streamHistoryGrouped(
+    override suspend fun streamHistoryGrouped(
         warnings: MutableList<String>,
-        onRowProgress: (rowsRead: Int, parseMalformedRows: Int) -> Unit = { _, _ -> },
+        onRowProgress: (rowsRead: Int, parseMalformedRows: Int) -> Unit,
         onRow: suspend (TautulliHistoryRow) -> Either<MiruError, Unit>,
     ): Either<MiruError, HistoryStreamSummary> =
         either {
@@ -443,8 +445,8 @@ internal class TautulliSqliteSession(
 /**
  * Opens Tautulli / PlexPy SQLite databases in read-only mode for streaming import.
  */
-object TautulliSqliteReader {
-    internal fun open(file: Path): Either<MiruError.ValidationError, TautulliSqliteSession> =
+object TautulliSqliteReader : TautulliDataSource {
+    override fun open(file: Path): Either<MiruError.ValidationError, TautulliDataSession> =
         either {
             validateSqliteHeader(file).bind()
 

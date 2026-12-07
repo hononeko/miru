@@ -136,8 +136,8 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `user.access_revoked` | User sync deactivates a user who no longer has access to a media server. | `externalUserId`, `username` |
 | `auth.unlinked_user_login` | A non-admin OIDC/SSO user signs in with no linked media-server profile. | `accountId`, `username`, `authProvider`, `email`, `emailVerified` |
 | `auth.rate_limited` | Login or setup requests hit Miru's auth rate limiter. | `endpoint`, `limitType`, `clientIp`, `username`, `retryAfterSeconds` |
-| `import.completed` | An async Tautulli SQLite import job finishes. | `jobId`, `dryRun`, `usersUpserted`, `historyImported`, `historySkippedDuplicate`, `malformedRows`, `durationMs` |
-| `import.failed` | An async Tautulli SQLite import job fails. | `jobId`, `dryRun`, `reason`, `durationMs` |
+| `import.completed` | An async Tautulli or Tracearr import job finishes. | `source`, `jobId`, `dryRun`, `usersUpserted`, `historyImported`, `historySkippedDuplicate`, `malformedRows`, `durationMs` |
+| `import.failed` | An async Tautulli or Tracearr import job fails. | `source`, `jobId`, `dryRun`, `reason`, `durationMs` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -161,7 +161,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `wanOnly` | boolean | Whether the threshold measures WAN streams only (`true`) or all streams (`false`). |
 | `streamCount` | integer | Active streams included in the bandwidth measurement. |
 | `reason` | string | Message shown to the viewer, or why a check, sync, or import failed. |
-| `source` | string | `MANUAL` or `GUARDRAIL`. |
+| `source` | string | `MANUAL` or `GUARDRAIL` for stream terminations; `tautulli` or `tracearr` for imports. |
 | `actorName` | string | Username of the admin, or the name of the guardrail. |
 | `ruleType` | string | `TRANSCODE_4K`, `PAUSED_TIMEOUT` or `CONCURRENT_STREAMS`. Only for guardrails. |
 | `errorMessage` | string | Sanitized error message returned when stream termination failed. |

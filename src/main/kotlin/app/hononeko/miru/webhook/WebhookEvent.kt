@@ -784,6 +784,7 @@ sealed interface WebhookEvent {
         val malformedRows: Int,
         val durationMs: Long,
         override val timestampMs: Long,
+        val source: String = "tautulli",
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.IMPORT_COMPLETED
         override val userId: String? = null
@@ -792,6 +793,7 @@ sealed interface WebhookEvent {
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject =
             buildJsonObject {
+                put("source", source)
                 put("jobId", jobId)
                 put("dryRun", dryRun)
                 put("usersUpserted", usersUpserted)
@@ -809,6 +811,7 @@ sealed interface WebhookEvent {
         val reason: String,
         val durationMs: Long,
         override val timestampMs: Long,
+        val source: String = "tautulli",
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.IMPORT_FAILED
         override val userId: String? = null
@@ -817,6 +820,7 @@ sealed interface WebhookEvent {
 
         override fun detailsFor(target: WebhookTargetRecord): JsonObject =
             buildJsonObject {
+                put("source", source)
                 put("jobId", jobId)
                 put("dryRun", dryRun)
                 put("reason", WebhookUrlSafety.sanitizeErrorMessage(reason))

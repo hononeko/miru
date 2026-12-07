@@ -107,8 +107,9 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		// All Admin sections are reachable at phone width with hidden scrollbar and overflow fades/chevrons
 		const adminTabs = page.getByRole('tablist', { name: 'Admin sections' });
 		await expect(adminTabs).toHaveCSS('scrollbar-width', 'none');
-		const leftFade = page.getByTestId('segmented-scroll-left');
-		const rightFade = page.getByTestId('segmented-scroll-right');
+		const adminTabsStrip = adminTabs.locator('..');
+		const leftFade = adminTabsStrip.getByTestId('segmented-scroll-left');
+		const rightFade = adminTabsStrip.getByTestId('segmented-scroll-right');
 		await expect(leftFade).toHaveAttribute('data-visible', 'false');
 		await expect(rightFade).toHaveAttribute('data-visible', 'true');
 

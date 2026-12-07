@@ -2,6 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.importer.TautulliImportJobManager
+import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.persistence.DatabaseHandle
 import io.ktor.server.application.Application
@@ -222,11 +223,11 @@ private fun buildSyncShutdownTasks(
 internal fun buildLeaderShutdownTasks(
     syncServices: SyncServices,
     realtimes: List<RealtimeLifecycle>,
-    tautulliImportJobManager: TautulliImportJobManager? = null,
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ): List<NamedShutdownTask> {
     val tasks = buildSyncShutdownTasks(syncServices = syncServices, realtimes = realtimes).toMutableList()
-    tautulliImportJobManager?.let { manager ->
-        tasks += NamedShutdownTask("tautulli-import-jobs") { manager.stop() }
+    importJobManagers.forEach { manager ->
+        tasks += NamedShutdownTask(manager.shutdownTaskName) { manager.stop() }
     }
     return tasks
 }
@@ -234,7 +235,7 @@ internal fun buildLeaderShutdownTasks(
 internal fun startLeaderBackgroundWorkers(
     syncServices: SyncServices,
     realtimes: List<RealtimeLifecycle>,
-    tautulliImportJobManager: TautulliImportJobManager? = null,
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ) {
     realtimes.forEach { realtime -> realtime.start() }
     syncServices.streamGuardrailRunner?.start()
@@ -243,7 +244,7 @@ internal fun startLeaderBackgroundWorkers(
     syncServices.webhookSourceRunner?.start()
     syncServices.sessionCleanupService?.start()
     syncServices.scheduledJobService?.start()
-    tautulliImportJobManager?.start()
+    importJobManagers.forEach { manager -> manager.start() }
 }
 
 internal fun buildBackgroundShutdownTasks(
@@ -251,13 +252,14 @@ internal fun buildBackgroundShutdownTasks(
     realtimes: List<RealtimeLifecycle>,
     metricsRuntime: MetricsRuntime?,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ): List<NamedShutdownTask> {
     val tasks = buildSyncShutdownTasks(syncServices = syncServices, realtimes = realtimes).toMutableList()
     metricsRuntime?.service?.let { service ->
         tasks += NamedShutdownTask("metrics-service") { service.stop() }
     }
-    tautulliImportJobManager?.let { manager ->
-        tasks += NamedShutdownTask("tautulli-import-jobs") { manager.stop() }
+    (importJobManagers + listOfNotNull(tautulliImportJobManager)).distinct().forEach { manager ->
+        tasks += NamedShutdownTask(manager.shutdownTaskName) { manager.stop() }
     }
     return tasks
 }
@@ -341,6 +343,7 @@ internal fun Application.registerLifecycleHandlers(
     vararg clients: AutoCloseable?,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
     authActivityScope: CoroutineScope? = null,
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ) {
     ensureSseShutdownJob()
     val shutdownState = lifecycleShutdownState()
@@ -383,8 +386,8 @@ internal fun Application.registerLifecycleHandlers(
                     metricsRuntime?.service?.let { service ->
                         add(NamedShutdownTask("metrics-service") { service.stop() })
                     }
-                    tautulliImportJobManager?.let { manager ->
-                        add(NamedShutdownTask("tautulli-import-jobs") { manager.stop() })
+                    (importJobManagers + listOfNotNull(tautulliImportJobManager)).distinct().forEach { manager ->
+                        add(NamedShutdownTask(manager.shutdownTaskName) { manager.stop() })
                     }
                 }
             val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, nonLeaderTasks) }
@@ -397,6 +400,7 @@ internal fun Application.registerLifecycleHandlers(
                     realtimes = shutdownState.registeredRealtimes(),
                     metricsRuntime = metricsRuntime,
                     tautulliImportJobManager = tautulliImportJobManager,
+                    importJobManagers = importJobManagers,
                 )
             val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
             logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
@@ -473,6 +477,7 @@ internal fun cleanupOnStartupFailure(
     vararg clients: AutoCloseable?,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
     authActivityScope: CoroutineScope? = null,
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ) {
     if (leaderElectionCoordinator != null) {
         runBlocking { leaderElectionCoordinator.stop() }
@@ -481,8 +486,8 @@ internal fun cleanupOnStartupFailure(
                 metricsRuntime?.service?.let { service ->
                     add(NamedShutdownTask("metrics-service") { service.stop() })
                 }
-                tautulliImportJobManager?.let { manager ->
-                    add(NamedShutdownTask("tautulli-import-jobs") { manager.stop() })
+                (importJobManagers + listOfNotNull(tautulliImportJobManager)).distinct().forEach { manager ->
+                    add(NamedShutdownTask(manager.shutdownTaskName) { manager.stop() })
                 }
             }
         val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, nonLeaderTasks) }
@@ -494,6 +499,7 @@ internal fun cleanupOnStartupFailure(
                 realtimes = listOf(plexRuntimeManager),
                 metricsRuntime = metricsRuntime,
                 tautulliImportJobManager = tautulliImportJobManager,
+                importJobManagers = importJobManagers,
             )
         val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
         logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")

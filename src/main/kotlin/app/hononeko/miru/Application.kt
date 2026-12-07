@@ -81,9 +81,12 @@ import app.hononeko.miru.http.streamsAndUsersRoutes
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
-import app.hononeko.miru.importer.TautulliCli
+import app.hononeko.miru.importer.ImportCli
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.AdminImportRuntime
+import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.metrics.MiruMetricsService
@@ -227,7 +230,7 @@ fun main(args: Array<String>) {
     SLF4JBridgeHandler.install()
 
     if (args.firstOrNull() == "import") {
-        exitProcess(TautulliCli.run(args.drop(1)))
+        exitProcess(ImportCli.run(args.drop(1)))
     }
 
     runServer()
@@ -273,11 +276,17 @@ internal data class ServerRuntime(
     val statsCache: StatsResultCache,
     val mediaServerRepository: CachingMediaServerRepository,
     val metricsRuntime: MetricsRuntime?,
-    val tautulliImportJobManager: TautulliImportJobManager,
+    val importRuntime: AdminImportRuntime,
     val oidcClient: OidcClient?,
     val leaderElectionCoordinator: LeaderElectionCoordinator?,
     val authActivityScope: CoroutineScope? = null,
-)
+) {
+    val tautulliImportJobManager: TautulliImportJobManager
+        get() = requireNotNull(importRuntime.tautulliImportJobManager)
+
+    val tracearrImportJobManager: TracearrImportJobManager
+        get() = requireNotNull(importRuntime.tracearrImportJobManager)
+}
 
 private fun runServer() {
     val appVersion = resolveAppVersion()
@@ -301,7 +310,7 @@ private fun runServer() {
             plexRuntimeManager = runtime.wiring.mediaServerRegistry,
             databaseHandle = databaseHandle,
             metricsRuntime = runtime.metricsRuntime,
-            tautulliImportJobManager = runtime.tautulliImportJobManager,
+            tautulliImportJobManager = null,
             runtime.wiring.plexOAuthHttpClient,
             runtime.wiring.jellyfinQuickConnectHttpClient,
             runtime.wiring.mediaServerHttpEngine,
@@ -309,6 +318,7 @@ private fun runServer() {
             runtime.oidcClient,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
             authActivityScope = runtime.authActivityScope,
+            importJobManagers = runtime.importRuntime.jobLifecycles,
         )
         throw e
     }
@@ -465,33 +475,19 @@ internal fun createServerRuntime(
         )
     val (oidcClient, oidcAuthService) =
         initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
-    val tautulliImporterService =
-        createTautulliImporterService(
+    val importRuntime =
+        createAdminImportRuntime(
+            appConfig = appConfig,
+            databaseHandle = databaseHandle,
+            mediaServerHttpEngine = wiring.mediaServerHttpEngine,
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
-            appConfig = appConfig,
             authAccountRepository = accountRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-            onHistoryOptimized = {
-                databaseHandle.optimizeQueryPlanner().fold(
-                    ifLeft = { error ->
-                        logger.warn("Failed to optimize SQLite query planner after Tautulli import: {}", error.message)
-                    },
-                    ifRight = {},
-                )
-            },
-        ) {
-            authService.invalidateAccount(it)
-        }
-    val tautulliImportJobManager =
-        TautulliImportJobManager(
-            tautulliImporterService = tautulliImporterService,
-            stagingDir = resolveTautulliImportStagingDir(appConfig),
-            maxUncompressedBytes = appConfig.tautulliImport.maxUploadBytes,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             webhookEmitter = wiring.webhookBundle.rail,
+            onAccountProfileChanged = { authService.invalidateAccount(it) },
         )
     val analyticsServices =
         createAnalyticsServices(
@@ -553,11 +549,12 @@ internal fun createServerRuntime(
         createLeaderElectionCoordinator(
             appConfig = appConfig,
             wiring = wiring,
-            tautulliImportJobManager = tautulliImportJobManager,
+            tautulliImportJobManager = null,
             invalidateAllCaches = invalidateAllCaches,
             applicationProvider = { applicationRef.get() },
             leaderLockFactory = leaderLockFactory,
             onBeforeLeaderReady = { reconcileRollups("leader takeover") },
+            importJobManagers = importRuntime.jobLifecycles,
         )
     if (leaderElectionCoordinator != null) {
         leadershipRef.set(leaderElectionCoordinator)
@@ -572,11 +569,11 @@ internal fun createServerRuntime(
             authService = authService,
             oidcClient = oidcClient,
             oidcAuthService = oidcAuthService,
-            tautulliImporterService = tautulliImporterService,
+            tautulliImporterService = importRuntime.tautulliImporterService,
             analyticsServices = analyticsServices,
             metricsRuntime = metricsRuntime,
             mediaServerManagementService = mediaServerManagementService,
-            tautulliImportJobManager = tautulliImportJobManager,
+            importRuntime = importRuntime,
             leadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER,
             leaderElectionCoordinator = leaderElectionCoordinator,
             authActivityScope = authActivityScope,
@@ -589,7 +586,7 @@ internal fun createServerRuntime(
         statsCache = statsCache,
         mediaServerRepository = mediaServerRepository,
         metricsRuntime = metricsRuntime,
-        tautulliImportJobManager = tautulliImportJobManager,
+        importRuntime = importRuntime,
         oidcClient = oidcClient,
         leaderElectionCoordinator = leaderElectionCoordinator,
         authActivityScope = authActivityScope,
@@ -605,16 +602,25 @@ internal fun buildMainServer(
     authService: AuthService,
     oidcClient: OidcClient?,
     oidcAuthService: OidcAuthService?,
-    tautulliImporterService: TautulliImporterService,
+    tautulliImporterService: TautulliImporterService? = null,
     analyticsServices: AnalyticsServices,
     metricsRuntime: MetricsRuntime?,
     mediaServerManagementService: MediaServerManagementService,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    tracearrImportJobManager: TracearrImportJobManager? = null,
+    importRuntime: AdminImportRuntime? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
     authActivityScope: CoroutineScope? = null,
     onApplicationCreated: (Application) -> Unit = {},
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
+    val effectiveImportRuntime =
+        importRuntime
+            ?: AdminImportRuntime(
+                tautulliImporterService = tautulliImporterService,
+                tautulliImportJobManager = tautulliImportJobManager,
+                tracearrImportJobManager = tracearrImportJobManager,
+            )
     val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(databaseHandle)))
     return embeddedServer(
         factory = Netty,
@@ -633,7 +639,7 @@ internal fun buildMainServer(
             databaseHandle = databaseHandle,
             metricsRuntime = metricsRuntime,
             realtime = wiring.mediaServerRegistry,
-            tautulliImportJobManager = tautulliImportJobManager,
+            tautulliImportJobManager = null,
             wiring.plexOAuthHttpClient,
             wiring.jellyfinQuickConnectHttpClient,
             wiring.mediaServerHttpEngine,
@@ -642,6 +648,7 @@ internal fun buildMainServer(
             oidcClient,
             leaderElectionCoordinator = leaderElectionCoordinator,
             authActivityScope = authActivityScope,
+            importJobManagers = effectiveImportRuntime.jobLifecycles,
         )
         miruModule(
             config = appConfig,
@@ -660,8 +667,7 @@ internal fun buildMainServer(
             libraryQueryService = wiring.libraryQueryService,
             librarySyncTrigger = wiring.syncServices.compositeLibrarySyncTrigger,
             mediaDetailsService = wiring.mediaDetailsService,
-            tautulliImporterService = tautulliImporterService,
-            tautulliImportJobManager = tautulliImportJobManager,
+            importRuntime = effectiveImportRuntime,
             tautulliCompatService = wiring.tautulliCompatService,
             plexOAuthService = wiring.plexOAuthService,
             jellyfinQuickConnectService = wiring.jellyfinQuickConnectService,
@@ -1180,6 +1186,7 @@ internal fun createLeaderElectionCoordinator(
         PostgresAdvisoryLeaderLock.forConfig(pg, key)
     },
     onBeforeLeaderReady: suspend () -> Unit = {},
+    importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ): LeaderElectionCoordinator? {
     if (!appConfig.leaderElection.enabled) {
         return null
@@ -1188,6 +1195,7 @@ internal fun createLeaderElectionCoordinator(
         requireNotNull(appConfig.database as? DatabaseConfig.Postgres) {
             "Leader election requires DB_ENGINE=postgres"
         }
+    val allImportJobManagers = (importJobManagers + listOfNotNull(tautulliImportJobManager)).distinct()
     val leaderLock = leaderLockFactory(pgConfig, appConfig.leaderElection.lockKey)
     return LeaderElectionCoordinator(
         leaderLock = leaderLock,
@@ -1202,7 +1210,7 @@ internal fun createLeaderElectionCoordinator(
             startLeaderBackgroundWorkers(
                 syncServices = wiring.syncServices,
                 realtimes = listOf(wiring.mediaServerRegistry),
-                tautulliImportJobManager = tautulliImportJobManager,
+                importJobManagers = allImportJobManagers,
             )
         },
         onLeadershipLost = {
@@ -1212,7 +1220,7 @@ internal fun createLeaderElectionCoordinator(
                 buildLeaderShutdownTasks(
                     syncServices = wiring.syncServices,
                     realtimes = listOf(wiring.mediaServerRegistry),
-                    tautulliImportJobManager = tautulliImportJobManager,
+                    importJobManagers = allImportJobManagers,
                 )
             val summary = stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks)
             logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "leadership loss")
@@ -1596,6 +1604,8 @@ fun Application.miruModule(
     mediaDetailsService: MediaDetailsService? = null,
     tautulliImporterService: TautulliImporterService? = null,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    tracearrImportJobManager: TracearrImportJobManager? = null,
+    importRuntime: AdminImportRuntime? = null,
     tautulliCompatService: TautulliCompatService? = null,
     plexOAuthService: PlexOAuthService? = null,
     jellyfinQuickConnectService: JellyfinQuickConnectService? = null,
@@ -1614,9 +1624,12 @@ fun Application.miruModule(
     releaseCheckService: ReleaseCheckService? = null,
     scheduledJobService: ScheduledJobService? = null,
 ) {
-    val effectiveImportJobManager =
-        tautulliImportJobManager
-            ?: tautulliImporterService?.let { service ->
+    val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
+    val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
+    val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
+    val effectiveTautulliJobManager =
+        providedTautulliJobManager
+            ?: resolvedTautulliImporterService?.let { service ->
                 TautulliImportJobManager(
                     tautulliImporterService = service,
                     stagingDir = resolveTautulliImportStagingDir(config),
@@ -1624,13 +1637,19 @@ fun Application.miruModule(
                     watchedThresholdPercent = config.session.watchedThresholdPercent,
                 )
             }
-    if (tautulliImportJobManager == null && effectiveImportJobManager != null) {
+    if (providedTautulliJobManager == null && effectiveTautulliJobManager != null) {
         monitor.subscribe(ApplicationStopping) {
             runBlocking {
-                effectiveImportJobManager.stop()
+                effectiveTautulliJobManager.stop()
             }
         }
     }
+    val effectiveImportRuntime =
+        AdminImportRuntime(
+            tautulliImporterService = resolvedTautulliImporterService,
+            tautulliImportJobManager = effectiveTautulliJobManager,
+            tracearrImportJobManager = resolvedTracearrJobManager,
+        )
     ensureSseShutdownJob()
     if (realtime != null) {
         val shutdownState = lifecycleShutdownState()
@@ -1696,8 +1715,7 @@ fun Application.miruModule(
                 libraryQueryService = libraryQueryService,
                 librarySyncTrigger = librarySyncTrigger,
                 mediaDetailsService = mediaDetailsService,
-                tautulliImporterService = tautulliImporterService,
-                tautulliImportJobManager = effectiveImportJobManager,
+                importRuntime = effectiveImportRuntime,
                 tautulliCompatService = tautulliCompatService,
                 plexOAuthService = plexOAuthService,
                 jellyfinQuickConnectService = jellyfinQuickConnectService,
@@ -1739,8 +1757,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     libraryQueryService: LibraryQueryService?,
     librarySyncTrigger: LibrarySyncTrigger?,
     mediaDetailsService: MediaDetailsService?,
-    tautulliImporterService: TautulliImporterService?,
-    tautulliImportJobManager: TautulliImportJobManager?,
+    importRuntime: AdminImportRuntime,
     tautulliCompatService: TautulliCompatService?,
     plexOAuthService: PlexOAuthService?,
     jellyfinQuickConnectService: JellyfinQuickConnectService?,
@@ -1823,12 +1840,13 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             leadershipState = leadershipState,
         )
     }
-    if (tautulliImporterService != null) {
+    if (importRuntime.hasAnyRoutes) {
         adminImportRoutes(
-            tautulliImporterService = tautulliImporterService,
+            tautulliImporterService = importRuntime.tautulliImporterService,
             watchedThresholdPercent = config.session.watchedThresholdPercent,
             maxUploadBytes = tautulliMaxUploadBytes,
-            tautulliImportJobManager = tautulliImportJobManager,
+            tautulliImportJobManager = importRuntime.tautulliImportJobManager,
+            tracearrImportJobManager = importRuntime.tracearrImportJobManager,
             leadershipState = leadershipState,
             tempDir = tautulliTempDir,
         )

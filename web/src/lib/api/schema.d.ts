@@ -616,6 +616,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/imports/tracearr/inspect": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Validate Tracearr Public API v2 credentials and discover available servers */
+        post: operations["inspectTracearrInstance"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/tracearr/jobs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Start an asynchronous dry-run or full import job from Tracearr Public API v2 */
+        post: operations["startTracearrImportJob"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/imports/tracearr/jobs/{jobId}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Poll status, progress, report, or failure details of an async Tracearr import job */
+        get: operations["getTracearrImportJob"];
+        put?: never;
+        post?: never;
+        /** Cancel a running Tracearr import job or remove a finished job snapshot */
+        delete: operations["cancelTracearrImportJob"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/guardrails": {
         parameters: {
             query?: never;
@@ -3288,6 +3340,105 @@ export interface components {
             finishedAtMs?: number | null;
         };
         /** @enum {string} */
+        TracearrImportPhase: "CONNECTING" | "READING_USERS" | "IMPORTING_HISTORY" | "DONE";
+        /** @enum {string} */
+        TracearrImportJobStatus: "RUNNING" | "COMPLETED" | "FAILED";
+        /** @enum {string} */
+        TracearrServerTargetMode: "EXISTING_SERVER" | "CREATE_PLACEHOLDER";
+        InspectTracearrRequest: {
+            baseUrl: string;
+            apiToken: string;
+        };
+        TracearrDiscoveredServer: {
+            tracearrServerId: string;
+            name: string;
+            serverType: string;
+            historical: boolean;
+            version?: string | null;
+            supported: boolean;
+            unsupportedReason?: string | null;
+            suggestedMiruServerId?: string | null;
+        };
+        MiruImportTargetServer: {
+            id: string;
+            name: string;
+            serverType: string;
+        };
+        InspectTracearrResponse: {
+            tracearrVersion?: string | null;
+            servers: components["schemas"]["TracearrDiscoveredServer"][];
+            miruServers: components["schemas"]["MiruImportTargetServer"][];
+        };
+        TracearrServerMappingRequest: {
+            tracearrServerId: string;
+            targetMode: components["schemas"]["TracearrServerTargetMode"];
+            miruServerId?: string | null;
+        };
+        StartTracearrImportRequest: {
+            baseUrl: string;
+            apiToken: string;
+            /** @default false */
+            dryRun: boolean;
+            /** Format: int64 */
+            sinceMs?: number | null;
+            serverMappings: components["schemas"]["TracearrServerMappingRequest"][];
+        };
+        TracearrImportProgress: {
+            phase: components["schemas"]["TracearrImportPhase"];
+            serversCompleted: number;
+            serversTotal: number;
+            currentServerName?: string | null;
+            rowsRead: number;
+            historyImported: number;
+            historySkippedDuplicate: number;
+            historySkippedUnsupportedMedia: number;
+            historySkippedActive: number;
+            malformedRows: number;
+            /** Format: int64 */
+            rateLimitWaitMs: number;
+        };
+        TracearrServerImportReport: {
+            tracearrServerId: string;
+            tracearrServerName: string;
+            serverType: string;
+            miruServerId: string;
+            createdPlaceholder: boolean;
+            usersDiscovered: number;
+            usersUpserted: number;
+            historyRowsRead: number;
+            historyImported: number;
+            historySkippedDuplicate: number;
+            historySkippedUnsupportedMedia: number;
+            historySkippedActive: number;
+            malformedRows: number;
+        };
+        TracearrImportReport: {
+            dryRun: boolean;
+            tracearrVersion?: string | null;
+            usersDiscovered: number;
+            usersUpserted: number;
+            historyRowsRead: number;
+            historyImported: number;
+            historySkippedDuplicate: number;
+            historySkippedUnsupportedMedia: number;
+            historySkippedActive: number;
+            malformedRows: number;
+            servers: components["schemas"]["TracearrServerImportReport"][];
+            warnings: string[];
+        };
+        TracearrImportJobResponse: {
+            jobId: string;
+            dryRun: boolean;
+            status: components["schemas"]["TracearrImportJobStatus"];
+            progress: components["schemas"]["TracearrImportProgress"];
+            report?: components["schemas"]["TracearrImportReport"] | null;
+            error?: components["schemas"]["ProblemDetails"] | null;
+            /** Format: int64 */
+            startedAtMs: number;
+            /** Format: int64 */
+            finishedAtMs?: number | null;
+        };
+        /** @enum {string} */
         PlexCredentialSource: "ENV_OVERRIDE" | "STORED_ENCRYPTED" | "NOT_CONFIGURED";
         /** @enum {string} */
         PlexOAuthPinStatus: "PENDING" | "AUTHORIZED" | "EXPIRED";
@@ -5923,6 +6074,243 @@ export interface operations {
                 };
             };
             /** @description Import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    inspectTracearrInstance: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["InspectTracearrRequest"];
+            };
+        };
+        responses: {
+            /** @description Discovered Tracearr servers and Miru mapping targets */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InspectTracearrResponse"];
+                };
+            };
+            /** @description Invalid URL, SSRF target, missing Public API v2 endpoint, or invalid token format */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Outbound admin probe rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream Tracearr authentication or availability failure */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    startTracearrImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["StartTracearrImportRequest"];
+            };
+        };
+        responses: {
+            /** @description Tracearr import job accepted */
+            202: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracearrImportJobResponse"];
+                };
+            };
+            /** @description Invalid request or server mappings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Another Tracearr import job is already running */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Outbound admin probe rate limit exceeded */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    getTracearrImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current Tracearr import job snapshot */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracearrImportJobResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Tracearr import job not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelTracearrImportJob: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                jobId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Tracearr import job cancelled or deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Tracearr import job not found */
             404: {
                 headers: {
                     [name: string]: unknown;

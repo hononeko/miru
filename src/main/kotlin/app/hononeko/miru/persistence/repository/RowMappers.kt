@@ -30,7 +30,6 @@ import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UserLibraryAccessTable
 import app.hononeko.miru.persistence.table.UsersTable
 import kotlinx.serialization.SerializationException
-import org.jetbrains.exposed.v1.core.Column
 import org.jetbrains.exposed.v1.core.ColumnSet
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -38,17 +37,11 @@ import org.slf4j.LoggerFactory
 
 private val rowMapperLogger = LoggerFactory.getLogger("app.hononeko.miru.persistence.repository.RowMappers")
 
-private fun <T> ResultRow.pick(
-    useDim: Boolean,
-    dimCol: Column<T>,
-    legacyCol: Column<T>,
-): T = if (useDim) this[dimCol] else this[legacyCol]
-
 internal fun playbackHistoryWithDimensions(): ColumnSet =
     PlaybackHistoryTable
-        .join(HistoryDeviceDimTable, JoinType.LEFT, PlaybackHistoryTable.deviceDimId, HistoryDeviceDimTable.id)
-        .join(HistoryStreamProfileDimTable, JoinType.LEFT, PlaybackHistoryTable.streamProfileDimId, HistoryStreamProfileDimTable.id)
-        .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+        .join(HistoryDeviceDimTable, JoinType.INNER, PlaybackHistoryTable.deviceDimId, HistoryDeviceDimTable.id)
+        .join(HistoryStreamProfileDimTable, JoinType.INNER, PlaybackHistoryTable.streamProfileDimId, HistoryStreamProfileDimTable.id)
+        .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
 
 internal fun ResultRow.toMediaServerRecord(): MediaServerRecord =
     MediaServerRecord(
@@ -143,28 +136,25 @@ internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =
         missedPolls = this[ActiveSessionsTable.missedPolls],
     )
 
-internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord {
-    val hasMedia = this.getOrNull(HistoryMediaDimTable.id) != null
-    val hasProfile = this.getOrNull(HistoryStreamProfileDimTable.id) != null
-    val hasDevice = this.getOrNull(HistoryDeviceDimTable.id) != null
-    return PlaybackHistoryRecord(
+internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord =
+    PlaybackHistoryRecord(
         id = this[PlaybackHistoryTable.id],
         serverId = this[PlaybackHistoryTable.serverId],
         userId = this[PlaybackHistoryTable.userId],
         externalImportKey = this[PlaybackHistoryTable.externalImportKey],
         media =
             MediaMetadataRecord(
-                ratingKey = pick(hasMedia, HistoryMediaDimTable.ratingKey, PlaybackHistoryTable.ratingKey),
-                mediaType = pick(hasMedia, HistoryMediaDimTable.mediaType, PlaybackHistoryTable.mediaType),
-                title = pick(hasMedia, HistoryMediaDimTable.title, PlaybackHistoryTable.title),
-                parentTitle = pick(hasMedia, HistoryMediaDimTable.parentTitle, PlaybackHistoryTable.parentTitle),
-                grandparentTitle = pick(hasMedia, HistoryMediaDimTable.grandparentTitle, PlaybackHistoryTable.grandparentTitle),
-                parentIndex = pick(hasMedia, HistoryMediaDimTable.parentIndex, PlaybackHistoryTable.parentIndex),
-                mediaIndex = pick(hasMedia, HistoryMediaDimTable.mediaIndex, PlaybackHistoryTable.mediaIndex),
-                year = pick(hasMedia, HistoryMediaDimTable.year, PlaybackHistoryTable.year),
-                thumbPath = pick(hasMedia, HistoryMediaDimTable.thumbPath, PlaybackHistoryTable.thumbPath),
-                librarySectionKey = pick(hasMedia, HistoryMediaDimTable.librarySectionKey, PlaybackHistoryTable.librarySectionKey),
-                durationMs = pick(hasMedia, HistoryMediaDimTable.durationMs, PlaybackHistoryTable.durationMs),
+                ratingKey = this[HistoryMediaDimTable.ratingKey],
+                mediaType = this[HistoryMediaDimTable.mediaType],
+                title = this[HistoryMediaDimTable.title],
+                parentTitle = this[HistoryMediaDimTable.parentTitle],
+                grandparentTitle = this[HistoryMediaDimTable.grandparentTitle],
+                parentIndex = this[HistoryMediaDimTable.parentIndex],
+                mediaIndex = this[HistoryMediaDimTable.mediaIndex],
+                year = this[HistoryMediaDimTable.year],
+                thumbPath = this[HistoryMediaDimTable.thumbPath],
+                librarySectionKey = this[HistoryMediaDimTable.librarySectionKey],
+                durationMs = this[HistoryMediaDimTable.durationMs],
             ),
         viewOffsetMs = this[PlaybackHistoryTable.viewOffsetMs],
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
@@ -173,176 +163,136 @@ internal fun ResultRow.toPlaybackHistoryRecord(): PlaybackHistoryRecord {
         isWatched = this[PlaybackHistoryTable.isWatched],
         streamTech =
             StreamTechRecord(
-                streamDecision = pick(hasProfile, HistoryStreamProfileDimTable.streamDecision, PlaybackHistoryTable.streamDecision),
-                videoDecision = pick(hasProfile, HistoryStreamProfileDimTable.videoDecision, PlaybackHistoryTable.videoDecision),
-                audioDecision = pick(hasProfile, HistoryStreamProfileDimTable.audioDecision, PlaybackHistoryTable.audioDecision),
-                hwTranscode = pick(hasProfile, HistoryStreamProfileDimTable.hwTranscode, PlaybackHistoryTable.hwTranscode),
-                videoCodec = pick(hasProfile, HistoryStreamProfileDimTable.videoCodec, PlaybackHistoryTable.videoCodec),
-                audioCodec = pick(hasProfile, HistoryStreamProfileDimTable.audioCodec, PlaybackHistoryTable.audioCodec),
-                videoResolution = pick(hasProfile, HistoryStreamProfileDimTable.videoResolution, PlaybackHistoryTable.videoResolution),
+                streamDecision = this[HistoryStreamProfileDimTable.streamDecision],
+                videoDecision = this[HistoryStreamProfileDimTable.videoDecision],
+                audioDecision = this[HistoryStreamProfileDimTable.audioDecision],
+                hwTranscode = this[HistoryStreamProfileDimTable.hwTranscode],
+                videoCodec = this[HistoryStreamProfileDimTable.videoCodec],
+                audioCodec = this[HistoryStreamProfileDimTable.audioCodec],
+                videoResolution = this[HistoryStreamProfileDimTable.videoResolution],
                 bandwidthKbps = this[PlaybackHistoryTable.bandwidthKbps],
-                transcodeVideoCodec =
-                    pick(hasProfile, HistoryStreamProfileDimTable.transcodeVideoCodec, PlaybackHistoryTable.transcodeVideoCodec),
-                transcodeAudioCodec =
-                    pick(hasProfile, HistoryStreamProfileDimTable.transcodeAudioCodec, PlaybackHistoryTable.transcodeAudioCodec),
-                container = pick(hasProfile, HistoryStreamProfileDimTable.container, PlaybackHistoryTable.container),
-                transcodeContainer =
-                    pick(hasProfile, HistoryStreamProfileDimTable.transcodeContainer, PlaybackHistoryTable.transcodeContainer),
-                subtitleDecision = pick(hasProfile, HistoryStreamProfileDimTable.subtitleDecision, PlaybackHistoryTable.subtitleDecision),
-                subtitleCodec = pick(hasProfile, HistoryStreamProfileDimTable.subtitleCodec, PlaybackHistoryTable.subtitleCodec),
-                transcodeVideoResolution =
-                    pick(hasProfile, HistoryStreamProfileDimTable.transcodeVideoResolution, PlaybackHistoryTable.transcodeVideoResolution),
-                audioChannels = pick(hasProfile, HistoryStreamProfileDimTable.audioChannels, PlaybackHistoryTable.audioChannels),
-                transcodeAudioChannels =
-                    pick(hasProfile, HistoryStreamProfileDimTable.transcodeAudioChannels, PlaybackHistoryTable.transcodeAudioChannels),
-                hdrToneMapped = pick(hasProfile, HistoryStreamProfileDimTable.hdrToneMapped, PlaybackHistoryTable.hdrToneMapped),
-                serverTranscodeReasons =
-                    pick(hasProfile, HistoryStreamProfileDimTable.serverTranscodeReasons, PlaybackHistoryTable.serverTranscodeReasons),
+                transcodeVideoCodec = this[HistoryStreamProfileDimTable.transcodeVideoCodec],
+                transcodeAudioCodec = this[HistoryStreamProfileDimTable.transcodeAudioCodec],
+                container = this[HistoryStreamProfileDimTable.container],
+                transcodeContainer = this[HistoryStreamProfileDimTable.transcodeContainer],
+                subtitleDecision = this[HistoryStreamProfileDimTable.subtitleDecision],
+                subtitleCodec = this[HistoryStreamProfileDimTable.subtitleCodec],
+                transcodeVideoResolution = this[HistoryStreamProfileDimTable.transcodeVideoResolution],
+                audioChannels = this[HistoryStreamProfileDimTable.audioChannels],
+                transcodeAudioChannels = this[HistoryStreamProfileDimTable.transcodeAudioChannels],
+                hdrToneMapped = this[HistoryStreamProfileDimTable.hdrToneMapped],
+                serverTranscodeReasons = this[HistoryStreamProfileDimTable.serverTranscodeReasons],
             ),
         player =
             PlayerRecord(
-                playerName = pick(hasDevice, HistoryDeviceDimTable.playerName, PlaybackHistoryTable.playerName),
-                playerPlatform = pick(hasDevice, HistoryDeviceDimTable.playerPlatform, PlaybackHistoryTable.playerPlatform),
-                playerProduct = pick(hasDevice, HistoryDeviceDimTable.playerProduct, PlaybackHistoryTable.playerProduct),
-                playerMachineId = pick(hasDevice, HistoryDeviceDimTable.playerMachineId, PlaybackHistoryTable.playerMachineId),
+                playerName = this[HistoryDeviceDimTable.playerName],
+                playerPlatform = this[HistoryDeviceDimTable.playerPlatform],
+                playerProduct = this[HistoryDeviceDimTable.playerProduct],
+                playerMachineId = this[HistoryDeviceDimTable.playerMachineId],
                 ipAddress = this[PlaybackHistoryTable.ipAddress],
                 location = this[PlaybackHistoryTable.location],
             ),
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
         liveSessionKey = this[PlaybackHistoryTable.liveSessionKey],
-        primaryTranscodeCause =
-            pick(hasProfile, HistoryStreamProfileDimTable.primaryTranscodeCause, PlaybackHistoryTable.primaryTranscodeCause),
-        transcodeCauses = pick(hasProfile, HistoryStreamProfileDimTable.transcodeCauses, PlaybackHistoryTable.transcodeCauses),
+        primaryTranscodeCause = this[HistoryStreamProfileDimTable.primaryTranscodeCause],
+        transcodeCauses = this[HistoryStreamProfileDimTable.transcodeCauses],
     )
-}
 
-internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow {
-    val hasMedia = this.getOrNull(HistoryMediaDimTable.id) != null
-    val hasProfile = this.getOrNull(HistoryStreamProfileDimTable.id) != null
-    val hasDevice = this.getOrNull(HistoryDeviceDimTable.id) != null
-    return PlaybackHistoryStatsRow(
+internal fun ResultRow.toPlaybackHistoryStatsRow(): PlaybackHistoryStatsRow =
+    PlaybackHistoryStatsRow(
         userId = this[PlaybackHistoryTable.userId],
-        mediaType = pick(hasMedia, HistoryMediaDimTable.mediaType, PlaybackHistoryTable.mediaType),
-        ratingKey = pick(hasMedia, HistoryMediaDimTable.ratingKey, PlaybackHistoryTable.ratingKey),
-        title = pick(hasMedia, HistoryMediaDimTable.title, PlaybackHistoryTable.title),
-        parentTitle = pick(hasMedia, HistoryMediaDimTable.parentTitle, PlaybackHistoryTable.parentTitle),
-        grandparentTitle = pick(hasMedia, HistoryMediaDimTable.grandparentTitle, PlaybackHistoryTable.grandparentTitle),
-        thumbPath = pick(hasMedia, HistoryMediaDimTable.thumbPath, PlaybackHistoryTable.thumbPath),
-        librarySectionKey = pick(hasMedia, HistoryMediaDimTable.librarySectionKey, PlaybackHistoryTable.librarySectionKey),
+        mediaType = this[HistoryMediaDimTable.mediaType],
+        ratingKey = this[HistoryMediaDimTable.ratingKey],
+        title = this[HistoryMediaDimTable.title],
+        parentTitle = this[HistoryMediaDimTable.parentTitle],
+        grandparentTitle = this[HistoryMediaDimTable.grandparentTitle],
+        thumbPath = this[HistoryMediaDimTable.thumbPath],
+        librarySectionKey = this[HistoryMediaDimTable.librarySectionKey],
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
-        streamDecision = pick(hasProfile, HistoryStreamProfileDimTable.streamDecision, PlaybackHistoryTable.streamDecision),
-        hwTranscode = pick(hasProfile, HistoryStreamProfileDimTable.hwTranscode, PlaybackHistoryTable.hwTranscode),
-        playerPlatform = pick(hasDevice, HistoryDeviceDimTable.playerPlatform, PlaybackHistoryTable.playerPlatform),
-        playerProduct = pick(hasDevice, HistoryDeviceDimTable.playerProduct, PlaybackHistoryTable.playerProduct),
+        streamDecision = this[HistoryStreamProfileDimTable.streamDecision],
+        hwTranscode = this[HistoryStreamProfileDimTable.hwTranscode],
+        playerPlatform = this[HistoryDeviceDimTable.playerPlatform],
+        playerProduct = this[HistoryDeviceDimTable.playerProduct],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
         completionPercent = this[PlaybackHistoryTable.completionPercent],
         isWatched = this[PlaybackHistoryTable.isWatched],
-        videoDecision = pick(hasProfile, HistoryStreamProfileDimTable.videoDecision, PlaybackHistoryTable.videoDecision),
-        audioDecision = pick(hasProfile, HistoryStreamProfileDimTable.audioDecision, PlaybackHistoryTable.audioDecision),
-        videoCodec = pick(hasProfile, HistoryStreamProfileDimTable.videoCodec, PlaybackHistoryTable.videoCodec),
-        audioCodec = pick(hasProfile, HistoryStreamProfileDimTable.audioCodec, PlaybackHistoryTable.audioCodec),
-        videoResolution = pick(hasProfile, HistoryStreamProfileDimTable.videoResolution, PlaybackHistoryTable.videoResolution),
-        playerName = pick(hasDevice, HistoryDeviceDimTable.playerName, PlaybackHistoryTable.playerName),
+        videoDecision = this[HistoryStreamProfileDimTable.videoDecision],
+        audioDecision = this[HistoryStreamProfileDimTable.audioDecision],
+        videoCodec = this[HistoryStreamProfileDimTable.videoCodec],
+        audioCodec = this[HistoryStreamProfileDimTable.audioCodec],
+        videoResolution = this[HistoryStreamProfileDimTable.videoResolution],
+        playerName = this[HistoryDeviceDimTable.playerName],
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
-        transcodeVideoCodec =
-            pick(hasProfile, HistoryStreamProfileDimTable.transcodeVideoCodec, PlaybackHistoryTable.transcodeVideoCodec),
-        transcodeAudioCodec =
-            pick(hasProfile, HistoryStreamProfileDimTable.transcodeAudioCodec, PlaybackHistoryTable.transcodeAudioCodec),
-        container = pick(hasProfile, HistoryStreamProfileDimTable.container, PlaybackHistoryTable.container),
-        transcodeContainer = pick(hasProfile, HistoryStreamProfileDimTable.transcodeContainer, PlaybackHistoryTable.transcodeContainer),
-        subtitleDecision = pick(hasProfile, HistoryStreamProfileDimTable.subtitleDecision, PlaybackHistoryTable.subtitleDecision),
-        subtitleCodec = pick(hasProfile, HistoryStreamProfileDimTable.subtitleCodec, PlaybackHistoryTable.subtitleCodec),
-        transcodeVideoResolution =
-            pick(hasProfile, HistoryStreamProfileDimTable.transcodeVideoResolution, PlaybackHistoryTable.transcodeVideoResolution),
-        audioChannels = pick(hasProfile, HistoryStreamProfileDimTable.audioChannels, PlaybackHistoryTable.audioChannels),
-        transcodeAudioChannels =
-            pick(hasProfile, HistoryStreamProfileDimTable.transcodeAudioChannels, PlaybackHistoryTable.transcodeAudioChannels),
-        hdrToneMapped = pick(hasProfile, HistoryStreamProfileDimTable.hdrToneMapped, PlaybackHistoryTable.hdrToneMapped),
-        serverTranscodeReasons =
-            pick(hasProfile, HistoryStreamProfileDimTable.serverTranscodeReasons, PlaybackHistoryTable.serverTranscodeReasons),
-        primaryTranscodeCause =
-            pick(hasProfile, HistoryStreamProfileDimTable.primaryTranscodeCause, PlaybackHistoryTable.primaryTranscodeCause),
-        transcodeCauses = pick(hasProfile, HistoryStreamProfileDimTable.transcodeCauses, PlaybackHistoryTable.transcodeCauses),
+        transcodeVideoCodec = this[HistoryStreamProfileDimTable.transcodeVideoCodec],
+        transcodeAudioCodec = this[HistoryStreamProfileDimTable.transcodeAudioCodec],
+        container = this[HistoryStreamProfileDimTable.container],
+        transcodeContainer = this[HistoryStreamProfileDimTable.transcodeContainer],
+        subtitleDecision = this[HistoryStreamProfileDimTable.subtitleDecision],
+        subtitleCodec = this[HistoryStreamProfileDimTable.subtitleCodec],
+        transcodeVideoResolution = this[HistoryStreamProfileDimTable.transcodeVideoResolution],
+        audioChannels = this[HistoryStreamProfileDimTable.audioChannels],
+        transcodeAudioChannels = this[HistoryStreamProfileDimTable.transcodeAudioChannels],
+        hdrToneMapped = this[HistoryStreamProfileDimTable.hdrToneMapped],
+        serverTranscodeReasons = this[HistoryStreamProfileDimTable.serverTranscodeReasons],
+        primaryTranscodeCause = this[HistoryStreamProfileDimTable.primaryTranscodeCause],
+        transcodeCauses = this[HistoryStreamProfileDimTable.transcodeCauses],
         serverId = this[PlaybackHistoryTable.serverId],
-        durationMs = pick(hasMedia, HistoryMediaDimTable.durationMs, PlaybackHistoryTable.durationMs),
-        year = pick(hasMedia, HistoryMediaDimTable.year, PlaybackHistoryTable.year),
+        durationMs = this[HistoryMediaDimTable.durationMs],
+        year = this[HistoryMediaDimTable.year],
     )
-}
 
-internal fun ResultRow.toOverviewStatsRow(): OverviewStatsRow {
-    val hasMedia = this.getOrNull(HistoryMediaDimTable.id) != null
-    val hasProfile = this.getOrNull(HistoryStreamProfileDimTable.id) != null
-    return OverviewStatsRow(
+internal fun ResultRow.toOverviewStatsRow(): OverviewStatsRow =
+    OverviewStatsRow(
         userId = this[PlaybackHistoryTable.userId],
-        mediaType = if (hasMedia) this[HistoryMediaDimTable.mediaType] else this[PlaybackHistoryTable.mediaType],
-        ratingKey = if (hasMedia) this[HistoryMediaDimTable.ratingKey] else this[PlaybackHistoryTable.ratingKey],
-        title = if (hasMedia) this[HistoryMediaDimTable.title] else this[PlaybackHistoryTable.title],
-        grandparentTitle =
-            if (hasMedia) this[HistoryMediaDimTable.grandparentTitle] else this[PlaybackHistoryTable.grandparentTitle],
-        thumbPath = if (hasMedia) this[HistoryMediaDimTable.thumbPath] else this[PlaybackHistoryTable.thumbPath],
+        mediaType = this[HistoryMediaDimTable.mediaType],
+        ratingKey = this[HistoryMediaDimTable.ratingKey],
+        title = this[HistoryMediaDimTable.title],
+        grandparentTitle = this[HistoryMediaDimTable.grandparentTitle],
+        thumbPath = this[HistoryMediaDimTable.thumbPath],
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
-        streamDecision =
-            if (hasProfile) this[HistoryStreamProfileDimTable.streamDecision] else this[PlaybackHistoryTable.streamDecision],
-        hwTranscode = if (hasProfile) this[HistoryStreamProfileDimTable.hwTranscode] else this[PlaybackHistoryTable.hwTranscode],
+        streamDecision = this[HistoryStreamProfileDimTable.streamDecision],
+        hwTranscode = this[HistoryStreamProfileDimTable.hwTranscode],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
     )
-}
 
-/** Requires a row of the history with the library cache (and optionally media dim) joined to it. */
-internal fun ResultRow.toMediaPlayRow(): MediaPlayRow {
-    val hasMedia = this.getOrNull(HistoryMediaDimTable.id) != null
-    val sectionKey =
-        if (hasMedia) {
-            this[HistoryMediaDimTable.librarySectionKey]
-        } else {
-            this[PlaybackHistoryTable.librarySectionKey]
-        }
-    return MediaPlayRow(
+/** Requires a row of the history joined with `history_media_dim` and optionally `media_items_cache`. */
+internal fun ResultRow.toMediaPlayRow(): MediaPlayRow =
+    MediaPlayRow(
         userId = this[PlaybackHistoryTable.userId],
-        mediaType = if (hasMedia) this[HistoryMediaDimTable.mediaType] else this[PlaybackHistoryTable.mediaType],
-        ratingKey = if (hasMedia) this[HistoryMediaDimTable.ratingKey] else this[PlaybackHistoryTable.ratingKey],
-        title = if (hasMedia) this[HistoryMediaDimTable.title] else this[PlaybackHistoryTable.title],
-        grandparentTitle =
-            if (hasMedia) this[HistoryMediaDimTable.grandparentTitle] else this[PlaybackHistoryTable.grandparentTitle],
-        year = if (hasMedia) this[HistoryMediaDimTable.year] else this[PlaybackHistoryTable.year],
-        thumbPath = if (hasMedia) this[HistoryMediaDimTable.thumbPath] else this[PlaybackHistoryTable.thumbPath],
+        mediaType = this[HistoryMediaDimTable.mediaType],
+        ratingKey = this[HistoryMediaDimTable.ratingKey],
+        title = this[HistoryMediaDimTable.title],
+        grandparentTitle = this[HistoryMediaDimTable.grandparentTitle],
+        year = this[HistoryMediaDimTable.year],
+        thumbPath = this[HistoryMediaDimTable.thumbPath],
         sectionKey =
-            sectionKey?.takeIf { it.isNotBlank() }
+            this[HistoryMediaDimTable.librarySectionKey]?.takeIf { it.isNotBlank() }
                 ?: this.getOrNull(MediaItemsCacheTable.sectionKey),
         grandparentRatingKey = this.getOrNull(MediaItemsCacheTable.grandparentRatingKey),
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
         startedAtMs = this[PlaybackHistoryTable.startedAtMs],
         stoppedAtMs = this[PlaybackHistoryTable.stoppedAtMs],
     )
-}
 
-internal fun ResultRow.toClientStatsRow(): ClientStatsRow {
-    val hasProfile = this.getOrNull(HistoryStreamProfileDimTable.id) != null
-    val hasDevice = this.getOrNull(HistoryDeviceDimTable.id) != null
-    return ClientStatsRow(
+internal fun ResultRow.toClientStatsRow(): ClientStatsRow =
+    ClientStatsRow(
         watchedDurationSec = this[PlaybackHistoryTable.watchedDurationSec],
-        streamDecision =
-            if (hasProfile) this[HistoryStreamProfileDimTable.streamDecision] else this[PlaybackHistoryTable.streamDecision],
-        videoDecision = if (hasProfile) this[HistoryStreamProfileDimTable.videoDecision] else this[PlaybackHistoryTable.videoDecision],
-        audioDecision = if (hasProfile) this[HistoryStreamProfileDimTable.audioDecision] else this[PlaybackHistoryTable.audioDecision],
-        subtitleDecision =
-            if (hasProfile) this[HistoryStreamProfileDimTable.subtitleDecision] else this[PlaybackHistoryTable.subtitleDecision],
-        videoCodec = if (hasProfile) this[HistoryStreamProfileDimTable.videoCodec] else this[PlaybackHistoryTable.videoCodec],
-        audioCodec = if (hasProfile) this[HistoryStreamProfileDimTable.audioCodec] else this[PlaybackHistoryTable.audioCodec],
-        transcodeVideoCodec =
-            if (hasProfile) this[HistoryStreamProfileDimTable.transcodeVideoCodec] else this[PlaybackHistoryTable.transcodeVideoCodec],
-        transcodeAudioCodec =
-            if (hasProfile) this[HistoryStreamProfileDimTable.transcodeAudioCodec] else this[PlaybackHistoryTable.transcodeAudioCodec],
-        container = if (hasProfile) this[HistoryStreamProfileDimTable.container] else this[PlaybackHistoryTable.container],
-        transcodeContainer =
-            if (hasProfile) this[HistoryStreamProfileDimTable.transcodeContainer] else this[PlaybackHistoryTable.transcodeContainer],
-        playerProduct = if (hasDevice) this[HistoryDeviceDimTable.playerProduct] else this[PlaybackHistoryTable.playerProduct],
-        playerName = if (hasDevice) this[HistoryDeviceDimTable.playerName] else this[PlaybackHistoryTable.playerName],
-        playerPlatform = if (hasDevice) this[HistoryDeviceDimTable.playerPlatform] else this[PlaybackHistoryTable.playerPlatform],
-        mediaType = if (hasProfile) this[HistoryStreamProfileDimTable.mediaType] else this[PlaybackHistoryTable.mediaType],
+        streamDecision = this[HistoryStreamProfileDimTable.streamDecision],
+        videoDecision = this[HistoryStreamProfileDimTable.videoDecision],
+        audioDecision = this[HistoryStreamProfileDimTable.audioDecision],
+        subtitleDecision = this[HistoryStreamProfileDimTable.subtitleDecision],
+        videoCodec = this[HistoryStreamProfileDimTable.videoCodec],
+        audioCodec = this[HistoryStreamProfileDimTable.audioCodec],
+        transcodeVideoCodec = this[HistoryStreamProfileDimTable.transcodeVideoCodec],
+        transcodeAudioCodec = this[HistoryStreamProfileDimTable.transcodeAudioCodec],
+        container = this[HistoryStreamProfileDimTable.container],
+        transcodeContainer = this[HistoryStreamProfileDimTable.transcodeContainer],
+        playerProduct = this[HistoryDeviceDimTable.playerProduct],
+        playerName = this[HistoryDeviceDimTable.playerName],
+        playerPlatform = this[HistoryDeviceDimTable.playerPlatform],
+        mediaType = this[HistoryStreamProfileDimTable.mediaType],
     )
-}
 
 internal fun ResultRow.toLibrarySectionRecord(): LibrarySectionRecord =
     LibrarySectionRecord(

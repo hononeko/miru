@@ -25,6 +25,7 @@ import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
+import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.LibrarySectionsTable
 import app.hononeko.miru.persistence.table.LibrarySnapshotsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
@@ -900,29 +901,30 @@ class ExposedLibraryRepository(
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
         val normalizedSectionKey = sectionKey?.trim()?.takeIf { it.isNotEmpty() }
 
-        val videoTranscodeExpr = "LOWER(COALESCE(NULLIF(TRIM(video_decision), ''), stream_decision, '')) = 'transcode'"
+        val videoTranscodeExpr = "LOWER(COALESCE(NULLIF(TRIM(sp.video_decision), ''), sp.stream_decision, '')) = 'transcode'"
         val downscaledExpr =
-            "$videoTranscodeExpr AND (${resolutionRankSql("video_resolution")}) > (${resolutionRankSql("transcode_video_resolution")})"
+            "$videoTranscodeExpr AND (${resolutionRankSql("sp.video_resolution")}) > (${resolutionRankSql("sp.transcode_video_resolution")})"
 
-        val windowFilter = if (fromMs != null) "stopped_at_ms >= ? AND " else ""
+        val windowFilter = if (fromMs != null) "ph.stopped_at_ms >= ? AND " else ""
         val windowPlayExpr =
             if (fromMs != null) {
                 args += LongColumnType() to fromMs
                 args += LongColumnType() to fromMs
                 args += LongColumnType() to fromMs
                 args += LongColumnType() to fromMs
-                "SUM(CASE WHEN stopped_at_ms >= ? THEN 1 ELSE 0 END)"
+                "SUM(CASE WHEN ph.stopped_at_ms >= ? THEN 1 ELSE 0 END)"
             } else {
                 "COUNT(*)"
             }
-        val watchDurationExpr = "COALESCE(SUM(CASE WHEN ${windowFilter}watched_duration_sec > 0 THEN watched_duration_sec ELSE 0 END), 0)"
+        val watchDurationExpr =
+            "COALESCE(SUM(CASE WHEN ${windowFilter}ph.watched_duration_sec > 0 THEN ph.watched_duration_sec ELSE 0 END), 0)"
         val transcodePlayExpr = "SUM(CASE WHEN ${windowFilter}$videoTranscodeExpr THEN 1 ELSE 0 END)"
         val downscaledPlayExpr = "SUM(CASE WHEN ${windowFilter}$downscaledExpr THEN 1 ELSE 0 END)"
 
         val historyWhere =
             if (normalizedServerId != null) {
                 args += TextColumnType() to normalizedServerId
-                "WHERE server_id = ?"
+                "WHERE ph.server_id = ?"
             } else {
                 ""
             }
@@ -972,16 +974,17 @@ class ExposedLibraryRepository(
             FROM media_items_cache m
             LEFT JOIN (
                 SELECT
-                    server_id,
-                    rating_key,
+                    ph.server_id,
+                    ph.rating_key,
                     COUNT(*) AS all_time_play_count,
                     $windowPlayExpr AS window_play_count,
                     $watchDurationExpr AS watch_duration_sec,
                     $transcodePlayExpr AS video_transcode_play_count,
                     $downscaledPlayExpr AS downscaled_play_count
-                FROM playback_history
+                FROM playback_history ph
+                JOIN history_stream_profile_dim sp ON sp.id = ph.stream_profile_dim_id
                 $historyWhere
-                GROUP BY server_id, rating_key
+                GROUP BY ph.server_id, ph.rating_key
             ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
             $mediaWhere
             GROUP BY m.server_id, m.section_key, m.video_resolution
@@ -1414,12 +1417,12 @@ class ExposedLibraryRepository(
                     }
                 }
 
-            PlaybackHistoryTable
-                .select(PlaybackHistoryTable.serverId, PlaybackHistoryTable.librarySectionKey)
+            (PlaybackHistoryTable innerJoin HistoryMediaDimTable)
+                .select(PlaybackHistoryTable.serverId, HistoryMediaDimTable.librarySectionKey)
                 .where { PlaybackHistoryTable.ratingKey eq trimmedKey }
                 .forEach { row ->
                     val serverId = row[PlaybackHistoryTable.serverId].trim()
-                    val sectionKey = row[PlaybackHistoryTable.librarySectionKey]?.trim().orEmpty()
+                    val sectionKey = row[HistoryMediaDimTable.librarySectionKey]?.trim().orEmpty()
                     if (serverId.isNotEmpty() && sectionKey.isNotEmpty() && serverId !in liveServerIds) {
                         result += serverId to sectionKey
                     }

@@ -4259,8 +4259,8 @@ private fun FunSpecRootScope.queryIndexTests(ctxProvider: () -> ContractContext)
                 listOf("server_id ASC", "grandparent_rating_key ASC", "rating_key ASC")
             indexColumns(handle, "idx_media_items_cache_server_grandparent_title") shouldContainExactly
                 listOf("server_id ASC", "grandparent_title ASC", "section_key ASC", "grandparent_rating_key ASC")
-            indexColumns(handle, "idx_playback_history_server_grandparent_title") shouldContainExactly
-                listOf("server_id ASC", "grandparent_title ASC")
+            indexColumns(handle, "idx_playback_history_server_grandparent_title") shouldContainExactly emptyList()
+            indexColumns(handle, "idx_history_media_dim_type_grandparent").size shouldBe 3
         }
     }
 }
@@ -7671,7 +7671,7 @@ private fun FunSpecRootScope.normalizedPlatformAndRollupSummaryTests(ctxProvider
             ctx.history.summarizeByUser(setOf("u-1", "u-2"), serverId = "srv-other").shouldBeRight() shouldBe emptyMap()
         }
 
-        test("backfillNormalizedPlatformIfNeeded populates legacy NULL rows and enables SQL platform pushdown") {
+        test("history platform filter resolves normalized platforms from history_device_dim including Unknown") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
@@ -7695,18 +7695,6 @@ private fun FunSpecRootScope.normalizedPlatformAndRollupSummaryTests(ctxProvider
             ctx.history.insert(p1).shouldBeRight()
             ctx.history.insert(p2).shouldBeRight()
 
-            // Freshly inserted rows already have normalized_platform set -> no-op
-            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 0
-
-            // Simulate pre-V43 upgraded rows with NULL normalized_platform
-            ctx.handle.database.exposedQuery("null_out_normalized_platform") {
-                exec("UPDATE playback_history SET normalized_platform = NULL")
-            }.shouldBeRight()
-
-            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 2
-            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 0
-
-            // Platform filter now finds the backfilled row cleanly
             val tvosPage = ctx.history.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight()
             tvosPage.totalCount shouldBe 1L
             tvosPage.items.map { it.id } shouldContainExactly listOf("bf-1")
@@ -7825,21 +7813,13 @@ private fun FunSpecRootScope.historyDimensionWriteAndRollbackTests(ctxProvider: 
                     .exposedReadQuery("check_dim_counts") {
                         val deviceRows = HistoryDeviceDimTable.selectAll().count()
                         val profileRows = HistoryStreamProfileDimTable.selectAll().count()
-                        val nullDims =
-                            PlaybackHistoryTable
-                                .selectAll()
-                                .where {
-                                    PlaybackHistoryTable.deviceDimId.isNull() or
-                                        PlaybackHistoryTable.streamProfileDimId.isNull()
-                                }.count()
-                        Triple(deviceRows, profileRows, nullDims)
+                        deviceRows to profileRows
                     }.shouldBeRight()
 
             // 4 distinct devices: Living Room, null-name, empty-name, Rollback Box
             dimCounts.first shouldBe 4L
             // 4 distinct stream profiles: original transcode, null reasons, empty reasons, merged direct_play
             dimCounts.second shouldBe 4L
-            dimCounts.third shouldBe 0L
         }
     }
 }
@@ -7892,8 +7872,8 @@ private fun sampleStarSchemaParityRecords(): List<PlaybackHistoryRecord> =
                     subtitleCodec = "pgs",
                     hdrToneMapped = true,
                 ),
-            primaryTranscodeCause = "subtitle_burn",
-            transcodeCauses = "subtitle_burn,hdr_tone_map",
+            primaryTranscodeCause = "subtitle_burn_in",
+            transcodeCauses = "subtitle_burn_in,hdr_tone_map",
         ),
         sampleHistory(
             id = "star-3",
@@ -7921,59 +7901,41 @@ private fun sampleStarSchemaParityRecords(): List<PlaybackHistoryRecord> =
     )
 
 private fun FunSpecRootScope.historyDimensionBackfillAndParityTests(ctxProvider: () -> ContractContext) {
-    context("PlaybackHistoryRepository star-schema backfill and read parity") {
-        test("backfillHistoryDimensionsIfNeeded and dim-backed analytics/filters match legacy raw fallback identically") {
+    context("PlaybackHistoryRepository star-schema dim-backed analytics and filters") {
+        test("dim-backed analytics, breakdowns, and filters work accurately from cold dim cache") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
             sampleStarSchemaParityRecords().forEach { ctx.history.insert(it).shouldBeRight() }
 
-            // Simulate pre-V45 rows with NULL dim IDs to capture legacy fallback results
-            ctx.handle.database.exposedQuery("null_out_dim_ids") {
-                exec("UPDATE playback_history SET device_dim_id = NULL, stream_profile_dim_id = NULL")
-            }.shouldBeRight()
-
-            val legacyClients = mutableListOf<ClientStatsGroup>()
-            ctx.history.forEachClientStatsGroup { legacyClients += it }.shouldBeRight()
-            val legacyCausesExcl = mutableListOf<TranscodeCauseStatsGroup>()
-            ctx.history.forEachTranscodeCauseStatsGroup(excludeDirectPlay = true) { legacyCausesExcl += it }.shouldBeRight()
-            val legacyCausesAll = mutableListOf<TranscodeCauseStatsGroup>()
-            ctx.history.forEachTranscodeCauseStatsGroup(excludeDirectPlay = false) { legacyCausesAll += it }.shouldBeRight()
-            val legacyBreakdown = ctx.history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight()
-            val legacyPlatformQuery = ctx.history.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight()
-            val legacyPlayerQuery = ctx.history.query(HistoryFilter(players = setOf("Plex Web"))).shouldBeRight()
-            val legacyCauseQuery = ctx.history.query(HistoryFilter(transcodeCauses = setOf("subtitle_burn"))).shouldBeRight()
-            val legacyInferredCauseQuery = ctx.history.query(HistoryFilter(transcodeCauses = setOf("audio_codec"))).shouldBeRight()
-
-            // Backfill dimensions and verify idempotency
-            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 3
-            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
-
             // Query using a fresh repo (cold in-memory dim cache) to verify DB-backed dim loading
             val freshRepo = ExposedPlaybackHistoryRepository(ctx.handle)
             val dimClients = mutableListOf<ClientStatsGroup>()
             freshRepo.forEachClientStatsGroup { dimClients += it }.shouldBeRight()
+            dimClients.sumOf { it.playCount } shouldBe 3L
+            dimClients.sumOf { it.watchDurationSec } shouldBe 2700L
+
             val dimCausesExcl = mutableListOf<TranscodeCauseStatsGroup>()
             freshRepo.forEachTranscodeCauseStatsGroup(excludeDirectPlay = true) { dimCausesExcl += it }.shouldBeRight()
+            dimCausesExcl.sumOf { it.playCount } shouldBe 2L
+
             val dimCausesAll = mutableListOf<TranscodeCauseStatsGroup>()
             freshRepo.forEachTranscodeCauseStatsGroup(excludeDirectPlay = false) { dimCausesAll += it }.shouldBeRight()
-            val dimBreakdown = freshRepo.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight()
+            dimCausesAll.sumOf { it.playCount } shouldBe 3L
 
-            dimClients.toSet() shouldBe legacyClients.toSet()
-            dimCausesExcl.toSet() shouldBe legacyCausesExcl.toSet()
-            dimCausesAll.toSet() shouldBe legacyCausesAll.toSet()
-            dimBreakdown.toSet() shouldBe legacyBreakdown.toSet()
+            val dimBreakdown = freshRepo.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight()
+            dimBreakdown.sumOf { it.playCount } shouldBe 3L
 
             freshRepo.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight().items.map { it.id } shouldContainExactly
-                legacyPlatformQuery.items.map { it.id }
+                listOf("star-1")
             freshRepo.query(HistoryFilter(players = setOf("Plex Web"))).shouldBeRight().items.map { it.id } shouldContainExactly
-                legacyPlayerQuery.items.map { it.id }
-            val dimCauseIds =
-                freshRepo.query(HistoryFilter(transcodeCauses = setOf("subtitle_burn"))).shouldBeRight().items.map { it.id }
-            dimCauseIds shouldContainExactly legacyCauseQuery.items.map { it.id }
-            val dimInferredIds =
+                listOf("star-3", "star-2")
+            val burnInIds =
+                freshRepo.query(HistoryFilter(transcodeCauses = setOf("subtitle_burn_in"))).shouldBeRight().items.map { it.id }
+            burnInIds shouldContainExactly listOf("star-2")
+            val audioIds =
                 freshRepo.query(HistoryFilter(transcodeCauses = setOf("audio_codec"))).shouldBeRight().items.map { it.id }
-            dimInferredIds shouldContainExactly legacyInferredCauseQuery.items.map { it.id }
+            audioIds shouldContainExactly listOf("star-3")
 
             // Non-matching filters short-circuit cleanly to empty page
             freshRepo.query(HistoryFilter(platforms = setOf("PlayStation"))).shouldBeRight().totalCount shouldBe 0L
@@ -8021,16 +7983,12 @@ private fun FunSpecRootScope.historyMediaDimensionWriteAndCascadeTests(ctxProvid
                     ),
                 ).shouldBeRight() shouldBe 2
 
-            val initialCounts =
+            val initialMediaRows =
                 ctx.handle.readDatabase
-                    .exposedReadQuery("check_media_dim_counts") {
-                        val mediaRows = HistoryMediaDimTable.selectAll().count()
-                        val nullMediaDims =
-                            PlaybackHistoryTable.selectAll().where { PlaybackHistoryTable.mediaDimId.isNull() }.count()
-                        mediaRows to nullMediaDims
-                    }.shouldBeRight()
+                    .exposedReadQuery("check_media_dim_counts") { HistoryMediaDimTable.selectAll().count() }
+                    .shouldBeRight()
             // 1 media dim for srv-1 + 1 distinct media dim for srv-2
-            initialCounts shouldBe (2L to 0L)
+            initialMediaRows shouldBe 2L
 
             // Deleting srv-2 cascades cleanly to history_media_dim and playback_history
             ctx.servers.delete("srv-2").shouldBeRight() shouldBe true
@@ -8099,17 +8057,12 @@ private fun sampleMediaDimParityRecords(): List<PlaybackHistoryRecord> =
     )
 
 private fun FunSpecRootScope.historyMediaDimensionSearchAndLookupParityTests(ctxProvider: () -> ContractContext) {
-    context("PlaybackHistoryRepository history_media_dim Phase B backfill and search/lookup parity") {
-        test("backfill populates media_dim_id and media search/summaries match legacy fallback identically") {
+    context("PlaybackHistoryRepository history_media_dim search and media summaries") {
+        test("media search, rating-key lookups, and hierarchical summaries resolve via history_media_dim") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
             sampleMediaDimParityRecords().forEach { ctx.history.insert(it).shouldBeRight() }
-
-            // Simulate Slice 1 -> Slice 2 upgrade where device/profile dims exist but media_dim_id is NULL
-            ctx.handle.database
-                .exposedQuery("null_out_media_dim_id") { exec("UPDATE playback_history SET media_dim_id = NULL") }
-                .shouldBeRight()
 
             val showCrit = MediaPlayMatchCriteria.Show(showRatingKey = "rk-show-1", seriesTitle = "Severance")
             val seasonCrit = MediaPlayMatchCriteria.Season("rk-s1", "rk-show-1", "Severance", 1, "Season 1")
@@ -8117,37 +8070,26 @@ private fun FunSpecRootScope.historyMediaDimensionSearchAndLookupParityTests(ctx
             val artistCrit = MediaPlayMatchCriteria.Artist("rk-art-1", "Pink Floyd")
             val exactCrit = MediaPlayMatchCriteria.ExactItem("rk-mov")
 
-            val legacySearchTitle = ctx.history.query(HistoryFilter(q = "dune")).shouldBeRight().items.map { it.id }
-            val legacySearchGp = ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id }
-            val legacySearchParent = ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id }
-            val legacyByRk = ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()
-            val legacyBySeries = ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight()
-            val legacyLatest = ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()
-            val legacyShow = ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
-            val legacySeason = ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
-            val legacyAlbum = ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
-            val legacyArtist = ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
-            val legacyExact = ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
-
-            // Phase B backfill updates all 3 rows and is idempotent
-            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 3
-            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
-
-            ctx.history.query(HistoryFilter(q = "dune")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchTitle
-            ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchGp
-            ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchParent
+            ctx.history.query(HistoryFilter(q = "dune")).shouldBeRight().items.map { it.id } shouldContainExactly listOf("mp-mov")
+            ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id } shouldContainExactly listOf("mp-ep")
+            ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id } shouldContainExactly listOf("mp-trk")
             ctx.history.query(HistoryFilter(q = "no-such-title-xyz")).shouldBeRight().totalCount shouldBe 0L
-            ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight() shouldBe legacyByRk
+            ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
             ctx.history.summarizeByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight() shouldBe legacyBySeries
+            ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
             ctx.history.summarizeSeriesByTitle("Missing Show", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
-            ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight() shouldBe legacyLatest
+            ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()?.id shouldBe "mp-mov"
             ctx.history.findLatestByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight().shouldBeNull()
-            ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyShow
-            ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacySeason
-            ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyAlbum
-            ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyArtist
-            ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyExact
+            ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5)
+                .shouldBeRight().summary.totalPlays shouldBe 1L
+            ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5)
+                .shouldBeRight().summary.totalPlays shouldBe 1L
+            ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5)
+                .shouldBeRight().summary.totalPlays shouldBe 1L
+            ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5)
+                .shouldBeRight().summary.totalPlays shouldBe 1L
+            ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5)
+                .shouldBeRight().summary.totalPlays shouldBe 1L
         }
     }
 }
@@ -8334,41 +8276,62 @@ private fun sampleLegacyWipeRecords(): List<PlaybackHistoryRecord> {
 }
 
 private fun FunSpecRootScope.historyLegacyColumnsWipedParityTests(ctxProvider: () -> ContractContext) {
-    context("Star Schema Slice 3A: zero read dependency on legacy playback_history columns") {
-        test("all reads, summaries, filters, and full rollup rebuild return identical results with all 35 legacy columns wiped") {
+    context("Star Schema Slice 3C: narrow 19-column playback_history fact table & dim metadata lookup parity") {
+        test("playback_history exposes only the 19 narrow fact columns and all reads, rollup rebuild, and metadata lookups work cleanly") {
             val ctx = ctxProvider()
             ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
             ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
             sampleLegacyWipeRecords().forEach { ctx.history.insert(it).shouldBeRight() }
 
+            // Verify V51 physically dropped all 35 legacy denormalized columns on both SQLite and PostgreSQL
+            val columnNames =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("inspect_playback_history_columns") {
+                        val jdbc = connection.connection as java.sql.Connection
+                        val sql =
+                            if (ctx.handle.dialect == DatabaseDialect.POSTGRES) {
+                                "SELECT column_name FROM information_schema.columns " +
+                                    "WHERE table_schema = current_schema() AND table_name = 'playback_history'"
+                            } else {
+                                "SELECT name FROM pragma_table_info('playback_history')"
+                            }
+                        jdbc.createStatement().use { stmt ->
+                            stmt.executeQuery(sql).use { rs ->
+                                buildSet { while (rs.next()) add(rs.getString(1).lowercase()) }
+                            }
+                        }
+                    }.shouldBeRight()
+            columnNames shouldBe
+                setOf(
+                    "id",
+                    "server_id",
+                    "user_id",
+                    "external_import_key",
+                    "live_session_key",
+                    "rating_key",
+                    "view_offset_ms",
+                    "watched_duration_sec",
+                    "paused_duration_sec",
+                    "completion_percent",
+                    "is_watched",
+                    "bandwidth_kbps",
+                    "ip_address",
+                    "location",
+                    "device_dim_id",
+                    "stream_profile_dim_id",
+                    "media_dim_id",
+                    "started_at_ms",
+                    "stopped_at_ms",
+                )
+
             val fromMs = 1_749_999_000_000L
             val toMs = 1_750_500_000_000L
             val before = captureStarSchemaReadSnapshot(ctx.history, fromMs, toMs)
 
-            // Overwrite all 35 legacy denormalized columns with NULL/garbage sentinels and force full rollup rebuild
-            val isPg = ctx.handle.dialect == DatabaseDialect.POSTGRES
-            val boolFalse = if (isPg) "FALSE" else "0"
+            // Force full rollup rebuild from the 19-column fact table + 3 dimension tables
             ctx.handle.database
-                .exposedQuery("wipe_all_35_legacy_columns") {
-                    exec(
-                        """
-                        UPDATE playback_history SET
-                            media_type = '__LEGACY__', title = '__LEGACY__', parent_title = NULL,
-                            grandparent_title = NULL, parent_index = NULL, media_index = NULL,
-                            year = NULL, thumb_path = NULL, library_section_key = NULL, duration_ms = 0,
-                            stream_decision = '__LEGACY__', video_decision = NULL, audio_decision = NULL,
-                            hw_transcode = $boolFalse, video_codec = NULL, audio_codec = NULL,
-                            video_resolution = NULL, transcode_video_codec = NULL, transcode_audio_codec = NULL,
-                            transcode_video_resolution = NULL, container = NULL, transcode_container = NULL,
-                            subtitle_decision = NULL, subtitle_codec = NULL, audio_channels = NULL,
-                            transcode_audio_channels = NULL, hdr_tone_mapped = $boolFalse,
-                            server_transcode_reasons = NULL, primary_transcode_cause = NULL,
-                            transcode_causes = NULL, player_name = NULL, player_platform = NULL,
-                            normalized_platform = NULL, player_product = NULL, player_machine_id = NULL
-                        """.trimIndent(),
-                    )
-                    exec("DELETE FROM stats_rollup_state")
-                }.shouldBeRight()
+                .exposedQuery("reset_stats_rollup_state") { exec("DELETE FROM stats_rollup_state") }
+                .shouldBeRight()
 
             ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe true
             val after = captureStarSchemaReadSnapshot(ExposedPlaybackHistoryRepository(ctx.handle), fromMs, toMs)

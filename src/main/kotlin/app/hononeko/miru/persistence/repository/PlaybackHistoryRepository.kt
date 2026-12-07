@@ -37,6 +37,7 @@ import app.hononeko.miru.persistence.model.mergeHistoryCandidate
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
+import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
@@ -92,7 +93,6 @@ import kotlin.math.roundToLong
 private const val IMPORT_KEY_QUERY_CHUNK_SIZE = 500
 private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
 private const val STATS_STREAM_FETCH_SIZE = 500
-private const val DIM_BACKFILL_BATCH_SIZE = 2_000
 private const val MAX_DIM_IN_LIST_SIZE = 2_000
 private const val COMPLETION_ROUNDING_SCALE = 100.0
 private const val MILLIS_PER_SECOND = 1_000L
@@ -285,21 +285,6 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
     suspend fun reconcileStatsRollupsIfNeeded(
         nowMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
-
-    /**
-     * Populates `normalized_platform` for historical rows that predate V43 so platform-filtered history
-     * queries use SQL pushdown instead of streaming and post-filtering the table in Kotlin.
-     * Returns the number of rows updated (`0` when already backfilled).
-     */
-    suspend fun backfillNormalizedPlatformIfNeeded(): Either<MiruError.PersistenceError, Int> = Either.Right(0)
-
-    /**
-     * Populates `device_dim_id`, `stream_profile_dim_id`, and `media_dim_id` for historical rows that
-     * predate V45/V47 (or were inserted by older pods during a rolling update) so analytics, media
-     * lookups, and history filters can use the compact integer covering and filter indexes.
-     * Returns the number of rows updated (`0` when already backfilled).
-     */
-    suspend fun backfillHistoryDimensionsIfNeeded(): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 }
 
 @Suppress("TooManyFunctions")
@@ -348,17 +333,11 @@ class ExposedPlaybackHistoryRepository(
         val trimmedMachineId = playerMachineId.trim()
         if (trimmedMachineId.isEmpty()) return Either.Right(false)
         return readDatabase.exposedReadQuery("playback_history_has_user_seen_device") {
-            val deviceCondition =
-                if (!dimensionStore.hasMissingDimensionRows()) {
-                    val deviceIds = dimensionStore.findDeviceIdsByMachineId(trimmedMachineId)
-                    if (deviceIds.isEmpty()) return@exposedReadQuery false
-                    PlaybackHistoryTable.deviceDimId.isNotNull() and (PlaybackHistoryTable.deviceDimId inList deviceIds)
-                } else {
-                    PlaybackHistoryTable.playerMachineId eq trimmedMachineId
-                }
+            val deviceIds = dimensionStore.findDeviceIdsByMachineId(trimmedMachineId)
+            if (deviceIds.isEmpty()) return@exposedReadQuery false
             PlaybackHistoryTable
                 .select(PlaybackHistoryTable.id)
-                .where { (PlaybackHistoryTable.userId eq userId) and deviceCondition }
+                .where { (PlaybackHistoryTable.userId eq userId) and (PlaybackHistoryTable.deviceDimId inList deviceIds) }
                 .limit(1)
                 .any()
         }
@@ -536,15 +515,9 @@ class ExposedPlaybackHistoryRepository(
                     (PlaybackHistoryTable.stoppedAtMs greaterEq minStoppedAtMs)
             val condition =
                 if (playerMachineId != null) {
-                    if (!dimensionStore.hasMissingDimensionRows()) {
-                        val deviceIds = dimensionStore.findDeviceIdsByMachineId(playerMachineId)
-                        if (deviceIds.isEmpty()) return@exposedReadQuery null
-                        baseCondition and
-                            PlaybackHistoryTable.deviceDimId.isNotNull() and
-                            (PlaybackHistoryTable.deviceDimId inList deviceIds)
-                    } else {
-                        baseCondition and (PlaybackHistoryTable.playerMachineId eq playerMachineId)
-                    }
+                    val deviceIds = dimensionStore.findDeviceIdsByMachineId(playerMachineId)
+                    if (deviceIds.isEmpty()) return@exposedReadQuery null
+                    baseCondition and (PlaybackHistoryTable.deviceDimId inList deviceIds)
                 } else {
                     baseCondition
                 }
@@ -580,18 +553,12 @@ class ExposedPlaybackHistoryRepository(
             if (request.resumeMergeWindowSeconds > 0) {
                 val minStoppedAtMs = record.startedAtMs - request.resumeMergeWindowSeconds * MILLIS_PER_SECOND
                 val playerMachineId = record.player.playerMachineId
+                val deviceIds = dimensionStore.findDeviceIdsByMachineId(playerMachineId)
                 val playerCond: Op<Boolean>? =
-                    if (!dimensionStore.hasMissingDimensionRows()) {
-                        val deviceIds = dimensionStore.findDeviceIdsByMachineId(playerMachineId)
-                        if (deviceIds.isEmpty()) {
-                            null
-                        } else {
-                            PlaybackHistoryTable.deviceDimId.isNotNull() and (PlaybackHistoryTable.deviceDimId inList deviceIds)
-                        }
-                    } else if (playerMachineId != null) {
-                        PlaybackHistoryTable.playerMachineId eq playerMachineId
+                    if (deviceIds.isEmpty()) {
+                        null
                     } else {
-                        PlaybackHistoryTable.playerMachineId.isNull()
+                        PlaybackHistoryTable.deviceDimId inList deviceIds
                     }
                 val candidate =
                     playerCond?.let { cond ->
@@ -690,6 +657,7 @@ class ExposedPlaybackHistoryRepository(
         val needsPlatformPostFilter: Boolean,
         val needsCausePostFilter: Boolean,
         val isEmptyResult: Boolean = false,
+        val needsDimJoinForCount: Boolean = false,
     ) {
         val needsPostFilter: Boolean
             get() = needsPlatformPostFilter || needsCausePostFilter
@@ -709,7 +677,7 @@ class ExposedPlaybackHistoryRepository(
         return readDatabase.exposedReadQuery("playback_history_query") {
             val trimmedQuery = filter.q?.trim()?.takeIf { it.isNotEmpty() }
             var mediaSearchIds: List<Long>? = null
-            if (trimmedQuery != null && !dimensionStore.hasMissingMediaDimensionRows()) {
+            if (trimmedQuery != null) {
                 val matched =
                     dimensionStore.findMatchingMediaIdsForSearch(
                         filter = filter,
@@ -729,14 +697,8 @@ class ExposedPlaybackHistoryRepository(
                     filter.streamDecision?.let { add(setOf(it)) }
                     filter.streamDecisions?.takeIf { it.isNotEmpty() }?.let { add(it) }
                 }
-            val needsDimFilter =
-                parsedFilters.playerSets.isNotEmpty() ||
-                    parsedFilters.platformSets.isNotEmpty() ||
-                    parsedFilters.transcodeCauseSets.isNotEmpty()
-            val hasCompleteDeviceAndProfileDims =
-                (needsDimFilter || decisionGroups.isNotEmpty()) && !dimensionStore.hasMissingDimensionRows()
             var decisionProfileIds: List<Int>? = null
-            if (decisionGroups.isNotEmpty() && hasCompleteDeviceAndProfileDims) {
+            if (decisionGroups.isNotEmpty()) {
                 val matched = dimensionStore.findStreamProfileIdsForDecisions(decisionGroups)
                 if (matched.isEmpty()) {
                     return@exposedReadQuery HistoryPage(emptyList(), 0L, safeLimit, safeOffset)
@@ -746,37 +708,26 @@ class ExposedPlaybackHistoryRepository(
                 }
             }
 
-            val canUseDimPushdown = needsDimFilter && hasCompleteDeviceAndProfileDims
-            val includeSearchPredicate = mediaSearchIds == null
-            val includeDecisionPredicate = decisionProfileIds == null
+            val includeSearchPredicate = trimmedQuery != null && mediaSearchIds == null
+            val includeDecisionPredicate = decisionGroups.isNotEmpty() && decisionProfileIds == null
             val rawPlan =
-                if (canUseDimPushdown) {
-                    resolveDimensionPushdownPlan(filter, parsedFilters, includeSearchPredicate, includeDecisionPredicate)
-                } else {
-                    val baseCondition =
-                        buildFilterCondition(
-                            filter = filter,
-                            parsedFilters = parsedFilters,
-                            includePlayerPredicate = true,
-                            includeSearchPredicate = includeSearchPredicate,
-                            includeDecisionPredicate = includeDecisionPredicate,
-                        )
-                    resolveHistoryPushdownPlan(baseCondition, parsedFilters)
-                }
+                resolveDimensionPushdownPlan(filter, parsedFilters, includeSearchPredicate, includeDecisionPredicate)
             var finalCondition = rawPlan.condition
             if (mediaSearchIds != null && !rawPlan.isEmptyResult) {
-                finalCondition =
-                    finalCondition and
-                    PlaybackHistoryTable.mediaDimId.isNotNull() and
-                    (PlaybackHistoryTable.mediaDimId inList mediaSearchIds)
+                finalCondition = finalCondition and (PlaybackHistoryTable.mediaDimId inList mediaSearchIds)
             }
             if (decisionProfileIds != null && !rawPlan.isEmptyResult) {
-                finalCondition =
-                    finalCondition and
-                    PlaybackHistoryTable.streamProfileDimId.isNotNull() and
-                    (PlaybackHistoryTable.streamProfileDimId inList decisionProfileIds)
+                finalCondition = finalCondition and (PlaybackHistoryTable.streamProfileDimId inList decisionProfileIds)
             }
             val plan = rawPlan.copy(condition = finalCondition)
+            val needsDimJoinForCount =
+                includeSearchPredicate ||
+                    includeDecisionPredicate ||
+                    plan.needsDimJoinForCount ||
+                    filter.mediaType != null ||
+                    !filter.mediaTypes.isNullOrEmpty() ||
+                    filter.librarySectionKey != null ||
+                    !filter.librarySectionKeys.isNullOrEmpty()
             when {
                 plan.isEmptyResult -> HistoryPage(emptyList(), 0L, safeLimit, safeOffset)
                 !plan.needsPostFilter ->
@@ -785,6 +736,7 @@ class ExposedPlaybackHistoryRepository(
                         filter = filter,
                         safeLimit = safeLimit,
                         safeOffset = safeOffset,
+                        needsDimJoinForCount = needsDimJoinForCount,
                     )
                 else ->
                     queryPostFilteredHistoryPage(
@@ -807,14 +759,11 @@ class ExposedPlaybackHistoryRepository(
         var condition =
             buildFilterCondition(
                 filter = filter,
-                parsedFilters = parsedFilters,
-                includePlayerPredicate = false,
                 includeSearchPredicate = includeSearchPredicate,
                 includeDecisionPredicate = includeDecisionPredicate,
             )
-        var fallbackPlayers = false
-        var fallbackPlatforms = false
-        var fallbackCauses = false
+        var needsDimJoinForCount = false
+        var needsCausePostFilter = false
 
         if (parsedFilters.playerSets.isNotEmpty() || parsedFilters.platformSets.isNotEmpty()) {
             val matchingDeviceIds =
@@ -826,13 +775,15 @@ class ExposedPlaybackHistoryRepository(
                 return HistoryPushdownPlan(Op.TRUE, needsPlatformPostFilter = false, needsCausePostFilter = false, isEmptyResult = true)
             }
             if (matchingDeviceIds.size <= MAX_DIM_IN_LIST_SIZE) {
-                condition =
-                    condition and
-                    PlaybackHistoryTable.deviceDimId.isNotNull() and
-                    (PlaybackHistoryTable.deviceDimId inList matchingDeviceIds)
+                condition = condition and (PlaybackHistoryTable.deviceDimId inList matchingDeviceIds)
             } else {
-                fallbackPlayers = parsedFilters.playerSets.isNotEmpty()
-                fallbackPlatforms = parsedFilters.platformSets.isNotEmpty()
+                needsDimJoinForCount = true
+                for (playerSet in parsedFilters.playerSets) {
+                    condition = condition and (NormalizedDevicePlayerExpression inList playerSet.toList())
+                }
+                for (platformSet in parsedFilters.platformSets) {
+                    condition = condition and (HistoryDeviceDimTable.normalizedPlatform.lowerCase() inList platformSet.toList())
+                }
             }
         }
 
@@ -842,36 +793,22 @@ class ExposedPlaybackHistoryRepository(
                 return HistoryPushdownPlan(Op.TRUE, needsPlatformPostFilter = false, needsCausePostFilter = false, isEmptyResult = true)
             }
             if (matchingProfileIds.size <= MAX_DIM_IN_LIST_SIZE) {
-                condition =
-                    condition and
-                    PlaybackHistoryTable.streamProfileDimId.isNotNull() and
-                    (PlaybackHistoryTable.streamProfileDimId inList matchingProfileIds)
+                condition = condition and (PlaybackHistoryTable.streamProfileDimId inList matchingProfileIds)
             } else {
-                fallbackCauses = true
+                needsDimJoinForCount = true
+                needsCausePostFilter = true
+                for (causeSet in parsedFilters.transcodeCauseSets) {
+                    condition = condition and buildProfileTranscodeCauseSqlCondition(causeSet)
+                }
             }
         }
 
-        if (!fallbackPlayers && !fallbackPlatforms && !fallbackCauses) {
-            return HistoryPushdownPlan(
-                condition = condition,
-                needsPlatformPostFilter = false,
-                needsCausePostFilter = false,
-            )
-        }
-
-        if (fallbackPlayers) {
-            for (playerSet in parsedFilters.playerSets) {
-                condition = condition and (NormalizedPlayerExpression inList playerSet.toList())
-            }
-        }
-        val legacySubFilters =
-            ParsedPostFilters(
-                transcodeCauseSets = if (fallbackCauses) parsedFilters.transcodeCauseSets else emptyList(),
-                playerSets = emptyList(),
-                platformSets = if (fallbackPlatforms) parsedFilters.platformSets else emptyList(),
-                isImpossible = false,
-            )
-        return resolveHistoryPushdownPlan(condition, legacySubFilters)
+        return HistoryPushdownPlan(
+            condition = condition,
+            needsPlatformPostFilter = false,
+            needsCausePostFilter = needsCausePostFilter,
+            needsDimJoinForCount = needsDimJoinForCount,
+        )
     }
 
     private fun hasEmptyFilterSet(filter: HistoryFilter): Boolean =
@@ -885,60 +822,6 @@ class ExposedPlaybackHistoryRepository(
             filter.players,
             filter.platforms,
         ).any { it.isEmpty() }
-
-    private fun resolveHistoryPushdownPlan(
-        baseCondition: Op<Boolean>,
-        parsedFilters: ParsedPostFilters,
-    ): HistoryPushdownPlan {
-        val probeSource =
-            PlaybackHistoryTable.join(
-                HistoryMediaDimTable,
-                JoinType.LEFT,
-                PlaybackHistoryTable.mediaDimId,
-                HistoryMediaDimTable.id,
-            )
-        val hasNullNormalizedPlatform =
-            parsedFilters.platformSets.isNotEmpty() &&
-                probeSource
-                    .select(PlaybackHistoryTable.id)
-                    .where { baseCondition and PlaybackHistoryTable.normalizedPlatform.isNull() }
-                    .limit(1)
-                    .any()
-        val hasNullTranscodeCauses =
-            parsedFilters.transcodeCauseSets.isNotEmpty() &&
-                probeSource
-                    .select(PlaybackHistoryTable.id)
-                    .where {
-                        baseCondition and
-                            (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
-                            (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
-                            PlaybackHistoryTable.transcodeCauses.isNull()
-                    }.limit(1)
-                    .any()
-
-        var condition = baseCondition
-        if (parsedFilters.platformSets.isNotEmpty() && !hasNullNormalizedPlatform) {
-            for (platformSet in parsedFilters.platformSets) {
-                condition = condition and (PlaybackHistoryTable.normalizedPlatform.lowerCase() inList platformSet.toList())
-            }
-        }
-        if (parsedFilters.transcodeCauseSets.isNotEmpty()) {
-            for (causeSet in parsedFilters.transcodeCauseSets) {
-                condition =
-                    condition and
-                    buildTranscodeCauseSqlCondition(
-                        causes = causeSet,
-                        includeNullFallback = hasNullTranscodeCauses,
-                    )
-            }
-        }
-
-        return HistoryPushdownPlan(
-            condition = condition,
-            needsPlatformPostFilter = parsedFilters.platformSets.isNotEmpty() && hasNullNormalizedPlatform,
-            needsCausePostFilter = parsedFilters.transcodeCauseSets.isNotEmpty() && hasNullTranscodeCauses,
-        )
-    }
 
     private fun applyHistoryOrdering(
         query: Query,
@@ -975,25 +858,11 @@ class ExposedPlaybackHistoryRepository(
         filter: HistoryFilter,
         safeLimit: Int,
         safeOffset: Int,
+        needsDimJoinForCount: Boolean,
     ): HistoryPage {
-        val needsMediaJoinForCount =
-            filter.mediaType != null ||
-                !filter.mediaTypes.isNullOrEmpty() ||
-                filter.librarySectionKey != null ||
-                !filter.librarySectionKeys.isNullOrEmpty()
         val totalCount =
             if (filter.includeTotal) {
-                val countSource =
-                    if (needsMediaJoinForCount) {
-                        PlaybackHistoryTable.join(
-                            HistoryMediaDimTable,
-                            JoinType.LEFT,
-                            PlaybackHistoryTable.mediaDimId,
-                            HistoryMediaDimTable.id,
-                        )
-                    } else {
-                        PlaybackHistoryTable
-                    }
+                val countSource = if (needsDimJoinForCount) playbackHistoryWithDimensions() else PlaybackHistoryTable
                 countSource
                     .select(PlaybackHistoryTable.id)
                     .where { condition }
@@ -1076,7 +945,7 @@ class ExposedPlaybackHistoryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_media_plays") {
             val condition =
-                buildStatsCondition(serverId, userIds, fromMs, null) and (effectiveMediaTypeExpr() inList mediaTypes)
+                buildStatsCondition(serverId, userIds, fromMs, null) and (HistoryMediaDimTable.mediaType inList mediaTypes)
             streamMediaPlays(condition, onRow)
         }
     }
@@ -1095,7 +964,7 @@ class ExposedPlaybackHistoryRepository(
         return readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
             var baseCondition: Op<Boolean> = PlaybackHistoryTable.serverId eq serverId
             userId?.let { baseCondition = baseCondition and (PlaybackHistoryTable.userId eq it) }
-            mediaTypes?.let { baseCondition = baseCondition and (effectiveMediaTypeExpr() inList it) }
+            mediaTypes?.let { baseCondition = baseCondition and (HistoryMediaDimTable.mediaType inList it) }
 
             if (itemRatingKey == null) {
                 // User/server watch-time stats need neither the library cache join nor sorting.
@@ -1118,24 +987,18 @@ class ExposedPlaybackHistoryRepository(
                     streamUnorderedJoinedMediaPlays(keyCondition, seenIds, onRow)
                 }
                 if (grandparentTitle != null) {
+                    val mediaIds =
+                        dimensionStore.findMediaIdsByExactGrandparentTitle(
+                            serverId = serverId,
+                            grandparentTitle = grandparentTitle,
+                            limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
+                        )
                     val titleCondition: Op<Boolean>? =
-                        if (!dimensionStore.hasMissingMediaDimensionRows()) {
-                            val mediaIds =
-                                dimensionStore.findMediaIdsByExactGrandparentTitle(
-                                    serverId = serverId,
-                                    grandparentTitle = grandparentTitle,
-                                    limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
-                                )
-                            when {
-                                mediaIds.isEmpty() -> null
-                                mediaIds.size <= MAX_DIM_IN_LIST_SIZE ->
-                                    baseCondition and
-                                        PlaybackHistoryTable.mediaDimId.isNotNull() and
-                                        (PlaybackHistoryTable.mediaDimId inList mediaIds)
-                                else -> baseCondition and (effectiveGrandparentTitleExpr() eq grandparentTitle)
-                            }
-                        } else {
-                            baseCondition and (effectiveGrandparentTitleExpr() eq grandparentTitle)
+                        when {
+                            mediaIds.isEmpty() -> null
+                            mediaIds.size <= MAX_DIM_IN_LIST_SIZE ->
+                                baseCondition and (PlaybackHistoryTable.mediaDimId inList mediaIds)
+                            else -> baseCondition and (HistoryMediaDimTable.grandparentTitle eq grandparentTitle)
                         }
                     if (titleCondition != null) {
                         streamUnorderedJoinedMediaPlays(titleCondition, seenIds, onRow)
@@ -1145,26 +1008,18 @@ class ExposedPlaybackHistoryRepository(
         }
     }
 
-    /** Plays from `playback_history` (with media dim) without joining `media_items_cache` or sorting. */
+    /** Plays from `playback_history` joined with `history_media_dim`, without `media_items_cache` or sorting. */
     private fun streamPlainMediaPlays(
         condition: Op<Boolean>,
         onRow: (MediaPlayRow) -> Unit,
     ) {
         PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
             .select(
                 PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.ratingKey,
-                PlaybackHistoryTable.title,
-                PlaybackHistoryTable.grandparentTitle,
-                PlaybackHistoryTable.year,
-                PlaybackHistoryTable.thumbPath,
-                PlaybackHistoryTable.librarySectionKey,
                 PlaybackHistoryTable.watchedDurationSec,
                 PlaybackHistoryTable.startedAtMs,
                 PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.id,
                 HistoryMediaDimTable.mediaType,
                 HistoryMediaDimTable.ratingKey,
                 HistoryMediaDimTable.title,
@@ -1184,7 +1039,7 @@ class ExposedPlaybackHistoryRepository(
         onRow: (MediaPlayRow) -> Unit,
     ) {
         PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
             .join(
                 otherTable = MediaItemsCacheTable,
                 joinType = JoinType.LEFT,
@@ -1195,17 +1050,9 @@ class ExposedPlaybackHistoryRepository(
             ).select(
                 PlaybackHistoryTable.id,
                 PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.ratingKey,
-                PlaybackHistoryTable.title,
-                PlaybackHistoryTable.grandparentTitle,
-                PlaybackHistoryTable.year,
-                PlaybackHistoryTable.thumbPath,
-                PlaybackHistoryTable.librarySectionKey,
                 PlaybackHistoryTable.watchedDurationSec,
                 PlaybackHistoryTable.startedAtMs,
                 PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.id,
                 HistoryMediaDimTable.mediaType,
                 HistoryMediaDimTable.ratingKey,
                 HistoryMediaDimTable.title,
@@ -1230,7 +1077,7 @@ class ExposedPlaybackHistoryRepository(
         onRow: (MediaPlayRow) -> Unit,
     ) {
         PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
             .join(
                 otherTable = MediaItemsCacheTable,
                 joinType = JoinType.LEFT,
@@ -1240,17 +1087,9 @@ class ExposedPlaybackHistoryRepository(
                 },
             ).select(
                 PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.ratingKey,
-                PlaybackHistoryTable.title,
-                PlaybackHistoryTable.grandparentTitle,
-                PlaybackHistoryTable.year,
-                PlaybackHistoryTable.thumbPath,
-                PlaybackHistoryTable.librarySectionKey,
                 PlaybackHistoryTable.watchedDurationSec,
                 PlaybackHistoryTable.startedAtMs,
                 PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.id,
                 HistoryMediaDimTable.mediaType,
                 HistoryMediaDimTable.ratingKey,
                 HistoryMediaDimTable.title,
@@ -1273,315 +1112,19 @@ class ExposedPlaybackHistoryRepository(
             reconcileStatsRollupsInTransaction(nowMs)
         }
 
-    override suspend fun backfillNormalizedPlatformIfNeeded(): Either<MiruError.PersistenceError, Int> =
-        database.exposedQuery("playback_history_backfill_normalized_platform") {
-            val hasNullRows =
-                PlaybackHistoryTable
-                    .select(PlaybackHistoryTable.id)
-                    .where { PlaybackHistoryTable.normalizedPlatform.isNull() }
-                    .limit(1)
-                    .any()
-            if (!hasNullRows) {
-                return@exposedQuery 0
-            }
-
-            val distinctTuples =
-                PlaybackHistoryTable
-                    .select(
-                        PlaybackHistoryTable.playerPlatform,
-                        PlaybackHistoryTable.playerProduct,
-                        PlaybackHistoryTable.playerName,
-                    ).where { PlaybackHistoryTable.normalizedPlatform.isNull() }
-                    .withDistinct()
-                    .map { row ->
-                        Triple(
-                            row[PlaybackHistoryTable.playerPlatform],
-                            row[PlaybackHistoryTable.playerProduct],
-                            row[PlaybackHistoryTable.playerName],
-                        )
-                    }
-
-            var updated = 0
-            for ((rawPlatform, rawProduct, rawName) in distinctTuples) {
-                val resolved =
-                    normalizePlatformKey(
-                        playerPlatform = rawPlatform,
-                        playerProduct = rawProduct,
-                        playerName = rawName,
-                    )
-                val platformCond =
-                    if (rawPlatform != null) {
-                        PlaybackHistoryTable.playerPlatform eq rawPlatform
-                    } else {
-                        PlaybackHistoryTable.playerPlatform.isNull()
-                    }
-                val productCond =
-                    if (rawProduct != null) {
-                        PlaybackHistoryTable.playerProduct eq rawProduct
-                    } else {
-                        PlaybackHistoryTable.playerProduct.isNull()
-                    }
-                val nameCond =
-                    if (rawName != null) {
-                        PlaybackHistoryTable.playerName eq rawName
-                    } else {
-                        PlaybackHistoryTable.playerName.isNull()
-                    }
-                updated +=
-                    PlaybackHistoryTable.update({
-                        PlaybackHistoryTable.normalizedPlatform.isNull() and platformCond and productCond and nameCond
-                    }) {
-                        it[PlaybackHistoryTable.normalizedPlatform] = resolved
-                    }
-            }
-            updated
-        }
-
-    override suspend fun backfillHistoryDimensionsIfNeeded(): Either<MiruError.PersistenceError, Int> =
-        either {
-            var totalUpdated = 0
-            // Phase A: backfill rows missing device/profile dims (updates all 3 dimension FKs in one pass).
-            while (true) {
-                val (batchUpdated, pendingUpdates) =
-                    database
-                        .exposedQuery("playback_history_backfill_dimensions") {
-                            val missingRows = loadMissingDimensionBackfillBatch()
-                            if (missingRows.isEmpty()) {
-                                return@exposedQuery 0 to PendingDimensionCacheUpdates()
-                            }
-                            val (deviceIds, pendingDevices) =
-                                dimensionStore.resolveDeviceIds(missingRows.map { it.deviceKey })
-                            val (profileIds, pendingProfiles) =
-                                dimensionStore.resolveStreamProfileIds(missingRows.map { it.profileKey })
-                            val mediaIds = dimensionStore.resolveMediaIds(missingRows.map { it.mediaKey })
-                            val jdbc = connection.connection as Connection
-                            jdbc
-                                .prepareStatement(
-                                    "UPDATE playback_history " +
-                                        "SET device_dim_id = ?, stream_profile_dim_id = ?, media_dim_id = ? " +
-                                        "WHERE id = ?",
-                                ).use { stmt ->
-                                    for (row in missingRows) {
-                                        stmt.setInt(1, deviceIds.getValue(row.deviceKey.fingerprint))
-                                        stmt.setInt(2, profileIds.getValue(row.profileKey.fingerprint))
-                                        stmt.setLong(3, mediaIds.getValue(row.mediaKey.fingerprint))
-                                        stmt.setString(4, row.id)
-                                        stmt.addBatch()
-                                    }
-                                    stmt.executeBatch()
-                                }
-                            missingRows.size to
-                                PendingDimensionCacheUpdates(
-                                    devices = pendingDevices,
-                                    profiles = pendingProfiles,
-                                )
-                        }.bind()
-                commitDimensionUpdates(pendingUpdates)
-                totalUpdated += batchUpdated
-                if (batchUpdated < DIM_BACKFILL_BATCH_SIZE) {
-                    break
-                }
-            }
-
-            // Phase B: backfill rows upgraded from Slice 1 where only media_dim_id is still NULL.
-            while (true) {
-                val batchUpdated =
-                    database
-                        .exposedQuery("playback_history_backfill_media_dimensions") {
-                            val missingRows = loadMissingMediaDimensionBackfillBatch()
-                            if (missingRows.isEmpty()) {
-                                return@exposedQuery 0
-                            }
-                            val mediaIds = dimensionStore.resolveMediaIds(missingRows.map { it.mediaKey })
-                            val jdbc = connection.connection as Connection
-                            jdbc
-                                .prepareStatement("UPDATE playback_history SET media_dim_id = ? WHERE id = ?")
-                                .use { stmt ->
-                                    for (row in missingRows) {
-                                        stmt.setLong(1, mediaIds.getValue(row.mediaKey.fingerprint))
-                                        stmt.setString(2, row.id)
-                                        stmt.addBatch()
-                                    }
-                                    stmt.executeBatch()
-                                }
-                            missingRows.size
-                        }.bind()
-                totalUpdated += batchUpdated
-                if (batchUpdated < DIM_BACKFILL_BATCH_SIZE) {
-                    break
-                }
-            }
-            totalUpdated
-        }
-
-    private fun loadMissingDimensionBackfillBatch(): List<MissingDimensionBackfillRow> =
-        PlaybackHistoryTable
-            .select(
-                PlaybackHistoryTable.id,
-                PlaybackHistoryTable.serverId,
-                PlaybackHistoryTable.ratingKey,
-                PlaybackHistoryTable.title,
-                PlaybackHistoryTable.parentTitle,
-                PlaybackHistoryTable.grandparentTitle,
-                PlaybackHistoryTable.parentIndex,
-                PlaybackHistoryTable.mediaIndex,
-                PlaybackHistoryTable.year,
-                PlaybackHistoryTable.thumbPath,
-                PlaybackHistoryTable.librarySectionKey,
-                PlaybackHistoryTable.durationMs,
-                PlaybackHistoryTable.playerName,
-                PlaybackHistoryTable.playerProduct,
-                PlaybackHistoryTable.playerPlatform,
-                PlaybackHistoryTable.playerMachineId,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.streamDecision,
-                PlaybackHistoryTable.videoDecision,
-                PlaybackHistoryTable.audioDecision,
-                PlaybackHistoryTable.hwTranscode,
-                PlaybackHistoryTable.videoCodec,
-                PlaybackHistoryTable.audioCodec,
-                PlaybackHistoryTable.videoResolution,
-                PlaybackHistoryTable.transcodeVideoCodec,
-                PlaybackHistoryTable.transcodeAudioCodec,
-                PlaybackHistoryTable.transcodeVideoResolution,
-                PlaybackHistoryTable.container,
-                PlaybackHistoryTable.transcodeContainer,
-                PlaybackHistoryTable.subtitleDecision,
-                PlaybackHistoryTable.subtitleCodec,
-                PlaybackHistoryTable.audioChannels,
-                PlaybackHistoryTable.transcodeAudioChannels,
-                PlaybackHistoryTable.hdrToneMapped,
-                PlaybackHistoryTable.serverTranscodeReasons,
-                PlaybackHistoryTable.primaryTranscodeCause,
-                PlaybackHistoryTable.transcodeCauses,
-            ).where {
-                PlaybackHistoryTable.deviceDimId.isNull() or PlaybackHistoryTable.streamProfileDimId.isNull()
-            }.limit(DIM_BACKFILL_BATCH_SIZE)
-            .map { row ->
-                MissingDimensionBackfillRow(
-                    id = row[PlaybackHistoryTable.id],
-                    deviceKey =
-                        HistoryDeviceDimKey(
-                            playerName = row[PlaybackHistoryTable.playerName],
-                            playerProduct = row[PlaybackHistoryTable.playerProduct],
-                            playerPlatform = row[PlaybackHistoryTable.playerPlatform],
-                            playerMachineId = row[PlaybackHistoryTable.playerMachineId],
-                        ),
-                    profileKey =
-                        HistoryStreamProfileDimKey(
-                            mediaType = row[PlaybackHistoryTable.mediaType],
-                            streamDecision = row[PlaybackHistoryTable.streamDecision],
-                            videoDecision = row[PlaybackHistoryTable.videoDecision],
-                            audioDecision = row[PlaybackHistoryTable.audioDecision],
-                            hwTranscode = row[PlaybackHistoryTable.hwTranscode],
-                            videoCodec = row[PlaybackHistoryTable.videoCodec],
-                            audioCodec = row[PlaybackHistoryTable.audioCodec],
-                            videoResolution = row[PlaybackHistoryTable.videoResolution],
-                            transcodeVideoCodec = row[PlaybackHistoryTable.transcodeVideoCodec],
-                            transcodeAudioCodec = row[PlaybackHistoryTable.transcodeAudioCodec],
-                            transcodeVideoResolution = row[PlaybackHistoryTable.transcodeVideoResolution],
-                            container = row[PlaybackHistoryTable.container],
-                            transcodeContainer = row[PlaybackHistoryTable.transcodeContainer],
-                            subtitleDecision = row[PlaybackHistoryTable.subtitleDecision],
-                            subtitleCodec = row[PlaybackHistoryTable.subtitleCodec],
-                            audioChannels = row[PlaybackHistoryTable.audioChannels],
-                            transcodeAudioChannels = row[PlaybackHistoryTable.transcodeAudioChannels],
-                            hdrToneMapped = row[PlaybackHistoryTable.hdrToneMapped],
-                            serverTranscodeReasons = row[PlaybackHistoryTable.serverTranscodeReasons],
-                            primaryTranscodeCause = row[PlaybackHistoryTable.primaryTranscodeCause],
-                            transcodeCauses = row[PlaybackHistoryTable.transcodeCauses],
-                        ),
-                    mediaKey = row.toHistoryMediaDimKey(),
-                )
-            }
-
-    private fun loadMissingMediaDimensionBackfillBatch(): List<MissingMediaDimensionBackfillRow> =
-        PlaybackHistoryTable
-            .select(
-                PlaybackHistoryTable.id,
-                PlaybackHistoryTable.serverId,
-                PlaybackHistoryTable.ratingKey,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.title,
-                PlaybackHistoryTable.parentTitle,
-                PlaybackHistoryTable.grandparentTitle,
-                PlaybackHistoryTable.parentIndex,
-                PlaybackHistoryTable.mediaIndex,
-                PlaybackHistoryTable.year,
-                PlaybackHistoryTable.thumbPath,
-                PlaybackHistoryTable.librarySectionKey,
-                PlaybackHistoryTable.durationMs,
-            ).where { PlaybackHistoryTable.mediaDimId.isNull() }
-            .limit(DIM_BACKFILL_BATCH_SIZE)
-            .map { row ->
-                MissingMediaDimensionBackfillRow(
-                    id = row[PlaybackHistoryTable.id],
-                    mediaKey = row.toHistoryMediaDimKey(),
-                )
-            }
-
-    private fun org.jetbrains.exposed.v1.core.ResultRow.toHistoryMediaDimKey(): HistoryMediaDimKey =
-        HistoryMediaDimKey(
-            serverId = this[PlaybackHistoryTable.serverId],
-            ratingKey = this[PlaybackHistoryTable.ratingKey],
-            mediaType = this[PlaybackHistoryTable.mediaType],
-            title = this[PlaybackHistoryTable.title],
-            parentTitle = this[PlaybackHistoryTable.parentTitle],
-            grandparentTitle = this[PlaybackHistoryTable.grandparentTitle],
-            parentIndex = this[PlaybackHistoryTable.parentIndex],
-            mediaIndex = this[PlaybackHistoryTable.mediaIndex],
-            year = this[PlaybackHistoryTable.year],
-            thumbPath = this[PlaybackHistoryTable.thumbPath],
-            librarySectionKey = this[PlaybackHistoryTable.librarySectionKey],
-            durationMs = this[PlaybackHistoryTable.durationMs],
-        )
-
     /** Titles as the UI lists them: episodes under their show, in season and episode order. */
     private fun displayTitleSortExpressions(): List<Expression<*>> {
-        val mediaTypeExpr = effectiveMediaTypeExpr()
-        val grandparentExpr = effectiveGrandparentTitleExpr()
-        val titleExpr = effectiveTitleExpr()
-        val isEpisodeOfShow = (mediaTypeExpr eq "episode") and grandparentExpr.isNotNull()
+        val isEpisodeOfShow = (HistoryMediaDimTable.mediaType eq "episode") and HistoryMediaDimTable.grandparentTitle.isNotNull()
         return listOf(
             Case()
-                .When(isEpisodeOfShow, grandparentExpr.lowerCase())
-                .Else(titleExpr.lowerCase()),
+                .When(isEpisodeOfShow, HistoryMediaDimTable.grandparentTitle.lowerCase())
+                .Else(HistoryMediaDimTable.title.lowerCase()),
             // Coalesced because SQLite and PostgreSQL order NULLs differently
-            Coalesce(effectiveParentIndexExpr(), intLiteral(0)),
-            Coalesce(effectiveMediaIndexExpr(), intLiteral(0)),
-            titleExpr.lowerCase(),
+            Coalesce(HistoryMediaDimTable.parentIndex, intLiteral(0)),
+            Coalesce(HistoryMediaDimTable.mediaIndex, intLiteral(0)),
+            HistoryMediaDimTable.title.lowerCase(),
         )
     }
-
-    private fun effectiveMediaTypeExpr(): ExpressionWithColumnType<String> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.mediaType)
-            .Else(PlaybackHistoryTable.mediaType)
-
-    private fun effectiveTitleExpr(): ExpressionWithColumnType<String> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.title)
-            .Else(PlaybackHistoryTable.title)
-
-    private fun effectiveGrandparentTitleExpr(): ExpressionWithColumnType<String?> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.grandparentTitle)
-            .Else(PlaybackHistoryTable.grandparentTitle)
-
-    private fun effectiveLibrarySectionKeyExpr(): ExpressionWithColumnType<String?> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.librarySectionKey)
-            .Else(PlaybackHistoryTable.librarySectionKey)
-
-    private fun effectiveParentIndexExpr(): ExpressionWithColumnType<Int?> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.parentIndex)
-            .Else(PlaybackHistoryTable.parentIndex)
-
-    private fun effectiveMediaIndexExpr(): ExpressionWithColumnType<Int?> =
-        Case()
-            .When(PlaybackHistoryTable.mediaDimId.isNotNull(), HistoryMediaDimTable.mediaIndex)
-            .Else(PlaybackHistoryTable.mediaIndex)
 
     override suspend fun summarizeByUser(
         userIds: Set<String>?,
@@ -1685,8 +1228,8 @@ class ExposedPlaybackHistoryRepository(
                 )
             },
         ) {
-            (PlaybackHistoryTable.mediaType eq "episode") and
-                (PlaybackHistoryTable.grandparentTitle.lowerCase() eq trimmed.lowercase())
+            (HistoryMediaDimTable.mediaType eq "episode") and
+                (HistoryMediaDimTable.grandparentTitle.lowerCase() eq trimmed.lowercase())
         }.map { it.summary }
     }
 
@@ -1721,22 +1264,18 @@ class ExposedPlaybackHistoryRepository(
             return Either.Right(null)
         }
         return readDatabase.exposedReadQuery("playback_history_find_latest_by_rating_key") {
+            val mediaIds =
+                dimensionStore.findMediaIdsByRatingKey(
+                    ratingKey = ratingKey,
+                    serverId = serverId,
+                    limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
+                )
+            if (mediaIds.isEmpty()) {
+                return@exposedReadQuery null
+            }
             var condition: Op<Boolean> =
-                if (!dimensionStore.hasMissingMediaDimensionRows()) {
-                    val mediaIds =
-                        dimensionStore.findMediaIdsByRatingKey(
-                            ratingKey = ratingKey,
-                            serverId = serverId,
-                            limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
-                        )
-                    if (mediaIds.isEmpty()) {
-                        return@exposedReadQuery null
-                    }
-                    if (mediaIds.size <= MAX_DIM_IN_LIST_SIZE) {
-                        PlaybackHistoryTable.mediaDimId.isNotNull() and (PlaybackHistoryTable.mediaDimId inList mediaIds)
-                    } else {
-                        PlaybackHistoryTable.ratingKey eq ratingKey
-                    }
+                if (mediaIds.size <= MAX_DIM_IN_LIST_SIZE) {
+                    PlaybackHistoryTable.mediaDimId inList mediaIds
                 } else {
                     PlaybackHistoryTable.ratingKey eq ratingKey
                 }
@@ -1769,16 +1308,20 @@ class ExposedPlaybackHistoryRepository(
         }
         val safeRecentLimit = recentLimit.coerceAtLeast(0)
         return readDatabase.exposedReadQuery(operation) {
+            var joinMediaDim = false
             var condition =
-                if (mediaDimIdsResolver != null && !dimensionStore.hasMissingMediaDimensionRows()) {
+                if (mediaDimIdsResolver != null) {
                     val mediaIds = mediaDimIdsResolver()
                     when {
                         mediaIds.isNullOrEmpty() -> return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
-                        mediaIds.size <= MAX_DIM_IN_LIST_SIZE ->
-                            PlaybackHistoryTable.mediaDimId.isNotNull() and (PlaybackHistoryTable.mediaDimId inList mediaIds)
-                        else -> predicate()
+                        mediaIds.size <= MAX_DIM_IN_LIST_SIZE -> PlaybackHistoryTable.mediaDimId inList mediaIds
+                        else -> {
+                            joinMediaDim = true
+                            predicate()
+                        }
                     }
                 } else {
+                    joinMediaDim = true
                     predicate()
                 }
             if (serverId != null) {
@@ -1799,24 +1342,26 @@ class ExposedPlaybackHistoryRepository(
             var lastUserId: String? = null
             var lastWatchedAtMs: Long? = null
 
-            PlaybackHistoryTable
-                .join(
+            val baseSource =
+                PlaybackHistoryTable.join(
                     HistoryStreamProfileDimTable,
-                    JoinType.LEFT,
+                    JoinType.INNER,
                     PlaybackHistoryTable.streamProfileDimId,
                     HistoryStreamProfileDimTable.id,
-                ).select(
+                )
+            val source =
+                if (joinMediaDim) {
+                    baseSource.join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                } else {
+                    baseSource
+                }
+            source
+                .select(
                     PlaybackHistoryTable.id,
                     PlaybackHistoryTable.userId,
-                    PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.completionPercent,
-                    PlaybackHistoryTable.streamDecision,
-                    PlaybackHistoryTable.videoDecision,
-                    PlaybackHistoryTable.audioDecision,
-                    PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.stoppedAtMs,
-                    HistoryStreamProfileDimTable.id,
                     HistoryStreamProfileDimTable.mediaType,
                     HistoryStreamProfileDimTable.streamDecision,
                     HistoryStreamProfileDimTable.videoDecision,
@@ -1879,21 +1424,14 @@ class ExposedPlaybackHistoryRepository(
         }
     }
 
-    private fun classifySummaryRowDecision(row: org.jetbrains.exposed.v1.core.ResultRow): EffectiveStreamDecision {
-        val hasProfile = row.getOrNull(HistoryStreamProfileDimTable.id) != null
-        return classifyStreamDecision(
-            streamDecision =
-                if (hasProfile) row[HistoryStreamProfileDimTable.streamDecision] else row[PlaybackHistoryTable.streamDecision],
-            videoDecision =
-                if (hasProfile) row[HistoryStreamProfileDimTable.videoDecision] else row[PlaybackHistoryTable.videoDecision],
-            audioDecision =
-                if (hasProfile) row[HistoryStreamProfileDimTable.audioDecision] else row[PlaybackHistoryTable.audioDecision],
-            hwTranscode =
-                if (hasProfile) row[HistoryStreamProfileDimTable.hwTranscode] else row[PlaybackHistoryTable.hwTranscode],
-            mediaType =
-                if (hasProfile) row[HistoryStreamProfileDimTable.mediaType] else row[PlaybackHistoryTable.mediaType],
+    private fun classifySummaryRowDecision(row: org.jetbrains.exposed.v1.core.ResultRow): EffectiveStreamDecision =
+        classifyStreamDecision(
+            streamDecision = row[HistoryStreamProfileDimTable.streamDecision],
+            videoDecision = row[HistoryStreamProfileDimTable.videoDecision],
+            audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
+            hwTranscode = row[HistoryStreamProfileDimTable.hwTranscode],
+            mediaType = row[HistoryStreamProfileDimTable.mediaType],
         )
-    }
 
     private fun loadRecentPlaysByIds(recentIds: List<String>): List<PlaybackHistoryRecord> {
         if (recentIds.isEmpty()) return emptyList()
@@ -1949,9 +1487,9 @@ class ExposedPlaybackHistoryRepository(
         val episodeMatch =
             listOfNotNull(
                 showKey?.let(::cachedGrandparentMatch),
-                seriesTitle?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+                seriesTitle?.let { HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase() },
             ).reduceOrNull { acc, next -> acc or next }
-        val childCondition = episodeMatch?.let { (PlaybackHistoryTable.mediaType eq "episode") and it }
+        val childCondition = episodeMatch?.let { (HistoryMediaDimTable.mediaType eq "episode") and it }
         return listOfNotNull(
             showKey?.let { PlaybackHistoryTable.ratingKey eq it },
             childCondition,
@@ -1967,16 +1505,16 @@ class ExposedPlaybackHistoryRepository(
         val seriesMatch =
             listOfNotNull(
                 showKey?.let(::cachedGrandparentMatch),
-                seriesTitle?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+                seriesTitle?.let { HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase() },
             ).reduceOrNull { acc, next -> acc or next }
 
         val seasonFilter =
-            criteria.seasonIndex?.let { PlaybackHistoryTable.parentIndex eq it }
-                ?: seasonTitle?.let { PlaybackHistoryTable.parentTitle.lowerCase() eq it.lowercase() }
+            criteria.seasonIndex?.let { HistoryMediaDimTable.parentIndex eq it }
+                ?: seasonTitle?.let { HistoryMediaDimTable.parentTitle.lowerCase() eq it.lowercase() }
 
         val childCondition =
             if (seriesMatch != null && seasonFilter != null) {
-                (PlaybackHistoryTable.mediaType eq "episode") and seriesMatch and seasonFilter
+                (HistoryMediaDimTable.mediaType eq "episode") and seriesMatch and seasonFilter
             } else {
                 null
             }
@@ -2012,16 +1550,16 @@ class ExposedPlaybackHistoryRepository(
 
         val titleTrackMatch =
             albumTitle?.let { album ->
-                val albumCond = PlaybackHistoryTable.parentTitle.lowerCase() eq album.lowercase()
+                val albumCond = HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase()
                 if (artistName != null) {
-                    albumCond and (PlaybackHistoryTable.grandparentTitle.lowerCase() eq artistName.lowercase())
+                    albumCond and (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())
                 } else {
                     albumCond
                 }
             }
 
         val trackMatch = listOfNotNull(cachedTrackMatch, titleTrackMatch).reduceOrNull { acc, next -> acc or next }
-        val childCondition = trackMatch?.let { (PlaybackHistoryTable.mediaType eq "track") and it }
+        val childCondition = trackMatch?.let { (HistoryMediaDimTable.mediaType eq "track") and it }
         return listOfNotNull(
             albumKey?.let { PlaybackHistoryTable.ratingKey eq it },
             childCondition,
@@ -2034,9 +1572,9 @@ class ExposedPlaybackHistoryRepository(
         val trackMatch =
             listOfNotNull(
                 artistKey?.let(::cachedGrandparentMatch),
-                artistName?.let { PlaybackHistoryTable.grandparentTitle.lowerCase() eq it.lowercase() },
+                artistName?.let { HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase() },
             ).reduceOrNull { acc, next -> acc or next }
-        val childCondition = trackMatch?.let { (PlaybackHistoryTable.mediaType eq "track") and it }
+        val childCondition = trackMatch?.let { (HistoryMediaDimTable.mediaType eq "track") and it }
         return listOfNotNull(
             artistKey?.let { PlaybackHistoryTable.ratingKey eq it },
             childCondition,
@@ -2115,121 +1653,57 @@ class ExposedPlaybackHistoryRepository(
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_summarize_user_breakdown") {
             val condition = (PlaybackHistoryTable.userId inList userIds).onServer(serverId)
-            if (!dimensionStore.hasMissingDimensionRows()) {
-                summarizeUserPlaybackBreakdownFromDims(condition)
-            } else {
-                summarizeUserPlaybackBreakdownLegacy(condition)
-            }
-        }
-    }
-
-    private fun summarizeUserPlaybackBreakdownFromDims(condition: Op<Boolean>): List<UserPlaybackBreakdownRow> {
-        val playCountExpr = SqlCountAll
-        val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-        val sectionKeyExpr = effectiveLibrarySectionKeyExpr()
-        val grouped =
-            PlaybackHistoryTable
-                .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-                .select(
-                    PlaybackHistoryTable.serverId,
-                    PlaybackHistoryTable.deviceDimId,
-                    PlaybackHistoryTable.streamProfileDimId,
-                    sectionKeyExpr,
-                    playCountExpr,
-                    watchDurationExpr,
-                ).where {
-                    condition and
-                        PlaybackHistoryTable.deviceDimId.isNotNull() and
-                        PlaybackHistoryTable.streamProfileDimId.isNotNull()
-                }.groupBy(
-                    PlaybackHistoryTable.serverId,
-                    PlaybackHistoryTable.deviceDimId,
-                    PlaybackHistoryTable.streamProfileDimId,
-                    sectionKeyExpr,
-                ).map { row ->
-                    UserBreakdownDimAggregate(
-                        serverId = row[PlaybackHistoryTable.serverId],
-                        deviceDimId = requireNotNull(row[PlaybackHistoryTable.deviceDimId]),
-                        streamProfileDimId = requireNotNull(row[PlaybackHistoryTable.streamProfileDimId]),
-                        librarySectionKey = row[sectionKeyExpr],
-                        playCount = row[playCountExpr],
-                        watchDurationSec = row[watchDurationExpr] ?: 0L,
-                    )
-                }
-        if (grouped.isEmpty()) return emptyList()
-        val devices = dimensionStore.loadDevicesByIds(grouped.mapTo(HashSet()) { it.deviceDimId })
-        val profiles = dimensionStore.loadStreamProfilesByIds(grouped.mapTo(HashSet()) { it.streamProfileDimId })
-        return grouped.map { agg ->
-            val device = devices.getValue(agg.deviceDimId)
-            val profile = profiles.getValue(agg.streamProfileDimId).key
-            UserPlaybackBreakdownRow(
-                clientName = device.playerProduct ?: device.playerName,
-                playerPlatform = device.playerPlatform,
-                streamDecision = profile.streamDecision,
-                hwTranscode = profile.hwTranscode,
-                librarySectionKey = agg.librarySectionKey,
-                playCount = agg.playCount,
-                watchDurationSec = agg.watchDurationSec,
-                playerProduct = device.playerProduct,
-                playerName = device.playerName,
-                mediaType = profile.mediaType,
-                videoDecision = profile.videoDecision,
-                audioDecision = profile.audioDecision,
-                serverId = agg.serverId,
-            )
-        }
-    }
-
-    private fun summarizeUserPlaybackBreakdownLegacy(condition: Op<Boolean>): List<UserPlaybackBreakdownRow> {
-        val playCountExpr = PlaybackHistoryTable.id.count()
-        val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-        // Grouped by the stored values only: the caller folds blanks, Unknown, platform aliases, and decision
-        // casing, because SQL's LOWER() and TRIM() do not match Kotlin's lowercase() and isBlank() on every engine
-        return PlaybackHistoryTable
-            .select(
-                PlaybackHistoryTable.serverId,
-                PlaybackHistoryTable.playerProduct,
-                PlaybackHistoryTable.playerName,
-                PlaybackHistoryTable.playerPlatform,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.streamDecision,
-                PlaybackHistoryTable.videoDecision,
-                PlaybackHistoryTable.audioDecision,
-                PlaybackHistoryTable.hwTranscode,
-                PlaybackHistoryTable.librarySectionKey,
-                playCountExpr,
-                watchDurationExpr,
-            ).where { condition }
-            .groupBy(
-                PlaybackHistoryTable.serverId,
-                PlaybackHistoryTable.playerProduct,
-                PlaybackHistoryTable.playerName,
-                PlaybackHistoryTable.playerPlatform,
-                PlaybackHistoryTable.mediaType,
-                PlaybackHistoryTable.streamDecision,
-                PlaybackHistoryTable.videoDecision,
-                PlaybackHistoryTable.audioDecision,
-                PlaybackHistoryTable.hwTranscode,
-                PlaybackHistoryTable.librarySectionKey,
-            ).map { row ->
-                val product = row[PlaybackHistoryTable.playerProduct]
-                val playerName = row[PlaybackHistoryTable.playerName]
+            val playCountExpr = SqlCountAll
+            val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+            val grouped =
+                PlaybackHistoryTable
+                    .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                    .select(
+                        PlaybackHistoryTable.serverId,
+                        PlaybackHistoryTable.deviceDimId,
+                        PlaybackHistoryTable.streamProfileDimId,
+                        HistoryMediaDimTable.librarySectionKey,
+                        playCountExpr,
+                        watchDurationExpr,
+                    ).where { condition }
+                    .groupBy(
+                        PlaybackHistoryTable.serverId,
+                        PlaybackHistoryTable.deviceDimId,
+                        PlaybackHistoryTable.streamProfileDimId,
+                        HistoryMediaDimTable.librarySectionKey,
+                    ).map { row ->
+                        UserBreakdownDimAggregate(
+                            serverId = row[PlaybackHistoryTable.serverId],
+                            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
+                            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
+                            librarySectionKey = row[HistoryMediaDimTable.librarySectionKey],
+                            playCount = row[playCountExpr],
+                            watchDurationSec = row[watchDurationExpr] ?: 0L,
+                        )
+                    }
+            if (grouped.isEmpty()) return@exposedReadQuery emptyList()
+            val devices = dimensionStore.loadDevicesByIds(grouped.mapTo(HashSet()) { it.deviceDimId })
+            val profiles = dimensionStore.loadStreamProfilesByIds(grouped.mapTo(HashSet()) { it.streamProfileDimId })
+            grouped.map { agg ->
+                val device = devices.getValue(agg.deviceDimId)
+                val profile = profiles.getValue(agg.streamProfileDimId).key
                 UserPlaybackBreakdownRow(
-                    clientName = product ?: playerName,
-                    playerPlatform = row[PlaybackHistoryTable.playerPlatform],
-                    streamDecision = row[PlaybackHistoryTable.streamDecision],
-                    hwTranscode = row[PlaybackHistoryTable.hwTranscode],
-                    librarySectionKey = row[PlaybackHistoryTable.librarySectionKey],
-                    playCount = row[playCountExpr],
-                    watchDurationSec = row[watchDurationExpr] ?: 0L,
-                    playerProduct = product,
-                    playerName = playerName,
-                    mediaType = row[PlaybackHistoryTable.mediaType],
-                    videoDecision = row[PlaybackHistoryTable.videoDecision],
-                    audioDecision = row[PlaybackHistoryTable.audioDecision],
-                    serverId = row[PlaybackHistoryTable.serverId],
+                    clientName = device.playerProduct ?: device.playerName,
+                    playerPlatform = device.playerPlatform,
+                    streamDecision = profile.streamDecision,
+                    hwTranscode = profile.hwTranscode,
+                    librarySectionKey = agg.librarySectionKey,
+                    playCount = agg.playCount,
+                    watchDurationSec = agg.watchDurationSec,
+                    playerProduct = device.playerProduct,
+                    playerName = device.playerName,
+                    mediaType = profile.mediaType,
+                    videoDecision = profile.videoDecision,
+                    audioDecision = profile.audioDecision,
+                    serverId = agg.serverId,
                 )
             }
+        }
     }
 
     override suspend fun summarizeByLibrarySection(
@@ -2238,25 +1712,22 @@ class ExposedPlaybackHistoryRepository(
         readDatabase.exposedReadQuery("playback_history_summarize_by_library_section") {
             val sql =
                 """
-                WITH scoped AS (
+                WITH filtered AS (
                     SELECT
-                        CASE WHEN p.media_dim_id IS NOT NULL THEN m.library_section_key
-                             ELSE p.library_section_key END AS library_section_key,
+                        m.library_section_key,
                         p.watched_duration_sec,
                         p.started_at_ms,
                         p.stopped_at_ms,
                         p.id,
-                        CASE WHEN p.media_dim_id IS NOT NULL THEN m.rating_key ELSE p.rating_key END AS rating_key,
-                        CASE WHEN p.media_dim_id IS NOT NULL THEN m.media_type ELSE p.media_type END AS media_type,
-                        CASE WHEN p.media_dim_id IS NOT NULL THEN m.title ELSE p.title END AS title,
-                        CASE WHEN p.media_dim_id IS NOT NULL THEN m.grandparent_title ELSE p.grandparent_title END AS grandparent_title
+                        m.rating_key,
+                        m.media_type,
+                        m.title,
+                        m.grandparent_title
                     FROM playback_history p
-                    LEFT JOIN history_media_dim m ON m.id = p.media_dim_id
+                    JOIN history_media_dim m ON m.id = p.media_dim_id
                     WHERE p.server_id = ?
-                ),
-                filtered AS (
-                    SELECT * FROM scoped
-                    WHERE library_section_key IS NOT NULL AND library_section_key <> ''
+                      AND m.library_section_key IS NOT NULL
+                      AND m.library_section_key <> ''
                 ),
                 agg AS (
                     SELECT
@@ -2318,8 +1789,6 @@ class ExposedPlaybackHistoryRepository(
 
     private fun buildFilterCondition(
         filter: HistoryFilter,
-        parsedFilters: ParsedPostFilters,
-        includePlayerPredicate: Boolean,
         includeSearchPredicate: Boolean,
         includeDecisionPredicate: Boolean,
     ): Op<Boolean> {
@@ -2327,8 +1796,8 @@ class ExposedPlaybackHistoryRepository(
         filter.serverId?.let { predicates += PlaybackHistoryTable.serverId eq it }
         filter.userId?.let { predicates += PlaybackHistoryTable.userId eq it }
         filter.userIds?.takeIf { it.isNotEmpty() }?.let { predicates += PlaybackHistoryTable.userId inList it }
-        filter.mediaType?.let { predicates += effectiveMediaTypeExpr() eq it }
-        filter.librarySectionKey?.let { predicates += effectiveLibrarySectionKeyExpr() eq it }
+        filter.mediaType?.let { predicates += HistoryMediaDimTable.mediaType eq it }
+        filter.librarySectionKey?.let { predicates += HistoryMediaDimTable.librarySectionKey eq it }
         if (includeDecisionPredicate) {
             filter.streamDecision?.let { predicates += buildStreamDecisionCondition(it) }
             filter.streamDecisions?.takeIf { it.isNotEmpty() }?.let { decisions ->
@@ -2338,22 +1807,17 @@ class ExposedPlaybackHistoryRepository(
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
         filter.ratingKeys?.let { predicates += PlaybackHistoryTable.ratingKey inList it }
-        filter.librarySectionKeys?.let { predicates += effectiveLibrarySectionKeyExpr() inList it }
-        filter.mediaTypes?.let { predicates += effectiveMediaTypeExpr() inList it }
+        filter.librarySectionKeys?.let { predicates += HistoryMediaDimTable.librarySectionKey inList it }
+        filter.mediaTypes?.let { predicates += HistoryMediaDimTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }
         filter.startedBeforeMs?.let { predicates += PlaybackHistoryTable.startedAtMs less it }
-        if (includePlayerPredicate) {
-            for (playerSet in parsedFilters.playerSets) {
-                predicates += NormalizedPlayerExpression inList playerSet.toList()
-            }
-        }
         if (includeSearchPredicate) {
             filter.q?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
                 val pattern = LikePattern("%${escapeLikePattern(raw.lowercase())}%", escapeChar = '\\')
                 predicates +=
-                    (PlaybackHistoryTable.title.lowerCase() like pattern) or
-                    (PlaybackHistoryTable.parentTitle.lowerCase() like pattern) or
-                    (PlaybackHistoryTable.grandparentTitle.lowerCase() like pattern)
+                    (HistoryMediaDimTable.title.lowerCase() like pattern) or
+                    (HistoryMediaDimTable.parentTitle.lowerCase() like pattern) or
+                    (HistoryMediaDimTable.grandparentTitle.lowerCase() like pattern)
             }
         }
 
@@ -2369,36 +1833,42 @@ class ExposedPlaybackHistoryRepository(
             "direct_stream" -> {
                 val videoCopiedOrNonTrackNull =
                     (
-                        PlaybackHistoryTable.videoDecision.isNotNull() and
-                            (PlaybackHistoryTable.videoDecision.lowerCase() inList DIRECT_STREAM_TRACK_FILTER_VALUES)
+                        HistoryStreamProfileDimTable.videoDecision.isNotNull() and
+                            (HistoryStreamProfileDimTable.videoDecision.lowerCase() inList DIRECT_STREAM_TRACK_FILTER_VALUES)
                     ) or
-                        (PlaybackHistoryTable.videoDecision.isNull() and (PlaybackHistoryTable.mediaType.lowerCase() neq "track"))
+                        (
+                            HistoryStreamProfileDimTable.videoDecision.isNull() and
+                                (HistoryStreamProfileDimTable.mediaType.lowerCase() neq "track")
+                        )
                 val audioOnlyVideoDirectStream =
-                    (PlaybackHistoryTable.streamDecision eq "transcode") and
-                        PlaybackHistoryTable.audioDecision.isNotNull() and
-                        (PlaybackHistoryTable.audioDecision.lowerCase() eq "transcode") and
+                    (HistoryStreamProfileDimTable.streamDecision eq "transcode") and
+                        HistoryStreamProfileDimTable.audioDecision.isNotNull() and
+                        (HistoryStreamProfileDimTable.audioDecision.lowerCase() eq "transcode") and
                         videoCopiedOrNonTrackNull
-                (PlaybackHistoryTable.streamDecision eq "direct_stream") or audioOnlyVideoDirectStream
+                (HistoryStreamProfileDimTable.streamDecision eq "direct_stream") or audioOnlyVideoDirectStream
             }
             "audio_transcode" ->
-                (PlaybackHistoryTable.streamDecision eq "transcode") and
-                    (PlaybackHistoryTable.mediaType.lowerCase() eq "track") and
+                (HistoryStreamProfileDimTable.streamDecision eq "transcode") and
+                    (HistoryStreamProfileDimTable.mediaType.lowerCase() eq "track") and
                     (
-                        PlaybackHistoryTable.videoDecision.isNull() or
-                            (PlaybackHistoryTable.videoDecision.lowerCase() neq "transcode")
+                        HistoryStreamProfileDimTable.videoDecision.isNull() or
+                            (HistoryStreamProfileDimTable.videoDecision.lowerCase() neq "transcode")
                     )
             "transcode" -> {
                 val notVideoCopyAudioOnly =
-                    PlaybackHistoryTable.audioDecision.isNull() or
-                        (PlaybackHistoryTable.audioDecision.lowerCase() neq "transcode") or
+                    HistoryStreamProfileDimTable.audioDecision.isNull() or
+                        (HistoryStreamProfileDimTable.audioDecision.lowerCase() neq "transcode") or
                         (
-                            PlaybackHistoryTable.videoDecision.isNotNull() and
-                                (PlaybackHistoryTable.videoDecision.lowerCase() notInList DIRECT_STREAM_TRACK_FILTER_VALUES)
+                            HistoryStreamProfileDimTable.videoDecision.isNotNull() and
+                                (HistoryStreamProfileDimTable.videoDecision.lowerCase() notInList DIRECT_STREAM_TRACK_FILTER_VALUES)
                         ) or
-                        (PlaybackHistoryTable.videoDecision.isNull() and (PlaybackHistoryTable.mediaType.lowerCase() eq "track"))
-                (PlaybackHistoryTable.streamDecision eq "transcode") and notVideoCopyAudioOnly
+                        (
+                            HistoryStreamProfileDimTable.videoDecision.isNull() and
+                                (HistoryStreamProfileDimTable.mediaType.lowerCase() eq "track")
+                        )
+                (HistoryStreamProfileDimTable.streamDecision eq "transcode") and notVideoCopyAudioOnly
             }
-            else -> PlaybackHistoryTable.streamDecision eq decision
+            else -> HistoryStreamProfileDimTable.streamDecision eq decision
         }
 
     private fun populateInsert(
@@ -2414,52 +1884,12 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.externalImportKey] = record.externalImportKey
         stmt[PlaybackHistoryTable.liveSessionKey] = record.liveSessionKey
         stmt[PlaybackHistoryTable.ratingKey] = record.media.ratingKey
-        stmt[PlaybackHistoryTable.mediaType] = record.media.mediaType
-        stmt[PlaybackHistoryTable.title] = record.media.title
-        stmt[PlaybackHistoryTable.parentTitle] = record.media.parentTitle
-        stmt[PlaybackHistoryTable.grandparentTitle] = record.media.grandparentTitle
-        stmt[PlaybackHistoryTable.parentIndex] = record.media.parentIndex
-        stmt[PlaybackHistoryTable.mediaIndex] = record.media.mediaIndex
-        stmt[PlaybackHistoryTable.year] = record.media.year
-        stmt[PlaybackHistoryTable.thumbPath] = record.media.thumbPath
-        stmt[PlaybackHistoryTable.librarySectionKey] = record.media.librarySectionKey
-        stmt[PlaybackHistoryTable.durationMs] = record.media.durationMs
         stmt[PlaybackHistoryTable.viewOffsetMs] = record.viewOffsetMs
         stmt[PlaybackHistoryTable.watchedDurationSec] = record.watchedDurationSec
         stmt[PlaybackHistoryTable.pausedDurationSec] = record.pausedDurationSec
         stmt[PlaybackHistoryTable.completionPercent] = record.completionPercent
         stmt[PlaybackHistoryTable.isWatched] = record.isWatched
-        stmt[PlaybackHistoryTable.streamDecision] = record.streamTech.streamDecision
-        stmt[PlaybackHistoryTable.videoDecision] = record.streamTech.videoDecision
-        stmt[PlaybackHistoryTable.audioDecision] = record.streamTech.audioDecision
-        stmt[PlaybackHistoryTable.hwTranscode] = record.streamTech.hwTranscode
-        stmt[PlaybackHistoryTable.videoCodec] = record.streamTech.videoCodec
-        stmt[PlaybackHistoryTable.audioCodec] = record.streamTech.audioCodec
-        stmt[PlaybackHistoryTable.videoResolution] = record.streamTech.videoResolution
         stmt[PlaybackHistoryTable.bandwidthKbps] = record.streamTech.bandwidthKbps
-        stmt[PlaybackHistoryTable.transcodeVideoCodec] = record.streamTech.transcodeVideoCodec
-        stmt[PlaybackHistoryTable.transcodeAudioCodec] = record.streamTech.transcodeAudioCodec
-        stmt[PlaybackHistoryTable.container] = record.streamTech.container
-        stmt[PlaybackHistoryTable.transcodeContainer] = record.streamTech.transcodeContainer
-        stmt[PlaybackHistoryTable.subtitleDecision] = record.streamTech.subtitleDecision
-        stmt[PlaybackHistoryTable.subtitleCodec] = record.streamTech.subtitleCodec
-        stmt[PlaybackHistoryTable.transcodeVideoResolution] = record.streamTech.transcodeVideoResolution
-        stmt[PlaybackHistoryTable.audioChannels] = record.streamTech.audioChannels
-        stmt[PlaybackHistoryTable.transcodeAudioChannels] = record.streamTech.transcodeAudioChannels
-        stmt[PlaybackHistoryTable.hdrToneMapped] = record.streamTech.hdrToneMapped
-        stmt[PlaybackHistoryTable.serverTranscodeReasons] = record.streamTech.serverTranscodeReasons
-        stmt[PlaybackHistoryTable.primaryTranscodeCause] = record.primaryTranscodeCause
-        stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
-        stmt[PlaybackHistoryTable.playerName] = record.player.playerName
-        stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
-        stmt[PlaybackHistoryTable.normalizedPlatform] =
-            normalizePlatformKey(
-                playerPlatform = record.player.playerPlatform,
-                playerProduct = record.player.playerProduct,
-                playerName = record.player.playerName,
-            )
-        stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
-        stmt[PlaybackHistoryTable.playerMachineId] = record.player.playerMachineId
         stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
         stmt[PlaybackHistoryTable.location] = record.player.location
         stmt[PlaybackHistoryTable.deviceDimId] = deviceDimId
@@ -2470,18 +1900,6 @@ class ExposedPlaybackHistoryRepository(
     }
 }
 
-private data class MissingDimensionBackfillRow(
-    val id: String,
-    val deviceKey: HistoryDeviceDimKey,
-    val profileKey: HistoryStreamProfileDimKey,
-    val mediaKey: HistoryMediaDimKey,
-)
-
-private data class MissingMediaDimensionBackfillRow(
-    val id: String,
-    val mediaKey: HistoryMediaDimKey,
-)
-
 private data class UserBreakdownDimAggregate(
     val serverId: String,
     val deviceDimId: Int,
@@ -2491,13 +1909,13 @@ private data class UserBreakdownDimAggregate(
     val watchDurationSec: Long,
 )
 
-private object NormalizedPlayerExpression : ExpressionWithColumnType<String>() {
+private object NormalizedDevicePlayerExpression : ExpressionWithColumnType<String>() {
     override val columnType: IColumnType<String> = TextColumnType()
 
     override fun toQueryBuilder(queryBuilder: QueryBuilder) {
         queryBuilder.append(
-            "LOWER(COALESCE(NULLIF(TRIM(playback_history.player_product), ''), " +
-                "NULLIF(TRIM(playback_history.player_name), ''), 'Unknown'))",
+            "LOWER(COALESCE(NULLIF(TRIM(history_device_dim.player_product), ''), " +
+                "NULLIF(TRIM(history_device_dim.player_name), ''), 'Unknown'))",
         )
     }
 }
@@ -2570,29 +1988,21 @@ private class ParsedPostFilters(
     }
 }
 
-private fun buildTranscodeCauseSqlCondition(
-    causes: Set<TranscodeCause>,
-    includeNullFallback: Boolean,
-): Op<Boolean> {
+private fun buildProfileTranscodeCauseSqlCondition(causes: Set<TranscodeCause>): Op<Boolean> {
     val codes = causes.map { it.code }.distinct()
     val secondaryMatch =
         codes
             .map { causeCode ->
                 val escaped = escapeLikePattern(causeCode)
-                (PlaybackHistoryTable.transcodeCauses eq causeCode) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
-                    (PlaybackHistoryTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
+                (HistoryStreamProfileDimTable.transcodeCauses eq causeCode) or
+                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("$escaped,%", escapeChar = '\\')) or
+                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("%,$escaped", escapeChar = '\\')) or
+                    (HistoryStreamProfileDimTable.transcodeCauses like LikePattern("%,$escaped,%", escapeChar = '\\'))
             }.reduce { acc, next -> acc or next }
-    val persistedMatch = (PlaybackHistoryTable.primaryTranscodeCause inList codes) or secondaryMatch
-    val causeMatch =
-        if (includeNullFallback) {
-            PlaybackHistoryTable.transcodeCauses.isNull() or persistedMatch
-        } else {
-            persistedMatch
-        }
-    return (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
-        (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay") and
+    val persistedMatch = (HistoryStreamProfileDimTable.primaryTranscodeCause inList codes) or secondaryMatch
+    val causeMatch = HistoryStreamProfileDimTable.transcodeCauses.isNull() or persistedMatch
+    return (HistoryStreamProfileDimTable.streamDecision.lowerCase() neq "direct_play") and
+        (HistoryStreamProfileDimTable.streamDecision.lowerCase() neq "directplay") and
         causeMatch
 }
 
@@ -2608,37 +2018,7 @@ private fun populateMergeUpdate(
     stmt[PlaybackHistoryTable.pausedDurationSec] = record.pausedDurationSec
     stmt[PlaybackHistoryTable.completionPercent] = record.completionPercent
     stmt[PlaybackHistoryTable.isWatched] = record.isWatched
-    stmt[PlaybackHistoryTable.streamDecision] = record.streamTech.streamDecision
-    stmt[PlaybackHistoryTable.videoDecision] = record.streamTech.videoDecision
-    stmt[PlaybackHistoryTable.audioDecision] = record.streamTech.audioDecision
-    stmt[PlaybackHistoryTable.hwTranscode] = record.streamTech.hwTranscode
-    stmt[PlaybackHistoryTable.videoCodec] = record.streamTech.videoCodec
-    stmt[PlaybackHistoryTable.audioCodec] = record.streamTech.audioCodec
-    stmt[PlaybackHistoryTable.videoResolution] = record.streamTech.videoResolution
     stmt[PlaybackHistoryTable.bandwidthKbps] = record.streamTech.bandwidthKbps
-    stmt[PlaybackHistoryTable.transcodeVideoCodec] = record.streamTech.transcodeVideoCodec
-    stmt[PlaybackHistoryTable.transcodeAudioCodec] = record.streamTech.transcodeAudioCodec
-    stmt[PlaybackHistoryTable.container] = record.streamTech.container
-    stmt[PlaybackHistoryTable.transcodeContainer] = record.streamTech.transcodeContainer
-    stmt[PlaybackHistoryTable.subtitleDecision] = record.streamTech.subtitleDecision
-    stmt[PlaybackHistoryTable.subtitleCodec] = record.streamTech.subtitleCodec
-    stmt[PlaybackHistoryTable.transcodeVideoResolution] = record.streamTech.transcodeVideoResolution
-    stmt[PlaybackHistoryTable.audioChannels] = record.streamTech.audioChannels
-    stmt[PlaybackHistoryTable.transcodeAudioChannels] = record.streamTech.transcodeAudioChannels
-    stmt[PlaybackHistoryTable.hdrToneMapped] = record.streamTech.hdrToneMapped
-    stmt[PlaybackHistoryTable.serverTranscodeReasons] = record.streamTech.serverTranscodeReasons
-    stmt[PlaybackHistoryTable.primaryTranscodeCause] = record.primaryTranscodeCause
-    stmt[PlaybackHistoryTable.transcodeCauses] = record.transcodeCauses
-    stmt[PlaybackHistoryTable.playerName] = record.player.playerName
-    stmt[PlaybackHistoryTable.playerPlatform] = record.player.playerPlatform
-    stmt[PlaybackHistoryTable.normalizedPlatform] =
-        normalizePlatformKey(
-            playerPlatform = record.player.playerPlatform,
-            playerProduct = record.player.playerProduct,
-            playerName = record.player.playerName,
-        )
-    stmt[PlaybackHistoryTable.playerProduct] = record.player.playerProduct
-    stmt[PlaybackHistoryTable.playerMachineId] = record.player.playerMachineId
     stmt[PlaybackHistoryTable.ipAddress] = record.player.ipAddress
     stmt[PlaybackHistoryTable.location] = record.player.location
     stmt[PlaybackHistoryTable.deviceDimId] = deviceDimId

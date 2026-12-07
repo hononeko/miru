@@ -371,26 +371,6 @@ internal fun createServerRuntime(
                 }
             },
         )
-        playbackHistoryRepository.backfillNormalizedPlatformIfNeeded().fold(
-            ifLeft = { error ->
-                logger.warn("Failed to backfill normalized_platform during {}: {}", phase, error.message)
-            },
-            ifRight = { backfilled ->
-                if (backfilled > 0) {
-                    logger.info("Backfilled normalized_platform for {} historical plays during {}", backfilled, phase)
-                }
-            },
-        )
-        playbackHistoryRepository.backfillHistoryDimensionsIfNeeded().fold(
-            ifLeft = { error ->
-                logger.warn("Failed to backfill playback history dimensions during {}: {}", phase, error.message)
-            },
-            ifRight = { backfilled ->
-                if (backfilled > 0) {
-                    logger.info("Backfilled playback history dimensions for {} historical plays during {}", backfilled, phase)
-                }
-            },
-        )
         databaseHandle.optimizeQueryPlanner().fold(
             ifLeft = { error ->
                 logger.warn("Failed to optimize SQLite query planner during {}: {}", phase, error.message)

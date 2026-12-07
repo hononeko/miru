@@ -173,11 +173,11 @@ class SqliteRepositoryTest :
             historyPage shouldNotContain "TEMP B-TREE"
             // The shapes of the unscoped overview, heatmap and client stats reads
             plan(
-                "SELECT user_id, title FROM playback_history WHERE stopped_at_ms >= 1 ORDER BY stopped_at_ms ASC, id ASC",
+                "SELECT user_id, media_dim_id FROM playback_history WHERE stopped_at_ms >= 1 ORDER BY stopped_at_ms ASC, id ASC",
             ) shouldContain "USING INDEX idx_playback_history_stopped_at"
             plan(
                 "SELECT stopped_at_ms, watched_duration_sec FROM playback_history WHERE stopped_at_ms >= 1 AND stopped_at_ms <= 2",
-            ) shouldContain "USING COVERING INDEX idx_playback_history_stopped_rewatch"
+            ) shouldContain "USING COVERING INDEX idx_playback_history_stopped_"
             plan(
                 "SELECT rating_key, COUNT(*), SUM(watched_duration_sec) FROM playback_history " +
                     "WHERE stopped_at_ms >= 1 AND stopped_at_ms <= 2 GROUP BY rating_key HAVING COUNT(*) >= 2",

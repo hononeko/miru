@@ -18,7 +18,9 @@ import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
+import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.exists
@@ -35,6 +37,7 @@ import java.security.MessageDigest
 import java.util.concurrent.ConcurrentHashMap
 
 private const val DIM_QUERY_CHUNK_SIZE = 500
+private const val FTS5_TRIGRAM_MIN_CODE_POINTS = 3
 private const val INT_BYTES = 4
 private const val LONG_BYTES = 8
 private const val HEX_MASK = 0xFF
@@ -706,12 +709,9 @@ class HistoryDimensionStore {
         filter: HistoryFilter,
         queryText: String,
         limitPlusOne: Int,
+        useSqliteFts5: Boolean = false,
     ): List<Long> {
-        val pattern = LikePattern("%${escapeLikePattern(queryText.lowercase())}%", escapeChar = '\\')
-        var dimCond: Op<Boolean> =
-            (HistoryMediaDimTable.title.lowerCase() like pattern) or
-                (HistoryMediaDimTable.parentTitle.lowerCase() like pattern) or
-                (HistoryMediaDimTable.grandparentTitle.lowerCase() like pattern)
+        var dimCond: Op<Boolean> = buildMediaDimSearchCondition(queryText = queryText, useSqliteFts5 = useSqliteFts5)
         filter.serverId?.let { dimCond = dimCond and (HistoryMediaDimTable.serverId eq it) }
         filter.mediaType?.let { dimCond = dimCond and (HistoryMediaDimTable.mediaType eq it) }
         filter.mediaTypes?.takeIf { it.isNotEmpty() }?.let { dimCond = dimCond and (HistoryMediaDimTable.mediaType inList it) }
@@ -1088,3 +1088,34 @@ private fun mediaDimCachedGrandparentMatch(grandparentKey: String): Op<Boolean> 
                     (MediaItemsCacheTable.grandparentRatingKey eq grandparentKey)
             },
     )
+
+internal fun canUseSqliteFts5Trigram(queryText: String): Boolean =
+    queryText.codePointCount(0, queryText.length) >= FTS5_TRIGRAM_MIN_CODE_POINTS &&
+        queryText.none { it == '\u0000' }
+
+internal fun formatSqliteFts5TrigramPhrase(queryText: String): String = "\"${queryText.replace("\"", "\"\"")}\""
+
+internal fun buildMediaDimSearchCondition(
+    queryText: String,
+    useSqliteFts5: Boolean,
+): Op<Boolean> {
+    if (useSqliteFts5 && canUseSqliteFts5Trigram(queryText)) {
+        return SqliteMediaDimFtsMatchOp(formatSqliteFts5TrigramPhrase(queryText))
+    }
+    val pattern = LikePattern("%${escapeLikePattern(queryText.lowercase())}%", escapeChar = '\\')
+    return (HistoryMediaDimTable.title.lowerCase() like pattern) or
+        (HistoryMediaDimTable.parentTitle.lowerCase() like pattern) or
+        (HistoryMediaDimTable.grandparentTitle.lowerCase() like pattern)
+}
+
+private class SqliteMediaDimFtsMatchOp(
+    private val ftsMatchExpression: String,
+) : Op<Boolean>() {
+    override fun toQueryBuilder(queryBuilder: QueryBuilder) {
+        queryBuilder.append(
+            "history_media_dim.id IN (SELECT rowid FROM history_media_dim_fts WHERE history_media_dim_fts MATCH ",
+        )
+        queryBuilder.registerArgument(TextColumnType(), ftsMatchExpression)
+        queryBuilder.append(")")
+    }
+}

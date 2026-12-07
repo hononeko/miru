@@ -1,5 +1,8 @@
 package app.hononeko.miru.persistence.model
 
+import java.nio.charset.StandardCharsets
+import java.util.Base64
+
 data class MediaServerRecord(
     val id: String,
     val name: String,
@@ -447,15 +450,56 @@ data class HistoryFilter(
     val platform: String? = null,
     /** Multi-value normalized platforms matched with OR. */
     val platforms: Set<String>? = null,
+    /** Optional keyset pagination cursor on `(stopped_at_ms, id)` for `sortBy == STOPPED_AT`. */
+    val cursor: HistoryCursor? = null,
     /** When `false`, skips `COUNT(*)` / full post-filter tally so peek queries only fetch the requested slice. */
     val includeTotal: Boolean = true,
 )
+
+/**
+ * Opaque keyset pagination cursor positioned at a `(stopped_at_ms, id)` boundary for
+ * `HistorySortField.STOPPED_AT` queries.
+ */
+data class HistoryCursor(
+    val stoppedAtMs: Long,
+    val id: String,
+) {
+    fun encode(): String {
+        val payload = "$CURSOR_VERSION:$stoppedAtMs:$id"
+        return Base64.getUrlEncoder().withoutPadding().encodeToString(payload.toByteArray(StandardCharsets.UTF_8))
+    }
+
+    companion object {
+        private const val CURSOR_VERSION = "v1"
+        private const val MAX_CURSOR_LENGTH = 512
+
+        fun decode(raw: String): HistoryCursor? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || trimmed.length > MAX_CURSOR_LENGTH) return null
+            val decodedBytes =
+                try {
+                    Base64.getUrlDecoder().decode(trimmed)
+                } catch (_: IllegalArgumentException) {
+                    return null
+                }
+            val payload = String(decodedBytes, StandardCharsets.UTF_8)
+            val parts = payload.split(":", limit = 3)
+            if (parts.size != 3 || parts[0] != CURSOR_VERSION) return null
+            val stoppedAtMs = parts[1].toLongOrNull() ?: return null
+            if (stoppedAtMs.toString() != parts[1]) return null
+            val id = parts[2]
+            if (id.isBlank()) return null
+            return HistoryCursor(stoppedAtMs = stoppedAtMs, id = id)
+        }
+    }
+}
 
 data class HistoryPage(
     val items: List<PlaybackHistoryRecord>,
     val totalCount: Long,
     val limit: Int,
     val offset: Int,
+    val nextCursor: HistoryCursor? = null,
 )
 
 data class UserPlaybackSummary(

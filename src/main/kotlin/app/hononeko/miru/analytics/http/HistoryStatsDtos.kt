@@ -60,6 +60,8 @@ data class HistoryListResponse(
     val pageSize: Int,
     val totalCount: Long? = null,
     val totalPages: Int? = null,
+    /** Opaque keyset cursor for fetching the next page when `sortBy=stopped_at` and more rows exist. */
+    val nextCursor: String? = null,
 )
 
 @Serializable

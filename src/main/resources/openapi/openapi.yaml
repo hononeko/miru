@@ -3993,6 +3993,14 @@ paths:
             minimum: 1
             maximum: 100
             default: 50
+        - name: cursor
+          in: query
+          required: false
+          description: >-
+            Opaque keyset pagination cursor returned as `nextCursor` by a previous response for O(1)
+            deep browsing on `sortBy=stopped_at`. Cannot be combined with `page` or non-`stopped_at` sorts.
+          schema:
+            type: string
         - name: includeTotal
           in: query
           required: false
@@ -6925,6 +6933,12 @@ components:
         totalPages:
           type: integer
           nullable: true
+        nextCursor:
+          type: string
+          nullable: true
+          description: >-
+            Opaque keyset cursor pointing to the last item on this page when `sortBy=stopped_at` and
+            additional matching plays exist; pass as `cursor` to fetch the next page in O(1).
 
     HistoryFilterOptionsResponse:
       type: object

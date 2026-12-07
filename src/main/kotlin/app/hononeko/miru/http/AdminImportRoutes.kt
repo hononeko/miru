@@ -1,6 +1,8 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.CreateTautulliUploadRequest
 import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
@@ -8,6 +10,9 @@ import app.hononeko.miru.importer.RunTautulliImportRequest
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
+import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
+import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.leadership.LeadershipState
 import arrow.core.Either
 import arrow.core.raise.either
@@ -49,16 +54,19 @@ private const val BYTES_PER_MIB = 1024.0 * 1024.0
 
 @Suppress("LongMethod", "LongParameterList")
 fun Route.adminImportRoutes(
-    tautulliImporterService: TautulliImporterService,
+    tautulliImporterService: TautulliImporterService? = null,
     watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliImportJobManager: TautulliImportJobManager? = null,
+    tracearrImportJobManager: TracearrImportJobManager? = null,
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     tempDir: Path? = null,
 ) {
     requireAdmin {
         route("/api/v1/admin/imports") {
-            post("/tautulli") {
+            if (tautulliImporterService != null) {
+                post("/tautulli") {
                 val query = call.request.queryParameters
                 val queryDryRun =
                     parseOptionalBoolean(query, "dryRun").fold(
@@ -124,6 +132,7 @@ fun Route.adminImportRoutes(
                     }
                 }
             }
+            }
 
             if (tautulliImportJobManager != null) {
                 leaderOnly(
@@ -133,6 +142,75 @@ fun Route.adminImportRoutes(
                 ) {
                     tautulliChunkedImportRoutes(tautulliImportJobManager)
                 }
+            }
+
+            if (tracearrImportJobManager != null) {
+                tracearrImportRoutes(
+                    jobManager = tracearrImportJobManager,
+                    probeRateLimiter = probeRateLimiter,
+                    leadershipState = leadershipState,
+                )
+            }
+        }
+    }
+}
+
+private fun Route.tracearrImportRoutes(
+    jobManager: TracearrImportJobManager,
+    probeRateLimiter: AdminProbeRateLimiter,
+    leadershipState: LeadershipState,
+) {
+    route("/tracearr") {
+        post("/inspect") {
+            val request = call.receive<InspectTracearrRequest>()
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    probeRateLimiter.checkAndRecord("tracearr-inspect", principal.accountId).bind()
+                    jobManager.inspect(request).bind()
+                }
+            call.respondEither(result)
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Tracearr import jobs are temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/jobs") {
+                val request = call.receive<StartTracearrImportRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("tracearr-job", principal.accountId).bind()
+                        jobManager.startJob(request).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Accepted)
+            }
+
+            get("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@get
+                }
+                call.respondEither(jobManager.getJob(jobId))
+            }
+
+            delete("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@delete
+                }
+                jobManager.cancelOrDeleteJob(jobId).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
+                )
             }
         }
     }

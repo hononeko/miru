@@ -2,14 +2,17 @@ package app.hononeko.miru.importer
 
 import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
-import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.HistoryBatchImportSink
+import app.hononeko.miru.importer.core.ImportPlayNormalizer
+import app.hononeko.miru.importer.core.ImportedUserProfile
+import app.hononeko.miru.importer.core.ImportedUserWriter
+import app.hononeko.miru.importer.core.LegacyImportKeyResolver
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
-import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -25,9 +28,18 @@ import java.util.UUID
 
 private const val SECONDS_TIMESTAMP_THRESHOLD = 10_000_000_000L
 private const val MILLIS_PER_SECOND = 1_000L
-private const val PERCENT_SCALE = 100.0
 private const val DEFAULT_IMPORT_SERVER_MACHINE_ID = "tautulli-import"
 private const val DRY_RUN_SERVER_ID = "dry-run-server"
+
+/**
+ * Legacy Miru 1.x imports wrote `"tautulli:<refId>"` without `serverId`; resolve only for the
+ * matching server so upgrades stay idempotent while a second Plex server never collides.
+ */
+private val TAUTULLI_LEGACY_KEY_RESOLVER =
+    LegacyImportKeyResolver { serverId, scopedKey ->
+        val prefix = "tautulli:$serverId:"
+        if (scopedKey.startsWith(prefix)) "tautulli:${scopedKey.removePrefix(prefix)}" else null
+    }
 
 /**
  * Imports historical users and playback sessions from a Tautulli SQLite database into Miru using
@@ -35,20 +47,28 @@ private const val DRY_RUN_SERVER_ID = "dry-run-server"
  */
 class TautulliImporterService(
     private val mediaServerRepository: MediaServerRepository,
-    private val userRepository: UserRepository,
+    userRepository: UserRepository,
     private val playbackHistoryRepository: PlaybackHistoryRepository,
     private val fallbackBaseUrl: String = "http://localhost:32400",
     private val defaultWatchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     /** Where the name of a person with a Miru account goes; without it, names go on media users only. */
-    private val authAccountRepository: AuthAccountRepository? = null,
+    authAccountRepository: AuthAccountRepository? = null,
     /** Called after the import named an account, which signed-in sessions of that account cache. */
-    private val onAccountProfileChanged: (accountId: String) -> Unit = {},
+    onAccountProfileChanged: (accountId: String) -> Unit = {},
     /** Called after a non-dry-run import commits new plays (e.g. to invalidate persisted Wrapped snapshots). */
     private val onHistoryImported: suspend () -> Unit = {},
+    private val dataSource: TautulliDataSource = TautulliSqliteReader,
 ) {
     private val logger = LoggerFactory.getLogger(TautulliImporterService::class.java)
+    private val userWriter =
+        ImportedUserWriter(
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+            idGenerator = idGenerator,
+            onAccountProfileChanged = onAccountProfileChanged,
+        )
 
     @Suppress("LongMethod")
     suspend fun import(
@@ -60,7 +80,7 @@ class TautulliImporterService(
             currentCoroutineContext().ensureActive()
             onProgress(TautulliImportProgress(phase = TautulliImportPhase.OPENING))
 
-            TautulliSqliteReader.open(file).bind().use { session ->
+            dataSource.open(file).bind().use { session ->
                 val warnings = mutableListOf<String>()
                 val nowMs = clock()
                 val thresholdPercent = options.watchedThresholdPercent.coerceIn(1, 100)
@@ -84,7 +104,24 @@ class TautulliImporterService(
                         nowMs = nowMs,
                     ).bind()
 
-                val batchState = BatchImportState(batchSize = batchSize)
+                val historySink =
+                    HistoryBatchImportSink(
+                        playbackHistoryRepository = playbackHistoryRepository,
+                        dryRun = options.dryRun,
+                        batchSize = batchSize,
+                        legacyKeyResolver = TAUTULLI_LEGACY_KEY_RESOLVER,
+                        onBatchFlushed = { delta ->
+                            if (!options.dryRun) {
+                                logger.info(
+                                    "Imported Tautulli history batch {} (batchSize={}, inserted={}, skipped={})",
+                                    delta.batchIndex,
+                                    delta.batchSize,
+                                    delta.imported,
+                                    delta.skippedDuplicate,
+                                )
+                            }
+                        },
+                    )
                 val currentGroup = mutableListOf<ValidatedHistoryRow>()
                 var currentGroupKey: String? = null
                 var rowsReadSoFar = 0
@@ -96,8 +133,8 @@ class TautulliImporterService(
                         TautulliImportProgress(
                             phase = TautulliImportPhase.IMPORTING_HISTORY,
                             rowsRead = rowsReadSoFar,
-                            historyImported = batchState.importedCount,
-                            historySkippedDuplicate = batchState.skippedDuplicateCount,
+                            historyImported = historySink.importedCount,
+                            historySkippedDuplicate = historySink.skippedDuplicateCount,
                             malformedRows = malformedRows + parseMalformedSoFar,
                         ),
                     )
@@ -132,9 +169,7 @@ class TautulliImporterService(
                                                 watchedThresholdPercent = thresholdPercent,
                                             )
                                         currentGroup.clear()
-                                        batchState.buffer += record
-                                        if (batchState.buffer.size >= batchSize) {
-                                            flushBatch(options.dryRun, batchState).bind()
+                                        if (historySink.add(record).bind()) {
                                             lastProgressRowsRead = rowsReadSoFar
                                             emitImportingProgress()
                                         }
@@ -149,22 +184,25 @@ class TautulliImporterService(
                 malformedRows += streamSummary.malformedRows
                 parseMalformedSoFar = 0
 
+                var finalFlushed = false
                 if (currentGroup.isNotEmpty()) {
-                    batchState.buffer +=
-                        mergeGroup(
-                            group = currentGroup,
-                            serverId = serverId,
-                            userIdByExternalId = userIdByExternalId,
-                            watchedThresholdPercent = thresholdPercent,
-                        )
+                    finalFlushed =
+                        historySink
+                            .add(
+                                mergeGroup(
+                                    group = currentGroup,
+                                    serverId = serverId,
+                                    userIdByExternalId = userIdByExternalId,
+                                    watchedThresholdPercent = thresholdPercent,
+                                ),
+                            ).bind()
                     currentGroup.clear()
                 }
-                if (batchState.buffer.isNotEmpty()) {
-                    flushBatch(options.dryRun, batchState).bind()
+                if (historySink.flush().bind() != null || finalFlushed) {
                     emitImportingProgress()
                 }
 
-                if (!options.dryRun && batchState.importedCount > 0) {
+                if (!options.dryRun && historySink.importedCount > 0) {
                     onHistoryImported()
                 }
 
@@ -174,8 +212,8 @@ class TautulliImporterService(
                     serverId,
                     discoveredUsers.size,
                     streamSummary.historyRowsRead,
-                    batchState.importedCount,
-                    batchState.skippedDuplicateCount,
+                    historySink.importedCount,
+                    historySink.skippedDuplicateCount,
                     malformedRows,
                 )
 
@@ -186,8 +224,8 @@ class TautulliImporterService(
                         usersDiscovered = discoveredUsers.size,
                         usersUpserted = usersUpserted,
                         historyRowsRead = streamSummary.historyRowsRead,
-                        historyImported = batchState.importedCount,
-                        historySkippedDuplicate = batchState.skippedDuplicateCount,
+                        historyImported = historySink.importedCount,
+                        historySkippedDuplicate = historySink.skippedDuplicateCount,
                         malformedRows = malformedRows,
                         warnings = warnings.take(MAX_TAUTULLI_IMPORT_WARNINGS),
                     )
@@ -205,7 +243,7 @@ class TautulliImporterService(
         }
 
     private suspend fun collectHistoryUserHints(
-        session: TautulliSqliteSession,
+        session: TautulliDataSession,
     ): Either<MiruError.ValidationError, HistoryUserHints> =
         session.aggregateHistoryUsers().map { summaries ->
             val lastSeenByExternalId = linkedMapOf<String, Long>()
@@ -287,26 +325,6 @@ class TautulliImporterService(
         val fallbackNameByExternalId: Map<String, String?>,
     )
 
-    private class BatchImportState(
-        batchSize: Int,
-    ) {
-        val buffer = ArrayList<PlaybackHistoryRecord>(batchSize)
-        var batchIndex: Int = 0
-        var importedCount: Int = 0
-        var skippedDuplicateCount: Int = 0
-    }
-
-    private data class DiscoveredUser(
-        val externalUserId: String,
-        val username: String,
-        /** Tautulli's own name for the user, which its admin sets; null when it has none. */
-        val friendlyName: String?,
-        val email: String?,
-        val thumbUrl: String?,
-        val isAdmin: Boolean,
-        val lastSeenAtMs: Long?,
-    )
-
     private data class ValidatedHistoryRow(
         val row: TautulliHistoryRow,
         val importKey: String,
@@ -378,9 +396,9 @@ class TautulliImporterService(
         rawUsers: List<TautulliUserRow>,
         historyUsers: HistoryUserHints,
         warnings: MutableList<String>,
-    ): Map<String, DiscoveredUser> {
+    ): Map<String, ImportedUserProfile> {
         val lastSeenByExternalId = historyUsers.lastSeenByExternalId
-        val discovered = linkedMapOf<String, DiscoveredUser>()
+        val discovered = linkedMapOf<String, ImportedUserProfile>()
         var skippedWithoutHistory = 0
         for (user in rawUsers) {
             val externalId =
@@ -402,7 +420,7 @@ class TautulliImporterService(
                 continue
             }
             discovered[externalId] =
-                DiscoveredUser(
+                ImportedUserProfile(
                     externalUserId = externalId,
                     username = username,
                     friendlyName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() },
@@ -417,7 +435,7 @@ class TautulliImporterService(
             if (externalUserId !in discovered) {
                 val fallbackName = fallbackUser ?: "user-$externalUserId"
                 discovered[externalUserId] =
-                    DiscoveredUser(
+                    ImportedUserProfile(
                         externalUserId = externalUserId,
                         username = fallbackName,
                         friendlyName = null,
@@ -440,7 +458,7 @@ class TautulliImporterService(
     private suspend fun upsertOrMapUsers(
         dryRun: Boolean,
         serverId: String,
-        users: List<DiscoveredUser>,
+        users: List<ImportedUserProfile>,
         nowMs: Long,
     ): Either<MiruError, Pair<Map<String, String>, Int>> =
         either {
@@ -455,71 +473,11 @@ class TautulliImporterService(
             var upserted = 0
             for (user in users) {
                 currentCoroutineContext().ensureActive()
-                val existing = userRepository.findByExternalId(serverId, user.externalUserId).bind()
-                val effectiveLastSeen =
-                    listOfNotNull(existing?.lastSeenAtMs, user.lastSeenAtMs).maxOrNull()
-                // A user the media server already synced keeps its data; Tautulli only fills what is missing. Tautulli
-                // has no name of the server's own, so a new user's synced name stays empty until the user sync runs.
-                val saved =
-                    userRepository
-                        .upsert(
-                            UserRecord(
-                                id = existing?.id ?: idGenerator(),
-                                serverId = serverId,
-                                externalUserId = user.externalUserId,
-                                username = existing?.username ?: user.username,
-                                displayName = existing?.displayName,
-                                email = existing?.email ?: user.email,
-                                thumbUrl = existing?.thumbUrl ?: user.thumbUrl,
-                                isAdmin = existing?.isAdmin ?: user.isAdmin,
-                                lastSeenAtMs = effectiveLastSeen,
-                                createdAtMs = existing?.createdAtMs ?: nowMs,
-                                updatedAtMs = nowMs,
-                                // Only the media server's user sync knows who has access; the import leaves that alone.
-                                deactivatedAtMs = existing?.deactivatedAtMs,
-                            ),
-                        ).bind()
-                importName(saved, user, nowMs).bind()
+                val saved = userWriter.upsertNonDestructive(serverId = serverId, profile = user, nowMs = nowMs).bind()
                 idMap[user.externalUserId] = saved.id
                 upserted++
             }
             idMap to upserted
-        }
-
-    /**
-     * Makes Tautulli's friendly_name the person's name when they have none: Tautulli's admin chose it, the way a Miru
-     * admin names a person. Tautulli falls back to the username, so a friendly_name that repeats the username or the
-     * synced name is no name of its own. It goes on the person's account when the media user is linked to one, else
-     * on the media user, and never replaces a name already set.
-     */
-    private suspend fun importName(
-        saved: UserRecord,
-        user: DiscoveredUser,
-        nowMs: Long,
-    ): Either<MiruError, Unit> =
-        either {
-            val name =
-                user.friendlyName
-                    ?.filterNot { it.isISOControl() }
-                    ?.trim()
-                    ?.take(AuthService.MAX_DISPLAY_NAME_LENGTH)
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-                    ?: return@either
-            val repeatsAnotherName =
-                name == user.username.trim() ||
-                    name == saved.username.trim() ||
-                    name == saved.displayName?.trim()
-            if (repeatsAnotherName) return@either
-            val accounts = authAccountRepository
-            val accountId = accounts?.findAccountIdByMediaUserId(saved.id)?.bind()
-            if (accounts != null && accountId != null) {
-                if (accounts.setDisplayNameIfUnset(accountId, name, updatedAtMs = nowMs).bind()) {
-                    onAccountProfileChanged(accountId)
-                }
-            } else if (saved.alias == null) {
-                userRepository.setAliasIfUnset(saved.id, name, updatedAtMs = nowMs).bind()
-            }
         }
 
     private fun mergeGroup(
@@ -546,21 +504,19 @@ class TautulliImporterService(
         val mediaType = raw.mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: "unknown"
         val isTrack = mediaType == "track"
         val hasWatchedStatusFlag = group.any { (it.row.watchedStatus ?: 0) >= 1 }
-        val hasTrackPlaybackSignal = hasWatchedStatusFlag || watchedDurationSec > 0
-        val useTrackFallbackOffset = isTrack && durationMs > 0L && viewOffsetMs == 0L
         val effectiveViewOffsetMs =
-            if (useTrackFallbackOffset && hasTrackPlaybackSignal) {
-                val fromDuration = watchedDurationSec.toLong() * MILLIS_PER_SECOND
-                (if (hasWatchedStatusFlag) maxOf(fromDuration, durationMs) else fromDuration).coerceAtMost(durationMs)
-            } else {
-                viewOffsetMs
-            }
+            ImportPlayNormalizer.effectiveViewOffsetMs(
+                isTrack = isTrack,
+                durationMs = durationMs,
+                viewOffsetMs = viewOffsetMs,
+                watchedDurationSec = watchedDurationSec,
+                hasWatchedFlag = hasWatchedStatusFlag,
+            )
         val completionPercent =
-            if (durationMs > 0L) {
-                ((effectiveViewOffsetMs.toDouble() / durationMs.toDouble()) * PERCENT_SCALE).coerceIn(0.0, PERCENT_SCALE)
-            } else {
-                0.0
-            }
+            ImportPlayNormalizer.completionPercent(
+                effectiveViewOffsetMs = effectiveViewOffsetMs,
+                durationMs = durationMs,
+            )
         val isWatched =
             completionPercent >= watchedThresholdPercent.toDouble() ||
                 (isTrack && hasWatchedStatusFlag)
@@ -619,120 +575,57 @@ class TautulliImporterService(
         )
     }
 
-    private suspend fun flushBatch(
-        dryRun: Boolean,
-        state: BatchImportState,
-    ): Either<MiruError, Unit> =
-        either {
-            currentCoroutineContext().ensureActive()
-            val chunk = state.buffer.toList()
-            state.buffer.clear()
-            state.batchIndex++
-
-            val serverId = chunk.firstOrNull()?.serverId
-            val scopedKeys = chunk.mapNotNull { it.externalImportKey }.toSet()
-            // Legacy Miru 1.x imports wrote "tautulli:<refId>" without serverId; check those only for the SAME server
-            // so re-importing into an upgraded server remains idempotent while a second Plex server never collides.
-            val legacyKeyByScopedKey =
-                if (serverId != null) {
-                    val prefix = "tautulli:$serverId:"
-                    scopedKeys.mapNotNull { key ->
-                        if (key.startsWith(prefix)) key to "tautulli:${key.removePrefix(prefix)}" else null
-                    }.toMap()
-                } else {
-                    emptyMap()
-                }
-            val existingLegacyOnServer =
-                if (serverId != null && legacyKeyByScopedKey.isNotEmpty()) {
-                    playbackHistoryRepository
-                        .findExistingImportKeysForServer(serverId, legacyKeyByScopedKey.values.toSet())
-                        .bind()
-                } else {
-                    emptySet()
-                }
-
-            if (dryRun) {
-                val existingScoped = playbackHistoryRepository.findExistingImportKeys(scopedKeys).bind()
-                val existingCount =
-                    chunk.count { record ->
-                        val key = record.externalImportKey
-                        key != null && (key in existingScoped || legacyKeyByScopedKey[key] in existingLegacyOnServer)
-                    }
-                state.skippedDuplicateCount += existingCount
-                state.importedCount += (chunk.size - existingCount)
-            } else {
-                val filteredChunk =
-                    if (existingLegacyOnServer.isEmpty()) {
-                        chunk
-                    } else {
-                        chunk.filter { record ->
-                            val key = record.externalImportKey
-                            key == null || legacyKeyByScopedKey[key] !in existingLegacyOnServer
-                        }
-                    }
-                val skippedByLegacy = chunk.size - filteredChunk.size
-                val inserted =
-                    if (filteredChunk.isEmpty()) {
-                        0
-                    } else {
-                        playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk).bind()
-                    }
-                state.importedCount += inserted
-                state.skippedDuplicateCount += skippedByLegacy + (filteredChunk.size - inserted)
-                logger.info(
-                    "Imported Tautulli history batch {} (batchSize={}, inserted={}, skipped={})",
-                    state.batchIndex,
-                    chunk.size,
-                    inserted,
-                    chunk.size - inserted,
-                )
-            }
-        }
-
     private fun mapStreamTech(raw: TautulliHistoryRow): StreamTechRecord {
         val isTrack = raw.mediaType?.trim()?.equals("track", ignoreCase = true) == true
-        val videoDecision = normalizeDecisionOrNull(raw.videoDecision)
-        val audioDecision = normalizeDecisionOrNull(raw.audioDecision)
-        val streamDecision = resolveStreamDecision(raw.transcodeDecision, videoDecision, audioDecision)
+        val videoDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.videoDecision)
+        val audioDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.audioDecision)
+        val streamDecision =
+            ImportPlayNormalizer.resolveStreamDecision(
+                primaryDecision = raw.transcodeDecision,
+                videoDecision = videoDecision,
+                audioDecision = audioDecision,
+            )
         val isVideoTranscode =
-            !isTrack &&
-                (
-                    videoDecision == "transcode" ||
-                        (videoDecision == null && audioDecision != "transcode" && streamDecision == "transcode")
-                )
+            ImportPlayNormalizer.isVideoTranscode(
+                isTrack = isTrack,
+                streamDecision = streamDecision,
+                videoDecision = videoDecision,
+                audioDecision = audioDecision,
+            )
         val hwTranscode = isVideoTranscode && (raw.transcodeHwDecoding == 1 || raw.transcodeHwEncoding == 1)
-        val srcDynamicRange = raw.videoDynamicRange?.trim()?.lowercase()
-        val dstDynamicRange = raw.streamVideoDynamicRange?.trim()?.lowercase()
-        val sourceIsHdr =
-            srcDynamicRange != null &&
-                (
-                    srcDynamicRange.contains("hdr") ||
-                        srcDynamicRange.contains("dolby") ||
-                        srcDynamicRange == "dv" ||
-                        srcDynamicRange.contains("hlg")
-                )
-        val outputIsSdr = dstDynamicRange == null || dstDynamicRange == "sdr"
-        val hdrToneMapped = isVideoTranscode && sourceIsHdr && outputIsSdr
+        val hdrToneMapped =
+            ImportPlayNormalizer.isHdrToneMapped(
+                isVideoTranscode = isVideoTranscode,
+                sourceDynamicRange = raw.videoDynamicRange,
+                streamDynamicRange = raw.streamVideoDynamicRange,
+            )
         return StreamTechRecord(
             streamDecision = streamDecision,
             videoDecision = videoDecision,
             audioDecision = audioDecision,
             hwTranscode = hwTranscode,
             // Do not fall back to the output stream codec for a stream that was transcoded.
-            videoCodec = knownCodec(raw.videoCodec) ?: knownCodec(raw.streamVideoCodec)?.takeIf { videoDecision != "transcode" },
-            audioCodec = knownCodec(raw.audioCodec) ?: knownCodec(raw.streamAudioCodec)?.takeIf { audioDecision != "transcode" },
+            videoCodec =
+                ImportPlayNormalizer.knownCodec(raw.videoCodec)
+                    ?: ImportPlayNormalizer.knownCodec(raw.streamVideoCodec)?.takeIf { videoDecision != "transcode" },
+            audioCodec =
+                ImportPlayNormalizer.knownCodec(raw.audioCodec)
+                    ?: ImportPlayNormalizer.knownCodec(raw.streamAudioCodec)?.takeIf { audioDecision != "transcode" },
             videoResolution = raw.videoResolution ?: raw.streamVideoResolution?.takeIf { videoDecision != "transcode" },
             transcodeVideoResolution = raw.streamVideoResolution?.takeIf { videoDecision == "transcode" },
             bandwidthKbps = raw.bandwidth ?: raw.bitrate,
             // Tautulli's transcode_* columns mirror Plex's transcode session; stream_* describe what
             // reached the player and fill in for databases without them.
             transcodeVideoCodec =
-                (knownCodec(raw.transcodeVideoCodec) ?: knownCodec(raw.streamVideoCodec))?.takeIf { videoDecision == "transcode" },
+                (ImportPlayNormalizer.knownCodec(raw.transcodeVideoCodec) ?: ImportPlayNormalizer.knownCodec(raw.streamVideoCodec))
+                    ?.takeIf { videoDecision == "transcode" },
             transcodeAudioCodec =
-                (knownCodec(raw.transcodeAudioCodec) ?: knownCodec(raw.streamAudioCodec))?.takeIf { audioDecision == "transcode" },
-            container = knownCodec(raw.container),
+                (ImportPlayNormalizer.knownCodec(raw.transcodeAudioCodec) ?: ImportPlayNormalizer.knownCodec(raw.streamAudioCodec))
+                    ?.takeIf { audioDecision == "transcode" },
+            container = ImportPlayNormalizer.knownCodec(raw.container),
             transcodeContainer =
-                (knownCodec(raw.transcodeContainer) ?: knownCodec(raw.streamContainer))?.takeIf { streamDecision != "direct_play" },
+                (ImportPlayNormalizer.knownCodec(raw.transcodeContainer) ?: ImportPlayNormalizer.knownCodec(raw.streamContainer))
+                    ?.takeIf { streamDecision != "direct_play" },
             subtitleDecision = raw.streamSubtitleDecision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
             subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(raw.streamSubtitleCodec ?: raw.subtitleCodec),
             audioChannels = raw.audioChannels?.takeIf { it > 0 },
@@ -741,34 +634,8 @@ class TautulliImporterService(
         )
     }
 
-    private fun knownCodec(raw: String?): String? = raw?.trim()?.takeIf { it.isNotEmpty() && it != "*" }
-
     private fun normalizeEpochMs(raw: Long?): Long {
         if (raw == null || raw <= 0L) return 0L
         return if (raw < SECONDS_TIMESTAMP_THRESHOLD) raw * MILLIS_PER_SECOND else raw
-    }
-
-    private fun normalizeDecisionOrNull(raw: String?): String? {
-        val norm = raw?.trim()?.lowercase()?.takeIf { it.isNotEmpty() } ?: return null
-        return when (norm) {
-            "direct play", "directplay", "direct_play" -> "direct_play"
-            "copy", "direct stream", "directstream", "direct_stream" -> "direct_stream"
-            "transcode" -> "transcode"
-            else -> norm
-        }
-    }
-
-    private fun resolveStreamDecision(
-        transcodeDecision: String?,
-        videoDecision: String?,
-        audioDecision: String?,
-    ): String {
-        val primary = normalizeDecisionOrNull(transcodeDecision)
-        if (primary != null) return primary
-        return when {
-            videoDecision == "transcode" || audioDecision == "transcode" -> "transcode"
-            videoDecision == "direct_stream" || audioDecision == "direct_stream" -> "direct_stream"
-            else -> "direct_play"
-        }
     }
 }

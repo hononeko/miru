@@ -6,6 +6,7 @@ import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.formatBinarySize
 import app.hononeko.miru.http.tautulliUploadTooLarge
 import app.hononeko.miru.http.toProblemDetails
+import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -65,7 +66,8 @@ class TautulliImportJobManager(
     private var scope: CoroutineScope =
         CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs")),
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
-) {
+) : ImportJobLifecycle {
+    override val shutdownTaskName: String = "tautulli-import-jobs"
     private val logger = LoggerFactory.getLogger(TautulliImportJobManager::class.java)
     private val stateLock = Any()
     private val uploads = ConcurrentHashMap<String, StagedUploadEntry>()
@@ -491,7 +493,7 @@ class TautulliImportJobManager(
     }
 
     /** Re-enables staged uploads and ensures an active scope after an earlier [stop] (e.g. leadership re-acquisition). */
-    fun start() {
+    override fun start() {
         synchronized(stateLock) {
             stopped = false
             if (!scope.isActive) {
@@ -501,7 +503,7 @@ class TautulliImportJobManager(
     }
 
     /** Cancels all running import jobs, shuts down the coroutine scope, and deletes all staged files. */
-    suspend fun stop() {
+    override suspend fun stop() {
         stopped = true
         val runningJobs =
             jobs.values

@@ -1754,6 +1754,194 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/imports/tracearr/inspect:
+    post:
+      tags: [Admin]
+      operationId: inspectTracearrInstance
+      summary: Validate Tracearr Public API v2 credentials and discover available servers
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/InspectTracearrRequest'
+      responses:
+        '200':
+          description: Discovered Tracearr servers and Miru mapping targets
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InspectTracearrResponse'
+        '400':
+          description: Invalid URL, SSRF target, missing Public API v2 endpoint, or invalid token format
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Outbound admin probe rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream Tracearr authentication or availability failure
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/imports/tracearr/jobs:
+    post:
+      tags: [Admin]
+      operationId: startTracearrImportJob
+      summary: Start an asynchronous dry-run or full import job from Tracearr Public API v2
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartTracearrImportRequest'
+      responses:
+        '202':
+          description: Tracearr import job accepted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TracearrImportJobResponse'
+        '400':
+          description: Invalid request or server mappings
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Another Tracearr import job is already running
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Outbound admin probe rate limit exceeded
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/imports/tracearr/jobs/{jobId}:
+    get:
+      tags: [Admin]
+      operationId: getTracearrImportJob
+      summary: Poll status, progress, report, or failure details of an async Tracearr import job
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Current Tracearr import job snapshot
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TracearrImportJobResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Tracearr import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelTracearrImportJob
+      summary: Cancel a running Tracearr import job or remove a finished job snapshot
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: jobId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Tracearr import job cancelled or deleted
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Tracearr import job not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/guardrails:
     get:
       tags: [Admin]
@@ -9189,6 +9377,266 @@ components:
         report:
           allOf:
             - $ref: '#/components/schemas/TautulliImportResponse'
+          nullable: true
+        error:
+          allOf:
+            - $ref: '#/components/schemas/ProblemDetails'
+          nullable: true
+        startedAtMs:
+          type: integer
+          format: int64
+        finishedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    TracearrImportPhase:
+      type: string
+      enum: [CONNECTING, READING_USERS, IMPORTING_HISTORY, DONE]
+
+    TracearrImportJobStatus:
+      type: string
+      enum: [RUNNING, COMPLETED, FAILED]
+
+    TracearrServerTargetMode:
+      type: string
+      enum: [EXISTING_SERVER, CREATE_PLACEHOLDER]
+
+    InspectTracearrRequest:
+      type: object
+      required: [baseUrl, apiToken]
+      properties:
+        baseUrl:
+          type: string
+        apiToken:
+          type: string
+
+    TracearrDiscoveredServer:
+      type: object
+      required: [tracearrServerId, name, serverType, historical, supported]
+      properties:
+        tracearrServerId:
+          type: string
+        name:
+          type: string
+        serverType:
+          type: string
+        historical:
+          type: boolean
+        version:
+          type: string
+          nullable: true
+        supported:
+          type: boolean
+        unsupportedReason:
+          type: string
+          nullable: true
+        suggestedMiruServerId:
+          type: string
+          nullable: true
+
+    MiruImportTargetServer:
+      type: object
+      required: [id, name, serverType]
+      properties:
+        id:
+          type: string
+        name:
+          type: string
+        serverType:
+          type: string
+
+    InspectTracearrResponse:
+      type: object
+      required: [servers, miruServers]
+      properties:
+        tracearrVersion:
+          type: string
+          nullable: true
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TracearrDiscoveredServer'
+        miruServers:
+          type: array
+          items:
+            $ref: '#/components/schemas/MiruImportTargetServer'
+
+    TracearrServerMappingRequest:
+      type: object
+      required: [tracearrServerId, targetMode]
+      properties:
+        tracearrServerId:
+          type: string
+        targetMode:
+          $ref: '#/components/schemas/TracearrServerTargetMode'
+        miruServerId:
+          type: string
+          nullable: true
+
+    StartTracearrImportRequest:
+      type: object
+      required: [baseUrl, apiToken, serverMappings]
+      properties:
+        baseUrl:
+          type: string
+        apiToken:
+          type: string
+        dryRun:
+          type: boolean
+          default: false
+        sinceMs:
+          type: integer
+          format: int64
+          nullable: true
+        serverMappings:
+          type: array
+          items:
+            $ref: '#/components/schemas/TracearrServerMappingRequest'
+
+    TracearrImportProgress:
+      type: object
+      required:
+        - phase
+        - serversCompleted
+        - serversTotal
+        - rowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - historySkippedUnsupportedMedia
+        - historySkippedActive
+        - malformedRows
+        - rateLimitWaitMs
+      properties:
+        phase:
+          $ref: '#/components/schemas/TracearrImportPhase'
+        serversCompleted:
+          type: integer
+        serversTotal:
+          type: integer
+        currentServerName:
+          type: string
+          nullable: true
+        rowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
+        historySkippedActive:
+          type: integer
+        malformedRows:
+          type: integer
+        rateLimitWaitMs:
+          type: integer
+          format: int64
+
+    TracearrServerImportReport:
+      type: object
+      required:
+        - tracearrServerId
+        - tracearrServerName
+        - serverType
+        - miruServerId
+        - createdPlaceholder
+        - usersDiscovered
+        - usersUpserted
+        - historyRowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - historySkippedUnsupportedMedia
+        - historySkippedActive
+        - malformedRows
+      properties:
+        tracearrServerId:
+          type: string
+        tracearrServerName:
+          type: string
+        serverType:
+          type: string
+        miruServerId:
+          type: string
+        createdPlaceholder:
+          type: boolean
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        historyRowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
+        historySkippedActive:
+          type: integer
+        malformedRows:
+          type: integer
+
+    TracearrImportReport:
+      type: object
+      required:
+        - dryRun
+        - usersDiscovered
+        - usersUpserted
+        - historyRowsRead
+        - historyImported
+        - historySkippedDuplicate
+        - historySkippedUnsupportedMedia
+        - historySkippedActive
+        - malformedRows
+        - servers
+        - warnings
+      properties:
+        dryRun:
+          type: boolean
+        tracearrVersion:
+          type: string
+          nullable: true
+        usersDiscovered:
+          type: integer
+        usersUpserted:
+          type: integer
+        historyRowsRead:
+          type: integer
+        historyImported:
+          type: integer
+        historySkippedDuplicate:
+          type: integer
+        historySkippedUnsupportedMedia:
+          type: integer
+        historySkippedActive:
+          type: integer
+        malformedRows:
+          type: integer
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/TracearrServerImportReport'
+        warnings:
+          type: array
+          items:
+            type: string
+
+    TracearrImportJobResponse:
+      type: object
+      required: [jobId, dryRun, status, progress, startedAtMs]
+      properties:
+        jobId:
+          type: string
+        dryRun:
+          type: boolean
+        status:
+          $ref: '#/components/schemas/TracearrImportJobStatus'
+        progress:
+          $ref: '#/components/schemas/TracearrImportProgress'
+        report:
+          allOf:
+            - $ref: '#/components/schemas/TracearrImportReport'
           nullable: true
         error:
           allOf:

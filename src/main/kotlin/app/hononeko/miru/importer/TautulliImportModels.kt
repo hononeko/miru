@@ -99,7 +99,7 @@ data class TautulliImportReport(
     val warnings: List<String>,
 )
 
-internal data class TautulliUserRow(
+data class TautulliUserRow(
     val userId: String?,
     val username: String?,
     val friendlyName: String?,
@@ -108,7 +108,7 @@ internal data class TautulliUserRow(
     val isAdmin: Boolean,
 )
 
-internal data class TautulliHistoryRow(
+data class TautulliHistoryRow(
     val id: Long,
     val referenceId: Long?,
     val started: Long?,
@@ -164,7 +164,7 @@ internal data class TautulliHistoryRow(
     val bitrate: Int?,
 )
 
-internal data class HistoryStreamSummary(
+data class HistoryStreamSummary(
     val historyRowsRead: Int,
     val malformedRows: Int,
 )

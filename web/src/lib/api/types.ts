@@ -147,6 +147,20 @@ export type TautulliImportProgress = Schemas['TautulliImportProgress'];
 export type TautulliImportJobStatus = Schemas['TautulliImportJobStatus'];
 export type TautulliImportJobResponse = Schemas['TautulliImportJobResponse'];
 
+export type TracearrImportPhase = Schemas['TracearrImportPhase'];
+export type TracearrImportJobStatus = Schemas['TracearrImportJobStatus'];
+export type TracearrServerTargetMode = Schemas['TracearrServerTargetMode'];
+export type InspectTracearrRequest = Schemas['InspectTracearrRequest'];
+export type TracearrDiscoveredServer = Schemas['TracearrDiscoveredServer'];
+export type MiruImportTargetServer = Schemas['MiruImportTargetServer'];
+export type InspectTracearrResponse = Schemas['InspectTracearrResponse'];
+export type TracearrServerMappingRequest = Schemas['TracearrServerMappingRequest'];
+export type StartTracearrImportRequest = Schemas['StartTracearrImportRequest'];
+export type TracearrImportProgress = Schemas['TracearrImportProgress'];
+export type TracearrServerImportReport = Schemas['TracearrServerImportReport'];
+export type TracearrImportReport = Schemas['TracearrImportReport'];
+export type TracearrImportJobResponse = Schemas['TracearrImportJobResponse'];
+
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];
 export type MediaServersResponse = Schemas['MediaServersResponse'];
 export type ServerDataSummaryDto = Schemas['ServerDataSummaryDto'];

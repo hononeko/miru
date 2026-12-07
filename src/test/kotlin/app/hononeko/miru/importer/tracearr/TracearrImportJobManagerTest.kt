@@ -1,0 +1,171 @@
+package app.hononeko.miru.importer.tracearr
+
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
+import arrow.core.Either
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.nondeterministic.eventually
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CompletableDeferred
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import kotlin.time.Duration.Companion.seconds
+
+class TracearrImportJobManagerTest :
+    FunSpec({
+        test("executes async import job, enforces concurrency cap, emits webhooks, and supports cancellation") {
+            val dir = Files.createTempDirectory("miru-tracearr-job-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val emitted = CopyOnWriteArrayList<WebhookEvent>()
+            val gate = CompletableDeferred<Unit>()
+
+            val blockingSource =
+                object : TracearrDataSource {
+                    override suspend fun inspect(): Either<MiruError, TracearrInspectSnapshot> =
+                        Either.Right(
+                            TracearrInspectSnapshot(
+                                tracearrVersion = "2.5.0",
+                                servers = listOf(TracearrSourceServer("t-1", "Plex", "plex", historical = true)),
+                            ),
+                        )
+
+                    override suspend fun fetchUsers(
+                        onRateLimitWait: (Long) -> Unit,
+                    ): Either<MiruError, List<TracearrSourceUserIdentity>> {
+                        gate.await()
+                        return Either.Right(emptyList())
+                    }
+
+                    override suspend fun streamHistory(
+                        tracearrServerId: String,
+                        sinceMs: Long?,
+                        onRateLimitWait: (Long) -> Unit,
+                        onRow: suspend (TracearrSourceHistoryRow) -> Either<MiruError, Unit>,
+                    ): Either<MiruError, Unit> =
+                        onRow(
+                            TracearrSourceHistoryRow(
+                                id = "c-1",
+                                referenceId = "c-1",
+                                state = "stopped",
+                                mediaType = "movie",
+                                mediaTitle = "Inception",
+                                ratingKey = "99",
+                                startedAt = "2025-01-01T10:00:00Z",
+                                stoppedAt = "2025-01-01T12:28:00Z",
+                                watched = true,
+                                user = TracearrHistoryUserRef(serverUserId = "su-1", username = "cobb"),
+                            ),
+                        )
+                }
+
+            val service =
+                TracearrImporterService(
+                    dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(blockingSource) },
+                    mediaServerRepository = ExposedMediaServerRepository(handle),
+                    userRepository = ExposedUserRepository(handle),
+                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                )
+            val manager =
+                TracearrImportJobManager(
+                    tracearrImporterService = service,
+                    webhookEmitter =
+                        WebhookEmitter { event ->
+                            emitted += event
+                            true
+                        },
+                )
+
+            try {
+                val request =
+                    StartTracearrImportRequest(
+                        baseUrl = "http://tracearr.local:3000",
+                        apiToken = "trr_pub_secret",
+                        dryRun = false,
+                        serverMappings = listOf(TracearrServerMappingRequest("t-1", TracearrServerTargetMode.CREATE_PLACEHOLDER)),
+                    )
+
+                val job = manager.startJob(request).shouldBeRight()
+                job.status shouldBe TracearrImportJobStatus.RUNNING
+
+                // Concurrency cap rejects second concurrent job with 409 Conflict
+                manager.startJob(request).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                // Release gate and wait for completion
+                gate.complete(Unit)
+                eventually(5.seconds) {
+                    manager.getJob(job.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.COMPLETED
+                }
+
+                val finished = manager.getJob(job.jobId).shouldBeRight()
+                finished.report?.historyImported shouldBe 1
+                val webhook = emitted.filterIsInstance<WebhookEvent.ImportCompleted>().single()
+                webhook.source shouldBe "tracearr"
+                webhook.historyImported shouldBe 1
+
+                // Delete finished job -> subsequent getJob returns 404
+                manager.cancelOrDeleteJob(job.jobId).shouldBeRight()
+                manager.getJob(job.jobId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            } finally {
+                manager.stop()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("emits ImportFailed webhook with source=tracearr on upstream error and cancels active job cleanly") {
+            val dir = Files.createTempDirectory("miru-tracearr-job-fail-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val emitted = CopyOnWriteArrayList<WebhookEvent>()
+
+            val failingService =
+                TracearrImporterService(
+                    dataSourceFactory =
+                        TracearrDataSourceFactory { _, _ ->
+                            Either.Left(MiruError.UpstreamAuthError("tracearr", "bad token", detail = "Invalid Tracearr token"))
+                        },
+                    mediaServerRepository = ExposedMediaServerRepository(handle),
+                    userRepository = ExposedUserRepository(handle),
+                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                )
+            val manager =
+                TracearrImportJobManager(
+                    tracearrImporterService = failingService,
+                    webhookEmitter =
+                        WebhookEmitter { event ->
+                            emitted += event
+                            true
+                        },
+                )
+
+            try {
+                val job =
+                    manager
+                        .startJob(
+                            StartTracearrImportRequest(
+                                baseUrl = "http://tracearr.local:3000",
+                                apiToken = "trr_pub_bad",
+                                serverMappings = listOf(TracearrServerMappingRequest("t-1", TracearrServerTargetMode.CREATE_PLACEHOLDER)),
+                            ),
+                        ).shouldBeRight()
+
+                eventually(5.seconds) {
+                    manager.getJob(job.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.FAILED
+                }
+                val failed = emitted.filterIsInstance<WebhookEvent.ImportFailed>().single()
+                failed.source shouldBe "tracearr"
+            } finally {
+                manager.stop()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

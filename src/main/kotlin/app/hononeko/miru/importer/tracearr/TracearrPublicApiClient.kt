@@ -1,0 +1,565 @@
+package app.hononeko.miru.importer.tracearr
+
+import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerUrlSafety
+import app.hononeko.miru.adapter.ServerOrigin
+import app.hononeko.miru.adapter.ServerOriginGuard
+import app.hononeko.miru.adapter.ServerOriginViolationException
+import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.error.MiruError
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.ensureActive
+import kotlinx.serialization.SerializationException
+import java.time.Instant
+import java.time.ZonedDateTime
+import java.time.format.DateTimeFormatter
+import kotlin.math.min
+
+private const val TRACEARR_PROVIDER = "tracearr"
+private const val PUBLIC_API_V2_PREFIX = "/api/v2/public"
+private const val MAX_PAGE_SIZE = 100
+private const val DEFAULT_CONNECT_TIMEOUT_MS = 10_000L
+private const val DEFAULT_REQUEST_TIMEOUT_MS = 30_000L
+private const val DEFAULT_MIN_REQUEST_SPACING_MS = 260L
+private const val MAX_RATE_LIMIT_RETRIES = 5
+private const val MAX_TRANSIENT_RETRIES = 4
+private const val DEFAULT_RETRY_AFTER_MS = 5_000L
+private const val MIN_RETRY_AFTER_MS = 1_000L
+private const val MAX_RETRY_AFTER_MS = 60_000L
+private const val BASE_TRANSIENT_BACKOFF_MS = 1_000L
+private const val MAX_TRANSIENT_BACKOFF_MS = 10_000L
+private const val HTTP_REDIRECT_MIN = 300
+private const val HTTP_REDIRECT_MAX = 399
+private const val HTTP_TOO_MANY_REQUESTS = 429
+private const val HTTP_BAD_GATEWAY = 502
+private const val HTTP_SERVICE_UNAVAILABLE = 503
+private const val HTTP_GATEWAY_TIMEOUT = 504
+private const val MILLIS_PER_SECOND = 1_000L
+private const val MAX_TOKEN_LENGTH = 512
+
+/**
+ * [TracearrDataSource] backed by Tracearr's Public API v2 (`/api/v2/public`).
+ *
+ * Uses a hardened Ktor client with redirects disabled, strict [ServerOriginGuard] pinning,
+ * proactive pacing below Tracearr's default 240 req/min ceiling, and reactive HTTP 429 / transient
+ * 5xx retries.
+ */
+class TracearrPublicApiClient internal constructor(
+    private val normalizedBaseUrl: String,
+    private val apiToken: String,
+    private val httpClient: HttpClient,
+    private val minRequestSpacingMs: Long = DEFAULT_MIN_REQUEST_SPACING_MS,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+) : TracearrDataSource {
+    private var lastRequestAtMs: Long = 0L
+
+    override suspend fun inspect(): Either<MiruError, TracearrInspectSnapshot> =
+        either {
+            val rawBody =
+                fetchJsonText(
+                    path = "$PUBLIC_API_V2_PREFIX/servers",
+                    isInspectEndpoint = true,
+                    onRateLimitWait = {},
+                ).bind()
+            val envelope = decodeJson<TracearrPublicServersEnvelope>(rawBody, "servers").bind()
+            TracearrInspectSnapshot(
+                tracearrVersion = envelope.tracearrVersion?.trim()?.takeIf { it.isNotEmpty() },
+                servers =
+                    envelope.data.map { dto ->
+                        TracearrSourceServer(
+                            id = dto.serverId.trim(),
+                            name = dto.serverName.trim(),
+                            serverType = dto.serverType.trim().lowercase(),
+                            historical = dto.historical,
+                            version = dto.version?.trim()?.takeIf { it.isNotEmpty() },
+                        )
+                    },
+            )
+        }
+
+    override suspend fun fetchUsers(
+        onRateLimitWait: (Long) -> Unit,
+    ): Either<MiruError, List<TracearrSourceUserIdentity>> =
+        either {
+            val identities = mutableListOf<TracearrSourceUserIdentity>()
+            var cursor: String? = null
+            val seenCursors = hashSetOf<String>()
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val params = buildMap {
+                    put("include_removed", "true")
+                    put("pageSize", MAX_PAGE_SIZE.toString())
+                    if (cursor != null) put("cursor", cursor)
+                }
+                val rawBody =
+                    fetchJsonText(
+                        path = "$PUBLIC_API_V2_PREFIX/users",
+                        queryParams = params,
+                        isInspectEndpoint = false,
+                        onRateLimitWait = onRateLimitWait,
+                    ).bind()
+                val envelope = decodeJson<TracearrPublicUsersEnvelope>(rawBody, "users").bind()
+                for (dto in envelope.data) {
+                    identities +=
+                        TracearrSourceUserIdentity(
+                            id = dto.id.trim(),
+                            username = dto.username.trim(),
+                            identityName = dto.identityName?.trim()?.takeIf { it.isNotEmpty() },
+                            email = dto.email?.trim()?.takeIf { it.isNotEmpty() },
+                            plexAccountId = dto.plexAccountId?.trim()?.takeIf { it.isNotEmpty() },
+                            accounts =
+                                dto.accounts.map { account ->
+                                    TracearrSourceServerAccount(
+                                        serverId = account.serverId.trim(),
+                                        serverType = account.serverType.trim().lowercase(),
+                                        serverUserId = account.serverUserId.trim(),
+                                        externalUserId = account.externalUserId.trim(),
+                                        username = account.username.trim(),
+                                        removedAt = account.removedAt?.trim()?.takeIf { it.isNotEmpty() },
+                                    )
+                                },
+                        )
+                }
+
+                val next = envelope.meta.nextCursor?.trim()?.takeIf { it.isNotEmpty() } ?: break
+                ensure(seenCursors.add(next)) {
+                    MiruError.UpstreamUnavailable(
+                        provider = TRACEARR_PROVIDER,
+                        message = "Tracearr /users pagination returned a duplicate cursor; aborting to avoid an infinite loop",
+                    )
+                }
+                cursor = next
+            }
+            identities
+        }
+
+    override suspend fun streamHistory(
+        tracearrServerId: String,
+        sinceMs: Long?,
+        onRateLimitWait: (Long) -> Unit,
+        onRow: suspend (TracearrSourceHistoryRow) -> Either<MiruError, Unit>,
+    ): Either<MiruError, Unit> =
+        either {
+            val sinceIso = sinceMs?.let { Instant.ofEpochMilli(it).toString() }
+            var cursor: String? = null
+            val seenCursors = hashSetOf<String>()
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                val params = buildMap {
+                    put("server_id", tracearrServerId)
+                    put("pageSize", MAX_PAGE_SIZE.toString())
+                    if (sinceIso != null) put("since", sinceIso)
+                    if (cursor != null) put("cursor", cursor)
+                }
+                val rawBody =
+                    fetchJsonText(
+                        path = "$PUBLIC_API_V2_PREFIX/history",
+                        queryParams = params,
+                        isInspectEndpoint = false,
+                        onRateLimitWait = onRateLimitWait,
+                    ).bind()
+                val envelope = decodeJson<TracearrPublicHistoryEnvelope>(rawBody, "history").bind()
+                for (dto in envelope.data) {
+                    currentCoroutineContext().ensureActive()
+                    onRow(dto.toSourceRow()).bind()
+                }
+
+                val next = envelope.meta.nextCursor?.trim()?.takeIf { it.isNotEmpty() } ?: break
+                ensure(seenCursors.add(next)) {
+                    MiruError.UpstreamUnavailable(
+                        provider = TRACEARR_PROVIDER,
+                        message = "Tracearr /history pagination returned a duplicate cursor; aborting to avoid an infinite loop",
+                    )
+                }
+                cursor = next
+            }
+        }
+
+    override fun close() {
+        httpClient.close()
+    }
+
+    private suspend fun fetchJsonText(
+        path: String,
+        queryParams: Map<String, String> = emptyMap(),
+        isInspectEndpoint: Boolean,
+        onRateLimitWait: (Long) -> Unit,
+    ): Either<MiruError, String> =
+        either {
+            var rateLimitAttempts = 0
+            var transientAttempts = 0
+            val fullUrl = "$normalizedBaseUrl$path"
+
+            while (true) {
+                currentCoroutineContext().ensureActive()
+                paceBeforeRequest()
+
+                val response =
+                    executeGet(fullUrl, queryParams).fold(
+                        ifLeft = { error ->
+                            if (error is MiruError.UpstreamUnavailable && transientAttempts < MAX_TRANSIENT_RETRIES) {
+                                transientAttempts++
+                                val backoffMs =
+                                    min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
+                                delayFn(backoffMs)
+                                null
+                            } else {
+                                raise(error)
+                            }
+                        },
+                        ifRight = { it },
+                    ) ?: continue
+
+                val status = response.status.value
+                when {
+                    status in 200..299 -> return@either readBodyText(response).bind()
+                    status == HttpStatusCode.Unauthorized.value || status == HttpStatusCode.Forbidden.value ->
+                        raise(
+                            MiruError.UpstreamAuthError(
+                                provider = TRACEARR_PROVIDER,
+                                message = "Tracearr rejected the Public API token (HTTP $status)",
+                                detail =
+                                    "Tracearr rejected the Public API token. Generate a valid Public API key " +
+                                        "under Settings → API Keys in Tracearr.",
+                            ),
+                        )
+
+                    status == HttpStatusCode.NotFound.value && isInspectEndpoint ->
+                        raise(
+                            MiruError.ValidationError(
+                                message =
+                                    "Tracearr Public API v2 ($PUBLIC_API_V2_PREFIX/servers) was not found. " +
+                                        "Upgrade Tracearr to a version that supports Public API v2, or verify the base URL " +
+                                        "(including any reverse-proxy subpath).",
+                                fieldErrors = mapOf("baseUrl" to "Public API v2 endpoint not found"),
+                            ),
+                        )
+
+                    status in HTTP_REDIRECT_MIN..HTTP_REDIRECT_MAX ->
+                        raise(
+                            MiruError.UpstreamUnavailable(
+                                provider = TRACEARR_PROVIDER,
+                                message =
+                                    "Tracearr returned an unexpected redirect (HTTP $status). " +
+                                        "Check whether the base URL should use https:// or include a subpath.",
+                            ),
+                        )
+
+                    status == HTTP_TOO_MANY_REQUESTS -> {
+                        if (rateLimitAttempts >= MAX_RATE_LIMIT_RETRIES) {
+                            raise(
+                                MiruError.UpstreamUnavailable(
+                                    provider = TRACEARR_PROVIDER,
+                                    message = "Tracearr Public API rate limit (HTTP 429) exceeded after $MAX_RATE_LIMIT_RETRIES retries",
+                                ),
+                            )
+                        }
+                        rateLimitAttempts++
+                        val waitMs = parseRetryAfterMs(response.headers[HttpHeaders.RetryAfter], clock())
+                        onRateLimitWait(waitMs)
+                        delayFn(waitMs)
+                    }
+
+                    status in setOf(HTTP_BAD_GATEWAY, HTTP_SERVICE_UNAVAILABLE, HTTP_GATEWAY_TIMEOUT) &&
+                        transientAttempts < MAX_TRANSIENT_RETRIES -> {
+                        transientAttempts++
+                        val backoffMs =
+                            min(BASE_TRANSIENT_BACKOFF_MS shl (transientAttempts - 1), MAX_TRANSIENT_BACKOFF_MS)
+                        delayFn(backoffMs)
+                    }
+
+                    else ->
+                        raise(
+                            MiruError.UpstreamUnavailable(
+                                provider = TRACEARR_PROVIDER,
+                                message = "Tracearr API request to $path failed with HTTP $status",
+                            ),
+                        )
+                }
+            }
+            @Suppress("UNREACHABLE_CODE")
+            error("unreachable")
+        }
+
+    private suspend fun paceBeforeRequest() {
+        if (minRequestSpacingMs <= 0L) return
+        val now = clock()
+        if (lastRequestAtMs > 0L) {
+            val elapsed = now - lastRequestAtMs
+            val wait = minRequestSpacingMs - elapsed
+            if (wait > 0L) {
+                delayFn(wait)
+            }
+        }
+        lastRequestAtMs = clock()
+    }
+
+    private suspend fun executeGet(
+        fullUrl: String,
+        queryParams: Map<String, String>,
+    ): Either<MiruError, HttpResponse> =
+        try {
+            val response =
+                httpClient.get(fullUrl) {
+                    header(HttpHeaders.Authorization, "Bearer $apiToken")
+                    header(HttpHeaders.Accept, "application/json")
+                    for ((key, value) in queryParams) {
+                        parameter(key, value)
+                    }
+                }
+            Either.Right(response)
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: ServerOriginViolationException) {
+            Either.Left(
+                MiruError.ValidationError(
+                    message = sanitizeToken(ex.message ?: "Blocked outbound Tracearr request to unexpected origin"),
+                    fieldErrors = mapOf("baseUrl" to "origin mismatch"),
+                ),
+            )
+        } catch (ex: Exception) {
+            Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = TRACEARR_PROVIDER,
+                    message = "Failed to reach Tracearr: ${sanitizeToken(ex.message ?: ex::class.simpleName.orEmpty())}",
+                    cause = ex,
+                ),
+            )
+        }
+
+    private suspend fun readBodyText(response: HttpResponse): Either<MiruError, String> =
+        try {
+            Either.Right(response.bodyAsText())
+        } catch (ex: CancellationException) {
+            throw ex
+        } catch (ex: Exception) {
+            Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = TRACEARR_PROVIDER,
+                    message = "Failed to read Tracearr response body: ${sanitizeToken(ex.message ?: "I/O error")}",
+                    cause = ex,
+                ),
+            )
+        }
+
+    private inline fun <reified T> decodeJson(
+        rawBody: String,
+        resourceLabel: String,
+    ): Either<MiruError, T> =
+        try {
+            Either.Right(MiruJson.decodeFromString<T>(rawBody))
+        } catch (ex: SerializationException) {
+            Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = TRACEARR_PROVIDER,
+                    message = "Unexpected JSON payload from Tracearr $resourceLabel endpoint: ${sanitizeToken(ex.message.orEmpty())}",
+                    cause = ex,
+                ),
+            )
+        } catch (ex: IllegalArgumentException) {
+            Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = TRACEARR_PROVIDER,
+                    message = "Invalid JSON payload from Tracearr $resourceLabel endpoint: ${sanitizeToken(ex.message.orEmpty())}",
+                    cause = ex,
+                ),
+            )
+        }
+
+    private fun sanitizeToken(raw: String): String =
+        if (apiToken.isNotBlank()) raw.replace(apiToken, "***") else raw
+
+    companion object {
+        fun factory(
+            engine: HttpClientEngine? = null,
+            dnsResolver: DnsResolver = SystemDnsResolver,
+            validateSsrfDns: Boolean = true,
+            minRequestSpacingMs: Long = DEFAULT_MIN_REQUEST_SPACING_MS,
+            clock: () -> Long = System::currentTimeMillis,
+            delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+        ): TracearrDataSourceFactory =
+            TracearrDataSourceFactory { rawBaseUrl, rawToken ->
+                create(
+                    rawBaseUrl = rawBaseUrl,
+                    rawApiToken = rawToken,
+                    engine = engine,
+                    dnsResolver = dnsResolver,
+                    validateSsrfDns = validateSsrfDns,
+                    minRequestSpacingMs = minRequestSpacingMs,
+                    clock = clock,
+                    delayFn = delayFn,
+                )
+            }
+
+        @Suppress("LongParameterList")
+        fun create(
+            rawBaseUrl: String,
+            rawApiToken: String,
+            engine: HttpClientEngine? = null,
+            dnsResolver: DnsResolver = SystemDnsResolver,
+            validateSsrfDns: Boolean = true,
+            minRequestSpacingMs: Long = DEFAULT_MIN_REQUEST_SPACING_MS,
+            clock: () -> Long = System::currentTimeMillis,
+            delayFn: suspend (Long) -> Unit = { ms -> delay(ms) },
+        ): Either<MiruError, TracearrPublicApiClient> =
+            either {
+                val normalizedUrl =
+                    if (validateSsrfDns) {
+                        MediaServerUrlSafety
+                            .validateAndResolveBaseUrl(
+                                rawUrl = rawBaseUrl,
+                                fieldName = "baseUrl",
+                                provider = TRACEARR_PROVIDER,
+                                dnsResolver = dnsResolver,
+                            ).bind()
+                    } else {
+                        MediaServerUrlSafety
+                            .validateBaseUrlSyntax(
+                                rawUrl = rawBaseUrl,
+                                fieldName = "baseUrl",
+                            ).bind()
+                    }
+
+                val token = rawApiToken.trim()
+                ensure(token.isNotEmpty() && token.length <= MAX_TOKEN_LENGTH && token.none { it.isISOControl() || it.isWhitespace() }) {
+                    MiruError.ValidationError(
+                        message = "Tracearr API token must be a non-blank single-line token",
+                        fieldErrors = mapOf("apiToken" to "must be a non-blank single-line token"),
+                    )
+                }
+
+                val origin =
+                    ServerOrigin.fromHttpUrl(normalizedUrl)
+                        ?: raise(
+                            MiruError.ValidationError(
+                                message = "Invalid Tracearr base URL origin",
+                                fieldErrors = mapOf("baseUrl" to "invalid origin"),
+                            ),
+                        )
+
+                val client =
+                    createHardenedMediaServerHttpClient(engine = engine, connectTimeoutMs = DEFAULT_CONNECT_TIMEOUT_MS) {
+                        followRedirects = false
+                        install(HttpTimeout) {
+                            connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
+                            requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MS
+                            socketTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MS
+                        }
+                        install(ServerOriginGuard) {
+                            allowedOrigins = setOf(origin)
+                            allowCookies = false
+                        }
+                    }
+
+                TracearrPublicApiClient(
+                    normalizedBaseUrl = normalizedUrl,
+                    apiToken = token,
+                    httpClient = client,
+                    minRequestSpacingMs = minRequestSpacingMs,
+                    clock = clock,
+                    delayFn = delayFn,
+                )
+            }
+
+        internal fun parseRetryAfterMs(
+            headerValue: String?,
+            nowMs: Long,
+        ): Long {
+            val trimmed = headerValue?.trim()?.takeIf { it.isNotEmpty() } ?: return DEFAULT_RETRY_AFTER_MS
+            trimmed.toLongOrNull()?.let { seconds ->
+                return (seconds * MILLIS_PER_SECOND).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+            }
+            val parsedDateMs =
+                Either
+                    .catch {
+                        ZonedDateTime.parse(trimmed, DateTimeFormatter.RFC_1123_DATE_TIME).toInstant().toEpochMilli()
+                    }.getOrNull()
+            return if (parsedDateMs != null) {
+                (parsedDateMs - nowMs).coerceIn(MIN_RETRY_AFTER_MS, MAX_RETRY_AFTER_MS)
+            } else {
+                DEFAULT_RETRY_AFTER_MS
+            }
+        }
+    }
+}
+
+private fun TracearrPublicHistoryDto.toSourceRow(): TracearrSourceHistoryRow =
+    TracearrSourceHistoryRow(
+        id = id,
+        referenceId = referenceId,
+        serverId = serverId,
+        serverType = serverType,
+        state = state,
+        mediaType = mediaType,
+        mediaTitle = mediaTitle,
+        showTitle = showTitle,
+        seasonNumber = seasonNumber,
+        episodeNumber = episodeNumber,
+        year = year,
+        artistName = artistName,
+        albumName = albumName,
+        trackNumber = trackNumber,
+        discNumber = discNumber,
+        thumbPath = thumbPath,
+        durationMs = durationMs,
+        progressMs = progressMs,
+        totalDurationMs = totalDurationMs,
+        percentComplete = percentComplete,
+        startedAt = startedAt,
+        stoppedAt = stoppedAt,
+        watched = watched,
+        device = device,
+        player = player,
+        product = product,
+        platform = platform,
+        isTranscode = isTranscode,
+        videoDecision = videoDecision,
+        audioDecision = audioDecision,
+        bitrate = bitrate,
+        resolution = resolution,
+        sourceVideoCodec = sourceVideoCodec,
+        sourceAudioCodec = sourceAudioCodec,
+        sourceAudioChannels = sourceAudioChannels,
+        sourceVideoWidth = sourceVideoWidth,
+        sourceVideoHeight = sourceVideoHeight,
+        sourceVideoDetails = sourceVideoDetails,
+        sourceAudioDetails = sourceAudioDetails,
+        streamVideoCodec = streamVideoCodec,
+        streamAudioCodec = streamAudioCodec,
+        streamVideoDetails = streamVideoDetails,
+        streamAudioDetails = streamAudioDetails,
+        transcodeInfo = transcodeInfo,
+        subtitleInfo = subtitleInfo,
+        mediaId = mediaId,
+        ratingKey = ratingKey,
+        libraryId = libraryId,
+        user =
+            user?.let {
+                TracearrHistoryUserRef(
+                    id = it.id,
+                    serverUserId = it.serverUserId,
+                    username = it.username,
+                    thumbUrl = it.thumbUrl,
+                )
+            },
+    )

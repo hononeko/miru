@@ -114,6 +114,7 @@ object DatabaseFactory {
                     .configure()
                     .dataSource(dataSource)
                     .locations(migrationLocation)
+                    .javaMigrations(BackfillHistoryDimensionsMigration())
                     .validateMigrationNaming(true)
             if (dialect == DatabaseDialect.POSTGRES) {
                 // Session-level advisory lock avoids holding an open transaction on Flyway's metadata

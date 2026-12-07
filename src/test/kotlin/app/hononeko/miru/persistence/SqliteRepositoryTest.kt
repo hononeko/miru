@@ -146,6 +146,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V50 backfills Star Schema dimensions cleanly when upgrading from V44") {
+            val dir = Files.createTempDirectory("miru-sqlite-star-schema-upgrade-")
+            try {
+                assertStarSchemaUpgradeFromV44(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

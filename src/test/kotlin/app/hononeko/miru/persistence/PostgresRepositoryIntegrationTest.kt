@@ -110,6 +110,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V50 backfills Star Schema dimensions cleanly when upgrading from V44") {
+            assertStarSchemaUpgradeFromV44(
+                SharedPostgresContainer.createDatabaseConfig("miru_star_schema_upgrade", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory

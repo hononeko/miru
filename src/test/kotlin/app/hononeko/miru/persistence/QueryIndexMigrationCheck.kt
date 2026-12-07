@@ -158,7 +158,7 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         stale.items.map { Triple(it.item.ratingKey, it.playCount, it.lastPlayedAtMs) } shouldContainExactly
             listOf(Triple("rk-1", 2L, 3_000L))
         val history = ExposedPlaybackHistoryRepository(handle)
-        history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 2
+        // V50 Java migration already backfilled both pre-existing V15 rows during Flyway migrate.
         history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
         history
             .query(HistoryFilter())

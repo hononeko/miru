@@ -94,6 +94,46 @@ object ActiveSessionsTable : Table("active_sessions") {
     override val primaryKey = PrimaryKey(serverId, sessionKey, ratingKey)
 }
 
+object HistoryDeviceDimTable : Table("history_device_dim") {
+    val id = integer("id").autoIncrement()
+    val fingerprint = text("fingerprint").uniqueIndex()
+    val playerName = text("player_name").nullable()
+    val playerProduct = text("player_product").nullable()
+    val playerPlatform = text("player_platform").nullable()
+    val normalizedPlatform = text("normalized_platform")
+    val playerMachineId = text("player_machine_id").nullable()
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+object HistoryStreamProfileDimTable : Table("history_stream_profile_dim") {
+    val id = integer("id").autoIncrement()
+    val fingerprint = text("fingerprint").uniqueIndex()
+    val mediaType = text("media_type")
+    val streamDecision = text("stream_decision")
+    val videoDecision = text("video_decision").nullable()
+    val audioDecision = text("audio_decision").nullable()
+    val hwTranscode = bool("hw_transcode").default(false)
+    val videoCodec = text("video_codec").nullable()
+    val audioCodec = text("audio_codec").nullable()
+    val videoResolution = text("video_resolution").nullable()
+    val transcodeVideoCodec = text("transcode_video_codec").nullable()
+    val transcodeAudioCodec = text("transcode_audio_codec").nullable()
+    val transcodeVideoResolution = text("transcode_video_resolution").nullable()
+    val container = text("container").nullable()
+    val transcodeContainer = text("transcode_container").nullable()
+    val subtitleDecision = text("subtitle_decision").nullable()
+    val subtitleCodec = text("subtitle_codec").nullable()
+    val audioChannels = integer("audio_channels").nullable()
+    val transcodeAudioChannels = integer("transcode_audio_channels").nullable()
+    val hdrToneMapped = bool("hdr_tone_mapped").default(false)
+    val serverTranscodeReasons = text("server_transcode_reasons").nullable()
+    val primaryTranscodeCause = text("primary_transcode_cause").nullable()
+    val transcodeCauses = text("transcode_causes").nullable()
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object PlaybackHistoryTable : Table("playback_history") {
     val id = text("id")
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -144,6 +184,8 @@ object PlaybackHistoryTable : Table("playback_history") {
     val playerMachineId = text("player_machine_id").nullable()
     val ipAddress = text("ip_address").nullable()
     val location = text("location").nullable()
+    val deviceDimId = integer("device_dim_id").references(HistoryDeviceDimTable.id).nullable()
+    val streamProfileDimId = integer("stream_profile_dim_id").references(HistoryStreamProfileDimTable.id).nullable()
     val startedAtMs = long("started_at_ms")
     val stoppedAtMs = long("stopped_at_ms")
 

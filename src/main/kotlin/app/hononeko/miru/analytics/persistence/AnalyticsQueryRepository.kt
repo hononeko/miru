@@ -62,6 +62,7 @@ import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
+import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.toClientStatsRow
 import app.hononeko.miru.persistence.repository.toOverviewStatsRow
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryStatsRow
@@ -83,6 +84,7 @@ import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.lessEq
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.neq
@@ -719,6 +721,7 @@ interface AnalyticsQueryRepository {
 
 class ExposedAnalyticsQueryRepository(
     private val readDatabase: Database,
+    private val dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
 ) : AnalyticsQueryRepository {
     constructor(handle: DatabaseHandle) : this(readDatabase = handle.readDatabase)
 
@@ -1228,40 +1231,27 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_group_client_stats") {
-            // Exactly the columns the client breakdowns read, so plays in one group are counted alike
-            val groupedBy =
-                listOf(
-                    PlaybackHistoryTable.streamDecision,
-                    PlaybackHistoryTable.videoDecision,
-                    PlaybackHistoryTable.audioDecision,
-                    PlaybackHistoryTable.subtitleDecision,
-                    PlaybackHistoryTable.videoCodec,
-                    PlaybackHistoryTable.audioCodec,
-                    PlaybackHistoryTable.transcodeVideoCodec,
-                    PlaybackHistoryTable.transcodeAudioCodec,
-                    PlaybackHistoryTable.container,
-                    PlaybackHistoryTable.transcodeContainer,
-                    PlaybackHistoryTable.playerProduct,
-                    PlaybackHistoryTable.playerName,
-                    PlaybackHistoryTable.playerPlatform,
-                    PlaybackHistoryTable.mediaType,
-                )
-            val plays = PlaybackHistoryTable.id.count()
-            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            PlaybackHistoryTable
-                .select(groupedBy + plays + watchedSec)
-                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
-                .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
-                .fetchSize(STATS_STREAM_FETCH_SIZE)
-                .forEach { row ->
-                    onGroup(
-                        ClientStatsGroup(
-                            client = row.toGroupedClientStatsRow(),
-                            playCount = row[plays],
-                            watchDurationSec = row[watchedSec] ?: 0L,
-                        ),
-                    )
+            val baseCondition = buildStatsCondition(serverId, userIds, fromMs, toMs)
+            if (!dimensionStore.hasMissingDimensionRows()) {
+                val aggregates = queryDimensionStatsAggregates(baseCondition)
+                if (aggregates.isNotEmpty()) {
+                    val devices = dimensionStore.loadDevicesByIds(aggregates.mapTo(HashSet()) { it.deviceDimId })
+                    val profiles = dimensionStore.loadStreamProfilesByIds(aggregates.mapTo(HashSet()) { it.streamProfileDimId })
+                    for (agg in aggregates) {
+                        val device = devices.getValue(agg.deviceDimId)
+                        val profile = profiles.getValue(agg.streamProfileDimId)
+                        onGroup(
+                            ClientStatsGroup(
+                                client = profile.toClientStatsRow(device),
+                                playCount = agg.playCount,
+                                watchDurationSec = agg.watchDurationSec,
+                            ),
+                        )
+                    }
                 }
+            } else {
+                forEachClientStatsGroupLegacy(baseCondition, onGroup)
+            }
         }
     }
 
@@ -1279,86 +1269,194 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_group_transcode_cause_stats") {
             val baseCondition = buildStatsCondition(serverId, userIds, fromMs, toMs)
-            val condition =
-                if (excludeDirectPlay) {
-                    baseCondition and
-                        (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
-                        (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay")
-                } else {
-                    baseCondition
-                }
-            val groupedBy =
-                listOf(
-                    PlaybackHistoryTable.streamDecision,
-                    PlaybackHistoryTable.videoDecision,
-                    PlaybackHistoryTable.audioDecision,
-                    PlaybackHistoryTable.hwTranscode,
-                    PlaybackHistoryTable.mediaType,
-                    PlaybackHistoryTable.subtitleDecision,
-                    PlaybackHistoryTable.subtitleCodec,
-                    PlaybackHistoryTable.videoCodec,
-                    PlaybackHistoryTable.transcodeVideoCodec,
-                    PlaybackHistoryTable.videoResolution,
-                    PlaybackHistoryTable.transcodeVideoResolution,
-                    PlaybackHistoryTable.audioCodec,
-                    PlaybackHistoryTable.transcodeAudioCodec,
-                    PlaybackHistoryTable.audioChannels,
-                    PlaybackHistoryTable.transcodeAudioChannels,
-                    PlaybackHistoryTable.container,
-                    PlaybackHistoryTable.transcodeContainer,
-                    PlaybackHistoryTable.hdrToneMapped,
-                    PlaybackHistoryTable.serverTranscodeReasons,
-                    PlaybackHistoryTable.primaryTranscodeCause,
-                    PlaybackHistoryTable.transcodeCauses,
-                    PlaybackHistoryTable.playerProduct,
-                    PlaybackHistoryTable.playerName,
-                    PlaybackHistoryTable.playerPlatform,
-                )
-            val plays = PlaybackHistoryTable.id.count()
-            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            PlaybackHistoryTable
-                .select(groupedBy + plays + watchedSec)
-                .where { condition }
-                .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
-                .fetchSize(STATS_STREAM_FETCH_SIZE)
-                .forEach { row ->
-                    onGroup(
-                        TranscodeCauseStatsGroup(
-                            row =
-                                TranscodeCauseStatsRow(
-                                    streamDecision = row[PlaybackHistoryTable.streamDecision],
-                                    videoDecision = row[PlaybackHistoryTable.videoDecision],
-                                    audioDecision = row[PlaybackHistoryTable.audioDecision],
-                                    hwTranscode = row[PlaybackHistoryTable.hwTranscode],
-                                    mediaType = row[PlaybackHistoryTable.mediaType],
-                                    subtitleDecision = row[PlaybackHistoryTable.subtitleDecision],
-                                    subtitleCodec = row[PlaybackHistoryTable.subtitleCodec],
-                                    videoCodec = row[PlaybackHistoryTable.videoCodec],
-                                    transcodeVideoCodec = row[PlaybackHistoryTable.transcodeVideoCodec],
-                                    videoResolution = row[PlaybackHistoryTable.videoResolution],
-                                    transcodeVideoResolution = row[PlaybackHistoryTable.transcodeVideoResolution],
-                                    audioCodec = row[PlaybackHistoryTable.audioCodec],
-                                    transcodeAudioCodec = row[PlaybackHistoryTable.transcodeAudioCodec],
-                                    audioChannels = row[PlaybackHistoryTable.audioChannels],
-                                    transcodeAudioChannels = row[PlaybackHistoryTable.transcodeAudioChannels],
-                                    container = row[PlaybackHistoryTable.container],
-                                    transcodeContainer = row[PlaybackHistoryTable.transcodeContainer],
-                                    hdrToneMapped = row[PlaybackHistoryTable.hdrToneMapped],
-                                    serverTranscodeReasons = row[PlaybackHistoryTable.serverTranscodeReasons],
-                                    primaryTranscodeCause = row[PlaybackHistoryTable.primaryTranscodeCause],
-                                    transcodeCauses = row[PlaybackHistoryTable.transcodeCauses],
-                                    playerProduct = row[PlaybackHistoryTable.playerProduct],
-                                    playerName = row[PlaybackHistoryTable.playerName],
-                                    playerPlatform = row[PlaybackHistoryTable.playerPlatform],
+            if (!dimensionStore.hasMissingDimensionRows()) {
+                val aggregates = queryDimensionStatsAggregates(baseCondition)
+                if (aggregates.isNotEmpty()) {
+                    val profiles = dimensionStore.loadStreamProfilesByIds(aggregates.mapTo(HashSet()) { it.streamProfileDimId })
+                    val matchingAggregates =
+                        if (excludeDirectPlay) {
+                            aggregates.filter { !profiles.getValue(it.streamProfileDimId).key.isDirectPlay() }
+                        } else {
+                            aggregates
+                        }
+                    if (matchingAggregates.isNotEmpty()) {
+                        val devices = dimensionStore.loadDevicesByIds(matchingAggregates.mapTo(HashSet()) { it.deviceDimId })
+                        for (agg in matchingAggregates) {
+                            val device = devices.getValue(agg.deviceDimId)
+                            val profile = profiles.getValue(agg.streamProfileDimId)
+                            onGroup(
+                                TranscodeCauseStatsGroup(
+                                    row = profile.toTranscodeCauseStatsRow(device),
+                                    playCount = agg.playCount,
+                                    watchDurationSec = agg.watchDurationSec,
                                 ),
-                            playCount = row[plays],
-                            watchDurationSec = row[watchedSec] ?: 0L,
-                        ),
-                    )
+                            )
+                        }
+                    }
                 }
+            } else {
+                forEachTranscodeCauseStatsGroupLegacy(baseCondition, excludeDirectPlay, onGroup)
+            }
         }
     }
+
+    private fun queryDimensionStatsAggregates(baseCondition: Op<Boolean>): List<DimStatsAggregate> {
+        val plays = SqlCountAll
+        val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+        // Explicit IS NOT NULL predicates match SQLite/PostgreSQL partial covering index idx_playback_history_stopped_dims.
+        val condition =
+            baseCondition and
+                PlaybackHistoryTable.deviceDimId.isNotNull() and
+                PlaybackHistoryTable.streamProfileDimId.isNotNull()
+        return PlaybackHistoryTable
+            .select(
+                PlaybackHistoryTable.deviceDimId,
+                PlaybackHistoryTable.streamProfileDimId,
+                plays,
+                watchedSec,
+            ).where { condition }
+            .groupBy(PlaybackHistoryTable.deviceDimId, PlaybackHistoryTable.streamProfileDimId)
+            .map { row ->
+                DimStatsAggregate(
+                    deviceDimId = requireNotNull(row[PlaybackHistoryTable.deviceDimId]),
+                    streamProfileDimId = requireNotNull(row[PlaybackHistoryTable.streamProfileDimId]),
+                    playCount = row[plays],
+                    watchDurationSec = row[watchedSec] ?: 0L,
+                )
+            }
+    }
+
+    private fun forEachClientStatsGroupLegacy(
+        baseCondition: Op<Boolean>,
+        onGroup: (ClientStatsGroup) -> Unit,
+    ) {
+        // Exactly the columns the client breakdowns read, so plays in one group are counted alike
+        val groupedBy =
+            listOf(
+                PlaybackHistoryTable.streamDecision,
+                PlaybackHistoryTable.videoDecision,
+                PlaybackHistoryTable.audioDecision,
+                PlaybackHistoryTable.subtitleDecision,
+                PlaybackHistoryTable.videoCodec,
+                PlaybackHistoryTable.audioCodec,
+                PlaybackHistoryTable.transcodeVideoCodec,
+                PlaybackHistoryTable.transcodeAudioCodec,
+                PlaybackHistoryTable.container,
+                PlaybackHistoryTable.transcodeContainer,
+                PlaybackHistoryTable.playerProduct,
+                PlaybackHistoryTable.playerName,
+                PlaybackHistoryTable.playerPlatform,
+                PlaybackHistoryTable.mediaType,
+            )
+        val plays = PlaybackHistoryTable.id.count()
+        val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+        PlaybackHistoryTable
+            .select(groupedBy + plays + watchedSec)
+            .where { baseCondition }
+            .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
+            .fetchSize(STATS_STREAM_FETCH_SIZE)
+            .forEach { row ->
+                onGroup(
+                    ClientStatsGroup(
+                        client = row.toGroupedClientStatsRow(),
+                        playCount = row[plays],
+                        watchDurationSec = row[watchedSec] ?: 0L,
+                    ),
+                )
+            }
+    }
+
+    private fun forEachTranscodeCauseStatsGroupLegacy(
+        baseCondition: Op<Boolean>,
+        excludeDirectPlay: Boolean,
+        onGroup: (TranscodeCauseStatsGroup) -> Unit,
+    ) {
+        val condition =
+            if (excludeDirectPlay) {
+                baseCondition and
+                    (PlaybackHistoryTable.streamDecision.lowerCase() neq "direct_play") and
+                    (PlaybackHistoryTable.streamDecision.lowerCase() neq "directplay")
+            } else {
+                baseCondition
+            }
+        val groupedBy =
+            listOf(
+                PlaybackHistoryTable.streamDecision,
+                PlaybackHistoryTable.videoDecision,
+                PlaybackHistoryTable.audioDecision,
+                PlaybackHistoryTable.hwTranscode,
+                PlaybackHistoryTable.mediaType,
+                PlaybackHistoryTable.subtitleDecision,
+                PlaybackHistoryTable.subtitleCodec,
+                PlaybackHistoryTable.videoCodec,
+                PlaybackHistoryTable.transcodeVideoCodec,
+                PlaybackHistoryTable.videoResolution,
+                PlaybackHistoryTable.transcodeVideoResolution,
+                PlaybackHistoryTable.audioCodec,
+                PlaybackHistoryTable.transcodeAudioCodec,
+                PlaybackHistoryTable.audioChannels,
+                PlaybackHistoryTable.transcodeAudioChannels,
+                PlaybackHistoryTable.container,
+                PlaybackHistoryTable.transcodeContainer,
+                PlaybackHistoryTable.hdrToneMapped,
+                PlaybackHistoryTable.serverTranscodeReasons,
+                PlaybackHistoryTable.primaryTranscodeCause,
+                PlaybackHistoryTable.transcodeCauses,
+                PlaybackHistoryTable.playerProduct,
+                PlaybackHistoryTable.playerName,
+                PlaybackHistoryTable.playerPlatform,
+            )
+        val plays = PlaybackHistoryTable.id.count()
+        val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
+        PlaybackHistoryTable
+            .select(groupedBy + plays + watchedSec)
+            .where { condition }
+            .let { query -> groupedBy.fold(query) { grouped, column -> grouped.groupBy(column) } }
+            .fetchSize(STATS_STREAM_FETCH_SIZE)
+            .forEach { row ->
+                onGroup(
+                    TranscodeCauseStatsGroup(
+                        row =
+                            TranscodeCauseStatsRow(
+                                streamDecision = row[PlaybackHistoryTable.streamDecision],
+                                videoDecision = row[PlaybackHistoryTable.videoDecision],
+                                audioDecision = row[PlaybackHistoryTable.audioDecision],
+                                hwTranscode = row[PlaybackHistoryTable.hwTranscode],
+                                mediaType = row[PlaybackHistoryTable.mediaType],
+                                subtitleDecision = row[PlaybackHistoryTable.subtitleDecision],
+                                subtitleCodec = row[PlaybackHistoryTable.subtitleCodec],
+                                videoCodec = row[PlaybackHistoryTable.videoCodec],
+                                transcodeVideoCodec = row[PlaybackHistoryTable.transcodeVideoCodec],
+                                videoResolution = row[PlaybackHistoryTable.videoResolution],
+                                transcodeVideoResolution = row[PlaybackHistoryTable.transcodeVideoResolution],
+                                audioCodec = row[PlaybackHistoryTable.audioCodec],
+                                transcodeAudioCodec = row[PlaybackHistoryTable.transcodeAudioCodec],
+                                audioChannels = row[PlaybackHistoryTable.audioChannels],
+                                transcodeAudioChannels = row[PlaybackHistoryTable.transcodeAudioChannels],
+                                container = row[PlaybackHistoryTable.container],
+                                transcodeContainer = row[PlaybackHistoryTable.transcodeContainer],
+                                hdrToneMapped = row[PlaybackHistoryTable.hdrToneMapped],
+                                serverTranscodeReasons = row[PlaybackHistoryTable.serverTranscodeReasons],
+                                primaryTranscodeCause = row[PlaybackHistoryTable.primaryTranscodeCause],
+                                transcodeCauses = row[PlaybackHistoryTable.transcodeCauses],
+                                playerProduct = row[PlaybackHistoryTable.playerProduct],
+                                playerName = row[PlaybackHistoryTable.playerName],
+                                playerPlatform = row[PlaybackHistoryTable.playerPlatform],
+                            ),
+                        playCount = row[plays],
+                        watchDurationSec = row[watchedSec] ?: 0L,
+                    ),
+                )
+            }
+    }
 }
+
+private data class DimStatsAggregate(
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
 
 internal fun buildStatsCondition(
     serverId: String?,

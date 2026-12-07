@@ -112,13 +112,31 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("utc_year ASC", "computed_at_ms ASC")
         indexColumns(handle, "idx_personal_highlights_snapshots_computed") shouldContainExactly
             listOf("computed_at_ms ASC")
+        indexColumns(handle, "idx_playback_history_stopped_dims") shouldContainExactly
+            listOf(
+                "stopped_at_ms ASC",
+                "server_id ASC",
+                "user_id ASC",
+                "device_dim_id ASC",
+                "stream_profile_dim_id ASC",
+                "watched_duration_sec ASC",
+            )
+        indexColumns(handle, "idx_playback_history_device_stopped") shouldContainExactly
+            listOf("device_dim_id ASC", "stopped_at_ms DESC")
+        indexColumns(handle, "idx_playback_history_profile_stopped") shouldContainExactly
+            listOf("stream_profile_dim_id ASC", "stopped_at_ms DESC")
+        indexColumns(handle, "idx_playback_history_missing_dims") shouldContainExactly
+            listOf("id ASC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")
         val stale = library.findStaleMedia("srv-1", "sec-1", unwatchedCutoffMs = 5_000L).shouldBeRight()
         stale.items.map { Triple(it.item.ratingKey, it.playCount, it.lastPlayedAtMs) } shouldContainExactly
             listOf(Triple("rk-1", 2L, 3_000L))
-        ExposedPlaybackHistoryRepository(handle)
+        val history = ExposedPlaybackHistoryRepository(handle)
+        history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 2
+        history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
+        history
             .query(HistoryFilter())
             .shouldBeRight()
             .items

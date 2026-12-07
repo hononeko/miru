@@ -125,6 +125,14 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.atomic.AtomicInteger
+import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
+import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
+import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.model.ClientStatsGroup
+import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
+import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.or
+import org.jetbrains.exposed.v1.jdbc.selectAll
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.factory.TestFactory
@@ -173,6 +181,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM media_servers")
+                    stmt.executeUpdate("DELETE FROM history_device_dim")
+                    stmt.executeUpdate("DELETE FROM history_stream_profile_dim")
                     stmt.executeUpdate("DELETE FROM guardrail_rules")
                     stmt.executeUpdate("DELETE FROM stream_termination_audit")
                     stmt.executeUpdate("DELETE FROM webhook_target_servers")
@@ -230,6 +240,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         releaseCheckStatePersistenceTests { ctx }
         librarySectionPlaySummaryTests { ctx }
         normalizedPlatformAndRollupSummaryTests { ctx }
+        historyDimensionWriteAndRollbackTests { ctx }
+        historyDimensionBackfillAndParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -7693,6 +7705,271 @@ private fun FunSpecRootScope.normalizedPlatformAndRollupSummaryTests(ctxProvider
             val unknownPage = ctx.history.query(HistoryFilter(platforms = setOf("Unknown"))).shouldBeRight()
             unknownPage.totalCount shouldBe 1L
             unknownPage.items.map { it.id } shouldContainExactly listOf("bf-2")
+        }
+    }
+}
+
+private fun FunSpecRootScope.historyDimensionWriteAndRollbackTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository star-schema device and stream-profile dimensions") {
+        test("dual-writes deduplicated dim IDs, distinguishes null vs empty strings, and is rollback-safe") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val base =
+                sampleHistory(
+                    id = "dim-1",
+                    userId = "u-1",
+                    ratingKey = "m-1",
+                    startedAtMs = 10_000L,
+                    stoppedAtMs = 20_000L,
+                ).copy(
+                    player =
+                        PlayerRecord(
+                            playerName = "Living Room",
+                            playerPlatform = "tvOS",
+                            playerProduct = "Plex for Apple TV",
+                            playerMachineId = "apple-tv-1",
+                        ),
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                            audioDecision = "copy",
+                            hwTranscode = true,
+                            videoCodec = "hevc",
+                            transcodeVideoCodec = "h264",
+                            videoResolution = "4k",
+                            transcodeVideoResolution = "1080p",
+                            audioCodec = "eac3",
+                            audioChannels = 6,
+                            container = "mkv",
+                            transcodeContainer = "mp4",
+                            subtitleDecision = "burn",
+                            subtitleCodec = "pgs",
+                            hdrToneMapped = true,
+                            serverTranscodeReasons = "SubtitleCodecNotSupported",
+                        ),
+                    primaryTranscodeCause = "subtitle_burn",
+                    transcodeCauses = "subtitle_burn,hdr_tone_map",
+                )
+
+            // Same device & stream profile written via insert, insertIfAbsentByImportKey, and batch insert share dim IDs
+            ctx.history.insert(base).shouldBeRight()
+            ctx.history
+                .insertIfAbsentByImportKey(
+                    base.copy(id = "dim-2", externalImportKey = "imp-2", startedAtMs = 30_000L, stoppedAtMs = 40_000L),
+                ).shouldBeRight() shouldBe true
+            ctx.history
+                .insertBatchIfAbsentByImportKey(
+                    listOf(
+                        base.copy(id = "dim-3", externalImportKey = "imp-3", startedAtMs = 50_000L, stoppedAtMs = 60_000L),
+                        base.copy(
+                            id = "dim-null-name",
+                            externalImportKey = "imp-4",
+                            player = base.player.copy(playerName = null),
+                            streamTech = base.streamTech.copy(serverTranscodeReasons = null),
+                            startedAtMs = 70_000L,
+                            stoppedAtMs = 80_000L,
+                        ),
+                        base.copy(
+                            id = "dim-empty-name",
+                            externalImportKey = "imp-5",
+                            player = base.player.copy(playerName = ""),
+                            streamTech = base.streamTech.copy(serverTranscodeReasons = ""),
+                            startedAtMs = 90_000L,
+                            stoppedAtMs = 100_000L,
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 3
+
+            // Verify rollback does not poison the dimension cache with an uncommitted ID
+            val txRunner = ExposedTransactionRunner(ctx.handle)
+            val rolledBackRecord =
+                base.copy(
+                    id = "dim-rollback",
+                    player = PlayerRecord(playerName = "Rollback Box", playerPlatform = "Roku", playerProduct = "Plex for Roku"),
+                    startedAtMs = 110_000L,
+                    stoppedAtMs = 120_000L,
+                )
+            txRunner
+                .withTransaction("test_dim_rollback") {
+                    ctx.history.insert(rolledBackRecord).bind()
+                    raise(MiruError.ValidationError("force rollback"))
+                }.shouldBeLeft()
+
+            // Re-inserting the exact same player after rollback must succeed (no stale FK ID in cache)
+            ctx.history.insert(rolledBackRecord.copy(id = "dim-after-rollback")).shouldBeRight()
+
+            // Verify updateMergedSession updates dim IDs when stream tech changes
+            val updatedMerged =
+                base.copy(
+                    id = "dim-1",
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    primaryTranscodeCause = null,
+                    transcodeCauses = null,
+                )
+            ctx.history.updateMergedSession(updatedMerged).shouldBeRight() shouldBe true
+
+            val dimCounts =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("check_dim_counts") {
+                        val deviceRows = HistoryDeviceDimTable.selectAll().count()
+                        val profileRows = HistoryStreamProfileDimTable.selectAll().count()
+                        val nullDims =
+                            PlaybackHistoryTable
+                                .selectAll()
+                                .where {
+                                    PlaybackHistoryTable.deviceDimId.isNull() or
+                                        PlaybackHistoryTable.streamProfileDimId.isNull()
+                                }.count()
+                        Triple(deviceRows, profileRows, nullDims)
+                    }.shouldBeRight()
+
+            // 4 distinct devices: Living Room, null-name, empty-name, Rollback Box
+            dimCounts.first shouldBe 4L
+            // 4 distinct stream profiles: original transcode, null reasons, empty reasons, merged direct_play
+            dimCounts.second shouldBe 4L
+            dimCounts.third shouldBe 0L
+        }
+    }
+}
+
+private fun sampleStarSchemaParityRecords(): List<PlaybackHistoryRecord> =
+    listOf(
+        sampleHistory(
+            id = "star-1",
+            userId = "u-1",
+            ratingKey = "m-1",
+            startedAtMs = 10_000L,
+            stoppedAtMs = 20_000L,
+        ).copy(
+            watchedDurationSec = 1200,
+            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS", playerProduct = "Plex for Apple TV"),
+            streamTech =
+                StreamTechRecord(
+                    streamDecision = "direct_play",
+                    videoCodec = "hevc",
+                    audioCodec = "eac3",
+                    container = "mkv",
+                ),
+        ),
+        sampleHistory(
+            id = "star-2",
+            userId = "u-1",
+            ratingKey = "m-2",
+            startedAtMs = 30_000L,
+            stoppedAtMs = 40_000L,
+        ).copy(
+            watchedDurationSec = 600,
+            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+            streamTech =
+                StreamTechRecord(
+                    streamDecision = "transcode",
+                    videoDecision = "transcode",
+                    audioDecision = "transcode",
+                    hwTranscode = true,
+                    videoCodec = "hevc",
+                    transcodeVideoCodec = "h264",
+                    videoResolution = "4k",
+                    transcodeVideoResolution = "1080p",
+                    audioCodec = "truehd",
+                    transcodeAudioCodec = "aac",
+                    audioChannels = 8,
+                    transcodeAudioChannels = 2,
+                    container = "mkv",
+                    transcodeContainer = "mp4",
+                    subtitleDecision = "burn",
+                    subtitleCodec = "pgs",
+                    hdrToneMapped = true,
+                ),
+            primaryTranscodeCause = "subtitle_burn",
+            transcodeCauses = "subtitle_burn,hdr_tone_map",
+        ),
+        sampleHistory(
+            id = "star-3",
+            userId = "u-1",
+            ratingKey = "m-3",
+            startedAtMs = 50_000L,
+            stoppedAtMs = 60_000L,
+        ).copy(
+            watchedDurationSec = 900,
+            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+            streamTech =
+                StreamTechRecord(
+                    streamDecision = "transcode",
+                    videoDecision = "copy",
+                    audioDecision = "transcode",
+                    videoCodec = "h264",
+                    audioCodec = "dts",
+                    transcodeAudioCodec = "aac",
+                    container = "mkv",
+                    transcodeContainer = "mp4",
+                ),
+            primaryTranscodeCause = null,
+            transcodeCauses = null,
+        ),
+    )
+
+private fun FunSpecRootScope.historyDimensionBackfillAndParityTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository star-schema backfill and read parity") {
+        test("backfillHistoryDimensionsIfNeeded and dim-backed analytics/filters match legacy raw fallback identically") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            sampleStarSchemaParityRecords().forEach { ctx.history.insert(it).shouldBeRight() }
+
+            // Simulate pre-V45 rows with NULL dim IDs to capture legacy fallback results
+            ctx.handle.database.exposedQuery("null_out_dim_ids") {
+                exec("UPDATE playback_history SET device_dim_id = NULL, stream_profile_dim_id = NULL")
+            }.shouldBeRight()
+
+            val legacyClients = mutableListOf<ClientStatsGroup>()
+            ctx.history.forEachClientStatsGroup { legacyClients += it }.shouldBeRight()
+            val legacyCausesExcl = mutableListOf<TranscodeCauseStatsGroup>()
+            ctx.history.forEachTranscodeCauseStatsGroup(excludeDirectPlay = true) { legacyCausesExcl += it }.shouldBeRight()
+            val legacyCausesAll = mutableListOf<TranscodeCauseStatsGroup>()
+            ctx.history.forEachTranscodeCauseStatsGroup(excludeDirectPlay = false) { legacyCausesAll += it }.shouldBeRight()
+            val legacyBreakdown = ctx.history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight()
+            val legacyPlatformQuery = ctx.history.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight()
+            val legacyPlayerQuery = ctx.history.query(HistoryFilter(players = setOf("Plex Web"))).shouldBeRight()
+            val legacyCauseQuery = ctx.history.query(HistoryFilter(transcodeCauses = setOf("subtitle_burn"))).shouldBeRight()
+            val legacyInferredCauseQuery = ctx.history.query(HistoryFilter(transcodeCauses = setOf("audio_codec"))).shouldBeRight()
+
+            // Backfill dimensions and verify idempotency
+            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 3
+            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
+
+            // Query using a fresh repo (cold in-memory dim cache) to verify DB-backed dim loading
+            val freshRepo = ExposedPlaybackHistoryRepository(ctx.handle)
+            val dimClients = mutableListOf<ClientStatsGroup>()
+            freshRepo.forEachClientStatsGroup { dimClients += it }.shouldBeRight()
+            val dimCausesExcl = mutableListOf<TranscodeCauseStatsGroup>()
+            freshRepo.forEachTranscodeCauseStatsGroup(excludeDirectPlay = true) { dimCausesExcl += it }.shouldBeRight()
+            val dimCausesAll = mutableListOf<TranscodeCauseStatsGroup>()
+            freshRepo.forEachTranscodeCauseStatsGroup(excludeDirectPlay = false) { dimCausesAll += it }.shouldBeRight()
+            val dimBreakdown = freshRepo.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight()
+
+            dimClients.toSet() shouldBe legacyClients.toSet()
+            dimCausesExcl.toSet() shouldBe legacyCausesExcl.toSet()
+            dimCausesAll.toSet() shouldBe legacyCausesAll.toSet()
+            dimBreakdown.toSet() shouldBe legacyBreakdown.toSet()
+
+            freshRepo.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight().items.map { it.id } shouldContainExactly
+                legacyPlatformQuery.items.map { it.id }
+            freshRepo.query(HistoryFilter(players = setOf("Plex Web"))).shouldBeRight().items.map { it.id } shouldContainExactly
+                legacyPlayerQuery.items.map { it.id }
+            val dimCauseIds =
+                freshRepo.query(HistoryFilter(transcodeCauses = setOf("subtitle_burn"))).shouldBeRight().items.map { it.id }
+            dimCauseIds shouldContainExactly legacyCauseQuery.items.map { it.id }
+            val dimInferredIds =
+                freshRepo.query(HistoryFilter(transcodeCauses = setOf("audio_codec"))).shouldBeRight().items.map { it.id }
+            dimInferredIds shouldContainExactly legacyInferredCauseQuery.items.map { it.id }
+
+            // Non-matching filters short-circuit cleanly to empty page
+            freshRepo.query(HistoryFilter(platforms = setOf("PlayStation"))).shouldBeRight().totalCount shouldBe 0L
+            freshRepo.query(HistoryFilter(players = setOf("NoSuchPlayer"))).shouldBeRight().totalCount shouldBe 0L
+            freshRepo.query(HistoryFilter(transcodeCauses = setOf("bandwidth_limit"))).shouldBeRight().totalCount shouldBe 0L
         }
     }
 }

@@ -1,4 +1,15 @@
 <script lang="ts">
+	import {
+		ARTWORK_WIDTH_BUCKETS,
+		BACKDROP_SRCSET_BUCKETS,
+		DEFAULT_BACKDROP_WIDTH,
+		DEFAULT_POSTER_WIDTH,
+		POSTER_SRCSET_BUCKETS,
+		buildMediaArtworkSrcSet,
+		buildProxiedImageUrl,
+		resolveIntrinsicDimensions,
+		type ArtworkAspect
+	} from '$lib/artwork';
 	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
 	import { cn, safeInitials } from '$lib/utils';
 
@@ -8,22 +19,20 @@
 		alt: string;
 		fallbackLabel?: string;
 		variant?: 'poster' | 'avatar';
-		/** Target display width in CSS/device pixels for poster requests; quantized to 160, 320, or 960. */
+		/** Target display width in CSS pixels; quantized to canonical server buckets for poster requests and emitted as intrinsic HTML width. */
 		width?: number;
-		/** Load immediately (e.g. inside an opening modal whose poster is likely already cached). */
+		/** Optional intrinsic HTML height in CSS pixels; derived from `aspect` when omitted. */
+		height?: number;
+		/** Intrinsic box aspect ratio preset (`poster` = 2:3, `square` = 1:1, `backdrop` = 16:9). */
+		aspect?: ArtworkAspect;
+		/** Optional responsive HTML `sizes` attribute paired with canonical bucket `srcset` for media posters. */
+		sizes?: string;
+		/** Load immediately (e.g. inside an opening modal or active stream card); defaults `fetchpriority` to `'high'`. */
 		eager?: boolean;
-		/** Optional browser fetch priority hint for above-the-fold artwork. */
+		/** Optional browser fetch priority hint for above-the-fold artwork; defaults to `'high'` when `eager` is true. */
 		fetchpriority?: 'high' | 'low' | 'auto';
 		class?: string;
 	};
-
-	const DEFAULT_POSTER_WIDTH = 320;
-
-	function quantizePosterWidth(requested: number): 160 | 320 | 960 {
-		if (requested <= 160) return 160;
-		if (requested <= 320) return 320;
-		return 960;
-	}
 
 	let {
 		src = null,
@@ -32,6 +41,9 @@
 		fallbackLabel = '',
 		variant = 'poster',
 		width,
+		height,
+		aspect,
+		sizes,
 		eager = false,
 		fetchpriority,
 		class: className = ''
@@ -41,32 +53,77 @@
 	let loadedSrc = $state<string | null>(null);
 
 	// Security guard: only allow same-origin Miru artwork/avatar proxy URLs
-	const resolvedSrc = $derived.by(() => {
-		if (!src || !src.startsWith('/api/v1/')) return null;
-		if (!src.startsWith('/api/v1/media/')) return src;
-
-		let url = src;
-		const sid = serverId?.trim();
-		if (sid && !/[?&]serverId=/.test(url)) {
-			const sep = url.includes('?') ? '&' : '?';
-			url = `${url}${sep}serverId=${encodeURIComponent(sid)}`;
-		}
-		if (variant === 'poster' && !/[?&][wh]=/.test(url)) {
-			const targetWidth = quantizePosterWidth(width ?? DEFAULT_POSTER_WIDTH);
-			const sep = url.includes('?') ? '&' : '?';
-			url = `${url}${sep}w=${targetWidth}`;
-		}
-		return url;
-	});
+	const resolvedSrc = $derived(
+		buildProxiedImageUrl(src, {
+			serverId,
+			width,
+			quantizeWidth: variant === 'poster'
+		})
+	);
 
 	const safeSrc = $derived.by(() => {
 		if (!resolvedSrc || resolvedSrc === failedSrc) return null;
 		return resolvedSrc;
 	});
 
+	const srcsetBuckets = $derived.by(() => {
+		if (aspect === 'backdrop') return BACKDROP_SRCSET_BUCKETS;
+		if (width !== undefined && width > 640) return ARTWORK_WIDTH_BUCKETS;
+		return POSTER_SRCSET_BUCKETS;
+	});
+
+	const resolvedSrcSet = $derived.by(() => {
+		if (variant !== 'poster' || !safeSrc) return undefined;
+		return buildMediaArtworkSrcSet(src, { serverId, buckets: srcsetBuckets });
+	});
+
+	const resolvedSizes = $derived.by(() => {
+		if (!resolvedSrcSet) return undefined;
+		const explicit = sizes?.trim();
+		if (explicit) return explicit;
+		const fallbackWidth =
+			width !== undefined && Number.isFinite(width) && width > 0
+				? Math.round(width)
+				: aspect === 'backdrop'
+					? DEFAULT_BACKDROP_WIDTH
+					: DEFAULT_POSTER_WIDTH;
+		return `${fallbackWidth}px`;
+	});
+
+	const intrinsic = $derived(resolveIntrinsicDimensions({ variant, aspect, width, height }));
+	const resolvedFetchPriority = $derived(fetchpriority ?? (eager ? 'high' : undefined));
+
 	const isLoaded = $derived(
 		safeSrc !== null && (loadedSrc === safeSrc || isCachedImageUrl(safeSrc))
 	);
+
+	function extractSafeApiPath(raw: string | undefined): string | null {
+		if (!raw) return null;
+		if (raw.startsWith('/api/v1/')) return raw;
+		try {
+			const parsed = new URL(raw);
+			const pathWithQuery = `${parsed.pathname}${parsed.search}`;
+			return pathWithQuery.startsWith('/api/v1/') ? pathWithQuery : null;
+		} catch {
+			return null;
+		}
+	}
+
+	function markImageLoaded(primaryUrl: string, img?: HTMLImageElement) {
+		markCachedImageUrl(primaryUrl);
+		const currentPath = extractSafeApiPath(img?.currentSrc);
+		if (currentPath && currentPath !== primaryUrl) {
+			markCachedImageUrl(currentPath);
+		}
+	}
+
+	function evictImageLoaded(primaryUrl: string, img?: HTMLImageElement) {
+		evictCachedImageUrl(primaryUrl);
+		const currentPath = extractSafeApiPath(img?.currentSrc);
+		if (currentPath && currentPath !== primaryUrl) {
+			evictCachedImageUrl(currentPath);
+		}
+	}
 
 	function isDegenerateImage(img: HTMLImageElement): boolean {
 		// Reject 1x1 transparent placeholder responses in real browsers while keeping synthetic unit tests working
@@ -78,11 +135,11 @@
 			if (!url) return;
 			if (node.complete && node.naturalWidth > 0) {
 				if (isDegenerateImage(node)) {
-					evictCachedImageUrl(url);
+					evictImageLoaded(url, node);
 					failedSrc = url;
 					if (loadedSrc === url) loadedSrc = null;
 				} else {
-					markCachedImageUrl(url);
+					markImageLoaded(url, node);
 					loadedSrc = url;
 				}
 			}
@@ -112,22 +169,25 @@
 				use:syncCompleteAvatar={safeSrc}
 				src={safeSrc}
 				{alt}
+				width={intrinsic.width}
+				height={intrinsic.height}
 				loading={eager ? 'eager' : 'lazy'}
-				{fetchpriority}
+				fetchpriority={resolvedFetchPriority}
 				decoding="async"
 				onload={(e) => {
 					const el = e.currentTarget as HTMLImageElement;
 					if (isDegenerateImage(el)) {
-						if (safeSrc) evictCachedImageUrl(safeSrc);
+						if (safeSrc) evictImageLoaded(safeSrc, el);
 						if (safeSrc) failedSrc = safeSrc;
 						if (loadedSrc === safeSrc) loadedSrc = null;
 						return;
 					}
-					if (safeSrc) markCachedImageUrl(safeSrc);
+					if (safeSrc) markImageLoaded(safeSrc, el);
 					loadedSrc = safeSrc;
 				}}
-				onerror={() => {
-					if (safeSrc) evictCachedImageUrl(safeSrc);
+				onerror={(e) => {
+					const el = e.currentTarget as HTMLImageElement;
+					if (safeSrc) evictImageLoaded(safeSrc, el);
 					if (safeSrc) failedSrc = safeSrc;
 					if (loadedSrc === safeSrc) loadedSrc = null;
 				}}
@@ -142,15 +202,19 @@
 {:else if safeSrc}
 	<img
 		src={safeSrc}
+		srcset={resolvedSrcSet}
+		sizes={resolvedSizes}
 		{alt}
+		width={intrinsic.width}
+		height={intrinsic.height}
 		loading={eager ? 'eager' : 'lazy'}
-		{fetchpriority}
+		fetchpriority={resolvedFetchPriority}
 		decoding="async"
-		onload={() => {
-			if (safeSrc) markCachedImageUrl(safeSrc);
+		onload={(e) => {
+			if (safeSrc) markImageLoaded(safeSrc, e.currentTarget as HTMLImageElement);
 		}}
-		onerror={() => {
-			if (safeSrc) evictCachedImageUrl(safeSrc);
+		onerror={(e) => {
+			if (safeSrc) evictImageLoaded(safeSrc, e.currentTarget as HTMLImageElement);
 			if (safeSrc) failedSrc = safeSrc;
 		}}
 		class={cn('shrink-0 rounded-lg border border-border-strong bg-elevated object-cover', className)}

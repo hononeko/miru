@@ -650,6 +650,9 @@
 							alt={displayTitle}
 							fallbackLabel={displayTitle}
 							variant="poster"
+							width={320}
+							aspect={isMusicItem ? 'square' : 'poster'}
+							sizes="(min-width: 1024px) 180px, (min-width: 768px) 24vw, (min-width: 640px) 32vw, 48vw"
 							class={cn(
 								'w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 								isMusicItem ? 'aspect-square' : 'aspect-[2/3]'
@@ -1020,7 +1023,10 @@
 									alt={item.title}
 									fallbackLabel={item.title}
 									variant="poster"
-									width={160}
+									width={isMusicItem ? 64 : 56}
+									height={isMusicItem ? 64 : 80}
+									aspect={isMusicItem ? 'square' : 'poster'}
+									sizes={isMusicItem ? '64px' : '56px'}
 									class={cn('shrink-0', isMusicItem ? 'h-16 w-16' : 'h-20 w-14')}
 								/>
 								<div class="flex min-w-0 flex-1 flex-col gap-1">

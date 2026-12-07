@@ -115,7 +115,7 @@ describe('ProxiedImage', () => {
 		expect(container.textContent).toContain('Spirited Away');
 	});
 
-	it('quantizes poster width requests to 160, 320, or 960 and preserves explicit dimensions', () => {
+	it('quantizes poster width requests across canonical server buckets, emits srcset/sizes, and preserves explicit dimensions', () => {
 		const { rerender } = render(ProxiedImage, {
 			props: {
 				src: '/api/v1/media/42/thumb',
@@ -125,19 +125,41 @@ describe('ProxiedImage', () => {
 				width: 120
 			}
 		});
-		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
-			'/api/v1/media/42/thumb?serverId=srv-1&w=160'
+		const poster120 = screen.getByRole('img', { name: 'Poster' });
+		expect(poster120.getAttribute('src')).toBe('/api/v1/media/42/thumb?serverId=srv-1&w=160');
+		expect(poster120.getAttribute('srcset')).toBe(
+			[
+				'/api/v1/media/42/thumb?serverId=srv-1&w=160 160w',
+				'/api/v1/media/42/thumb?serverId=srv-1&w=320 320w',
+				'/api/v1/media/42/thumb?serverId=srv-1&w=640 640w',
+				'/api/v1/media/42/thumb?serverId=srv-1&w=960 960w'
+			].join(', ')
 		);
+		expect(poster120.getAttribute('sizes')).toBe('120px');
+		expect(poster120.getAttribute('width')).toBe('120');
+		expect(poster120.getAttribute('height')).toBe('180');
 
 		rerender({
 			src: '/api/v1/media/42/thumb',
 			serverId: 'srv-1',
 			alt: 'Poster',
 			variant: 'poster',
-			width: 240
+			width: 240,
+			sizes: '(min-width: 1024px) 180px, 50vw'
+		});
+		const poster240 = screen.getByRole('img', { name: 'Poster' });
+		expect(poster240.getAttribute('src')).toBe('/api/v1/media/42/thumb?serverId=srv-1&w=320');
+		expect(poster240.getAttribute('sizes')).toBe('(min-width: 1024px) 180px, 50vw');
+
+		rerender({
+			src: '/api/v1/media/42/thumb',
+			serverId: 'srv-1',
+			alt: 'Poster',
+			variant: 'poster',
+			width: 480
 		});
 		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
-			'/api/v1/media/42/thumb?serverId=srv-1&w=320'
+			'/api/v1/media/42/thumb?serverId=srv-1&w=640'
 		);
 
 		rerender({
@@ -145,11 +167,20 @@ describe('ProxiedImage', () => {
 			serverId: 'srv-1',
 			alt: 'Poster',
 			variant: 'poster',
-			width: 800
+			width: 800,
+			aspect: 'backdrop'
 		});
-		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
-			'/api/v1/media/42/art?serverId=srv-1&w=960'
+		const backdrop = screen.getByRole('img', { name: 'Poster' });
+		expect(backdrop.getAttribute('src')).toBe('/api/v1/media/42/art?serverId=srv-1&w=960');
+		expect(backdrop.getAttribute('srcset')).toBe(
+			[
+				'/api/v1/media/42/art?serverId=srv-1&w=640 640w',
+				'/api/v1/media/42/art?serverId=srv-1&w=960 960w',
+				'/api/v1/media/42/art?serverId=srv-1&w=1280 1280w'
+			].join(', ')
 		);
+		expect(backdrop.getAttribute('width')).toBe('800');
+		expect(backdrop.getAttribute('height')).toBe('450');
 
 		rerender({
 			src: '/api/v1/media/42/thumb?h=200',
@@ -158,9 +189,66 @@ describe('ProxiedImage', () => {
 			variant: 'poster',
 			width: 160
 		});
-		expect(screen.getByRole('img', { name: 'Poster' }).getAttribute('src')).toBe(
-			'/api/v1/media/42/thumb?h=200&serverId=srv-1'
-		);
+		const explicit = screen.getByRole('img', { name: 'Poster' });
+		expect(explicit.getAttribute('src')).toBe('/api/v1/media/42/thumb?h=200&serverId=srv-1');
+		expect(explicit.getAttribute('srcset')).toBeNull();
+		expect(explicit.getAttribute('sizes')).toBeNull();
+	});
+
+	it('pairs eager loading with fetchpriority="high", keeps lazy grids unprioritized, and supports intrinsic aspect ratios', () => {
+		const { rerender } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/42/thumb',
+				alt: 'Lazy Poster',
+				variant: 'poster',
+				width: 160,
+				aspect: 'square'
+			}
+		});
+		const lazyImg = screen.getByRole('img', { name: 'Lazy Poster' });
+		expect(lazyImg.getAttribute('loading')).toBe('lazy');
+		expect(lazyImg.getAttribute('decoding')).toBe('async');
+		expect(lazyImg.getAttribute('fetchpriority')).toBeNull();
+		expect(lazyImg.getAttribute('width')).toBe('160');
+		expect(lazyImg.getAttribute('height')).toBe('160');
+
+		rerender({
+			src: '/api/v1/media/42/thumb',
+			alt: 'Eager Hero',
+			variant: 'poster',
+			width: 102,
+			height: 152,
+			eager: true
+		});
+		const eagerImg = screen.getByRole('img', { name: 'Eager Hero' });
+		expect(eagerImg.getAttribute('loading')).toBe('eager');
+		expect(eagerImg.getAttribute('fetchpriority')).toBe('high');
+		expect(eagerImg.getAttribute('width')).toBe('102');
+		expect(eagerImg.getAttribute('height')).toBe('152');
+
+		rerender({
+			src: '/api/v1/media/42/thumb',
+			alt: 'Eager Auto',
+			variant: 'poster',
+			eager: true,
+			fetchpriority: 'auto'
+		});
+		expect(screen.getByRole('img', { name: 'Eager Auto' }).getAttribute('fetchpriority')).toBe('auto');
+
+		rerender({
+			src: '/api/v1/users/u-1/avatar',
+			alt: 'Avatar',
+			variant: 'avatar',
+			width: 56,
+			height: 56,
+			eager: true,
+			fetchpriority: undefined
+		});
+		const avatarImg = screen.getByRole('img', { name: 'Avatar' });
+		expect(avatarImg.getAttribute('width')).toBe('56');
+		expect(avatarImg.getAttribute('height')).toBe('56');
+		expect(avatarImg.getAttribute('fetchpriority')).toBe('high');
+		expect(avatarImg.getAttribute('srcset')).toBeNull();
 	});
 
 	it('resets failed/loaded state when serverId changes on the same src', async () => {

@@ -210,6 +210,8 @@
 											alt=""
 											fallbackLabel={label}
 											variant="avatar"
+											width={32}
+											height={32}
 											class="h-8 w-8 shrink-0 border-border-strong bg-canvas/75 text-xs text-fg-secondary dark:border-border dark:bg-canvas/70 dark:text-fg-secondary"
 										/>
 										<div class="min-w-0 flex-1">

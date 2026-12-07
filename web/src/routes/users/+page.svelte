@@ -526,6 +526,8 @@
 										alt={displayName}
 										fallbackLabel={displayName}
 										variant="avatar"
+										width={40}
+										height={40}
 										class="h-10 w-10 shrink-0 text-sm"
 									/>
 									<div class="min-w-0 flex-1">
@@ -646,6 +648,8 @@
 										alt={displayName}
 										fallbackLabel={displayName}
 										variant="avatar"
+										width={40}
+										height={40}
 										class="h-10 w-10 shrink-0 text-sm"
 									/>
 									<div class="min-w-0 flex-1">

@@ -112,7 +112,10 @@
 		alt={decorative ? '' : titles.primary}
 		fallbackLabel={titles.primary}
 		variant="poster"
-		width={160}
+		width={isTrack ? 64 : 56}
+		height={isTrack ? 64 : 84}
+		aspect={isTrack ? 'square' : 'poster'}
+		sizes={isTrack ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
 		class={cn(
 			'transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'

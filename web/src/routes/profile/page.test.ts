@@ -305,6 +305,72 @@ describe('Profile page (/profile)', () => {
 		});
 	});
 
+	it('optimizes oversized user-selected avatars via OffscreenCanvas to WebP before uploading', async () => {
+		const closeSpy = vi.fn();
+		const drawImageSpy = vi.fn();
+		vi.stubGlobal(
+			'createImageBitmap',
+			vi.fn(async () => ({ width: 2048, height: 2048, close: closeSpy }))
+		);
+		class MockOffscreenCanvas {
+			width: number;
+			height: number;
+			constructor(width: number, height: number) {
+				this.width = width;
+				this.height = height;
+			}
+			getContext() {
+				return {
+					imageSmoothingEnabled: false,
+					imageSmoothingQuality: 'low',
+					drawImage: drawImageSpy
+				};
+			}
+			async convertToBlob(opts?: { type?: string }) {
+				return new Blob([new Uint8Array([0x52, 0x49, 0x46, 0x46, 0x00, 0x00, 0x00, 0x00, 0x57, 0x45, 0x42, 0x50])], {
+					type: opts?.type ?? 'image/webp'
+				});
+			}
+		}
+		vi.stubGlobal('OffscreenCanvas', MockOffscreenCanvas);
+
+		const fetchMock = vi.fn(async () =>
+			new Response(
+				JSON.stringify({
+					...linkedUserPrincipal,
+					hasCustomAvatar: true,
+					avatarUrl: '/api/v1/users/acc-elena/avatar?v=9'
+				}),
+				{ status: 200, headers: { 'Content-Type': 'application/json' } }
+			)
+		);
+		vi.stubGlobal('fetch', fetchMock);
+
+		render(ProfilePage);
+
+		const identity = screen.getByRole('region', { name: 'Identity & Account' });
+		await fireEvent.click(within(identity).getByRole('button', { name: 'Change profile picture' }));
+		const fileInput = within(identity).getByLabelText('Upload Avatar') as HTMLInputElement;
+
+		const oversizedJpeg = new File([new Uint8Array(600 * 1024)], 'camera.jpg', { type: 'image/jpeg' });
+		await fireEvent.change(fileInput, { target: { files: [oversizedJpeg] } });
+
+		await waitFor(() => {
+			expect(fetchMock).toHaveBeenCalledTimes(1);
+			const [url, init] = fetchMock.mock.calls[0] as unknown as [string, RequestInit];
+			expect(url).toBe('/api/v1/auth/me/avatar');
+			expect(init.method).toBe('PUT');
+			expect(init.headers).toEqual({ 'Content-Type': 'image/webp' });
+			expect(init.body).toBeInstanceOf(File);
+			const uploaded = init.body as File;
+			expect(uploaded.type).toBe('image/webp');
+			expect(uploaded.name).toBe('camera.webp');
+			expect(uploaded.size).toBe(12);
+		});
+		expect(drawImageSpy).toHaveBeenCalledWith(expect.anything(), 0, 0, 512, 512);
+		expect(closeSpy).toHaveBeenCalledTimes(1);
+	});
+
 	it('uses a full-width responsive xl:grid-cols-2 layout without max-w-3xl, launches Quick Preferences for Appearance & Motion, and persists Display & Analytics without clobbering Quick Preferences', async () => {
 		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) => ({
 			data: { ...preferencesStore.prefs, ...init.body, updatedAtMs: Date.now() },

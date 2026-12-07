@@ -40,6 +40,7 @@
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
+	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -437,14 +438,20 @@
 	async function uploadAvatarFile(file: File) {
 		avatarError = null;
 		avatarSuccess = null;
-		const validationMsg = validateAvatarFile(file);
-		if (validationMsg) {
-			avatarError = validationMsg;
+		const sourceValidationMsg = validateAvatarSourceFile(file);
+		if (sourceValidationMsg) {
+			avatarError = sourceValidationMsg;
 			return;
 		}
 		avatarBusy = true;
 		try {
-			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', file);
+			const preparedFile = await optimizeAvatarFile(file);
+			const validationMsg = validateAvatarFile(preparedFile);
+			if (validationMsg) {
+				avatarError = validationMsg;
+				return;
+			}
+			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', preparedFile);
 			void invalidateMiruQueries('users:', 'user:', 'history:users:');
 			authStore.setPrincipal(updated);
 			avatarSuccess = 'Avatar updated.';
@@ -1085,6 +1092,9 @@
 									alt={principalDisplayLabel}
 									fallbackLabel={principalDisplayLabel}
 									variant="avatar"
+									width={56}
+									height={56}
+									eager
 									class="h-14 w-14 text-base"
 								/>
 								<span
@@ -1161,7 +1171,7 @@
 										{#if avatarDragOver}
 											Drop image to upload as your new avatar.
 										{:else}
-											PNG, JPEG, or WebP · up to 512 KiB
+											PNG, JPEG, or WebP · up to 512 KiB (larger images are resized automatically)
 										{/if}
 									</p>
 									<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">

@@ -1181,6 +1181,9 @@
 									alt={displayTitle}
 									fallbackLabel={displayTitle}
 									variant="poster"
+									width={320}
+									aspect={isMusicItem ? 'square' : 'poster'}
+									sizes="(min-width: 1024px) 180px, (min-width: 768px) 24vw, (min-width: 640px) 32vw, 48vw"
 									class={cn(
 										'w-full transition-transform group-hover:scale-[1.02] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 										isMusicItem ? 'aspect-square' : 'aspect-[2/3]'

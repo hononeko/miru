@@ -73,6 +73,14 @@ describe('PlayRow', () => {
 		});
 		const img = container.querySelector('img');
 		expect(img?.getAttribute('src')).toBe('/api/v1/media/201/thumb?serverId=srv-1&w=160');
+		expect(img?.getAttribute('loading')).toBe('lazy');
+		expect(img?.getAttribute('decoding')).toBe('async');
+		expect(img?.getAttribute('fetchpriority')).toBeNull();
+		expect(img?.getAttribute('width')).toBe('56');
+		expect(img?.getAttribute('height')).toBe('84');
+		expect(img?.getAttribute('sizes')).toBe('(min-width: 640px) 56px, 52px');
+		expect(img?.getAttribute('srcset')).toContain('w=160 160w');
+		expect(img?.getAttribute('srcset')).toContain('w=320 320w');
 		await fireEvent.click(screen.getByRole('button', { name: 'View media details for Severance' }));
 		expect(openSpy).toHaveBeenCalledWith('201', expect.objectContaining({ serverId: 'srv-1' }));
 

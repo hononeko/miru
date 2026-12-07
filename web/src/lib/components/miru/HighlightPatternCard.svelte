@@ -95,7 +95,10 @@
 			serverId={mediaRef.serverId}
 			alt=""
 			fallbackLabel={mediaRef.title || headline}
-			width={160}
+			width={36}
+			height={54}
+			aspect="poster"
+			sizes="36px"
 			class="h-[54px] w-9 shrink-0 self-start overflow-hidden rounded-md ring-1 ring-border/70"
 		/>
 	{:else}

@@ -314,6 +314,8 @@
 											alt=""
 											fallbackLabel={linkedName}
 											variant="avatar"
+											width={32}
+											height={32}
 											class="h-8 w-8 shrink-0 text-xs"
 										/>
 										<span class="min-w-0 truncate text-fg-secondary">

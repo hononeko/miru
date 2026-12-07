@@ -293,4 +293,35 @@ describe('StreamCard layout with a long server name', () => {
 		delete document.documentElement.dataset.motion;
 		vi.restoreAllMocks();
 	});
+
+	it('emits high fetchpriority, intrinsic sizing, and canonical bucketed srcset on active stream artwork', () => {
+		const stream = makeStream('playing');
+		stream.media.thumbUrl = '/api/v1/media/rk-1/thumb';
+		const { rerender } = render(StreamCard, { props: { stream } });
+
+		const poster = screen.getByRole('img', { name: 'Dune: Part Two' });
+		expect(poster.getAttribute('loading')).toBe('eager');
+		expect(poster.getAttribute('fetchpriority')).toBe('high');
+		expect(poster.getAttribute('width')).toBe('70');
+		expect(poster.getAttribute('height')).toBe('104');
+		expect(poster.getAttribute('sizes')).toBe('(min-width: 640px) 70px, 64px');
+		expect(poster.getAttribute('src')).toBe('/api/v1/media/rk-1/thumb?serverId=srv-1&w=160');
+		expect(poster.getAttribute('srcset')).toContain('w=160 160w');
+		expect(poster.getAttribute('srcset')).toContain('w=320 320w');
+
+		const trackStream = makeStream('playing');
+		trackStream.media = {
+			...trackStream.media,
+			mediaType: 'track',
+			title: 'Resonance',
+			grandparentTitle: 'HOME',
+			parentTitle: 'Odyssey',
+			thumbUrl: '/api/v1/media/rk-trk/thumb'
+		};
+		rerender({ stream: trackStream });
+		const trackArt = screen.getByRole('img', { name: 'Resonance' });
+		expect(trackArt.getAttribute('width')).toBe('88');
+		expect(trackArt.getAttribute('height')).toBe('88');
+		expect(trackArt.getAttribute('sizes')).toBe('(min-width: 640px) 88px, 80px');
+	});
 });

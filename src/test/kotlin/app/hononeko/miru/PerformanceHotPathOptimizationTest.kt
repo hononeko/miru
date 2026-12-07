@@ -1131,4 +1131,114 @@ class PerformanceHotPathOptimizationTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("star-schema analytics and filter queries use SQLite covering and partial dimension indexes") {
+            val (dir, handle) = openTempDb()
+            try {
+                try {
+                    val servers = ExposedMediaServerRepository(handle)
+                    val users = ExposedUserRepository(handle)
+                    val history = ExposedPlaybackHistoryRepository(handle)
+                    val nowMs = 1_750_000_000_000L
+
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-1",
+                                name = "Plex",
+                                serverType = "PLEX",
+                                machineId = "mach-1",
+                                baseUrl = "http://plex.local:32400",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    users
+                        .upsert(
+                            UserRecord(
+                                id = "u-1",
+                                serverId = "srv-1",
+                                externalUserId = "ext-1",
+                                username = "alice",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+
+                    val batch =
+                        (1..50).map { i ->
+                            PlaybackHistoryRecord(
+                                id = "dim-plan-$i",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "rk-$i",
+                                        mediaType = "movie",
+                                        title = "Movie $i",
+                                        durationMs = 3_600_000L,
+                                    ),
+                                viewOffsetMs = 3_600_000L,
+                                watchedDurationSec = 1_800,
+                                completionPercent = 100.0,
+                                isWatched = true,
+                                streamTech =
+                                    StreamTechRecord(
+                                        streamDecision = if (i % 4 == 0) "transcode" else "direct_play",
+                                        videoDecision = if (i % 4 == 0) "transcode" else "direct_play",
+                                        hwTranscode = i % 4 == 0,
+                                        videoCodec = "hevc",
+                                        transcodeVideoCodec = if (i % 4 == 0) "h264" else null,
+                                    ),
+                                player =
+                                    PlayerRecord(
+                                        playerName = "Player ${i % 3}",
+                                        playerPlatform = if (i % 2 == 0) "tvOS" else "Chrome",
+                                        playerProduct = if (i % 2 == 0) "Plex for Apple TV" else "Plex Web",
+                                    ),
+                                startedAtMs = nowMs - i * 10_000L,
+                                stoppedAtMs = nowMs - i * 10_000L + 1_800L,
+                            )
+                        }
+                    history.insertBatchIfAbsentByImportKey(batch).shouldBeRight() shouldBe 50
+                    handle.optimizeQueryPlanner().shouldBeRight()
+
+                    fun explain(sql: String): String =
+                        handle.dataSource.connection.use { conn ->
+                            conn.createStatement().use { stmt ->
+                                stmt.executeQuery("EXPLAIN QUERY PLAN $sql").use { rs ->
+                                    buildList {
+                                        while (rs.next()) add(rs.getString("detail"))
+                                    }.joinToString("\n")
+                                }
+                            }
+                        }
+
+                    explain(
+                        "SELECT id FROM playback_history WHERE device_dim_id IS NULL OR stream_profile_dim_id IS NULL LIMIT 1",
+                    ) shouldContain "idx_playback_history_missing_dims"
+
+                    explain(
+                        "SELECT device_dim_id, stream_profile_dim_id, COUNT(*), SUM(CAST(watched_duration_sec AS BIGINT)) " +
+                            "FROM playback_history " +
+                            "WHERE stopped_at_ms >= 0 AND device_dim_id IS NOT NULL AND stream_profile_dim_id IS NOT NULL " +
+                            "GROUP BY device_dim_id, stream_profile_dim_id",
+                    ) shouldContain "COVERING INDEX idx_playback_history_stopped_dims"
+
+                    explain(
+                        "SELECT id FROM playback_history WHERE device_dim_id IS NOT NULL AND device_dim_id IN (1) " +
+                            "ORDER BY stopped_at_ms DESC LIMIT 20",
+                    ) shouldContain "idx_playback_history_device_stopped"
+
+                    explain(
+                        "SELECT id FROM playback_history WHERE stream_profile_dim_id IS NOT NULL AND stream_profile_dim_id IN (1) " +
+                            "ORDER BY stopped_at_ms DESC LIMIT 20",
+                    ) shouldContain "idx_playback_history_profile_stopped"
+                } finally {
+                    handle.close()
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

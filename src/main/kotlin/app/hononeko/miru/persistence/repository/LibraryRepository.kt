@@ -1738,7 +1738,7 @@ class ExposedLibraryRepository(
                 if (scopeServerId != null) {
                     (MediaItemsCacheTable.serverId eq scopeServerId) and (MediaItemsCacheTable.grandparentRatingKey inList chunk)
                 } else {
-                    MediaItemsCacheTable.grandparentRatingKey inList chunk
+                    MediaItemsCacheTable.grandparentRatingKey.isNotNull() and (MediaItemsCacheTable.grandparentRatingKey inList chunk)
                 }
             MediaItemsCacheTable
                 .select(
@@ -2154,8 +2154,9 @@ class ExposedLibraryRepository(
             remaining.chunked(BATCH_SIZE).forEach { chunk ->
                 MediaItemsCacheTable
                     .select(MediaItemsCacheTable.grandparentRatingKey)
-                    .where { MediaItemsCacheTable.grandparentRatingKey inList chunk }
-                    .forEach { row ->
+                    .where {
+                        MediaItemsCacheTable.grandparentRatingKey.isNotNull() and (MediaItemsCacheTable.grandparentRatingKey inList chunk)
+                    }.forEach { row ->
                         row[MediaItemsCacheTable.grandparentRatingKey]?.let { found += it }
                     }
             }

@@ -63,6 +63,12 @@ data class HistoryListResponse(
 )
 
 @Serializable
+data class HistoryFilterOptionsResponse(
+    val players: List<String>,
+    val platforms: List<String>,
+)
+
+@Serializable
 data class HistoryMediaDto(
     val ratingKey: String,
     val mediaType: String,

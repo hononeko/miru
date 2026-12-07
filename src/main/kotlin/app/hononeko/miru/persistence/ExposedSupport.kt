@@ -7,7 +7,10 @@ import arrow.core.raise.either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.InternalApi
+import org.jetbrains.exposed.v1.core.LongColumnType
+import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.transactions.suspend.TransactionContextElement
 import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
 import org.jetbrains.exposed.v1.exceptions.ExposedSQLException
@@ -381,6 +384,15 @@ fun escapeLikePattern(raw: String): String =
             append(ch)
         }
     }
+
+/** SQL `COUNT(*)` expression so SQLite and PostgreSQL can satisfy grouped counts from covering indexes. */
+internal object SqlCountAll : ExpressionWithColumnType<Long>() {
+    override val columnType: org.jetbrains.exposed.v1.core.IColumnType<Long> = LongColumnType()
+
+    override fun toQueryBuilder(queryBuilder: QueryBuilder) {
+        queryBuilder.append("COUNT(*)")
+    }
+}
 
 private const val POSTGRES_UNIQUE_VIOLATION_SQLSTATE = "23505"
 private const val SQLITE_CONSTRAINT_SQLSTATE = "19"

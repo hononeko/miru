@@ -300,6 +300,7 @@ class StreamsAndUsersService(
         principal: MiruPrincipal,
         serverId: String? = null,
         merged: Boolean = true,
+        includeStats: Boolean = true,
     ): Either<MiruError, UsersListResponse> =
         either {
             principal.requireAdmin().bind()
@@ -328,15 +329,24 @@ class StreamsAndUsersService(
                             emptyMap()
                         }
                     val activeCountByUser =
-                        activeSessionRepository
-                            .findAll()
-                            .bind()
-                            .filter { normalizedServerId == null || it.serverId == normalizedServerId }
-                            .groupingBy { it.userId }
-                            .eachCount()
+                        if (includeStats) {
+                            activeSessionRepository
+                                .findAll()
+                                .bind()
+                                .filter { normalizedServerId == null || it.serverId == normalizedServerId }
+                                .groupingBy { it.userId }
+                                .eachCount()
+                        } else {
+                            emptyMap()
+                        }
 
-                    val userIds = users.mapTo(HashSet(users.size)) { it.id }
-                    val summariesByUser = playbackHistoryRepository.summarizeByUser(userIds).bind()
+                    val summariesByUser =
+                        if (includeStats) {
+                            val userIds = users.mapTo(HashSet(users.size)) { it.id }
+                            playbackHistoryRepository.summarizeByUser(userIds, serverId = normalizedServerId).bind()
+                        } else {
+                            emptyMap()
+                        }
 
                     val items =
                         if (normalizedServerId == null && merged) {

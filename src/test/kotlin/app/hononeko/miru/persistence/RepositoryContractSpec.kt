@@ -229,6 +229,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         personalHighlightsPersistenceTests { ctx }
         releaseCheckStatePersistenceTests { ctx }
         librarySectionPlaySummaryTests { ctx }
+        normalizedPlatformAndRollupSummaryTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -7622,6 +7623,76 @@ private fun FunSpecRootScope.librarySectionPlaySummaryTests(ctxProvider: () -> C
                             lastGrandparentTitle = "Severance",
                         ),
                 )
+        }
+    }
+}
+
+private fun FunSpecRootScope.normalizedPlatformAndRollupSummaryTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository normalized platform backfill and rollup summaries") {
+        test("summarizeByUser scopes by serverId using daily_playback_rollups") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2")).shouldBeRight()
+
+            ctx.history
+                .insert(sampleHistory(id = "s-1", userId = "u-1", ratingKey = "m-1").copy(watchedDurationSec = 300))
+                .shouldBeRight()
+            ctx.history
+                .insert(sampleHistory(id = "s-2", serverId = "srv-2", userId = "u-2", ratingKey = "m-2").copy(watchedDurationSec = 500))
+                .shouldBeRight()
+
+            ctx.history.summarizeByUser(setOf("u-1", "u-2"), serverId = "srv-1").shouldBeRight() shouldBe
+                mapOf("u-1" to UserPlaybackSummary(userId = "u-1", totalPlays = 1L, totalWatchDurationSec = 300L))
+            ctx.history.summarizeByUser(setOf("u-1", "u-2"), serverId = "srv-2").shouldBeRight() shouldBe
+                mapOf("u-2" to UserPlaybackSummary(userId = "u-2", totalPlays = 1L, totalWatchDurationSec = 500L))
+            ctx.history.summarizeByUser(setOf("u-1", "u-2"), serverId = "srv-other").shouldBeRight() shouldBe emptyMap()
+        }
+
+        test("backfillNormalizedPlatformIfNeeded populates legacy NULL rows and enables SQL platform pushdown") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val p1 =
+                sampleHistory(
+                    id = "bf-1",
+                    userId = "u-1",
+                    ratingKey = "m-1",
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 2_000L,
+                ).copy(player = PlayerRecord(playerName = "Living Room", playerPlatform = "tvOS", playerProduct = "Plex for Apple TV"))
+            val p2 =
+                sampleHistory(
+                    id = "bf-2",
+                    userId = "u-1",
+                    ratingKey = "m-2",
+                    startedAtMs = 3_000L,
+                    stoppedAtMs = 4_000L,
+                ).copy(player = PlayerRecord(playerName = null, playerPlatform = null, playerProduct = null))
+            ctx.history.insert(p1).shouldBeRight()
+            ctx.history.insert(p2).shouldBeRight()
+
+            // Freshly inserted rows already have normalized_platform set -> no-op
+            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 0
+
+            // Simulate pre-V43 upgraded rows with NULL normalized_platform
+            ctx.handle.database.exposedQuery("null_out_normalized_platform") {
+                exec("UPDATE playback_history SET normalized_platform = NULL")
+            }.shouldBeRight()
+
+            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 2
+            ctx.history.backfillNormalizedPlatformIfNeeded().shouldBeRight() shouldBe 0
+
+            // Platform filter now finds the backfilled row cleanly
+            val tvosPage = ctx.history.query(HistoryFilter(platforms = setOf("tvOS"))).shouldBeRight()
+            tvosPage.totalCount shouldBe 1L
+            tvosPage.items.map { it.id } shouldContainExactly listOf("bf-1")
+
+            val unknownPage = ctx.history.query(HistoryFilter(platforms = setOf("Unknown"))).shouldBeRight()
+            unknownPage.totalCount shouldBe 1L
+            unknownPage.items.map { it.id } shouldContainExactly listOf("bf-2")
         }
     }
 }

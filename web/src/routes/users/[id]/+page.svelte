@@ -222,7 +222,7 @@
 		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
 			const [accRes, unmergedRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts', { signal }),
-				api.GET('/api/v1/users', { params: { query: { merged: false } }, signal })
+				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } }, signal })
 			]);
 			const prev = accountsMetaQuery.data;
 			return {

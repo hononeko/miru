@@ -60,6 +60,16 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
         call.respondEither(result)
     }
 
+    get("/history/filter-options") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val serverId = call.request.queryParameters["serverId"]
+                historyQueryService.getFilterOptions(principal = principal, serverId = serverId).bind()
+            }
+        call.respondEither(result)
+    }
+
     get("/history/{id}") {
         val result =
             either {

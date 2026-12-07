@@ -17,7 +17,9 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
+import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
+import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -29,8 +31,6 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import kotlinx.coroutines.async
-import kotlinx.coroutines.coroutineScope
 import java.time.Instant
 import java.time.ZoneId
 import java.time.ZoneOffset
@@ -38,13 +38,6 @@ import java.time.temporal.ChronoUnit
 
 private const val HOURS_IN_DAY = 24
 private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
-
-private data class OverviewQueryResults(
-    val daily: Either<MiruError.PersistenceError, DailyPlaybackStatsRollup>,
-    val topMedia: Either<MiruError.PersistenceError, TopMediaStatsRollup>,
-    val dailyMedia: Either<MiruError.PersistenceError, DailyMediaAccumulator>?,
-    val localLongRangeBuckets: Either<MiruError.PersistenceError, List<DailyUserRollupBucket>>?,
-)
 
 private data class UserStatsQueryResults(
     val daily: Either<MiruError.PersistenceError, DailyPlaybackStatsRollup>,
@@ -251,130 +244,128 @@ class StatsOverviewService(
             val useLocalDailyBuckets = !isUtcZone(effectiveZone)
             val normalizedServerId = normalizeOptionalId(serverId)
             val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
-            val allLinks =
-                if (normalizedServerId == null && authAccountRepository != null) {
-                    authAccountRepository.findAllMediaUserLinks().bind()
-                } else {
-                    emptyMap()
-                }
-            val canonicalUserIdFor: (String) -> String = { uid -> allLinks[uid] ?: uid }
             val sortMetric = metric.toTopMediaSortMetric()
             val includeDailyMedia = range.label in SHORT_DAILY_MEDIA_RANGES
 
-            val overviewBundle =
-                coroutineScope {
-                    val dailyDeferred =
-                        async {
-                            analyticsQueryRepository.aggregateDailyPlaybackStats(
+            // Run overview DB reads on a single read-pool connection (consistent snapshot and avoids exhausting SQLite's read pool).
+            transactionRunner
+                .withReadTransaction("stats_overview") {
+                    val allLinks =
+                        if (normalizedServerId == null && authAccountRepository != null) {
+                            authAccountRepository.findAllMediaUserLinks().bind()
+                        } else {
+                            emptyMap()
+                        }
+                    val canonicalUserIdFor: (String) -> String = { uid -> allLinks[uid] ?: uid }
+                    val dailyPlayback =
+                        analyticsQueryRepository
+                            .aggregateDailyPlaybackStats(
                                 serverId = normalizedServerId,
                                 userIds = scopedUserIds,
                                 fromMs = range.fromMs,
                                 includePerDayUsers = true,
                                 includeDailyBuckets = !useLocalDailyBuckets,
-                            )
-                        }
-                    val topDeferred =
-                        async {
-                            analyticsQueryRepository.aggregateTopMediaStats(
+                            ).bind()
+                    val topMedia =
+                        analyticsQueryRepository
+                            .aggregateTopMediaStats(
                                 serverId = normalizedServerId,
                                 userIds = scopedUserIds,
                                 fromMs = range.fromMs,
                                 metric = sortMetric,
                                 watchedThresholdPercent = watchedThresholdPercent,
-                            )
-                        }
-                    val dailyMediaDeferred =
+                            ).bind()
+                    val dailyMedia =
                         if (includeDailyMedia) {
-                            async {
-                                val acc = DailyMediaAccumulator(canonicalUserIdFor, effectiveZone)
-                                analyticsQueryRepository
-                                    .forEachDailyMediaPlay(
-                                        serverId = normalizedServerId,
-                                        userIds = scopedUserIds,
-                                        fromMs = range.fromMs,
-                                    ) { row -> acc.record(row) }
-                                    .map { acc }
-                            }
-                        } else {
-                            null
-                        }
-                    val localLongRangeDeferred =
-                        if (!includeDailyMedia && useLocalDailyBuckets) {
-                            async {
-                                aggregateLocalDailyUserBuckets(
-                                    analyticsQueryRepository = analyticsQueryRepository,
+                            val acc = DailyMediaAccumulator(canonicalUserIdFor, effectiveZone)
+                            analyticsQueryRepository
+                                .forEachDailyMediaPlay(
                                     serverId = normalizedServerId,
                                     userIds = scopedUserIds,
                                     fromMs = range.fromMs,
-                                    toMs = null,
-                                    zone = effectiveZone,
-                                    nowMs = nowMs,
-                                )
-                            }
+                                ) { row -> acc.record(row) }
+                                .bind()
+                            acc
                         } else {
                             null
                         }
-                    OverviewQueryResults(
-                        daily = dailyDeferred.await(),
-                        topMedia = topDeferred.await(),
-                        dailyMedia = dailyMediaDeferred?.await(),
-                        localLongRangeBuckets = localLongRangeDeferred?.await(),
+                    val localLongRangeBuckets =
+                        if (!includeDailyMedia && useLocalDailyBuckets) {
+                            aggregateLocalDailyUserBuckets(
+                                analyticsQueryRepository = analyticsQueryRepository,
+                                serverId = normalizedServerId,
+                                userIds = scopedUserIds,
+                                fromMs = range.fromMs,
+                                toMs = null,
+                                zone = effectiveZone,
+                                nowMs = nowMs,
+                            ).bind()
+                        } else {
+                            null
+                        }
+                    val effectiveDailyBuckets =
+                        when {
+                            !useLocalDailyBuckets -> dailyPlayback.dailyBuckets
+                            dailyMedia != null -> dailyMedia.toDailyUserRollupBuckets(includePerDayUsers = true)
+                            else -> localLongRangeBuckets ?: dailyPlayback.dailyBuckets
+                        }
+
+                    val rawActiveUserIds = effectiveDailyBuckets.mapNotNullTo(HashSet()) { it.userId }
+                    val activeUserCount = rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
+                    val usersById =
+                        ViewerIdentityResolver
+                            .resolveOverviewViewerMap(
+                                userRepository = userRepository,
+                                authAccountRepository = authAccountRepository,
+                                rawUserIds = rawActiveUserIds,
+                                serverId = normalizedServerId,
+                                preloadedLinks = allLinks,
+                            ).bind()
+                    val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
+
+                    // Batch top-media and daily-media live target lookups into a single pass over media_items_cache.
+                    val showLookups = LinkedHashSet<ShowTargetLookup>()
+                    val movieLookups = LinkedHashSet<MovieTargetLookup>()
+                    topMedia.topShows.forEach { showLookups += scopeSupport.showLookupFor(it, normalizedServerId) }
+                    topMedia.topMovies.forEach { movieLookups += scopeSupport.movieLookupFor(it, normalizedServerId) }
+                    val topDailyBuckets =
+                        dailyMedia?.collectLiveTargetLookups(metric, normalizedServerId, showLookups, movieLookups).orEmpty()
+                    val showTargets = scopeSupport.resolveLiveShowTargets(showLookups, scopeServerId = normalizedServerId)
+                    val movieTargets = scopeSupport.resolveLiveMovieTargets(movieLookups, scopeServerId = normalizedServerId)
+                    val resolvedTopMovies = scopeSupport.applyMovieTargets(topMedia.topMovies, movieTargets, normalizedServerId)
+                    val resolvedTopShows = scopeSupport.applyShowTargets(topMedia.topShows, showTargets, normalizedServerId)
+                    dailyMedia?.applyResolvedLiveTargets(topDailyBuckets, normalizedServerId, showTargets, movieTargets)
+
+                    val availabilityKeys = HashSet<Pair<String?, String>>()
+                    resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+                    resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
+                    dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
+                    val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
+
+                    val playsPerDay =
+                        buildDailyPlayStatsFromRollup(
+                            dailyBuckets = effectiveDailyBuckets,
+                            usersById = usersById,
+                            metric = metric,
+                            canonicalUserIdFor = canonicalUserIdFor,
+                            dailyMedia = dailyMedia,
+                            mediaAvailability = mediaAvailability,
+                            fallbackServerId = normalizedServerId,
+                        )
+
+                    OverviewStatsResponse(
+                        range = range.label,
+                        fromMs = range.fromMs,
+                        timeZone = normalizedTimeZoneId(effectiveZone),
+                        totalPlays = decisionSummary.totalPlays,
+                        totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
+                        activeUsers = activeUserCount,
+                        playsPerDay = playsPerDay,
+                        topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
+                        topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
+                        decisionBreakdown = decisionSummary.decisionBreakdown,
                     )
-                }
-            val dailyPlayback = overviewBundle.daily.bind()
-            val topMedia = overviewBundle.topMedia.bind()
-            val dailyMedia = overviewBundle.dailyMedia?.bind()
-            val effectiveDailyBuckets =
-                when {
-                    !useLocalDailyBuckets -> dailyPlayback.dailyBuckets
-                    dailyMedia != null -> dailyMedia.toDailyUserRollupBuckets(includePerDayUsers = true)
-                    else -> overviewBundle.localLongRangeBuckets?.bind() ?: dailyPlayback.dailyBuckets
-                }
-
-            val rawActiveUserIds = effectiveDailyBuckets.mapNotNullTo(HashSet()) { it.userId }
-            val activeUserCount = rawActiveUserIds.mapTo(HashSet()) { canonicalUserIdFor(it) }.size
-            val usersById =
-                ViewerIdentityResolver
-                    .resolveOverviewViewerMap(
-                        userRepository = userRepository,
-                        authAccountRepository = authAccountRepository,
-                        rawUserIds = rawActiveUserIds,
-                        serverId = normalizedServerId,
-                        preloadedLinks = allLinks,
-                    ).bind()
-            val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
-            val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
-            val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
-            dailyMedia?.resolveLiveTargets(scopeSupport, metric, fallbackServerId = normalizedServerId)
-            val availabilityKeys = HashSet<Pair<String?, String>>()
-            resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
-            dailyMedia?.collectAvailabilityKeys(metric, fallbackServerId = normalizedServerId, target = availabilityKeys)
-            val mediaAvailability = scopeSupport.resolveMediaAvailability(availabilityKeys)
-
-            val playsPerDay =
-                buildDailyPlayStatsFromRollup(
-                    dailyBuckets = effectiveDailyBuckets,
-                    usersById = usersById,
-                    metric = metric,
-                    canonicalUserIdFor = canonicalUserIdFor,
-                    dailyMedia = dailyMedia,
-                    mediaAvailability = mediaAvailability,
-                    fallbackServerId = normalizedServerId,
-                )
-
-            OverviewStatsResponse(
-                range = range.label,
-                fromMs = range.fromMs,
-                timeZone = normalizedTimeZoneId(effectiveZone),
-                totalPlays = decisionSummary.totalPlays,
-                totalWatchDurationSec = decisionSummary.totalWatchDurationSec,
-                activeUsers = activeUserCount,
-                playsPerDay = playsPerDay,
-                topMovies = buildTopMediaDtos(resolvedTopMovies, mediaAvailability, normalizedServerId),
-                topShows = buildTopMediaDtos(resolvedTopShows, mediaAvailability, normalizedServerId),
-                decisionBreakdown = decisionSummary.decisionBreakdown,
-            )
+                }.bind()
         }
 
     @Suppress("LongParameterList", "LongMethod")
@@ -440,10 +431,19 @@ class StatsOverviewService(
                         deactivatedAtMs = if (resolved.accountId != null) null else resolved.primaryProfile.deactivatedAtMs,
                     ).withShownName(resolved.primaryDisplayName)
             val decisionSummary = summarizeDecisions(dailyPlayback.decisions, metric)
-            val resolvedTopMovies = scopeSupport.resolveTopMovieCandidates(topMedia.topMovies, scopeServerId = normalizedServerId)
-            val resolvedTopShows = scopeSupport.resolveTopShowCandidates(topMedia.topShows, scopeServerId = normalizedServerId)
-            val resolvedMostRewatched = scopeSupport.resolveRewatchedMovieCandidates(mostRewatched, scopeServerId = normalizedServerId)
-            dailyMedia?.resolveLiveTargets(scopeSupport, metric, fallbackServerId = normalizedServerId)
+            val showLookups = LinkedHashSet<ShowTargetLookup>()
+            val movieLookups = LinkedHashSet<MovieTargetLookup>()
+            topMedia.topShows.forEach { showLookups += scopeSupport.showLookupFor(it, normalizedServerId) }
+            topMedia.topMovies.forEach { movieLookups += scopeSupport.movieLookupFor(it, normalizedServerId) }
+            mostRewatched.mapNotNullTo(movieLookups) { scopeSupport.rewatchedMovieLookupFor(it, normalizedServerId) }
+            val topDailyBuckets =
+                dailyMedia?.collectLiveTargetLookups(metric, normalizedServerId, showLookups, movieLookups).orEmpty()
+            val showTargets = scopeSupport.resolveLiveShowTargets(showLookups, scopeServerId = normalizedServerId)
+            val movieTargets = scopeSupport.resolveLiveMovieTargets(movieLookups, scopeServerId = normalizedServerId)
+            val resolvedTopMovies = scopeSupport.applyMovieTargets(topMedia.topMovies, movieTargets, normalizedServerId)
+            val resolvedTopShows = scopeSupport.applyShowTargets(topMedia.topShows, showTargets, normalizedServerId)
+            val resolvedMostRewatched = scopeSupport.applyRewatchedMovieTargets(mostRewatched, movieTargets, normalizedServerId)
+            dailyMedia?.applyResolvedLiveTargets(topDailyBuckets, normalizedServerId, showTargets, movieTargets)
             val availabilityKeys = HashSet<Pair<String?, String>>()
             resolvedTopMovies.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }
             resolvedTopShows.forEach { availabilityKeys += (it.serverId ?: normalizedServerId) to it.ratingKey }

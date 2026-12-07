@@ -669,7 +669,7 @@
 		try {
 			const [accRes, usersRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
-				api.GET('/api/v1/users', { params: { query: { merged: false } } })
+				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } })
 			]);
 			const accData = unwrap(accRes);
 			const usersData = unwrap(usersRes);

@@ -45,6 +45,9 @@ export const queryKeys = {
 
 	historyUsers: (serverId: string | null) => `history:users:${serverId ?? 'all'}`,
 
+	historyFilterOptions: (serverId: string | null) =>
+		`history:filter-options:${serverId ?? 'all'}`,
+
 	historyDetail: (id: string) => `history:detail:${id}`,
 
 	heatmapCellPlays: (date: string, hour: number, serverId: string | null) =>

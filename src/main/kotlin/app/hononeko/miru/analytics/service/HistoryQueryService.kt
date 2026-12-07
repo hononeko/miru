@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
+import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse
 import app.hononeko.miru.analytics.http.toHistoryDetailResponse
 import app.hononeko.miru.analytics.http.toHistoryItemDto
@@ -165,6 +166,45 @@ class HistoryQueryService(
                         totalPages = totalPages,
                     )
                 }.bind()
+        }
+
+    suspend fun getFilterOptions(
+        principal: MiruPrincipal,
+        serverId: String? = null,
+    ): Either<MiruError, HistoryFilterOptionsResponse> =
+        either {
+            val normalizedServerId = normalizeOptionalId(serverId)
+            val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
+            if (scopedUserIds != null && scopedUserIds.isEmpty()) {
+                return@either HistoryFilterOptionsResponse(players = emptyList(), platforms = emptyList())
+            }
+            val dimensions =
+                playbackHistoryRepository
+                    .aggregateDailyDimensionStats(
+                        serverId = normalizedServerId,
+                        userIds = scopedUserIds,
+                        fromMs = null,
+                        toMs = null,
+                        includeLibraries = false,
+                        includeClients = true,
+                        includePlayerPlatforms = false,
+                    ).bind()
+            val comparator =
+                compareByDescending<Map.Entry<String, app.hononeko.miru.persistence.model.DimensionCountDuration>> {
+                    it.value.playCount
+                }.thenByDescending { it.value.watchDurationSec }
+                    .thenBy { it.key }
+            val players =
+                dimensions.clients.entries
+                    .sortedWith(comparator)
+                    .mapNotNull { entry -> entry.key.trim().takeIf { it.isNotEmpty() && it != "Unknown" } }
+                    .distinct()
+            val platforms =
+                dimensions.platforms.entries
+                    .sortedWith(comparator)
+                    .mapNotNull { entry -> entry.key.trim().takeIf { it.isNotEmpty() && it != "Unknown" } }
+                    .distinct()
+            HistoryFilterOptionsResponse(players = players, platforms = platforms)
         }
 
     suspend fun getHistoryDetail(

@@ -1697,4 +1697,69 @@ class StreamsAndUsersRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/users supports includeStats=false for lightweight identity lookups and rejects invalid booleans") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "hist-stats-1",
+                            serverId = "srv-1",
+                            userId = "mu-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "mov-1",
+                                    mediaType = "movie",
+                                    title = "Arrival",
+                                    durationMs = 6_000_000L,
+                                ),
+                            viewOffsetMs = 6_000_000L,
+                            watchedDurationSec = 600,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                            startedAtMs = 1_000L,
+                            stoppedAtMs = 601_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupStreamsApp(harness)
+
+                    val withStatsResp =
+                        client.get("/api/v1/users") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    withStatsResp.status shouldBe HttpStatusCode.OK
+                    val withStats = MiruJson.decodeFromString<UsersListResponse>(withStatsResp.bodyAsText())
+                    val aliceWithStats = withStats.users.first { it.id == "mu-alice" }
+                    aliceWithStats.totalPlays shouldBe 1L
+                    aliceWithStats.totalWatchDurationSec shouldBe 600L
+
+                    val withoutStatsResp =
+                        client.get("/api/v1/users?includeStats=false") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    withoutStatsResp.status shouldBe HttpStatusCode.OK
+                    val withoutStats = MiruJson.decodeFromString<UsersListResponse>(withoutStatsResp.bodyAsText())
+                    val aliceWithoutStats = withoutStats.users.first { it.id == "mu-alice" }
+                    aliceWithoutStats.username shouldBe "alice"
+                    aliceWithoutStats.totalPlays shouldBe 0L
+                    aliceWithoutStats.totalWatchDurationSec shouldBe 0L
+                    aliceWithoutStats.activeStreamCount shouldBe 0
+
+                    val invalidResp =
+                        client.get("/api/v1/users?includeStats=maybe") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    invalidResp.status shouldBe HttpStatusCode.BadRequest
+                    invalidResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+                }
+            }
+        }
     })

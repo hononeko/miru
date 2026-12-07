@@ -140,10 +140,18 @@ fun Route.streamsAndUsersRoutes(
             get {
                 val serverId = call.request.queryParameters["serverId"]
                 val merged = call.request.queryParameters["merged"]?.lowercase() != "false"
+                val includeStatsRaw = call.request.queryParameters["includeStats"]
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamsAndUsersService.listUsers(principal, serverId = serverId, merged = merged).bind()
+                        val includeStats = parseBooleanQueryParam("includeStats", includeStatsRaw, defaultValue = true).bind()
+                        streamsAndUsersService
+                            .listUsers(
+                                principal = principal,
+                                serverId = serverId,
+                                merged = merged,
+                                includeStats = includeStats,
+                            ).bind()
                     }
                 call.respondEither(result)
             }
@@ -350,3 +358,22 @@ private suspend fun ServerSSESession.trySendEvent(event: ServerSentEvent): Boole
     } catch (_: IllegalStateException) {
         false
     }
+
+private fun parseBooleanQueryParam(
+    name: String,
+    raw: String?,
+    defaultValue: Boolean,
+): Either<MiruError.ValidationError, Boolean> {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return Either.Right(defaultValue)
+    return when (trimmed.lowercase()) {
+        "true" -> Either.Right(true)
+        "false" -> Either.Right(false)
+        else ->
+            Either.Left(
+                MiruError.ValidationError(
+                    message = "Invalid query parameters",
+                    fieldErrors = mapOf(name to "Must be a boolean (true or false)"),
+                ),
+            )
+    }
+}

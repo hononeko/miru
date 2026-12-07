@@ -32,6 +32,7 @@ import app.hononeko.miru.analytics.rollup.topTrackCandidateComparator
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlCountAll
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -904,7 +905,7 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_aggregate_by_utc_hour") {
             val utcHour = UtcBucketIndex(PlaybackHistoryTable.stoppedAtMs, MILLIS_PER_UTC_HOUR)
-            val plays = PlaybackHistoryTable.id.count()
+            val plays = SqlCountAll
             val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
             PlaybackHistoryTable
                 .select(utcHour, plays, watchedSec)
@@ -925,7 +926,7 @@ class ExposedAnalyticsQueryRepository(
         }
         return readDatabase.exposedReadQuery("playback_history_aggregate_hourly_user_plays") {
             val utcHour = UtcBucketIndex(PlaybackHistoryTable.stoppedAtMs, MILLIS_PER_UTC_HOUR)
-            val plays = PlaybackHistoryTable.id.count()
+            val plays = SqlCountAll
             val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
             PlaybackHistoryTable
                 .select(utcHour, PlaybackHistoryTable.userId, plays, watchedSec)

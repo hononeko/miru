@@ -92,6 +92,7 @@ fun buildPlexRuntime(
     val restClient =
         createPlexHttpClient(
             engine = resolvedRestEngine,
+            requestTimeoutMs = config.requestTimeoutSeconds * 1_000L,
             allowedOrigins = plexAllowedRestOrigins(config.baseUrl, plexTvBaseUrl),
         )
     val wsClient =

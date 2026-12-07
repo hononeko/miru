@@ -23,6 +23,7 @@ private val plexProviderLogger = LoggerFactory.getLogger("app.hononeko.miru.adap
 fun PlexConfig.toRuntimeOptions(): ServerRuntimeOptions =
     ServerRuntimeOptions(
         pollIntervalSeconds = pollIntervalSeconds,
+        requestTimeoutSeconds = requestTimeoutSeconds,
         websocketEnabled = websocketEnabled,
         defaultClientIdentifier = clientIdentifier,
         staticConfig =
@@ -58,6 +59,7 @@ class PlexMediaServerProvider(
                 baseUrl = config.baseUrl,
                 token = config.secret,
                 pollIntervalSeconds = config.pollIntervalSeconds,
+                requestTimeoutSeconds = config.requestTimeoutSeconds,
                 websocketEnabled = config.websocketEnabled,
                 clientIdentifier = config.clientIdentifier,
                 plexTvBaseUrl = plexTvBaseUrl ?: PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
@@ -66,6 +68,7 @@ class PlexMediaServerProvider(
         val restClient =
             createPlexHttpClient(
                 engine = restEngine,
+                requestTimeoutMs = config.requestTimeoutSeconds * MILLIS_PER_SECOND,
                 allowedOrigins = plexAllowedRestOrigins(runtimePlexConfig.baseUrl, plexTvBaseUrl),
             )
         val wsClient =
@@ -122,5 +125,6 @@ class PlexMediaServerProvider(
     companion object {
         const val PROVIDER_NAME = "plex"
         const val DISPLAY_NAME = "Plex"
+        private const val MILLIS_PER_SECOND = 1_000L
     }
 }

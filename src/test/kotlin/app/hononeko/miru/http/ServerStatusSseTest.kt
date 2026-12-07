@@ -557,19 +557,20 @@ class ServerStatusSseTest :
                     }
                 }
 
-                // Jellyfin WS drop + HTTP down triggers immediate DISCONNECT reconcile well before 60s poll
+                // Jellyfin WS drop + HTTP down triggers immediate DISCONNECT reconcile well before 60s poll,
+                // emitting raw reconcileHealth=false while hysteresis keeps public reachability true on a single failure.
+                val disconnectFailure = async { jfRuntime.reconcileHealth.first { !it.reachable } }
                 val statusChange = async { registry.serverStatusChanges.first() }
                 jfHttpOnline.set(false)
                 jfDropSocket.complete(Unit)
                 withTimeout(5.seconds) {
-                    while (jfRuntime.lastReconcileHealth()?.reachable != false) {
-                        delay(25.milliseconds)
-                    }
+                    disconnectFailure.await().reachable shouldBe false
                     statusChange.await()
                 }
                 (jfSessionsCalls.get() >= 2) shouldBe true
+                jfRuntime.lastReconcileHealth()?.reachable shouldBe true
 
-                // Jellyfin HTTP recovery via recordHealthCheck marks reachable=true and wakes WS from backoff
+                // Jellyfin HTTP recovery via recordHealthCheck clears pending failure state and wakes WS from backoff
                 jfHttpOnline.set(true)
                 jfRuntime.recordHealthCheck(Either.Right(ServerIdentity("jf-rt-mid", "Restart JF", "10.10")))
                 jfRuntime.lastReconcileHealth()?.reachable shouldBe true

@@ -48,6 +48,19 @@ class AppConfigLoaderTest :
                     Bound("DATABASE_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
                     Bound("MEDIA_SERVERS_POLL_INTERVAL_SECONDS", listOf("5", "${Int.MAX_VALUE}"), listOf("4", "0", "2147483648")),
                     Bound(
+                        "MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS",
+                        listOf(
+                            "${MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS}",
+                            "${MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS}",
+                        ),
+                        listOf(
+                            "${MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS - 1}",
+                            "0",
+                            "${MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS + 1}",
+                            "slow",
+                        ),
+                    ),
+                    Bound(
                         "MIRU_MAX_MEDIA_SERVERS",
                         listOf("${MediaServersConfig.MIN_MAX_SERVERS}", "${MediaServersConfig.MAX_MAX_SERVERS}"),
                         listOf("0", "-1", "${MediaServersConfig.MAX_MAX_SERVERS + 1}", "ten"),
@@ -752,6 +765,7 @@ class AppConfigLoaderTest :
                 baseSqliteEnv(
                     mapOf(
                         "MEDIA_SERVERS_POLL_INTERVAL_SECONDS" to "30",
+                        "MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS" to "45",
                         "MEDIA_SERVERS_WEBSOCKET_ENABLED" to "false",
                         "MIRU_MAX_MEDIA_SERVERS" to "5",
                         "MEDIA_SERVER_HOME_TYPE" to "PLEX",
@@ -761,6 +775,7 @@ class AppConfigLoaderTest :
                         "MEDIA_SERVER_HOME_SLUG" to "Home-Plex",
                         "MEDIA_SERVER_HOME_EXTERNAL_URL" to "https://app.plex.tv/",
                         "MEDIA_SERVER_HOME_POLL_INTERVAL_SECONDS" to "15",
+                        "MEDIA_SERVER_HOME_REQUEST_TIMEOUT_SECONDS" to "60",
                         "MEDIA_SERVER_HOME_WEBSOCKET_ENABLED" to "true",
                         "MEDIA_SERVER_HOME_CLIENT_IDENTIFIER" to "miru-home",
                         "MEDIA_SERVER_PLEX_4K_TYPE" to "plex",
@@ -777,6 +792,7 @@ class AppConfigLoaderTest :
 
             val loaded = AppConfigLoader.load(env = env).shouldBeRight()
             loaded.mediaServers.pollIntervalSeconds shouldBe 30
+            loaded.mediaServers.requestTimeoutSeconds shouldBe 45
             loaded.mediaServers.websocketEnabled shouldBe false
             loaded.mediaServers.maxServers shouldBe 5
             loaded.mediaServers.servers.map { it.key } shouldBe listOf("HOME", "PLEX_4K", "STUDIO")
@@ -789,6 +805,7 @@ class AppConfigLoaderTest :
             home.slug shouldBe "home-plex"
             home.externalUrl shouldBe "https://app.plex.tv"
             home.pollIntervalSeconds shouldBe 15
+            home.requestTimeoutSeconds shouldBe 60
             home.websocketEnabled shouldBe true
             home.clientIdentifier shouldBe "miru-home"
 
@@ -820,6 +837,7 @@ class AppConfigLoaderTest :
                                     "MEDIA_SERVER_BROKEN_SLUG" to "bad slug!",
                                     "MEDIA_SERVER_BROKEN_EXTERNAL_URL" to "ftp://bad.example.com",
                                     "MEDIA_SERVER_BROKEN_POLL_INTERVAL_SECONDS" to "2",
+                                    "MEDIA_SERVER_BROKEN_REQUEST_TIMEOUT_SECONDS" to "999",
                                     "MEDIA_SERVER_BROKEN_WEBSOCKET_ENABLED" to "maybe",
                                 ),
                             ),
@@ -835,6 +853,7 @@ class AppConfigLoaderTest :
                     "MEDIA_SERVER_BROKEN_SLUG",
                     "MEDIA_SERVER_BROKEN_EXTERNAL_URL",
                     "MEDIA_SERVER_BROKEN_POLL_INTERVAL_SECONDS",
+                    "MEDIA_SERVER_BROKEN_REQUEST_TIMEOUT_SECONDS",
                     "MEDIA_SERVER_BROKEN_WEBSOCKET_ENABLED",
                 )
 
@@ -1159,6 +1178,7 @@ class AppConfigLoaderTest :
                     "MEDIA_SERVER_<KEY>_SLUG",
                     "MEDIA_SERVER_<KEY>_EXTERNAL_URL",
                     "MEDIA_SERVER_<KEY>_POLL_INTERVAL_SECONDS",
+                    "MEDIA_SERVER_<KEY>_REQUEST_TIMEOUT_SECONDS",
                     "MEDIA_SERVER_<KEY>_WEBSOCKET_ENABLED",
                     "MEDIA_SERVER_<KEY>_CLIENT_IDENTIFIER",
                 )

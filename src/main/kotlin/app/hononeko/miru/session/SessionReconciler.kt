@@ -15,6 +15,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.channels.ReceiveChannel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.emptyFlow
@@ -63,6 +64,15 @@ fun interface ActiveSessionsSink {
         trigger: ReconcileTrigger,
         stopped: Set<StoppedPlayback>,
     )
+
+    /**
+     * Optional fast path for a WebSocket [MediaServerEvent.PlayingEvent].
+     *
+     * When the sink already tracks this session and can apply the progress/buffering update in-place
+     * without an upstream `/status/sessions` fetch, returns `true`. Returning `false` falls back to
+     * a debounced full reconciliation.
+     */
+    suspend fun tryApplyPlayingEvent(event: MediaServerEvent.PlayingEvent): Boolean = false
 }
 
 /** Placeholder sink until the session-state engine consumes snapshots. */
@@ -87,6 +97,7 @@ class LoggingActiveSessionsSink : ActiveSessionsSink {
  * that vanish without emitting a `stopped` notification. `stopped` notifications are passed to the [sink] with the
  * next fetched sessions, so that it can tell a stream that ended from one that is briefly missing.
  */
+@Suppress("LongParameterList")
 class SessionReconciler(
     private val adapter: MediaServerAdapter,
     private val sink: ActiveSessionsSink,
@@ -97,11 +108,15 @@ class SessionReconciler(
     private val reconnectSignals: Flow<Unit> = emptyFlow(),
     private val disconnectSignals: Flow<Unit> = emptyFlow(),
     private val onReconcileOutcome: (suspend (Either<MiruError, Unit>) -> Unit)? = null,
+    private val failureBackoffBase: Duration = DEFAULT_FAILURE_BACKOFF_BASE,
+    private val maxFailureBackoff: Duration = DEFAULT_MAX_FAILURE_BACKOFF,
 ) {
     init {
         require(interval.isPositive()) { "interval must be positive" }
         require(debounceWindow.isPositive()) { "debounceWindow must be positive" }
         require(maxWait >= debounceWindow) { "maxWait must be >= debounceWindow" }
+        require(!failureBackoffBase.isNegative()) { "failureBackoffBase must be non-negative" }
+        require(maxFailureBackoff >= failureBackoffBase) { "maxFailureBackoff must be >= failureBackoffBase" }
     }
 
     private val logger = LoggerFactory.getLogger(SessionReconciler::class.java)
@@ -132,7 +147,10 @@ class SessionReconciler(
                     .filterIsInstance<MediaServerEvent.PlayingEvent>()
                     .catch { e -> logger.warn("Media server event stream failed: {}", e.message) }
                     .collect { event ->
-                        trackStop(event)
+                        val clearedStop = trackStop(event)
+                        if (!clearedStop && sink.tryApplyPlayingEvent(event)) {
+                            return@collect
+                        }
                         burst.send(Unit)
                     }
             }
@@ -148,10 +166,17 @@ class SessionReconciler(
                     .collect { triggers.send(ReconcileTrigger.DISCONNECT) }
             }
             launch(CoroutineName("session-reconciler-actor")) {
-                reconcile(ReconcileTrigger.PERIODIC)
+                var consecutiveFailures = 0
+                var trigger: ReconcileTrigger = ReconcileTrigger.PERIODIC
                 while (true) {
-                    val trigger = withTimeoutOrNull(interval) { triggers.receive() } ?: ReconcileTrigger.PERIODIC
-                    reconcile(trigger)
+                    val succeeded = reconcile(trigger)
+                    if (succeeded) {
+                        consecutiveFailures = 0
+                        trigger = withTimeoutOrNull(interval) { triggers.receive() } ?: ReconcileTrigger.PERIODIC
+                    } else {
+                        consecutiveFailures++
+                        trigger = awaitNextTriggerAfterFailure(triggers, consecutiveFailures)
+                    }
                 }
             }
         }
@@ -174,16 +199,63 @@ class SessionReconciler(
         }
     }
 
-    private fun trackStop(event: MediaServerEvent.PlayingEvent) {
+    private suspend fun awaitNextTriggerAfterFailure(
+        triggers: Channel<ReconcileTrigger>,
+        consecutiveFailures: Int,
+    ): ReconcileTrigger {
+        // Discard stale NOTIFICATION/DISCONNECT triggers buffered while the failed fetch was in flight
+        // so a slow timeout never loops immediately at +0ms; preserve RECONNECT for after cooldown.
+        val staleTrigger = triggers.tryReceive().getOrNull()
+        val deferredReconnect = staleTrigger == ReconcileTrigger.RECONNECT
+
+        val nextPeriodicInterval = computeBackedOffInterval(consecutiveFailures)
+        val cooldown = computeFailureCooldown(consecutiveFailures, nextPeriodicInterval)
+        if (cooldown.isPositive()) {
+            delay(cooldown)
+        }
+        if (deferredReconnect) {
+            return triggers.tryReceive().getOrNull() ?: ReconcileTrigger.RECONNECT
+        }
+        val remaining = (nextPeriodicInterval - cooldown).coerceAtLeast(Duration.ZERO)
+        return if (remaining.isPositive()) {
+            withTimeoutOrNull(remaining) { triggers.receive() } ?: ReconcileTrigger.PERIODIC
+        } else {
+            triggers.tryReceive().getOrNull() ?: ReconcileTrigger.PERIODIC
+        }
+    }
+
+    private fun computeBackedOffInterval(consecutiveFailures: Int): Duration {
+        if (consecutiveFailures <= 1) return interval
+        val effectiveMax = maxOf(interval, maxFailureBackoff)
+        val multiplier = 1L shl minOf(consecutiveFailures - 1, MAX_BACKOFF_SHIFT)
+        val scaledMs = interval.inWholeMilliseconds.saturatingMultiply(multiplier)
+        return minOf(effectiveMax, scaledMs.milliseconds)
+    }
+
+    private fun computeFailureCooldown(
+        consecutiveFailures: Int,
+        nextPeriodicInterval: Duration,
+    ): Duration {
+        if (!failureBackoffBase.isPositive()) return Duration.ZERO
+        val multiplier = 1L shl minOf((consecutiveFailures - 1).coerceAtLeast(0), MAX_BACKOFF_SHIFT)
+        val scaledMs = failureBackoffBase.inWholeMilliseconds.saturatingMultiply(multiplier)
+        return minOf(nextPeriodicInterval, scaledMs.milliseconds)
+    }
+
+    private fun Long.saturatingMultiply(factor: Long): Long =
+        if (factor > 0L && this > Long.MAX_VALUE / factor) Long.MAX_VALUE else this * factor
+
+    private fun trackStop(event: MediaServerEvent.PlayingEvent): Boolean =
         if (event.state == PlaybackState.STOPPED) {
             reportedStops += StoppedPlayback(event.sessionKey, event.ratingKey)
+            false
         } else {
             // Resumed, or moved on to another item: the earlier stop no longer says anything about this session.
             reportedStops.removeIf { it.sessionKey == event.sessionKey }
         }
-    }
 
-    private suspend fun reconcile(trigger: ReconcileTrigger) {
+    private suspend fun reconcile(trigger: ReconcileTrigger): Boolean {
+        var upstreamSucceeded = false
         try {
             // Taken before the fetch: a stop reported while it runs may be newer than the fetched sessions.
             val stopped = reportedStops.toSet()
@@ -197,6 +269,7 @@ class SessionReconciler(
                     notifyReconcileOutcome(error.left())
                 },
                 ifRight = { snapshots ->
+                    upstreamSucceeded = true
                     sink.onSnapshots(snapshots, trigger, stopped)
                     notifyReconcileOutcome(Unit.right())
                     // A stop is kept for as long as the server still lists the session.
@@ -210,6 +283,7 @@ class SessionReconciler(
         } catch (e: Exception) {
             logger.error("Unexpected error during session reconciliation {}", kv("trigger", trigger.name), e)
         }
+        return upstreamSucceeded
     }
 
     private suspend fun notifyReconcileOutcome(outcome: Either<MiruError, Unit>) {
@@ -226,5 +300,8 @@ class SessionReconciler(
     companion object {
         val DEFAULT_DEBOUNCE_WINDOW: Duration = 500.milliseconds
         val DEFAULT_MAX_WAIT: Duration = 2.seconds
+        val DEFAULT_FAILURE_BACKOFF_BASE: Duration = 5.seconds
+        val DEFAULT_MAX_FAILURE_BACKOFF: Duration = 60.seconds
+        private const val MAX_BACKOFF_SHIFT = 6
     }
 }

@@ -533,6 +533,7 @@ class MediaServerRegistry(
                 val options =
                     ServerRuntimeOptions(
                         pollIntervalSeconds = declared.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        requestTimeoutSeconds = declared.requestTimeoutSeconds ?: mediaServersConfig.requestTimeoutSeconds,
                         websocketEnabled = declared.websocketEnabled ?: mediaServersConfig.websocketEnabled,
                         defaultClientIdentifier = declared.clientIdentifier,
                         staticConfig =
@@ -545,6 +546,7 @@ class MediaServerRegistry(
                                 slug = declared.slug,
                                 externalUrl = declared.externalUrl,
                                 pollIntervalOverrideSeconds = declared.pollIntervalSeconds,
+                                requestTimeoutOverrideSeconds = declared.requestTimeoutSeconds,
                                 websocketEnabledOverride = declared.websocketEnabled,
                             ),
                         reservedSlugs = siblingReservedSlugs,
@@ -582,6 +584,7 @@ class MediaServerRegistry(
                 val options =
                     ServerRuntimeOptions(
                         pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        requestTimeoutSeconds = mediaServersConfig.requestTimeoutSeconds,
                         websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
                         defaultClientIdentifier = record.clientIdentifier,
                     )
@@ -620,6 +623,7 @@ class MediaServerRegistry(
                 val options =
                     ServerRuntimeOptions(
                         pollIntervalSeconds = record.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
+                        requestTimeoutSeconds = mediaServersConfig.requestTimeoutSeconds,
                         websocketEnabled = record.websocketEnabled ?: mediaServersConfig.websocketEnabled,
                         defaultClientIdentifier = record.clientIdentifier,
                     )

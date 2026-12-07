@@ -18,6 +18,7 @@ private val SUPPORTED_SERVER_TYPES = setOf("plex", "jellyfin")
 private enum class DeclaredServerField(
     val suffix: String,
 ) {
+    REQUEST_TIMEOUT_SECONDS("_REQUEST_TIMEOUT_SECONDS"),
     POLL_INTERVAL_SECONDS("_POLL_INTERVAL_SECONDS"),
     WEBSOCKET_ENABLED("_WEBSOCKET_ENABLED"),
     CLIENT_IDENTIFIER("_CLIENT_IDENTIFIER"),
@@ -75,14 +76,15 @@ data class DeclaredMediaServerConfig(
     val slug: String? = null,
     val externalUrl: String? = null,
     val pollIntervalSeconds: Int? = null,
+    val requestTimeoutSeconds: Int? = null,
     val websocketEnabled: Boolean? = null,
     val clientIdentifier: String? = null,
 ) {
     override fun toString(): String =
         "DeclaredMediaServerConfig(key=$key, serverType=$serverType, baseUrl=$baseUrl, token=***, " +
             "name=$name, slug=$slug, externalUrl=$externalUrl, " +
-            "pollIntervalSeconds=$pollIntervalSeconds, websocketEnabled=$websocketEnabled, " +
-            "clientIdentifier=$clientIdentifier)"
+            "pollIntervalSeconds=$pollIntervalSeconds, requestTimeoutSeconds=$requestTimeoutSeconds, " +
+            "websocketEnabled=$websocketEnabled, clientIdentifier=$clientIdentifier)"
 }
 
 /**
@@ -91,6 +93,7 @@ data class DeclaredMediaServerConfig(
  */
 data class MediaServersConfig(
     val pollIntervalSeconds: Int = DEFAULT_POLL_INTERVAL_SECONDS,
+    val requestTimeoutSeconds: Int = DEFAULT_REQUEST_TIMEOUT_SECONDS,
     val websocketEnabled: Boolean = true,
     val maxServers: Int = DEFAULT_MAX_SERVERS,
     val plexTvBaseUrl: String = PlexConfig.DEFAULT_PLEX_TV_BASE_URL,
@@ -98,6 +101,9 @@ data class MediaServersConfig(
 ) {
     companion object {
         const val DEFAULT_POLL_INTERVAL_SECONDS = 20
+        const val DEFAULT_REQUEST_TIMEOUT_SECONDS = 15
+        const val MIN_REQUEST_TIMEOUT_SECONDS = 5
+        const val MAX_REQUEST_TIMEOUT_SECONDS = 120
         const val DEFAULT_MAX_SERVERS = 10
         const val MIN_MAX_SERVERS = 1
         const val MAX_MAX_SERVERS = 50
@@ -118,6 +124,18 @@ internal fun parseMediaServersConfig(
     val pollSeconds = pollRaw.toIntOrNull()
     if (pollSeconds == null || pollSeconds < MIN_POLL_INTERVAL_SECONDS) {
         errors["MEDIA_SERVERS_POLL_INTERVAL_SECONDS"] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
+    }
+
+    val timeoutRaw =
+        get("MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS", "miru.mediaServers.requestTimeoutSeconds", null)
+            ?: MediaServersConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS.toString()
+    val requestTimeoutSeconds = timeoutRaw.toIntOrNull()
+    if (requestTimeoutSeconds == null ||
+        requestTimeoutSeconds !in MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS..MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS
+    ) {
+        errors["MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS"] =
+            "must be an integer between ${MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS} and " +
+            "${MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS}"
     }
 
     val wsRaw = get("MEDIA_SERVERS_WEBSOCKET_ENABLED", "miru.mediaServers.websocketEnabled", null) ?: "true"
@@ -151,6 +169,7 @@ internal fun parseMediaServersConfig(
 
     return MediaServersConfig(
         pollIntervalSeconds = pollSeconds ?: MediaServersConfig.DEFAULT_POLL_INTERVAL_SECONDS,
+        requestTimeoutSeconds = requestTimeoutSeconds ?: MediaServersConfig.DEFAULT_REQUEST_TIMEOUT_SECONDS,
         websocketEnabled = wsEnabled ?: true,
         maxServers = effectiveMaxServers,
         plexTvBaseUrl = plexTvBaseUrl,
@@ -251,6 +270,12 @@ private fun parseSingleDeclaredServer(
             fields[DeclaredServerField.POLL_INTERVAL_SECONDS],
             errors,
         )
+    val requestTimeoutSeconds =
+        parseDeclaredRequestTimeout(
+            varName(DeclaredServerField.REQUEST_TIMEOUT_SECONDS),
+            fields[DeclaredServerField.REQUEST_TIMEOUT_SECONDS],
+            errors,
+        )
     val websocketEnabled =
         parseDeclaredWebsocketEnabled(
             varName(DeclaredServerField.WEBSOCKET_ENABLED),
@@ -279,6 +304,7 @@ private fun parseSingleDeclaredServer(
             slug = slug,
             externalUrl = externalUrl,
             pollIntervalSeconds = pollIntervalSeconds,
+            requestTimeoutSeconds = requestTimeoutSeconds,
             websocketEnabled = websocketEnabled,
             clientIdentifier = clientIdentifier,
         )
@@ -351,6 +377,24 @@ private fun parseDeclaredPollInterval(
     val parsed = raw.trim().toIntOrNull()
     if (parsed == null || parsed < MIN_POLL_INTERVAL_SECONDS) {
         errors[envName] = "must be an integer >= $MIN_POLL_INTERVAL_SECONDS"
+        return null
+    }
+    return parsed
+}
+
+private fun parseDeclaredRequestTimeout(
+    envName: String,
+    raw: String?,
+    errors: MutableMap<String, String>,
+): Int? {
+    if (raw == null) return null
+    val parsed = raw.trim().toIntOrNull()
+    if (parsed == null ||
+        parsed !in MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS..MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS
+    ) {
+        errors[envName] =
+            "must be an integer between ${MediaServersConfig.MIN_REQUEST_TIMEOUT_SECONDS} and " +
+            "${MediaServersConfig.MAX_REQUEST_TIMEOUT_SECONDS}"
         return null
     }
     return parsed

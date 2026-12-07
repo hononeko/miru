@@ -27,6 +27,7 @@ data:
   {{- end }}
   LEADER_ELECTION_ENABLED: {{ .Values.leaderElection.enabled | quote }}
   MEDIA_SERVERS_POLL_INTERVAL_SECONDS: {{ .Values.mediaServers.pollIntervalSeconds | int | quote }}
+  MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS: {{ .Values.mediaServers.requestTimeoutSeconds | int | quote }}
   MEDIA_SERVERS_WEBSOCKET_ENABLED: {{ .Values.mediaServers.websocketEnabled | quote }}
   MIRU_MAX_MEDIA_SERVERS: {{ .Values.mediaServers.maxServers | int | quote }}
   {{- if .Values.mediaServers.plexTvBaseUrl }}
@@ -47,6 +48,9 @@ data:
   {{- end }}
   {{- if not (kindIs "invalid" $srv.pollIntervalSeconds) }}
   MEDIA_SERVER_{{ $k }}_POLL_INTERVAL_SECONDS: {{ $srv.pollIntervalSeconds | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" $srv.requestTimeoutSeconds) }}
+  MEDIA_SERVER_{{ $k }}_REQUEST_TIMEOUT_SECONDS: {{ $srv.requestTimeoutSeconds | int | quote }}
   {{- end }}
   {{- if not (kindIs "invalid" $srv.websocketEnabled) }}
   MEDIA_SERVER_{{ $k }}_WEBSOCKET_ENABLED: {{ $srv.websocketEnabled | quote }}

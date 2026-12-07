@@ -1385,4 +1385,68 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("timeline incremental syncs back off exponentially while upstream is failing and recover on success") {
+            runTest {
+                val dispatcher = StandardTestDispatcher(testScheduler)
+                val scope = CoroutineScope(SupervisorJob() + dispatcher)
+                val eventStream = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 32)
+                val repo = InMemoryLibraryRepository()
+                var failItems = true
+                val itemFetches = AtomicInteger(0)
+
+                val adapter =
+                    FakeMediaServerAdapter(
+                        sectionsResult = listOf(LibrarySectionInfo("6", "Movies", LibrarySectionType.MOVIE)).right(),
+                        eventsFlow = eventStream,
+                        countHandler = { _, _ -> 1.right() },
+                        itemsHandler = { _, _, _, _ ->
+                            itemFetches.incrementAndGet()
+                            if (failItems) {
+                                MiruError.UpstreamUnavailable("plex", "Request timeout has expired").left()
+                            } else {
+                                LibraryItemsPage(totalSize = 1, offset = 0, items = listOf(movieItem("m-1"))).right()
+                            }
+                        },
+                    )
+
+                val collector =
+                    LibraryStatsCollector(
+                        adapter = adapter,
+                        serverIdProvider = { "srv-1".right() },
+                        libraryRepository = repo,
+                        scope = scope,
+                        timelineDebounceWindow = 1.seconds,
+                        timelineMaxWait = 2.seconds,
+                        clock = { 1_000_000L + testScheduler.currentTime },
+                        enablePeriodicLoop = false,
+                    )
+
+                collector.start()
+                runCurrent()
+
+                // First timeline burst triggers 1 failed sync and activates 30s failure backoff.
+                eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "10", sectionId = "6"))
+                advanceTimeBy(1_500)
+                runCurrent()
+                itemFetches.get() shouldBe 1
+
+                // Second burst 5s later (inside 30s backoff) is deferred without calling upstream.
+                advanceTimeBy(5.seconds)
+                eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "11", sectionId = "6"))
+                advanceTimeBy(1_500)
+                runCurrent()
+                itemFetches.get() shouldBe 1
+
+                // After the 30s backoff expires, timeline sync resumes and resets backoff on success.
+                failItems = false
+                advanceTimeBy(30.seconds)
+                eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "12", sectionId = "6"))
+                advanceTimeBy(1_500)
+                runCurrent()
+                itemFetches.get() shouldBe 2
+
+                collector.stop()
+            }
+        }
     })

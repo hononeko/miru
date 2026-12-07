@@ -22,6 +22,7 @@ import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.StatsRollupStateTable
 import app.hononeko.miru.persistence.table.YearlyMediaRollupsTable
 import org.jetbrains.exposed.v1.core.LongColumnType
+import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.count
@@ -31,12 +32,15 @@ import org.jetbrains.exposed.v1.core.max
 import org.jetbrains.exposed.v1.core.plus
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
+import org.jetbrains.exposed.v1.core.vendors.ForUpdateOption
+import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.batchUpsert
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.LocalDate
@@ -1477,13 +1481,28 @@ internal data class RollupHistoryEntry(
     val streamProfileDimId: Int,
 )
 
-internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
-    if (entries.isEmpty()) return
-    val currentState =
+/**
+ * Loads the singleton `stats_rollup_state` row for write transactions, taking a `FOR UPDATE` row lock
+ * on PostgreSQL so concurrent play inserts, merges, server deletes, and chunked rebuild commits
+ * cannot suffer lost updates or cursor races on `stats_rollup_state` (SQLite already serializes writers).
+ */
+internal fun loadStatsRollupStateForWrite(): ResultRow? {
+    val base =
         StatsRollupStateTable
             .selectAll()
             .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .singleOrNull()
+    val query =
+        if (TransactionManager.current().db.dialect !is SQLiteDialect) {
+            base.forUpdate(ForUpdateOption.ForUpdate)
+        } else {
+            base
+        }
+    return query.singleOrNull()
+}
+
+internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
+    if (entries.isEmpty()) return
+    val currentState = loadStatsRollupStateForWrite()
     val rebuildInProgress = currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null
     val effectiveEntries =
         if (rebuildInProgress) {
@@ -1544,11 +1563,7 @@ internal fun applyRollupMerge(
     mergedStreamProfileDimId: Int,
 ) {
     val after = mergedRollupAfterRecord(previous, merged)
-    val currentState =
-        StatsRollupStateTable
-            .selectAll()
-            .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .singleOrNull()
+    val currentState = loadStatsRollupStateForWrite()
     if (currentState?.get(StatsRollupStateTable.rebuildTargetVersion) != null) {
         applyRollupMergeDuringRebuild(
             currentState = currentState,
@@ -1582,7 +1597,7 @@ internal fun applyRollupMerge(
 
 @Suppress("LongParameterList")
 private fun applyRollupMergeDuringRebuild(
-    currentState: org.jetbrains.exposed.v1.core.ResultRow,
+    currentState: ResultRow,
     previous: PlaybackHistoryRecord,
     previousDeviceDimId: Int,
     previousStreamProfileDimId: Int,
@@ -1649,12 +1664,7 @@ internal data class ServerRollupTotals(
 )
 
 internal fun snapshotServerRollupTotalsBeforeDelete(serverId: String): ServerRollupTotals? {
-    val stateExists =
-        StatsRollupStateTable
-            .select(StatsRollupStateTable.id)
-            .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .limit(1)
-            .any()
+    val stateExists = loadStatsRollupStateForWrite() != null
     if (!stateExists) return null
     val playSum = MonthlyDecisionRollupsTable.playCount.sum()
     val watchSum = MonthlyDecisionRollupsTable.watchDurationSec.sum()
@@ -1673,12 +1683,7 @@ internal fun snapshotServerRollupTotalsBeforeDelete(serverId: String): ServerRol
 
 internal fun applyRollupStateAfterServerDelete(deletedTotals: ServerRollupTotals?) {
     if (deletedTotals == null) return
-    val current =
-        StatsRollupStateTable
-            .selectAll()
-            .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .singleOrNull()
-            ?: return
+    val current = loadStatsRollupStateForWrite() ?: return
     if (current[StatsRollupStateTable.rebuildTargetVersion] != null) {
         // Server cascade deleted rows while a chunked rebuild was in progress; invalidate checkpoint
         // so the reconciler restarts cleanly from a consistent snapshot.
@@ -1712,7 +1717,7 @@ internal fun applyRollupStateAfterServerDelete(deletedTotals: ServerRollupTotals
 }
 
 private fun updateRebuildStateOnInsert(
-    current: org.jetbrains.exposed.v1.core.ResultRow,
+    current: ResultRow,
     insertedCount: Long,
     batchMaxStoppedAtMs: Long,
     deltaWatchedSec: Long,
@@ -1729,7 +1734,7 @@ private fun updateRebuildStateOnInsert(
 }
 
 private fun updateRollupStateOnInsert(
-    current: org.jetbrains.exposed.v1.core.ResultRow,
+    current: ResultRow,
     insertedCount: Long,
     batchMaxStoppedAtMs: Long,
     deltaWatchedSec: Long,
@@ -1746,7 +1751,7 @@ private fun updateRollupStateOnInsert(
 }
 
 private fun updateRollupStateOnMerge(
-    current: org.jetbrains.exposed.v1.core.ResultRow,
+    current: ResultRow,
     previous: PlaybackHistoryRecord,
     after: PlaybackHistoryRecord,
 ) {

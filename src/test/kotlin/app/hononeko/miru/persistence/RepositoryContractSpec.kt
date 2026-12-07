@@ -2708,6 +2708,30 @@ private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () ->
             afterDeleteSummary.resumed shouldBe false
             afterDeleteSummary.rowsProcessed shouldBe 11L
             ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 11L
+
+            // 4. Concurrent inserts across separate connections never lose stats_rollup_state increments
+            coroutineScope {
+                (1..16)
+                    .map { idx ->
+                        async(Dispatchers.IO) {
+                            val stoppedAt = baseMs + 2_000_000L + idx.toLong() * 1_000L
+                            ctx.history
+                                .insert(
+                                    sampleHistory(
+                                        id = "h-conc-rollup-$idx",
+                                        serverId = "srv-1",
+                                        userId = "u-1",
+                                        ratingKey = "m-conc-$idx",
+                                        title = "Concurrent Rollup $idx",
+                                        startedAtMs = stoppedAt - 1_000L,
+                                        stoppedAtMs = stoppedAt,
+                                    ).copy(watchedDurationSec = 100),
+                                ).shouldBeRight()
+                        }
+                    }.awaitAll()
+            }
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 27L
+            ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe false
         }
     }
 }

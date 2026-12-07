@@ -25,7 +25,6 @@ import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
-import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 
@@ -185,12 +184,9 @@ private suspend fun runRebuildChunks(
     }
 
 internal fun beginOrResumeRollupRebuildInTransaction(nowMs: Long): RebuildStartAction {
+    val existingState = loadStatsRollupStateForWrite()
     if (isStatsRollupStateInSync()) {
-        val state =
-            StatsRollupStateTable
-                .selectAll()
-                .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-                .single()
+        val state = checkNotNull(existingState)
         val needsEnrichmentBump = state[StatsRollupStateTable.enrichmentVersion] < CURRENT_ENRICHMENT_VERSION
         if (needsEnrichmentBump) {
             StatsRollupStateTable.update({ StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }) {
@@ -201,11 +197,6 @@ internal fun beginOrResumeRollupRebuildInTransaction(nowMs: Long): RebuildStartA
         return RebuildStartAction.AlreadyInSync(enrichmentUpdated = needsEnrichmentBump)
     }
 
-    val existingState =
-        StatsRollupStateTable
-            .selectAll()
-            .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .singleOrNull()
     if (existingState != null && canResumeRollupRebuild(existingState)) {
         return RebuildStartAction.Resumed
     }
@@ -267,12 +258,7 @@ internal fun processRollupRebuildChunkInTransaction(
     chunkSize: Int,
     nowMs: Long,
 ): RebuildChunkOutcome {
-    val state =
-        StatsRollupStateTable
-            .selectAll()
-            .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
-            .singleOrNull()
-            ?: return RebuildChunkOutcome.Interrupted
+    val state = loadStatsRollupStateForWrite() ?: return RebuildChunkOutcome.Interrupted
     if (state[StatsRollupStateTable.rebuildTargetVersion] != STATS_ROLLUP_VERSION) {
         return RebuildChunkOutcome.Interrupted
     }

@@ -9,6 +9,7 @@ import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
 import app.hononeko.miru.analytics.patterns.WrappedPatternContext
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
+import app.hononeko.miru.analytics.patterns.resolvedMediaDedupeKey
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
@@ -74,7 +75,7 @@ internal data class StoredWrappedPattern(
 ) {
     fun resolvedDedupeKey(): String? =
         dedupeKey
-            ?: mediaRef?.let { "${it.mediaType.lowercase()}:${it.title.trim().lowercase()}" }
+            ?: mediaRef?.let { resolvedMediaDedupeKey(it.mediaType, it.title, it.year) }
 
     fun toDto(
         mediaAvailability: Map<Pair<String?, String>, Boolean>,

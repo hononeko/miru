@@ -667,4 +667,43 @@ class PersonalHighlightsServiceTest :
             }
             backfillSets.size shouldBeGreaterThan 1
         }
+
+        test("deduplicates year-tagged movie across cached seasonal and evergreen snapshot pools") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Halloween (1978) triggers Last Halloween (explicit dedupeKey) + Night Owl (mediaRef fallback with year)
+            history.insert(seedHighlightPlay("p-h1", "srv-1", "u-1", "rk-h1", "Halloween", "2025-10-31T21:00:00Z", 1978)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-no", "srv-1", "u-1", "rk-h1", "Halloween", "2026-10-14T06:30:00Z", 1978)).shouldBeRight()
+            history.insert(seedHighlightPlay("p-alt", "srv-1", "u-1", "rk-alt", "Alien", "2026-10-13T18:00:00Z", 1979)).shouldBeRight()
+
+            var nowMs = Instant.parse("2026-10-15T15:00:00Z").toEpochMilli()
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = library,
+                    clock = { nowMs },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            // Verify across multiple local days from the cached snapshot payload
+            for (day in 15..25) {
+                nowMs = Instant.parse("2026-10-${day.toString().padStart(2, '0')}T15:00:00Z").toEpochMilli()
+                val resp = service.getCurrentHighlights(alice).shouldBeRight()
+                resp.patterns.first().kind shouldBe "timely_halloween_last_year"
+                resp.patterns.none { it.kind == "night_owl" } shouldBe true
+            }
+        }
     })

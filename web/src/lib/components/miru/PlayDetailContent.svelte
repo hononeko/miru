@@ -90,7 +90,11 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
-				width={160}
+				width={isTrack ? 80 : 64}
+				height={isTrack ? 80 : 96}
+				aspect={isTrack ? 'square' : 'poster'}
+				sizes={isTrack ? '80px' : '64px'}
+				eager
 				class={isTrack ? 'h-20 w-20' : 'h-24 w-16'}
 			/>
 		</button>

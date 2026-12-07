@@ -489,6 +489,9 @@
 					alt=""
 					fallbackLabel={detail!.user.displayName || detail!.user.username}
 					variant="avatar"
+					width={56}
+					height={56}
+					eager
 					class="h-12 w-12 text-lg sm:h-14 sm:w-14 sm:text-xl"
 				/>
 			{/snippet}

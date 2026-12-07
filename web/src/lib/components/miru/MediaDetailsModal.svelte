@@ -27,6 +27,12 @@
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner } from '$lib/motion';
+	import {
+		BACKDROP_SRCSET_BUCKETS,
+		DEFAULT_BACKDROP_WIDTH,
+		buildMediaArtworkSrcSet,
+		buildProxiedImageUrl
+	} from '$lib/artwork';
 	import { evictCachedImageUrl, isCachedImageUrl, markCachedImageUrl } from '$lib/routeCache';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
@@ -233,17 +239,19 @@
 
 	const heroBackdropSrc = $derived.by(() => {
 		if (!heroBackdrop) return null;
-		const sid = data?.serverId?.trim();
-		const params = new URLSearchParams();
-		if (sid && !heroBackdrop.includes('serverId=')) {
-			params.set('serverId', sid);
-		}
-		if (!heroBackdrop.includes('w=')) {
-			params.set('w', '960');
-		}
-		const qs = params.toString();
-		if (!qs) return heroBackdrop;
-		return heroBackdrop.includes('?') ? `${heroBackdrop}&${qs}` : `${heroBackdrop}?${qs}`;
+		return buildProxiedImageUrl(heroBackdrop, {
+			serverId: data?.serverId,
+			width: DEFAULT_BACKDROP_WIDTH,
+			quantizeWidth: true
+		});
+	});
+
+	const heroBackdropSrcSet = $derived.by(() => {
+		if (!heroBackdrop) return undefined;
+		return buildMediaArtworkSrcSet(heroBackdrop, {
+			serverId: data?.serverId,
+			buckets: BACKDROP_SRCSET_BUCKETS
+		});
 	});
 
 	const backdropCached = $derived(heroBackdropSrc !== null && isCachedImageUrl(heroBackdropSrc));
@@ -661,8 +669,14 @@
 					<img
 						bind:this={backdropImgEl}
 						src={currentSrc}
+						srcset={heroBackdropSrcSet}
+						sizes={heroBackdropSrcSet ? '(min-width: 672px) 672px, 100vw' : undefined}
 						alt=""
 						aria-hidden="true"
+						width={960}
+						height={540}
+						loading="eager"
+						fetchpriority="high"
 						decoding="async"
 						onload={(e) => handleBackdropLoad(e.currentTarget as HTMLImageElement, currentSrc, currentBackdrop)}
 						onerror={() => {
@@ -691,7 +705,12 @@
 							alt={data.title}
 							fallbackLabel={data.title}
 							variant="poster"
+							width={isMusicMedia ? 136 : 102}
+							height={isMusicMedia ? 136 : 152}
+							aspect={isMusicMedia ? 'square' : 'poster'}
+							sizes={isMusicMedia ? '(min-width: 640px) 136px, 96px' : '(min-width: 640px) 102px, 76px'}
 							eager
+							fetchpriority="high"
 							class={cn(
 								'shrink-0 shadow-sm',
 								isMusicMedia

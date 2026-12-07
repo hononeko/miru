@@ -910,6 +910,8 @@
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
+						width={36}
+						height={36}
 						class="h-9 w-9 text-xs"
 					/>
 				</a>
@@ -982,6 +984,8 @@
 							alt=""
 							fallbackLabel={principalLabel}
 							variant="avatar"
+							width={32}
+							height={32}
 							class={cn(
 								'h-8 w-8 shrink-0 text-xs ring-1 transition-shadow duration-150 motion-reduce:transition-none',
 								profileRouteActive ? 'ring-primary' : 'ring-border group-hover:ring-border-strong'
@@ -1250,6 +1254,8 @@
 						alt=""
 						fallbackLabel={principalLabel}
 						variant="avatar"
+						width={22}
+						height={22}
 						class={cn(
 							'h-[22px] w-[22px] text-xs leading-none transition-colors duration-150 motion-reduce:transition-none',
 							mobileProfileActive

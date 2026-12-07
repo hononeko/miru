@@ -327,9 +327,27 @@ describe('MediaDetailsModal', () => {
 
 		const poster = screen.getByRole('img', { name: 'Ozymandias' });
 		expect(poster.getAttribute('loading')).toBe('eager');
+		expect(poster.getAttribute('fetchpriority')).toBe('high');
 		expect(poster.getAttribute('decoding')).toBe('async');
+		expect(poster.getAttribute('width')).toBe('102');
+		expect(poster.getAttribute('height')).toBe('152');
+		expect(poster.getAttribute('sizes')).toBe('(min-width: 640px) 102px, 76px');
+		expect(poster.getAttribute('srcset')).toContain('w=160 160w');
+		expect(poster.getAttribute('srcset')).toContain('w=320 320w');
 
 		const backdrop = container.querySelector<HTMLImageElement>('img[aria-hidden="true"]')!;
+		expect(backdrop.getAttribute('loading')).toBe('eager');
+		expect(backdrop.getAttribute('fetchpriority')).toBe('high');
+		expect(backdrop.getAttribute('width')).toBe('960');
+		expect(backdrop.getAttribute('height')).toBe('540');
+		expect(backdrop.getAttribute('sizes')).toBe('(min-width: 672px) 672px, 100vw');
+		expect(backdrop.getAttribute('srcset')).toBe(
+			[
+				'/api/v1/media/fresh-art/art?w=640 640w',
+				'/api/v1/media/fresh-art/art?w=960 960w',
+				'/api/v1/media/fresh-art/art?w=1280 1280w'
+			].join(', ')
+		);
 		expect(backdrop.className).toContain('opacity-0');
 		await fireEvent.load(backdrop);
 		expect(backdrop.className).toContain('opacity-25');

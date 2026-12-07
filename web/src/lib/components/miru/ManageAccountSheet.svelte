@@ -42,6 +42,7 @@
 		suggestUsernameFromMediaUser
 	} from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
 	import { cn, validatePassword } from '$lib/utils';
@@ -618,16 +619,22 @@
 		const current = target;
 		if (!current || avatarBusy) return;
 		formError = null;
-		const validationMsg = validateAvatarFile(file);
-		if (validationMsg) {
-			formError = validationMsg;
+		const sourceValidationMsg = validateAvatarSourceFile(file);
+		if (sourceValidationMsg) {
+			formError = sourceValidationMsg;
 			return;
 		}
 		avatarBusy = true;
 		try {
+			const preparedFile = await optimizeAvatarFile(file);
+			const validationMsg = validateAvatarFile(preparedFile);
+			if (validationMsg) {
+				formError = validationMsg;
+				return;
+			}
 			const updated = await uploadBinaryAvatar<AccountResponse>(
 				`/api/v1/admin/accounts/${encodeURIComponent(current.id)}/avatar`,
-				file
+				preparedFile
 			);
 			await applyLiveAccountUpdate(
 				updated,
@@ -865,6 +872,9 @@
 											alt=""
 											fallbackLabel={targetLabel}
 											variant="avatar"
+											width={40}
+											height={40}
+											eager
 											class="h-10 w-10 text-sm"
 										/>
 										<Popover.Root
@@ -933,6 +943,9 @@
 										alt=""
 										fallbackLabel={targetLabel}
 										variant="avatar"
+										width={40}
+										height={40}
+										eager
 										class="mt-0.5 h-10 w-10 shrink-0 text-sm"
 									/>
 								{/if}
@@ -1168,7 +1181,7 @@
 												{#if avatarDragOver}
 													Drop image to upload as the new avatar.
 												{:else}
-													PNG, JPEG, or WebP · up to 512 KiB
+													PNG, JPEG, or WebP · up to 512 KiB (larger images are resized automatically)
 												{/if}
 											</p>
 										</div>

@@ -162,6 +162,8 @@
 							alt={displayUser}
 							fallbackLabel={displayUser}
 							variant="avatar"
+							width={24}
+							height={24}
 							class="h-6 w-6 text-xs"
 						/>
 						<span class="truncate font-heading font-semibold text-fg-primary">{displayUser}</span>

@@ -226,7 +226,10 @@
 				alt={titles.primary}
 				fallbackLabel={titles.primary}
 				variant="poster"
-				width={160}
+				width={isTrack ? 88 : 70}
+				height={isTrack ? 88 : 104}
+				aspect={isTrack ? 'square' : 'poster'}
+				sizes={isTrack ? '(min-width: 640px) 88px, 80px' : '(min-width: 640px) 70px, 64px'}
 				eager
 				fetchpriority="high"
 				class={cn(
@@ -295,6 +298,8 @@
 						alt={displayUser}
 						fallbackLabel={displayUser}
 						variant="avatar"
+						width={24}
+						height={24}
 						eager
 						class="h-6 w-6 text-xs"
 					/>

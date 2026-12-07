@@ -6,7 +6,11 @@ import app.hononeko.miru.adapter.PlayerPlatformNormalizer
 import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
+import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
+import app.hononeko.miru.persistence.table.HistoryMediaDimTable
+import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyMediaRollupsTable
@@ -1377,7 +1381,7 @@ internal fun reconcileStatsRollupsInTransaction(
     var hasFlushed = false
 
     val query =
-        PlaybackHistoryTable
+        playbackHistoryWithDimensions()
             .select(
                 PlaybackHistoryTable.serverId,
                 PlaybackHistoryTable.userId,
@@ -1398,33 +1402,53 @@ internal fun reconcileStatsRollupsInTransaction(
                 PlaybackHistoryTable.playerProduct,
                 PlaybackHistoryTable.playerName,
                 PlaybackHistoryTable.stoppedAtMs,
+                HistoryMediaDimTable.id,
+                HistoryMediaDimTable.mediaType,
+                HistoryMediaDimTable.title,
+                HistoryMediaDimTable.grandparentTitle,
+                HistoryMediaDimTable.year,
+                HistoryMediaDimTable.librarySectionKey,
+                HistoryMediaDimTable.durationMs,
+                HistoryStreamProfileDimTable.id,
+                HistoryStreamProfileDimTable.streamDecision,
+                HistoryStreamProfileDimTable.videoDecision,
+                HistoryStreamProfileDimTable.audioDecision,
+                HistoryStreamProfileDimTable.hwTranscode,
+                HistoryDeviceDimTable.id,
+                HistoryDeviceDimTable.playerPlatform,
+                HistoryDeviceDimTable.playerProduct,
+                HistoryDeviceDimTable.playerName,
             ).fetchSize(REBUILD_STREAM_FETCH_SIZE)
 
     for (row in query) {
         val watchedSec = row[PlaybackHistoryTable.watchedDurationSec]
         val completionPercent = row[PlaybackHistoryTable.completionPercent]
         val stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
+        val hasMedia = row.getOrNull(HistoryMediaDimTable.id) != null
+        val hasProfile = row.getOrNull(HistoryStreamProfileDimTable.id) != null
+        val hasDevice = row.getOrNull(HistoryDeviceDimTable.id) != null
         batch.addRow(
             serverId = row[PlaybackHistoryTable.serverId],
             userId = row[PlaybackHistoryTable.userId],
-            mediaType = row[PlaybackHistoryTable.mediaType],
-            title = row[PlaybackHistoryTable.title],
-            grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
-            year = row[PlaybackHistoryTable.year],
-            librarySectionKey = row[PlaybackHistoryTable.librarySectionKey],
-            durationMs = row[PlaybackHistoryTable.durationMs],
+            mediaType = if (hasMedia) row[HistoryMediaDimTable.mediaType] else row[PlaybackHistoryTable.mediaType],
+            title = if (hasMedia) row[HistoryMediaDimTable.title] else row[PlaybackHistoryTable.title],
+            grandparentTitle = if (hasMedia) row[HistoryMediaDimTable.grandparentTitle] else row[PlaybackHistoryTable.grandparentTitle],
+            year = if (hasMedia) row[HistoryMediaDimTable.year] else row[PlaybackHistoryTable.year],
+            librarySectionKey = if (hasMedia) row[HistoryMediaDimTable.librarySectionKey] else row[PlaybackHistoryTable.librarySectionKey],
+            durationMs = if (hasMedia) row[HistoryMediaDimTable.durationMs] else row[PlaybackHistoryTable.durationMs],
             watchedDurationSec = watchedSec,
             completionPercent = completionPercent,
             isWatched = row[PlaybackHistoryTable.isWatched],
-            streamDecision = row[PlaybackHistoryTable.streamDecision],
-            hwTranscode = row[PlaybackHistoryTable.hwTranscode],
-            playerPlatform = row[PlaybackHistoryTable.playerPlatform],
-            playerProduct = row[PlaybackHistoryTable.playerProduct],
-            playerName = row[PlaybackHistoryTable.playerName],
+            streamDecision =
+                if (hasProfile) row[HistoryStreamProfileDimTable.streamDecision] else row[PlaybackHistoryTable.streamDecision],
+            hwTranscode = if (hasProfile) row[HistoryStreamProfileDimTable.hwTranscode] else row[PlaybackHistoryTable.hwTranscode],
+            playerPlatform = if (hasDevice) row[HistoryDeviceDimTable.playerPlatform] else row[PlaybackHistoryTable.playerPlatform],
+            playerProduct = if (hasDevice) row[HistoryDeviceDimTable.playerProduct] else row[PlaybackHistoryTable.playerProduct],
+            playerName = if (hasDevice) row[HistoryDeviceDimTable.playerName] else row[PlaybackHistoryTable.playerName],
             stoppedAtMs = stoppedAtMs,
             sign = 1,
-            videoDecision = row[PlaybackHistoryTable.videoDecision],
-            audioDecision = row[PlaybackHistoryTable.audioDecision],
+            videoDecision = if (hasProfile) row[HistoryStreamProfileDimTable.videoDecision] else row[PlaybackHistoryTable.videoDecision],
+            audioDecision = if (hasProfile) row[HistoryStreamProfileDimTable.audioDecision] else row[PlaybackHistoryTable.audioDecision],
         )
         rebuiltCount++
         val currentMax = rebuiltMaxStopped

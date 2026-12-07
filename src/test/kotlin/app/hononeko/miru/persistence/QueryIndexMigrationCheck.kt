@@ -145,6 +145,12 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("media_dim_id ASC", "stopped_at_ms DESC")
         indexColumns(handle, "idx_playback_history_missing_media_dim") shouldContainExactly
             listOf("id ASC")
+        indexColumns(handle, "idx_history_media_dim_episode_show_key").size shouldBe 1
+        indexColumns(handle, "idx_history_media_dim_movie_key").size shouldBe 2
+        indexColumns(handle, "idx_history_media_dim_server_section") shouldContainExactly
+            listOf("server_id ASC", "library_section_key ASC")
+        indexColumns(handle, "idx_playback_history_rating_key") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_primary_transcode_cause") shouldContainExactly emptyList()
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

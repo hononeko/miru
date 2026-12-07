@@ -63,16 +63,21 @@ import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
 import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.repository.toClientStatsRow
 import app.hononeko.miru.persistence.repository.toOverviewStatsRow
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryStatsRow
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
+import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
+import app.hononeko.miru.persistence.table.HistoryMediaDimTable
+import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import arrow.core.Either
 import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.Expression
 import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.IColumnType
+import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
@@ -91,6 +96,7 @@ import org.jetbrains.exposed.v1.core.neq
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.selectAll
 
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val MILLIS_PER_UTC_HOUR = 3_600_000L
@@ -755,48 +761,9 @@ class ExposedAnalyticsQueryRepository(
 
         return readDatabase.exposedReadQuery("playback_history_stream_stats") {
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
-            PlaybackHistoryTable
-                .select(
-                    PlaybackHistoryTable.serverId,
-                    PlaybackHistoryTable.userId,
-                    PlaybackHistoryTable.mediaType,
-                    PlaybackHistoryTable.ratingKey,
-                    PlaybackHistoryTable.title,
-                    PlaybackHistoryTable.parentTitle,
-                    PlaybackHistoryTable.grandparentTitle,
-                    PlaybackHistoryTable.thumbPath,
-                    PlaybackHistoryTable.librarySectionKey,
-                    PlaybackHistoryTable.watchedDurationSec,
-                    PlaybackHistoryTable.streamDecision,
-                    PlaybackHistoryTable.hwTranscode,
-                    PlaybackHistoryTable.playerPlatform,
-                    PlaybackHistoryTable.playerProduct,
-                    PlaybackHistoryTable.stoppedAtMs,
-                    PlaybackHistoryTable.completionPercent,
-                    PlaybackHistoryTable.isWatched,
-                    PlaybackHistoryTable.videoDecision,
-                    PlaybackHistoryTable.audioDecision,
-                    PlaybackHistoryTable.videoCodec,
-                    PlaybackHistoryTable.audioCodec,
-                    PlaybackHistoryTable.videoResolution,
-                    PlaybackHistoryTable.playerName,
-                    PlaybackHistoryTable.startedAtMs,
-                    PlaybackHistoryTable.transcodeVideoCodec,
-                    PlaybackHistoryTable.transcodeAudioCodec,
-                    PlaybackHistoryTable.container,
-                    PlaybackHistoryTable.transcodeContainer,
-                    PlaybackHistoryTable.subtitleDecision,
-                    PlaybackHistoryTable.subtitleCodec,
-                    PlaybackHistoryTable.transcodeVideoResolution,
-                    PlaybackHistoryTable.audioChannels,
-                    PlaybackHistoryTable.transcodeAudioChannels,
-                    PlaybackHistoryTable.hdrToneMapped,
-                    PlaybackHistoryTable.serverTranscodeReasons,
-                    PlaybackHistoryTable.primaryTranscodeCause,
-                    PlaybackHistoryTable.transcodeCauses,
-                    PlaybackHistoryTable.durationMs,
-                    PlaybackHistoryTable.year,
-                ).where { condition }
+            playbackHistoryWithDimensions()
+                .selectAll()
+                .where { condition }
                 .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row -> onRow(row.toPlaybackHistoryStatsRow()) }
@@ -817,7 +784,13 @@ class ExposedAnalyticsQueryRepository(
         return readDatabase.exposedReadQuery("playback_history_stream_overview_stats") {
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
-                .select(
+                .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                .join(
+                    HistoryStreamProfileDimTable,
+                    JoinType.LEFT,
+                    PlaybackHistoryTable.streamProfileDimId,
+                    HistoryStreamProfileDimTable.id,
+                ).select(
                     PlaybackHistoryTable.userId,
                     PlaybackHistoryTable.mediaType,
                     PlaybackHistoryTable.ratingKey,
@@ -828,6 +801,15 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.streamDecision,
                     PlaybackHistoryTable.hwTranscode,
                     PlaybackHistoryTable.stoppedAtMs,
+                    HistoryMediaDimTable.id,
+                    HistoryMediaDimTable.mediaType,
+                    HistoryMediaDimTable.ratingKey,
+                    HistoryMediaDimTable.title,
+                    HistoryMediaDimTable.grandparentTitle,
+                    HistoryMediaDimTable.thumbPath,
+                    HistoryStreamProfileDimTable.id,
+                    HistoryStreamProfileDimTable.streamDecision,
+                    HistoryStreamProfileDimTable.hwTranscode,
                 ).where { condition }
                 .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
@@ -849,7 +831,13 @@ class ExposedAnalyticsQueryRepository(
         return readDatabase.exposedReadQuery("playback_history_stream_client_stats") {
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
-                .select(
+                .join(HistoryDeviceDimTable, JoinType.LEFT, PlaybackHistoryTable.deviceDimId, HistoryDeviceDimTable.id)
+                .join(
+                    HistoryStreamProfileDimTable,
+                    JoinType.LEFT,
+                    PlaybackHistoryTable.streamProfileDimId,
+                    HistoryStreamProfileDimTable.id,
+                ).select(
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.streamDecision,
                     PlaybackHistoryTable.videoDecision,
@@ -865,6 +853,22 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.playerName,
                     PlaybackHistoryTable.playerPlatform,
                     PlaybackHistoryTable.mediaType,
+                    HistoryDeviceDimTable.id,
+                    HistoryDeviceDimTable.playerProduct,
+                    HistoryDeviceDimTable.playerName,
+                    HistoryDeviceDimTable.playerPlatform,
+                    HistoryStreamProfileDimTable.id,
+                    HistoryStreamProfileDimTable.streamDecision,
+                    HistoryStreamProfileDimTable.videoDecision,
+                    HistoryStreamProfileDimTable.audioDecision,
+                    HistoryStreamProfileDimTable.subtitleDecision,
+                    HistoryStreamProfileDimTable.videoCodec,
+                    HistoryStreamProfileDimTable.audioCodec,
+                    HistoryStreamProfileDimTable.transcodeVideoCodec,
+                    HistoryStreamProfileDimTable.transcodeAudioCodec,
+                    HistoryStreamProfileDimTable.container,
+                    HistoryStreamProfileDimTable.transcodeContainer,
+                    HistoryStreamProfileDimTable.mediaType,
                 ).where { condition }
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row -> onRow(row.toClientStatsRow()) }
@@ -1110,6 +1114,7 @@ class ExposedAnalyticsQueryRepository(
         return readDatabase.exposedReadQuery("playback_history_stream_daily_media_plays") {
             val condition = buildStatsCondition(serverId, userIds, fromMs, toMs)
             PlaybackHistoryTable
+                .join(HistoryMediaDimTable, JoinType.LEFT, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
                 .select(
                     PlaybackHistoryTable.id,
                     PlaybackHistoryTable.serverId,
@@ -1121,18 +1126,26 @@ class ExposedAnalyticsQueryRepository(
                     PlaybackHistoryTable.thumbPath,
                     PlaybackHistoryTable.watchedDurationSec,
                     PlaybackHistoryTable.stoppedAtMs,
+                    HistoryMediaDimTable.id,
+                    HistoryMediaDimTable.mediaType,
+                    HistoryMediaDimTable.ratingKey,
+                    HistoryMediaDimTable.title,
+                    HistoryMediaDimTable.grandparentTitle,
+                    HistoryMediaDimTable.thumbPath,
                 ).where { condition }
                 .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
                 .fetchSize(STATS_STREAM_FETCH_SIZE)
                 .forEach { row ->
+                    val hasMedia = row.getOrNull(HistoryMediaDimTable.id) != null
                     onRow(
                         DailyMediaPlayRow(
                             userId = row[PlaybackHistoryTable.userId],
-                            mediaType = row[PlaybackHistoryTable.mediaType],
-                            ratingKey = row[PlaybackHistoryTable.ratingKey],
-                            title = row[PlaybackHistoryTable.title],
-                            grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
-                            thumbPath = row[PlaybackHistoryTable.thumbPath],
+                            mediaType = if (hasMedia) row[HistoryMediaDimTable.mediaType] else row[PlaybackHistoryTable.mediaType],
+                            ratingKey = if (hasMedia) row[HistoryMediaDimTable.ratingKey] else row[PlaybackHistoryTable.ratingKey],
+                            title = if (hasMedia) row[HistoryMediaDimTable.title] else row[PlaybackHistoryTable.title],
+                            grandparentTitle =
+                                if (hasMedia) row[HistoryMediaDimTable.grandparentTitle] else row[PlaybackHistoryTable.grandparentTitle],
+                            thumbPath = if (hasMedia) row[HistoryMediaDimTable.thumbPath] else row[PlaybackHistoryTable.thumbPath],
                             watchedDurationSec = row[PlaybackHistoryTable.watchedDurationSec],
                             stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs],
                             serverId = row[PlaybackHistoryTable.serverId],

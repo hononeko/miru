@@ -1252,6 +1252,17 @@ class PerformanceHotPathOptimizationTest :
                         "SELECT id FROM history_media_dim " +
                             "WHERE media_type = 'episode' AND grandparent_title IS NOT NULL AND LOWER(grandparent_title) = 'show 1'",
                     ) shouldContain "idx_history_media_dim_type_grandparent"
+
+                    explain(
+                        "SELECT id, thumb_path FROM history_media_dim " +
+                            "WHERE LOWER(media_type) = 'episode' " +
+                            "AND LOWER(COALESCE(NULLIF(TRIM(grandparent_title), ''), TRIM(title))) = 'show 1'",
+                    ) shouldContain "idx_history_media_dim_episode_show_key"
+
+                    explain(
+                        "SELECT id, thumb_path FROM history_media_dim " +
+                            "WHERE LOWER(media_type) = 'movie' AND LOWER(TRIM(title)) = 'movie 1' AND COALESCE(year, 0) = 2020",
+                    ) shouldContain "idx_history_media_dim_movie_key"
                 } finally {
                     handle.close()
                 }

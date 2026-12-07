@@ -29,7 +29,38 @@ private const val NON_BLANK_THUMB_SQL = "thumb_path IS NOT NULL AND TRIM(thumb_p
 private const val ASCII_MAX = 127
 private const val SECONDS_PER_HOUR = 3_600.0
 private const val REWATCH_RATING_KEY_CHUNK_SIZE = 500
+private const val MEDIA_DIM_LOOKUP_CHUNK_SIZE = 500
+private const val RECENT_META_SCAN_LIMIT = 2_500
+private const val RECENT_META_FETCH_SIZE = 250
 private const val PERSONAL_VIEWER_KEY = "__personal__"
+
+private fun effMedia(
+    col: String,
+    p: String = "p",
+    m: String = "m",
+): String = "CASE WHEN $p.media_dim_id IS NOT NULL THEN $m.$col ELSE $p.$col END"
+
+private fun effDevice(
+    col: String,
+    p: String = "p",
+    d: String = "d",
+): String = "CASE WHEN $p.device_dim_id IS NOT NULL THEN $d.$col ELSE $p.$col END"
+
+private fun effProfile(
+    col: String,
+    p: String = "p",
+    s: String = "s",
+): String = "CASE WHEN $p.stream_profile_dim_id IS NOT NULL THEN $s.$col ELSE $p.$col END"
+
+private fun hasMissingMediaDimSql(jdbc: Connection): Boolean =
+    jdbc.prepareStatement("SELECT 1 FROM playback_history WHERE media_dim_id IS NULL LIMIT 1").use { stmt ->
+        stmt.executeQuery().use { rs -> rs.next() }
+    }
+
+private fun hasAnyMediaDimSql(jdbc: Connection): Boolean =
+    jdbc.prepareStatement("SELECT 1 FROM history_media_dim LIMIT 1").use { stmt ->
+        stmt.executeQuery().use { rs -> rs.next() }
+    }
 
 internal data class StatsQueryScope(
     val serverId: String?,
@@ -64,7 +95,7 @@ private data class RankedRewatchKey(
     val uniqueRewatchers: Int?,
 )
 
-private data class LatestPlayMeta(
+internal data class LatestPlayMeta(
     val serverId: String,
     val ratingKey: String,
     val mediaType: String,
@@ -189,11 +220,14 @@ private fun foldPartialDecisionsSql(
     partial: TimeRange,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
     val sql =
-        "SELECT stream_decision, video_decision, audio_decision, hw_transcode, media_type, " +
-            "watched_duration_sec, is_watched, completion_percent " +
-            "FROM playback_history ${filter.whereSql}"
+        "SELECT ${effProfile("stream_decision")}, ${effProfile("video_decision")}, " +
+            "${effProfile("audio_decision")}, ${effProfile("hw_transcode")}, ${effProfile("media_type")}, " +
+            "p.watched_duration_sec, p.is_watched, p.completion_percent " +
+            "FROM playback_history p " +
+            "LEFT JOIN history_stream_profile_dim s ON s.id = p.stream_profile_dim_id " +
+            filter.whereSql
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
@@ -461,10 +495,15 @@ private fun foldPartialMonthlyDimensionsSql(
     libraries: MutableMap<Pair<String, String?>, LongArray>,
     playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
     val sql =
-        "SELECT server_id, library_section_key, player_platform, player_product, player_name, watched_duration_sec " +
-            "FROM playback_history ${filter.whereSql}"
+        "SELECT p.server_id, ${effMedia("library_section_key")}, " +
+            "${effDevice("player_platform")}, ${effDevice("player_product")}, ${effDevice("player_name")}, " +
+            "p.watched_duration_sec " +
+            "FROM playback_history p " +
+            "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "LEFT JOIN history_device_dim d ON d.id = p.device_dim_id " +
+            filter.whereSql
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
@@ -1182,17 +1221,20 @@ private fun foldPartialRewatchMoviesSql(
     isPersonal: Boolean,
     target: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
-    val clauses = mutableListOf("LOWER(p.media_type) = 'movie'")
+    val clauses = mutableListOf("LOWER(${effMedia("media_type")}) = 'movie'")
     val params = mutableListOf<Any>()
     appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         if (isPersonal) {
-            "SELECT p.title, p.year, p.duration_ms, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p $whereSql"
-        } else {
-            "SELECT p.title, p.year, COALESCE(amu.account_id, p.user_id), p.duration_ms, p.watched_duration_sec, p.is_watched " +
+            "SELECT ${effMedia("title")}, ${effMedia("year")}, ${effMedia("duration_ms")}, p.watched_duration_sec, p.is_watched " +
                 "FROM playback_history p " +
+                "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id $whereSql"
+        } else {
+            "SELECT ${effMedia("title")}, ${effMedia("year")}, COALESCE(amu.account_id, p.user_id), " +
+                "${effMedia("duration_ms")}, p.watched_duration_sec, p.is_watched " +
+                "FROM playback_history p " +
+                "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
                 "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
         }
     jdbc.prepareStatement(sql).use { stmt ->
@@ -1227,24 +1269,35 @@ private fun collectRewatchedNonMovies(
 ): List<RankedRewatchKey> {
     val isPersonal = scope.userIds != null
     val watchedTrue = watchedTrueSql(jdbc)
+    val mode = resolveMediaDimReadMode(jdbc)
+    val mediaTypeFilter = "LOWER(${mode.mediaColSql("media_type")}) NOT IN ('movie', 'track')"
+    val mediaJoinSql =
+        when (mode) {
+            MediaDimReadMode.DIM_ONLY -> "JOIN history_media_dim m ON m.id = p.media_dim_id "
+            MediaDimReadMode.LEGACY_ONLY -> ""
+            MediaDimReadMode.MIXED -> "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id "
+        }
 
     // Stage 1: Partial covering index scan on is_watched = TRUE for non-movie video media (music is not "rewatched")
-    val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue", "LOWER(p.media_type) NOT IN ('movie', 'track')")
+    val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue", mediaTypeFilter)
     val stage1Params = mutableListOf<Any>()
     appendHistoryScopeClauses(stage1Clauses, stage1Params, scope, prefix = "p.")
     val stage1Where = "WHERE ${stage1Clauses.joinToString(" AND ")}"
     val stage1Sql =
         if (isPersonal) {
-            "SELECT p.server_id, p.rating_key FROM playback_history p $stage1Where GROUP BY p.server_id, p.rating_key HAVING COUNT(*) >= 2"
+            "SELECT p.server_id, p.rating_key FROM playback_history p " +
+                mediaJoinSql +
+                "$stage1Where GROUP BY p.server_id, p.rating_key HAVING COUNT(*) >= 2"
         } else {
             "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) " +
                 "FROM playback_history p " +
+                mediaJoinSql +
                 "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
                 "$stage1Where GROUP BY p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id) HAVING COUNT(*) >= 2"
         }
 
     val candidatePairs = HashMap<String, MutableSet<String>>()
-    val distinctRatingKeys = LinkedHashSet<String>()
+    val ratingKeysByServer = LinkedHashMap<String, LinkedHashSet<String>>()
     jdbc.prepareStatement(stage1Sql).use { stmt ->
         bindParams(stmt, stage1Params, startIndex = 1)
         stmt.executeQuery().use { rs ->
@@ -1254,16 +1307,18 @@ private fun collectRewatchedNonMovies(
                 val viewer = if (isPersonal) PERSONAL_VIEWER_KEY else rs.getString(3)
                 val scopedKey = encodeServerRatingKey(sid, rk)
                 candidatePairs.getOrPut(scopedKey) { HashSet() }.add(viewer)
-                distinctRatingKeys += rk
+                ratingKeysByServer.getOrPut(sid) { LinkedHashSet() }.add(rk)
             }
         }
     }
     if (candidatePairs.isEmpty()) return emptyList()
 
-    // Stage 2: Full watch_ratio_bp verification for candidate (server_id, rating_key, viewer) tuples
+    // Stage 2: Full watch_ratio_bp verification per server using idx_playback_history_server_rating_stopped
     val totals = HashMap<String, MutableMap<String, LongArray>>()
-    for (chunk in distinctRatingKeys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
-        foldRewatchedNonMovieChunk(jdbc, scope, isPersonal, chunk, candidatePairs, totals)
+    for ((serverId, ratingKeys) in ratingKeysByServer) {
+        for (chunk in ratingKeys.chunked(REWATCH_RATING_KEY_CHUNK_SIZE)) {
+            foldRewatchedNonMovieChunk(jdbc, scope, serverId, mode, isPersonal, chunk, candidatePairs, totals)
+        }
     }
 
     return buildRewatchKeysFromViewerMap(totals, isMovie = false, isPersonal = isPersonal, watchedThresholdPercent)
@@ -1273,27 +1328,40 @@ private fun collectRewatchedNonMovies(
 private fun foldRewatchedNonMovieChunk(
     jdbc: Connection,
     scope: StatsQueryScope,
+    serverId: String,
+    mode: MediaDimReadMode,
     isPersonal: Boolean,
     chunk: List<String>,
     candidatePairs: Map<String, Set<String>>,
     totals: MutableMap<String, MutableMap<String, LongArray>>,
 ) {
+    val mediaJoinSql =
+        when (mode) {
+            MediaDimReadMode.DIM_ONLY -> "JOIN history_media_dim m ON m.id = p.media_dim_id "
+            MediaDimReadMode.LEGACY_ONLY -> ""
+            MediaDimReadMode.MIXED -> "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id "
+        }
     val stage2Clauses =
         mutableListOf(
-            "LOWER(p.media_type) NOT IN ('movie', 'track')",
+            "p.server_id = ?",
             "p.rating_key IN (${chunk.joinToString(",") { "?" }})",
+            "LOWER(${mode.mediaColSql("media_type")}) NOT IN ('movie', 'track')",
         )
-    val stage2Params = mutableListOf<Any>()
+    val stage2Params = mutableListOf<Any>(serverId)
     stage2Params.addAll(chunk)
-    appendHistoryScopeClauses(stage2Clauses, stage2Params, scope, prefix = "p.")
+    appendHistoryScopeClauses(stage2Clauses, stage2Params, scope.copy(serverId = null), prefix = "p.")
     val stage2Where = "WHERE ${stage2Clauses.joinToString(" AND ")}"
+    val durationExpr = mode.mediaColSql("duration_ms")
     val stage2Sql =
         if (isPersonal) {
-            "SELECT p.server_id, p.rating_key, p.duration_ms, p.watched_duration_sec, p.is_watched " +
-                "FROM playback_history p $stage2Where"
-        } else {
-            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id), p.duration_ms, p.watched_duration_sec, p.is_watched " +
+            "SELECT p.server_id, p.rating_key, $durationExpr, p.watched_duration_sec, p.is_watched " +
                 "FROM playback_history p " +
+                "$mediaJoinSql$stage2Where"
+        } else {
+            "SELECT p.server_id, p.rating_key, COALESCE(amu.account_id, p.user_id), " +
+                "$durationExpr, p.watched_duration_sec, p.is_watched " +
+                "FROM playback_history p " +
+                mediaJoinSql +
                 "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $stage2Where"
         }
     jdbc.prepareStatement(stage2Sql).use { stmt ->
@@ -1559,10 +1627,13 @@ private fun foldPartialMonthlyMediaSql(
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
     val sql =
-        "SELECT media_type, title, grandparent_title, year, duration_ms, watched_duration_sec, is_watched " +
-            "FROM playback_history ${filter.whereSql}"
+        "SELECT ${effMedia("media_type")}, ${effMedia("title")}, ${effMedia("grandparent_title")}, " +
+            "${effMedia("year")}, ${effMedia("duration_ms")}, p.watched_duration_sec, p.is_watched " +
+            "FROM playback_history p " +
+            "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            filter.whereSql
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
@@ -1654,9 +1725,11 @@ private fun foldPartialMonthlyMediaByViewerSql(
     appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
-        "SELECT p.media_type, p.title, p.grandparent_title, p.year, COALESCE(amu.account_id, p.user_id), " +
-            "p.duration_ms, p.watched_duration_sec, p.is_watched " +
+        "SELECT ${effMedia("media_type")}, ${effMedia("title")}, ${effMedia("grandparent_title")}, " +
+            "${effMedia("year")}, COALESCE(amu.account_id, p.user_id), " +
+            "${effMedia("duration_ms")}, p.watched_duration_sec, p.is_watched " +
             "FROM playback_history p " +
+            "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
             "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, params, startIndex = 1)
@@ -1710,15 +1783,15 @@ private fun lookupLatestScopedRatingKeyMetadata(
 ): Map<String, LatestPlayMeta> {
     if (scopedKeys.isEmpty()) return emptyMap()
     val decoded = scopedKeys.map { it to decodeServerRatingKey(it) }
-    val clauses = mutableListOf("server_id = ?", "rating_key = ?")
+    val clauses = mutableListOf("p.server_id = ?", "p.rating_key = ?")
     val baseParams = mutableListOf<Any>()
     if (mediaTypeLower != null) {
-        clauses += "LOWER(media_type) = ?"
+        clauses += "LOWER(${effMedia("media_type")}) = ?"
         baseParams += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(media_type) NOT IN ('movie', 'track')"
+        clauses += "LOWER(${effMedia("media_type")}) NOT IN ('movie', 'track')"
     }
-    appendHistoryScopeClauses(clauses, baseParams, scope)
+    appendHistoryScopeClauses(clauses, baseParams, scope, prefix = "p.")
     val baseWhere = clauses.joinToString(" AND ")
 
     val result = HashMap<String, LatestPlayMeta>(scopedKeys.size)
@@ -1740,8 +1813,11 @@ private fun lookupLatestScopedRatingKeysPerKey(
     result: MutableMap<String, LatestPlayMeta>,
 ) {
     val latestSql =
-        "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path " +
-            "FROM playback_history WHERE $baseWhere ORDER BY stopped_at_ms DESC, id DESC LIMIT 1"
+        "SELECT p.server_id, p.rating_key, ${effMedia("media_type")}, ${effMedia("title")}, " +
+            "${effMedia("grandparent_title")}, ${effMedia("thumb_path")} " +
+            "FROM playback_history p " +
+            "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "WHERE $baseWhere ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1"
     jdbc.prepareStatement(latestSql).use { latestStmt ->
         for ((key, pair) in decodedKeys) {
             latestStmt.setString(1, pair.first)
@@ -1777,9 +1853,13 @@ private fun fillMissingScopedThumbs(
     result: MutableMap<String, LatestPlayMeta>,
 ) {
     if (missingKeys.isEmpty()) return
+    val thumbExpr = effMedia("thumb_path")
     val thumbSql =
-        "SELECT server_id, rating_key, thumb_path " +
-            "FROM playback_history WHERE $baseWhere AND $NON_BLANK_THUMB_SQL ORDER BY stopped_at_ms DESC, id DESC"
+        "SELECT p.server_id, p.rating_key, $thumbExpr " +
+            "FROM playback_history p " +
+            "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "WHERE $baseWhere AND ($thumbExpr) IS NOT NULL AND TRIM($thumbExpr) <> '' " +
+            "ORDER BY p.stopped_at_ms DESC, p.id DESC"
     jdbc.prepareStatement(thumbSql).use { thumbStmt ->
         for ((key, pair) in missingKeys) {
             thumbStmt.setString(1, pair.first)
@@ -1808,13 +1888,16 @@ private fun lookupLatestScopedRatingKeysLateralPg(
     scope: StatsQueryScope,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
+    val legacyOnly = resolveMediaDimReadMode(jdbc) == MediaDimReadMode.LEGACY_ONLY
+    val mediaCol: (String) -> String = if (legacyOnly) { c -> "p.$c" } else { c -> effMedia(c) }
+    val joinSql = if (legacyOnly) "" else "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id"
     val clauses = mutableListOf("p.server_id = k.sid", "p.rating_key = k.rk")
     val params = mutableListOf<Any>()
     if (mediaTypeLower != null) {
-        clauses += "LOWER(p.media_type) = ?"
+        clauses += "LOWER(${mediaCol("media_type")}) = ?"
         params += mediaTypeLower
     } else if (excludeMovie) {
-        clauses += "LOWER(p.media_type) NOT IN ('movie', 'track')"
+        clauses += "LOWER(${mediaCol("media_type")}) NOT IN ('movie', 'track')"
     }
     appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
     val sql =
@@ -1823,8 +1906,14 @@ private fun lookupLatestScopedRatingKeysLateralPg(
                latest.title, latest.grandparent_title, latest.thumb_path
         FROM UNNEST(?::text[], ?::text[]) AS k(sid, rk)
         CROSS JOIN LATERAL (
-            SELECT p.server_id, p.rating_key, p.media_type, p.title, p.grandparent_title, p.thumb_path
+            SELECT p.server_id,
+                   p.rating_key,
+                   ${mediaCol("media_type")} AS media_type,
+                   ${mediaCol("title")} AS title,
+                   ${mediaCol("grandparent_title")} AS grandparent_title,
+                   ${mediaCol("thumb_path")} AS thumb_path
             FROM playback_history p
+            $joinSql
             WHERE ${clauses.joinToString(" AND ")}
             ORDER BY p.stopped_at_ms DESC, p.id DESC
             LIMIT 1
@@ -1898,6 +1987,9 @@ private fun lookupLatestShowMetadata(
     showKeys: List<String>,
 ): Map<String, LatestPlayMeta> {
     if (showKeys.isEmpty()) return emptyMap()
+    if (!hasMissingMediaDimSql(jdbc)) {
+        return lookupLatestShowMetadataFromDims(jdbc, scope, showKeys)
+    }
     val asciiKeys = ArrayList<String>()
     val fallbackKeys = LinkedHashSet<String>()
     for (key in showKeys) {
@@ -1925,6 +2017,318 @@ private fun lookupLatestShowMetadata(
         lookupShowMetadataKotlinFallback(jdbc, scope, fallbackKeys, result)
     }
     return result
+}
+
+private data class DimIdBuckets(
+    val allIds: MutableList<Long> = ArrayList(),
+    val thumbIds: MutableList<Long> = ArrayList(),
+)
+
+private fun collectDimBucketsFromQuery(
+    stmt: PreparedStatement,
+    key: String,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    stmt.executeQuery().use { rs ->
+        while (rs.next()) {
+            val id = rs.getLong(1)
+            val thumb = rs.getString(2)?.takeIf { it.isNotBlank() }
+            val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+            bucket.allIds += id
+            if (thumb != null) bucket.thumbIds += id
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun scanRecentMediaMetadataFromDims(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    isShow: Boolean,
+    remainingLatest: MutableSet<String>,
+    remainingThumb: MutableSet<String>,
+    result: MutableMap<String, LatestPlayMeta>,
+    scanLimit: Int,
+) {
+    if (scanLimit <= 0 || remainingLatest.isEmpty()) return
+    val clauses = mutableListOf("p.media_dim_id IS NOT NULL")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        "SELECT p.server_id, m.rating_key, m.media_type, m.title, m.grandparent_title, m.thumb_path, m.year " +
+            "FROM playback_history p " +
+            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "WHERE ${clauses.joinToString(" AND ")} " +
+            "ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT ?"
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.fetchSize = RECENT_META_FETCH_SIZE
+        val nextIdx = bindParams(stmt, params, startIndex = 1)
+        stmt.setInt(nextIdx, scanLimit)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                applyRecentDimMetaRow(rs, isShow, remainingLatest, remainingThumb, result)
+                if (remainingLatest.isEmpty() && remainingThumb.isEmpty()) break
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun applyRecentDimMetaRow(
+    rs: java.sql.ResultSet,
+    isShow: Boolean,
+    remainingLatest: MutableSet<String>,
+    remainingThumb: MutableSet<String>,
+    result: MutableMap<String, LatestPlayMeta>,
+) {
+    val mediaType = rs.getString(3)
+    val expectedType = if (isShow) "episode" else "movie"
+    if (!mediaType.equals(expectedType, ignoreCase = true)) return
+    val rawTitle = rs.getString(4)
+    val gp = rs.getString(5)
+    val year = rs.getObject(7)?.let { (it as Number).toInt() }
+    val key = if (isShow) normalizeShowKey(gp, rawTitle) else normalizeMovieKey(rawTitle, year)
+    if (key !in remainingLatest && key !in remainingThumb) return
+    val sid = rs.getString(1)
+    val rk = rs.getString(2)
+    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
+    if (remainingLatest.remove(key)) {
+        result[key] =
+            LatestPlayMeta(
+                serverId = sid,
+                ratingKey = rk,
+                mediaType = mediaType,
+                title = if (isShow) normalizeShowTitle(gp, rawTitle) else rawTitle,
+                grandparentTitle = gp,
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+                year = if (isShow) null else year,
+            )
+        if (thumb != null) remainingThumb.remove(key)
+    } else if (thumb != null && remainingThumb.remove(key)) {
+        result[key]?.let { existing ->
+            result[key] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun resolveUnresolvedWithThumbFallback(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    bucketsByKey: Map<String, DimIdBuckets>,
+    isShow: Boolean,
+    result: MutableMap<String, LatestPlayMeta>,
+    remainingLatest: Set<String>,
+    remainingThumb: Set<String>,
+) {
+    for ((key, bucket) in bucketsByKey) {
+        if (key in remainingLatest) {
+            val latest = findLatestPlayMetaForMediaDimIds(jdbc, scope, bucket.allIds, isShow) ?: continue
+            result[key] = latest
+        }
+        val existing = result[key] ?: continue
+        if (key in remainingThumb && existing.thumbPath == null && bucket.thumbIds.isNotEmpty()) {
+            val thumbMeta = findLatestPlayMetaForMediaDimIds(jdbc, scope, bucket.thumbIds, isShow)
+            if (thumbMeta?.thumbPath != null) {
+                result[key] =
+                    existing.copy(
+                        thumbServerId = thumbMeta.serverId,
+                        thumbRatingKey = thumbMeta.ratingKey,
+                        thumbPath = thumbMeta.thumbPath,
+                    )
+            }
+        }
+    }
+}
+
+internal fun lookupLatestShowMetadataFromDims(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    showKeys: List<String>,
+    recentScanLimit: Int = RECENT_META_SCAN_LIMIT,
+): Map<String, LatestPlayMeta> {
+    val result = HashMap<String, LatestPlayMeta>(showKeys.size)
+    val remainingLatest = LinkedHashSet(showKeys)
+    val remainingThumb = LinkedHashSet(showKeys)
+    scanRecentMediaMetadataFromDims(jdbc, scope, isShow = true, remainingLatest, remainingThumb, result, recentScanLimit)
+    val unresolved = remainingLatest + remainingThumb
+    if (unresolved.isEmpty()) return result
+
+    val asciiKeys = ArrayList<String>()
+    val fallbackKeys = LinkedHashSet<String>()
+    for (key in unresolved) {
+        if (key.all { it.code <= ASCII_MAX }) asciiKeys += key else fallbackKeys += key
+    }
+
+    val bucketsByKey = HashMap<String, DimIdBuckets>(unresolved.size)
+    if (asciiKeys.isNotEmpty()) {
+        val sql =
+            "SELECT id, thumb_path FROM history_media_dim " +
+                "WHERE LOWER(media_type) = 'episode' AND $SHOW_KEY_SQL_EXPR = ?"
+        jdbc.prepareStatement(sql).use { stmt ->
+            for (showKey in asciiKeys) {
+                stmt.setString(1, showKey)
+                collectDimBucketsFromQuery(stmt, showKey, bucketsByKey)
+            }
+        }
+        asciiKeys.filterTo(fallbackKeys) { it !in bucketsByKey }
+    }
+
+    if (fallbackKeys.isNotEmpty()) {
+        collectFallbackShowDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    }
+
+    resolveUnresolvedWithThumbFallback(jdbc, scope, bucketsByKey, isShow = true, result, remainingLatest, remainingThumb)
+    return result
+}
+
+private fun collectFallbackShowDimBuckets(
+    jdbc: Connection,
+    fallbackKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    val sql = "SELECT id, title, grandparent_title, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'episode'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeShowKey(rs.getString(3), rs.getString(2))
+                if (key !in fallbackKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
+}
+
+private data class DatedLatestPlayMeta(
+    val stoppedAtMs: Long,
+    val playId: String,
+    val meta: LatestPlayMeta,
+)
+
+private fun readDatedLatestPlayMeta(
+    rs: java.sql.ResultSet,
+    isShow: Boolean,
+): DatedLatestPlayMeta {
+    val sid = rs.getString(3)
+    val rk = rs.getString(4)
+    val rawTitle = rs.getString(6)
+    val gp = rs.getString(7)
+    val thumb = rs.getString(8)?.takeIf { it.isNotBlank() }
+    val year = rs.getObject(9)?.let { (it as Number).toInt() }
+    return DatedLatestPlayMeta(
+        stoppedAtMs = rs.getLong(1),
+        playId = rs.getString(2),
+        meta =
+            LatestPlayMeta(
+                serverId = sid,
+                ratingKey = rk,
+                mediaType = rs.getString(5),
+                title = if (isShow) normalizeShowTitle(gp, rawTitle) else rawTitle,
+                grandparentTitle = gp,
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+                year = if (isShow) null else year,
+            ),
+    )
+}
+
+private fun queryChunkLatestPlayMeta(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    chunk: List<Long>,
+    isShow: Boolean,
+): DatedLatestPlayMeta? {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val clauses = mutableListOf("p.media_dim_id IS NOT NULL", "p.media_dim_id IN ($placeholders)")
+    val params = ArrayList<Any>(chunk.size + 4)
+    params.addAll(chunk)
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
+            "m.title, m.grandparent_title, m.thumb_path, m.year " +
+            "FROM playback_history p " +
+            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "WHERE ${clauses.joinToString(" AND ")} " +
+            "ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1"
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            if (!rs.next()) return null
+            return readDatedLatestPlayMeta(rs, isShow)
+        }
+    }
+}
+
+private fun findLatestPlayMetaForMediaDimIdsPg(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    mediaDimIds: List<Long>,
+    isShow: Boolean,
+): LatestPlayMeta? {
+    val clauses = mutableListOf("p.media_dim_id IS NOT NULL", "p.media_dim_id = d.id")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        """
+        SELECT latest.stopped_at_ms, latest.id, latest.server_id,
+               m.rating_key, m.media_type, m.title, m.grandparent_title, m.thumb_path, m.year
+        FROM UNNEST(?::bigint[]) AS d(id)
+        CROSS JOIN LATERAL (
+            SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
+            FROM playback_history p
+            WHERE ${clauses.joinToString(" AND ")}
+            ORDER BY p.stopped_at_ms DESC, p.id DESC
+            LIMIT 1
+        ) latest
+        JOIN history_media_dim m ON m.id = latest.media_dim_id
+        ORDER BY latest.stopped_at_ms DESC, latest.id DESC
+        LIMIT 1
+        """.trimIndent()
+    val pgArray = jdbc.createArrayOf("bigint", mediaDimIds.toTypedArray())
+    try {
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.setArray(1, pgArray)
+            bindParams(stmt, params, startIndex = 2)
+            stmt.executeQuery().use { rs ->
+                if (!rs.next()) return null
+                return readDatedLatestPlayMeta(rs, isShow).meta
+            }
+        }
+    } finally {
+        pgArray.free()
+    }
+}
+
+private fun findLatestPlayMetaForMediaDimIds(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    mediaDimIds: List<Long>,
+    isShow: Boolean,
+): LatestPlayMeta? {
+    if (mediaDimIds.isEmpty()) return null
+    if (isPostgresConnection(jdbc)) {
+        return findLatestPlayMetaForMediaDimIdsPg(jdbc, scope, mediaDimIds, isShow)
+    }
+    var best: DatedLatestPlayMeta? = null
+    for (chunk in mediaDimIds.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        val candidate = queryChunkLatestPlayMeta(jdbc, scope, chunk, isShow) ?: continue
+        val current = best
+        val isNewer =
+            current == null ||
+                candidate.stoppedAtMs > current.stoppedAtMs ||
+                (candidate.stoppedAtMs == current.stoppedAtMs && candidate.playId > current.playId)
+        if (isNewer) {
+            best = candidate
+        }
+    }
+    return best?.meta
 }
 
 private fun lookupLatestShowsPerKey(
@@ -2091,6 +2495,9 @@ private fun lookupLatestMovieMetadata(
     movieKeys: List<String>,
 ): Map<String, LatestPlayMeta> {
     if (movieKeys.isEmpty()) return emptyMap()
+    if (!hasMissingMediaDimSql(jdbc)) {
+        return lookupLatestMovieMetadataFromDims(jdbc, scope, movieKeys)
+    }
     val asciiKeys = ArrayList<Pair<String, Pair<String, Int?>>>()
     val fallbackKeys = LinkedHashSet<String>()
     for (key in movieKeys) {
@@ -2128,6 +2535,71 @@ private fun lookupLatestMovieMetadata(
         lookupMovieMetadataKotlinFallback(jdbc, scope, fallbackKeys, result)
     }
     return result
+}
+
+internal fun lookupLatestMovieMetadataFromDims(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    movieKeys: List<String>,
+    recentScanLimit: Int = RECENT_META_SCAN_LIMIT,
+): Map<String, LatestPlayMeta> {
+    val result = HashMap<String, LatestPlayMeta>(movieKeys.size)
+    val remainingLatest = LinkedHashSet(movieKeys)
+    val remainingThumb = LinkedHashSet(movieKeys)
+    scanRecentMediaMetadataFromDims(jdbc, scope, isShow = false, remainingLatest, remainingThumb, result, recentScanLimit)
+    val unresolved = remainingLatest + remainingThumb
+    if (unresolved.isEmpty()) return result
+
+    val asciiKeys = ArrayList<Pair<String, Pair<String, Int?>>>()
+    val fallbackKeys = LinkedHashSet<String>()
+    for (key in unresolved) {
+        val parsed = parseMovieKey(key)
+        if (parsed.first.all { it.code <= ASCII_MAX }) asciiKeys += key to parsed else fallbackKeys += key
+    }
+
+    val bucketsByKey = HashMap<String, DimIdBuckets>(unresolved.size)
+    if (asciiKeys.isNotEmpty()) {
+        val sql =
+            "SELECT id, thumb_path FROM history_media_dim " +
+                "WHERE LOWER(media_type) = 'movie' AND LOWER(TRIM(title)) = ? AND COALESCE(year, 0) = ?"
+        jdbc.prepareStatement(sql).use { stmt ->
+            for ((movieKey, parsed) in asciiKeys) {
+                stmt.setString(1, parsed.first)
+                stmt.setInt(2, parsed.second ?: 0)
+                collectDimBucketsFromQuery(stmt, movieKey, bucketsByKey)
+            }
+        }
+        asciiKeys.map { it.first }.filterTo(fallbackKeys) { it !in bucketsByKey }
+    }
+
+    if (fallbackKeys.isNotEmpty()) {
+        collectFallbackMovieDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    }
+
+    resolveUnresolvedWithThumbFallback(jdbc, scope, bucketsByKey, isShow = false, result, remainingLatest, remainingThumb)
+    return result
+}
+
+private fun collectFallbackMovieDimBuckets(
+    jdbc: Connection,
+    fallbackKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    val sql = "SELECT id, title, year, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'movie'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val year = rs.getObject(3)?.let { (it as Number).toInt() }
+                val key = normalizeMovieKey(rs.getString(2), year)
+                if (key !in fallbackKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
 }
 
 private fun readMovieLatestMeta(
@@ -2502,10 +2974,13 @@ private fun buildMonthlyRollupSqlFilter(
     return SqlFilterClause(whereSql, params)
 }
 
-private fun buildHistorySqlFilter(scope: StatsQueryScope): SqlFilterClause {
+private fun buildHistorySqlFilter(
+    scope: StatsQueryScope,
+    prefix: String = "",
+): SqlFilterClause {
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope)
+    appendHistoryScopeClauses(clauses, params, scope, prefix = prefix)
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
     return SqlFilterClause(whereSql, params)
 }
@@ -2686,6 +3161,67 @@ private const val TRACK_COL_THUMB_PATH = 6
 private const val TRACK_COL_WATCHED_SEC = 7
 private const val TRACK_COL_VIEWER_ID = 8
 
+private fun resolveMediaDimReadMode(jdbc: Connection): MediaDimReadMode {
+    val missingMediaDim = hasMissingMediaDimSql(jdbc)
+    return when {
+        !missingMediaDim -> MediaDimReadMode.DIM_ONLY
+        !hasAnyMediaDimSql(jdbc) -> MediaDimReadMode.LEGACY_ONLY
+        else -> MediaDimReadMode.MIXED
+    }
+}
+
+private enum class MediaDimReadMode {
+    DIM_ONLY,
+    LEGACY_ONLY,
+    MIXED,
+}
+
+private fun MediaDimReadMode.mediaJoinSql(): String =
+    when (this) {
+        MediaDimReadMode.DIM_ONLY -> "JOIN history_media_dim m ON m.id = p.media_dim_id "
+        MediaDimReadMode.LEGACY_ONLY -> ""
+        MediaDimReadMode.MIXED -> "LEFT JOIN history_media_dim m ON m.id = p.media_dim_id "
+    }
+
+private fun MediaDimReadMode.mediaColSql(col: String): String =
+    when (this) {
+        MediaDimReadMode.DIM_ONLY -> "m.$col"
+        MediaDimReadMode.LEGACY_ONLY -> "p.$col"
+        MediaDimReadMode.MIXED -> effMedia(col)
+    }
+
+private fun buildTopMusicTracksQuery(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    isPersonal: Boolean,
+): Pair<String, List<Any>>? {
+    val mode = resolveMediaDimReadMode(jdbc)
+    if (mode == MediaDimReadMode.DIM_ONLY) {
+        val hasAnyTrackDim =
+            jdbc
+                .prepareStatement("SELECT 1 FROM history_media_dim WHERE LOWER(media_type) = 'track' LIMIT 1")
+                .use { stmt -> stmt.executeQuery().use { rs -> rs.next() } }
+        if (!hasAnyTrackDim) return null
+    }
+    val clauses = mutableListOf("LOWER(${mode.mediaColSql("media_type")}) = 'track'")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val selectCols =
+        "p.server_id, p.rating_key, ${mode.mediaColSql("title")}, ${mode.mediaColSql("parent_title")}, " +
+            "${mode.mediaColSql("grandparent_title")}, ${mode.mediaColSql("thumb_path")}, p.watched_duration_sec"
+    val sql =
+        if (isPersonal) {
+            "SELECT $selectCols FROM playback_history p ${mode.mediaJoinSql()}$whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
+        } else {
+            "SELECT $selectCols, COALESCE(amu.account_id, p.user_id) " +
+                "FROM playback_history p ${mode.mediaJoinSql()}" +
+                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
+                "$whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
+        }
+    return sql to params
+}
+
 /**
  * Aggregates music (`media_type = 'track'`) plays across [scope] into listening totals and ranked top tracks,
  * normalized by `(artist, title)` so cross-server plays of the same song merge cleanly.
@@ -2700,22 +3236,7 @@ internal fun queryTopMusicTracks(
 
     val jdbc = tx.connection.connection as Connection
     val isPersonal = scope.userIds != null
-    val clauses = mutableListOf("LOWER(p.media_type) = 'track'")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val sql =
-        if (isPersonal) {
-            "SELECT p.server_id, p.rating_key, p.title, p.parent_title, p.grandparent_title, " +
-                "p.thumb_path, p.watched_duration_sec " +
-                "FROM playback_history p $whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
-        } else {
-            "SELECT p.server_id, p.rating_key, p.title, p.parent_title, p.grandparent_title, " +
-                "p.thumb_path, p.watched_duration_sec, COALESCE(amu.account_id, p.user_id) " +
-                "FROM playback_history p " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
-                "$whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
-        }
+    val (sql, params) = buildTopMusicTracksQuery(jdbc, scope, isPersonal) ?: return TopMusicStatsRollup.EMPTY
 
     var totalPlays = 0L
     var totalListenDurationSec = 0L
@@ -2839,16 +3360,16 @@ internal fun queryPersonalMoviePlaysForHighlights(
         scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
         prefix = "ph.",
     )
-    clauses += "LOWER(ph.media_type) = 'movie'"
+    clauses += "LOWER(${effMedia("media_type", p = "ph")}) = 'movie'"
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         """
         SELECT ph.server_id,
                ph.rating_key,
-               ph.title,
-               ph.year,
-               ph.thumb_path,
-               ph.duration_ms,
+               ${effMedia("title", p = "ph")},
+               ${effMedia("year", p = "ph")},
+               ${effMedia("thumb_path", p = "ph")},
+               ${effMedia("duration_ms", p = "ph")},
                ph.watched_duration_sec,
                ph.paused_duration_sec,
                ph.completion_percent,
@@ -2858,6 +3379,7 @@ internal fun queryPersonalMoviePlaysForHighlights(
                mic.added_at_ms,
                mic.section_key
         FROM playback_history ph
+        LEFT JOIN history_media_dim m ON m.id = ph.media_dim_id
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
               AND mic.rating_key = ph.rating_key

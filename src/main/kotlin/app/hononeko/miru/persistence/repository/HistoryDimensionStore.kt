@@ -680,6 +680,45 @@ class HistoryDimensionStore {
         return matching
     }
 
+    internal fun findDeviceIdsByMachineId(playerMachineId: String?): List<Int> {
+        val matching = ArrayList<Int>()
+        HistoryDeviceDimTable.selectAll().forEach { resultRow ->
+            val row = resultRow.toHistoryDeviceDimRow()
+            deviceById[row.id] = row
+            if (row.playerMachineId == playerMachineId) {
+                matching += row.id
+            }
+        }
+        return matching
+    }
+
+    internal fun findStreamProfileIdsForDecisions(decisionGroups: List<Set<String>>): List<Int> {
+        val matching = ArrayList<Int>()
+        HistoryStreamProfileDimTable.selectAll().forEach { resultRow ->
+            val row = resultRow.toHistoryStreamProfileDimRow()
+            profileById[row.id] = row
+            val matchesAll = decisionGroups.all { group -> group.any { matchesStreamDecisionFilter(row.key, it) } }
+            if (matchesAll) {
+                matching += row.id
+            }
+        }
+        return matching
+    }
+
+    internal fun findMediaIdsByExactGrandparentTitle(
+        serverId: String,
+        grandparentTitle: String,
+        limitPlusOne: Int,
+    ): List<Long> =
+        HistoryMediaDimTable
+            .select(HistoryMediaDimTable.id)
+            .where {
+                (HistoryMediaDimTable.serverId eq serverId) and
+                    HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                    (HistoryMediaDimTable.grandparentTitle eq grandparentTitle)
+            }.limit(limitPlusOne)
+            .map { it[HistoryMediaDimTable.id] }
+
     internal fun findMatchingMediaIdsForSearch(
         filter: HistoryFilter,
         queryText: String,
@@ -890,6 +929,42 @@ private class FingerprintHasher {
         digest.update(intBuf.array(), 0, INT_BYTES)
     }
 }
+
+private fun matchesStreamDecisionFilter(
+    key: HistoryStreamProfileDimKey,
+    decision: String,
+): Boolean {
+    val videoDecLower = key.videoDecision?.lowercase()
+    val audioDecLower = key.audioDecision?.lowercase()
+    val mediaTypeLower = key.mediaType.lowercase()
+    return when (decision.trim().lowercase()) {
+        "direct_stream" -> {
+            val videoCopiedOrNonTrackNull =
+                (videoDecLower != null && videoDecLower in DIRECT_STREAM_VIDEO_COPY_VALUES) ||
+                    (videoDecLower == null && mediaTypeLower != "track")
+            val audioOnlyVideoDirectStream =
+                key.streamDecision == "transcode" &&
+                    audioDecLower == "transcode" &&
+                    videoCopiedOrNonTrackNull
+            key.streamDecision == "direct_stream" || audioOnlyVideoDirectStream
+        }
+        "audio_transcode" ->
+            key.streamDecision == "transcode" &&
+                mediaTypeLower == "track" &&
+                (videoDecLower == null || videoDecLower != "transcode")
+        "transcode" -> {
+            val notVideoCopyAudioOnly =
+                audioDecLower == null ||
+                    audioDecLower != "transcode" ||
+                    (videoDecLower != null && videoDecLower !in DIRECT_STREAM_VIDEO_COPY_VALUES) ||
+                    (videoDecLower == null && mediaTypeLower == "track")
+            key.streamDecision == "transcode" && notVideoCopyAudioOnly
+        }
+        else -> key.streamDecision == decision
+    }
+}
+
+private val DIRECT_STREAM_VIDEO_COPY_VALUES = setOf("direct_play", "directplay", "direct_stream", "directstream", "copy")
 
 private inline fun sha256Fingerprint(block: FingerprintHasher.() -> Unit): String =
     FingerprintHasher().apply(block).finishHex()

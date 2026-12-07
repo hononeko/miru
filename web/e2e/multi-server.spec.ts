@@ -486,9 +486,9 @@ test.describe.serial('Multi-server Plex + Jellyfin E2E (live SSE, artwork proxy,
 		const jellyfinMachineId = mockJellyfin.machineId;
 		await mockJellyfin.stop();
 
-		// Disconnect-triggered reconcile + SSE server_status push should flip Jellyfin to Offline
-		// automatically without refreshing the page or dispatching visibilitychange.
-		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 15_000 });
+		// Consecutive reconcile failures (3-failure reachability hysteresis + backoff) + SSE server_status
+		// push should flip Jellyfin to Offline automatically without refreshing or visibilitychange.
+		await expect(jfRow).toHaveAttribute('data-status', 'offline', { timeout: 25_000 });
 		await expect(jfRow).toContainText('Offline');
 		await expect(plexRow).toHaveAttribute('data-status', 'live');
 		await expect(sidebar.getByTestId('live-connection-status')).toHaveAttribute('data-status', 'connected');

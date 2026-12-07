@@ -62,11 +62,11 @@ internal data class ReachabilityTransition(
 /**
  * Hysteresis state machine for UI/API server reachability.
  *
- * Background reconcile failures on a previously-healthy server (or while its WebSocket is connected)
- * keep `reachable = true` until [failureThreshold] consecutive failures or [failureWindowMs] of
- * sustained failures elapse, preventing transient timeouts from flapping servers offline. Auth
- * failures, startup failures on an unreachable server, and explicit live admin health checks update
- * reachability immediately.
+ * Background reconcile failures on a previously-healthy server keep `reachable = true` until
+ * [failureThreshold] consecutive failures or [failureWindowMs] of sustained failures elapse,
+ * preventing transient timeouts from flapping servers offline. Auth failures, initial failures
+ * before a server has ever succeeded, and explicit live admin health checks update reachability
+ * immediately.
  */
 internal class ServerReachabilityTracker(
     private val failureThreshold: Int = DEFAULT_UNHEALTHY_FAILURE_THRESHOLD,
@@ -103,7 +103,6 @@ internal class ServerReachabilityTracker(
         outcome: Either<MiruError, Unit>,
         nowMs: Long,
         serverId: String?,
-        websocketConnected: Boolean,
     ): ReachabilityTransition =
         synchronized(lock) {
             val previousReachable = current?.reachable
@@ -128,8 +127,7 @@ internal class ServerReachabilityTracker(
                         val thresholdReached =
                             consecutiveFailures >= failureThreshold ||
                                 (nowMs - firstFail) >= failureWindowMs
-                        val treatAsKnownAlive = hasEverSucceeded || websocketConnected
-                        if (isAuthError || !treatAsKnownAlive || thresholdReached) {
+                        if (isAuthError || !hasEverSucceeded || thresholdReached) {
                             ReconcileHealthSignal(
                                 reachable = false,
                                 errorMessage = err.message,
@@ -834,7 +832,6 @@ class ServerInstanceRuntime(
                         outcome = outcome,
                         nowMs = nowMs,
                         serverId = resolvedServerId,
-                        websocketConnected = _websocketConnected.value,
                     )
                 _reconcileHealth.tryEmit(rawSignal)
                 if (transition.previousReachable != transition.effectiveSignal.reachable) {

@@ -567,12 +567,12 @@ class PlexReconcileResilienceTest :
             val timeoutErr = MiruError.UpstreamUnavailable("plex", "Request timeout has expired").left()
             val authErr = MiruError.UpstreamAuthError("plex", "Unauthorized").left()
 
-            // Initial failure when never succeeded & WS disconnected -> immediately offline.
-            val bootFail = tracker.recordReconcileOutcome(timeoutErr, nowMs = 1_000L, serverId = "s1", websocketConnected = false)
+            // Initial failure when never succeeded -> immediately offline.
+            val bootFail = tracker.recordReconcileOutcome(timeoutErr, nowMs = 1_000L, serverId = "s1")
             bootFail.effectiveSignal.reachable.shouldBeFalse()
 
             // Recovery -> immediately online.
-            val recovered = tracker.recordReconcileOutcome(Unit.right(), nowMs = 2_000L, serverId = "s1", websocketConnected = true)
+            val recovered = tracker.recordReconcileOutcome(Unit.right(), nowMs = 2_000L, serverId = "s1")
             assertSoftly {
                 recovered.previousReachable shouldBe false
                 recovered.effectiveSignal.reachable.shouldBeTrue()
@@ -580,8 +580,8 @@ class PlexReconcileResilienceTest :
             }
 
             // Failures #1 and #2 within 60s window keep reachable = true.
-            val fail1 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 10_000L, serverId = "s1", websocketConnected = true)
-            val fail2 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 25_000L, serverId = "s1", websocketConnected = true)
+            val fail1 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 10_000L, serverId = "s1")
+            val fail2 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 25_000L, serverId = "s1")
             assertSoftly {
                 fail1.effectiveSignal.reachable.shouldBeTrue()
                 fail2.effectiveSignal.reachable.shouldBeTrue()
@@ -589,22 +589,22 @@ class PlexReconcileResilienceTest :
             }
 
             // Failure #3 hits threshold -> flips offline.
-            val fail3 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 40_000L, serverId = "s1", websocketConnected = true)
+            val fail3 = tracker.recordReconcileOutcome(timeoutErr, nowMs = 40_000L, serverId = "s1")
             assertSoftly {
                 fail3.previousReachable shouldBe true
                 fail3.effectiveSignal.reachable.shouldBeFalse()
             }
 
             // Recover, then verify sustained 60s window triggers offline even on failure #2.
-            tracker.recordReconcileOutcome(Unit.right(), nowMs = 50_000L, serverId = "s1", websocketConnected = true)
-            tracker.recordReconcileOutcome(timeoutErr, nowMs = 60_000L, serverId = "s1", websocketConnected = true)
+            tracker.recordReconcileOutcome(Unit.right(), nowMs = 50_000L, serverId = "s1")
+            tracker.recordReconcileOutcome(timeoutErr, nowMs = 60_000L, serverId = "s1")
                 .effectiveSignal.reachable.shouldBeTrue()
-            tracker.recordReconcileOutcome(timeoutErr, nowMs = 120_000L, serverId = "s1", websocketConnected = true)
+            tracker.recordReconcileOutcome(timeoutErr, nowMs = 120_000L, serverId = "s1")
                 .effectiveSignal.reachable.shouldBeFalse()
 
             // Auth errors always mark offline immediately regardless of hysteresis.
-            tracker.recordReconcileOutcome(Unit.right(), nowMs = 130_000L, serverId = "s1", websocketConnected = true)
-            tracker.recordReconcileOutcome(authErr, nowMs = 131_000L, serverId = "s1", websocketConnected = true)
+            tracker.recordReconcileOutcome(Unit.right(), nowMs = 130_000L, serverId = "s1")
+            tracker.recordReconcileOutcome(authErr, nowMs = 131_000L, serverId = "s1")
                 .effectiveSignal.reachable.shouldBeFalse()
 
             // Explicit live admin health check updates immediately.

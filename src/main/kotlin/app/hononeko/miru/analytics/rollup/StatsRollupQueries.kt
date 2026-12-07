@@ -8,6 +8,8 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
 import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.persistence.model.HourlyPlayBucket
+import app.hononeko.miru.persistence.model.HourlyUserPlayBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
@@ -66,6 +68,13 @@ private data class RankedRewatchKey(
     val uniqueRewatchers: Int?,
 )
 
+internal data class StreamTechDimAggregate(
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
+    val playCount: Long,
+    val watchDurationSec: Long,
+)
+
 internal data class LatestPlayMeta(
     val serverId: String,
     val ratingKey: String,
@@ -84,6 +93,280 @@ private fun isPostgresConnection(jdbc: Connection): Boolean =
 private fun bigintCast(jdbc: Connection): String = if (isPostgresConnection(jdbc)) "::bigint" else ""
 
 private fun watchedTrueSql(jdbc: Connection): String = if (isPostgresConnection(jdbc)) "TRUE" else "1"
+
+private const val DIM_ID_MASK = 0xFFFF_FFFFL
+private const val DIM_ID_SHIFT = 32
+
+private fun packDimPair(
+    deviceDimId: Int,
+    streamProfileDimId: Int,
+): Long = (deviceDimId.toLong() shl DIM_ID_SHIFT) or (streamProfileDimId.toLong() and DIM_ID_MASK)
+
+/**
+ * Aggregates `(device_dim_id, stream_profile_dim_id)` play counts and watch seconds across [scope]
+ * using `monthly_stream_tech_rollups` for full UTC months and `playback_history` only for partial
+ * boundary months.
+ */
+internal fun queryMonthlyStreamTechRollup(
+    tx: JdbcTransaction,
+    scope: StatsQueryScope,
+): List<StreamTechDimAggregate> {
+    val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
+    if (split.isEmpty) return emptyList()
+
+    val jdbc = tx.connection.connection as Connection
+    val cast = bigintCast(jdbc)
+
+    if (split.isFullMonthsOnly) {
+        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+        val sql =
+            "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                "FROM monthly_stream_tech_rollups ${filter.whereSql} " +
+                "GROUP BY device_dim_id, stream_profile_dim_id"
+        val results = ArrayList<StreamTechDimAggregate>()
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    results +=
+                        StreamTechDimAggregate(
+                            deviceDimId = rs.getInt(1),
+                            streamProfileDimId = rs.getInt(2),
+                            playCount = rs.getLong(3),
+                            watchDurationSec = rs.getLong(4),
+                        )
+                }
+            }
+        }
+        return results
+    }
+
+    val totals = HashMap<Long, LongArray>()
+    if (split.hasFullMonths) {
+        val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+        val sql =
+            "SELECT device_dim_id, stream_profile_dim_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                "FROM monthly_stream_tech_rollups ${filter.whereSql} " +
+                "GROUP BY device_dim_id, stream_profile_dim_id"
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val key = packDimPair(rs.getInt(1), rs.getInt(2))
+                    val arr = totals.getOrPut(key) { LongArray(2) }
+                    arr[0] += rs.getLong(3)
+                    arr[1] += rs.getLong(4)
+                }
+            }
+        }
+    }
+
+    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+        val sql =
+            "SELECT device_dim_id, stream_profile_dim_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) " +
+                "FROM playback_history ${filter.whereSql} " +
+                "GROUP BY device_dim_id, stream_profile_dim_id"
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val key = packDimPair(rs.getInt(1), rs.getInt(2))
+                    val arr = totals.getOrPut(key) { LongArray(2) }
+                    arr[0] += rs.getLong(3)
+                    arr[1] += rs.getLong(4)
+                }
+            }
+        }
+    }
+
+    return totals.entries.map { (packed, vals) ->
+        StreamTechDimAggregate(
+            deviceDimId = (packed ushr DIM_ID_SHIFT).toInt(),
+            streamProfileDimId = (packed and DIM_ID_MASK).toInt(),
+            playCount = vals[0],
+            watchDurationSec = vals[1],
+        )
+    }
+}
+
+/**
+ * Aggregates play counts and watch seconds per UTC hour across [scope] using
+ * `server_hourly_playback_rollups` (when unscoped by user) or `hourly_playback_rollups`,
+ * falling back to `playback_history` only for partial boundary hours.
+ */
+internal fun queryHourlyPlaybackRollup(
+    tx: JdbcTransaction,
+    scope: StatsQueryScope,
+): List<HourlyPlayBucket> {
+    val split = splitRangeByUtcHour(scope.fromMs, scope.toMs)
+    if (split.isEmpty) return emptyList()
+
+    val jdbc = tx.connection.connection as Connection
+    val cast = bigintCast(jdbc)
+    val tableName = if (scope.userIds == null) "server_hourly_playback_rollups" else "hourly_playback_rollups"
+
+    if (split.isFullHoursOnly) {
+        val results = ArrayList<HourlyPlayBucket>()
+        forEachFullHourlyPlaybackSql(jdbc, cast, tableName, scope, split) { utcHour, plays, watchSec ->
+            results += HourlyPlayBucket(utcHour, playCount = plays, watchDurationSec = watchSec)
+        }
+        return results
+    }
+
+    val totals = HashMap<Long, LongArray>()
+    if (split.hasFullHours) {
+        forEachFullHourlyPlaybackSql(jdbc, cast, tableName, scope, split) { utcHour, plays, watchSec ->
+            addDimensionCounts(totals, utcHour, plays, watchSec)
+        }
+    }
+    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+        foldPartialHourlyPlaybackSql(jdbc, cast, scope, partial, totals)
+    }
+
+    return totals.entries.map { (utcHour, vals) ->
+        HourlyPlayBucket(utcHour = utcHour, playCount = vals[0], watchDurationSec = vals[1])
+    }
+}
+
+@Suppress("LongParameterList")
+private inline fun forEachFullHourlyPlaybackSql(
+    jdbc: Connection,
+    cast: String,
+    tableName: String,
+    scope: StatsQueryScope,
+    split: HourlyRangeSplit,
+    onRow: (utcHour: Long, plays: Long, watchSec: Long) -> Unit,
+) {
+    val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
+    val canSkipGroupBy = scope.userIds == null && scope.serverId != null
+    val sql =
+        if (canSkipGroupBy) {
+            "SELECT utc_hour, play_count, watch_duration_sec FROM $tableName ${filter.whereSql}"
+        } else {
+            "SELECT utc_hour, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                "FROM $tableName ${filter.whereSql} GROUP BY utc_hour"
+        }
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, filter.params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                onRow(rs.getLong(1), rs.getLong(2), rs.getLong(3))
+            }
+        }
+    }
+}
+
+private fun foldPartialHourlyPlaybackSql(
+    jdbc: Connection,
+    cast: String,
+    scope: StatsQueryScope,
+    partial: TimeRange,
+    totals: MutableMap<Long, LongArray>,
+) {
+    val targetHour = rollupUtcHour(partial.fromMs)
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+    val sql =
+        "SELECT COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) FROM playback_history ${filter.whereSql}"
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, filter.params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            if (rs.next()) {
+                val plays = rs.getLong(1)
+                if (plays > 0L) {
+                    addDimensionCounts(totals, targetHour, plays, rs.getLong(2))
+                }
+            }
+        }
+    }
+}
+
+/**
+ * Aggregates play counts and watch seconds per `(utc_hour, user_id)` across [scope] using
+ * `hourly_playback_rollups` for full UTC hours and `playback_history` only for partial boundary hours.
+ */
+internal fun queryHourlyUserPlaybackRollup(
+    tx: JdbcTransaction,
+    scope: StatsQueryScope,
+): List<HourlyUserPlayBucket> {
+    val split = splitRangeByUtcHour(scope.fromMs, scope.toMs)
+    if (split.isEmpty) return emptyList()
+
+    val jdbc = tx.connection.connection as Connection
+    val cast = bigintCast(jdbc)
+
+    if (split.isFullHoursOnly) {
+        val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
+        val sql =
+            if (scope.serverId != null) {
+                "SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ${filter.whereSql}"
+            } else {
+                "SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                    "FROM hourly_playback_rollups ${filter.whereSql} GROUP BY utc_hour, user_id"
+            }
+        val results = ArrayList<HourlyUserPlayBucket>()
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    results +=
+                        HourlyUserPlayBucket(
+                            utcHour = rs.getLong(1),
+                            userId = rs.getString(2),
+                            playCount = rs.getLong(3),
+                            watchDurationSec = rs.getLong(4),
+                        )
+                }
+            }
+        }
+        return results
+    }
+
+    val totals = HashMap<Pair<Long, String>, LongArray>()
+    if (split.hasFullHours) {
+        val filter = buildHourlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromHour, split.fullToHour)
+        val sql =
+            if (scope.serverId != null) {
+                "SELECT utc_hour, user_id, play_count, watch_duration_sec FROM hourly_playback_rollups ${filter.whereSql}"
+            } else {
+                "SELECT utc_hour, user_id, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
+                    "FROM hourly_playback_rollups ${filter.whereSql} GROUP BY utc_hour, user_id"
+            }
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    addDimensionCounts(totals, rs.getLong(1) to rs.getString(2), rs.getLong(3), rs.getLong(4))
+                }
+            }
+        }
+    }
+
+    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+        val targetHour = rollupUtcHour(partial.fromMs)
+        val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs))
+        val sql =
+            "SELECT user_id, COUNT(*)$cast, COALESCE(SUM(watched_duration_sec)$cast, 0) " +
+                "FROM playback_history ${filter.whereSql} GROUP BY user_id"
+        jdbc.prepareStatement(sql).use { stmt ->
+            bindParams(stmt, filter.params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    addDimensionCounts(totals, targetHour to rs.getString(1), rs.getLong(2), rs.getLong(3))
+                }
+            }
+        }
+    }
+
+    return totals.entries.map { (key, vals) ->
+        HourlyUserPlayBucket(
+            utcHour = key.first,
+            userId = key.second,
+            playCount = vals[0],
+            watchDurationSec = vals[1],
+        )
+    }
+}
 
 internal fun queryDailyPlaybackRollup(
     tx: JdbcTransaction,
@@ -1617,6 +1900,12 @@ private fun executeRankedMediaRollupQuery(
                 }
             "$primaryExpr DESC, $secondaryExpr DESC"
         }
+    val effectiveWhereSql =
+        if (whereSql.isBlank()) {
+            "WHERE media_type IN ('movie', 'episode')"
+        } else {
+            "$whereSql AND media_type IN ('movie', 'episode')"
+        }
     val sql =
         """
         WITH agg AS (
@@ -1626,7 +1915,7 @@ private fun executeRankedMediaRollupQuery(
                    SUM(completed_plays)$cast AS cp,
                    SUM(watch_ratio_bp)$cast AS wr
             FROM $tableName
-            $whereSql
+            $effectiveWhereSql
             GROUP BY media_type, media_key
         ),
         ranked AS (
@@ -1686,10 +1975,16 @@ private fun foldFullMonthlyMediaSql(
 ) {
     val tableName = if (scope.userIds == null) "server_monthly_media_rollups" else "monthly_media_rollups"
     val filter = buildMonthlyRollupSqlFilter(scope.serverId, scope.userIds, split.fullFromMonth, split.fullToMonth)
+    val effectiveWhere =
+        if (filter.whereSql.isBlank()) {
+            "WHERE media_type IN ('movie', 'episode')"
+        } else {
+            "${filter.whereSql} AND media_type IN ('movie', 'episode')"
+        }
     val sql =
         "SELECT media_type, media_key, SUM(play_count)$cast, SUM(watch_duration_sec)$cast, " +
             "SUM(completed_plays)$cast, SUM(watch_ratio_bp)$cast " +
-            "FROM $tableName ${filter.whereSql} GROUP BY media_type, media_key"
+            "FROM $tableName $effectiveWhere GROUP BY media_type, media_key"
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
         stmt.executeQuery().use { rs ->
@@ -1748,7 +2043,7 @@ private fun foldFullMonthlyMediaByViewerSql(
     showByKeyAndViewer: MutableMap<String, MutableMap<String, LongArray>>,
     distinctMovieViewers: MutableSet<String>,
 ) {
-    val clauses = mutableListOf<String>()
+    val clauses = mutableListOf("r.media_type IN ('movie', 'episode')")
     val params = mutableListOf<Any>()
     scope.serverId?.let {
         clauses += "r.server_id = ?"
@@ -1762,7 +2057,7 @@ private fun foldFullMonthlyMediaByViewerSql(
         clauses += "r.utc_month <= ?"
         params += it
     }
-    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         "SELECT r.media_type, r.media_key, COALESCE(amu.account_id, r.user_id), " +
             "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast, " +
@@ -2697,6 +2992,31 @@ private fun rewatchKeyComparator(metric: TopMediaSortMetric): Comparator<RankedR
                 .thenByDescending { it.playCount }
     }
 
+private fun buildHourlyRollupSqlFilter(
+    serverId: String?,
+    userIds: Set<String>?,
+    fromHour: Long?,
+    toHour: Long?,
+): SqlFilterClause {
+    val clauses = mutableListOf<String>()
+    val params = mutableListOf<Any>()
+    serverId?.let {
+        clauses += "server_id = ?"
+        params += it
+    }
+    appendUserFilter(clauses, params, userIds)
+    fromHour?.let {
+        clauses += "utc_hour >= ?"
+        params += it
+    }
+    toHour?.let {
+        clauses += "utc_hour <= ?"
+        params += it
+    }
+    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+    return SqlFilterClause(whereSql, params)
+}
+
 private fun buildDailyRollupSqlFilter(
     serverId: String?,
     userIds: Set<String>?,
@@ -2910,63 +3230,64 @@ internal fun topTrackCandidateComparator(metric: TopMediaSortMetric): Comparator
                 .thenBy { it.artist.orEmpty().lowercase() }
     }
 
-private class TrackAggregationBucket(
-    var serverId: String,
-    var ratingKey: String,
-    var title: String,
-    var artist: String?,
-    var album: String?,
-) {
-    var thumbPath: String? = null
-    var latestThumbServerId: String? = null
-    var latestThumbRatingKey: String? = null
-    var playCount: Long = 0L
-    var listenDurationSec: Long = 0L
-    val listeners = HashSet<String>()
+private data class RankedTrackKey(
+    val key: String,
+    val playCount: Long,
+    val listenDurationSec: Long,
+    val uniqueListeners: Int?,
+)
+
+private data class RankedTrackRollupResult(
+    val totalPlays: Long,
+    val totalListenDurationSec: Long,
+    val uniqueTracksCount: Int,
+    val topTracks: List<RankedTrackKey>,
+)
+
+private data class LatestTrackMeta(
+    val serverId: String,
+    val ratingKey: String,
+    val title: String,
+    val artist: String?,
+    val album: String?,
+    val thumbServerId: String?,
+    val thumbRatingKey: String?,
+    val thumbPath: String?,
+)
+
+private data class DatedLatestTrackMeta(
+    val stoppedAtMs: Long,
+    val playId: String,
+    val meta: LatestTrackMeta,
+)
+
+private data class TrackDimIdBuckets(
+    val allIds: MutableList<Long> = ArrayList(),
+    val albumIds: MutableList<Long> = ArrayList(),
+    val thumbIds: MutableList<Long> = ArrayList(),
+)
+
+private fun parseTrackKey(trackKey: String): Pair<String, String> {
+    val sepIdx = trackKey.indexOf(MOVIE_KEY_YEAR_SEPARATOR)
+    return if (sepIdx >= 0) {
+        trackKey.substring(0, sepIdx) to trackKey.substring(sepIdx + 1)
+    } else {
+        "" to trackKey
+    }
 }
 
-private const val TRACK_COL_SERVER_ID = 1
-private const val TRACK_COL_RATING_KEY = 2
-private const val TRACK_COL_TITLE = 3
-private const val TRACK_COL_PARENT_TITLE = 4
-private const val TRACK_COL_GRANDPARENT_TITLE = 5
-private const val TRACK_COL_THUMB_PATH = 6
-private const val TRACK_COL_WATCHED_SEC = 7
-private const val TRACK_COL_VIEWER_ID = 8
-
-private fun buildTopMusicTracksQuery(
-    jdbc: Connection,
-    scope: StatsQueryScope,
-    isPersonal: Boolean,
-): Pair<String, List<Any>>? {
-    val hasAnyTrackDim =
-        jdbc
-            .prepareStatement("SELECT 1 FROM history_media_dim WHERE LOWER(media_type) = 'track' LIMIT 1")
-            .use { stmt -> stmt.executeQuery().use { rs -> rs.next() } }
-    if (!hasAnyTrackDim) return null
-    val clauses = mutableListOf("LOWER(m.media_type) = 'track'")
-    val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
-    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
-    val selectCols =
-        "p.server_id, p.rating_key, m.title, m.parent_title, m.grandparent_title, m.thumb_path, p.watched_duration_sec"
-    val sql =
-        if (isPersonal) {
-            "SELECT $selectCols FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id $whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
-        } else {
-            "SELECT $selectCols, COALESCE(amu.account_id, p.user_id) " +
-                "FROM playback_history p " +
-                "JOIN history_media_dim m ON m.id = p.media_dim_id " +
-                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id " +
-                "$whereSql ORDER BY p.stopped_at_ms ASC, p.id ASC"
-        }
-    return sql to params
-}
+private fun topTrackKeyComparator(metric: TopMediaSortMetric): Comparator<RankedTrackKey> =
+    when (metric) {
+        TopMediaSortMetric.PLAYS ->
+            compareByDescending<RankedTrackKey> { it.playCount }.thenByDescending { it.listenDurationSec }
+        TopMediaSortMetric.DURATION ->
+            compareByDescending<RankedTrackKey> { it.listenDurationSec }.thenByDescending { it.playCount }
+    }
 
 /**
  * Aggregates music (`media_type = 'track'`) plays across [scope] into listening totals and ranked top tracks,
- * normalized by `(artist, title)` so cross-server plays of the same song merge cleanly.
+ * using `monthly_media_rollups` for full UTC months and `playback_history` only for boundary partial months,
+ * then resolving latest track metadata (title, artist, album, artwork) only for the winning top tracks.
  */
 internal fun queryTopMusicTracks(
     tx: JdbcTransaction,
@@ -2974,88 +3295,645 @@ internal fun queryTopMusicTracks(
     metric: TopMediaSortMetric,
     limit: Int,
 ): TopMusicStatsRollup {
-    if (scope.fromMs != null && scope.toMs != null && scope.fromMs > scope.toMs) return TopMusicStatsRollup.EMPTY
+    val split = splitRangeByUtcMonth(scope.fromMs, scope.toMs)
+    if (split.isEmpty) return TopMusicStatsRollup.EMPTY
 
     val jdbc = tx.connection.connection as Connection
+    val cast = bigintCast(jdbc)
     val isPersonal = scope.userIds != null
-    val (sql, params) = buildTopMusicTracksQuery(jdbc, scope, isPersonal) ?: return TopMusicStatsRollup.EMPTY
+    val safeLimit = limit.coerceAtLeast(0)
+
+    val ranked =
+        if (split.isFullMonthsOnly && safeLimit > 0) {
+            queryFullMonthlyTracksRankedSql(jdbc, cast, scope, split, isPersonal, metric, safeLimit)
+        } else {
+            queryMixedMonthlyTracksRollup(jdbc, cast, scope, split, isPersonal, metric, safeLimit)
+        }
+
+    if (ranked.uniqueTracksCount == 0) return TopMusicStatsRollup.EMPTY
+    if (safeLimit == 0 || ranked.topTracks.isEmpty()) {
+        return TopMusicStatsRollup(
+            totalPlays = ranked.totalPlays,
+            totalListenDurationSec = ranked.totalListenDurationSec,
+            uniqueTracksCount = ranked.uniqueTracksCount,
+            topTracks = emptyList(),
+        )
+    }
+
+    val metaByKey = lookupLatestTrackMetadataFromDims(jdbc, scope, ranked.topTracks.map { it.key })
+    val resolvedTracks =
+        ranked.topTracks
+            .mapNotNull { candidate ->
+                val meta = metaByKey[candidate.key] ?: return@mapNotNull null
+                val resolvedServerId = meta.thumbServerId ?: meta.serverId
+                val resolvedRatingKey = meta.thumbRatingKey ?: meta.ratingKey
+                TopTrackRollupCandidate(
+                    ratingKey = resolvedRatingKey,
+                    title = meta.title,
+                    artist = meta.artist,
+                    album = meta.album,
+                    playCount = candidate.playCount,
+                    listenDurationSec = candidate.listenDurationSec,
+                    thumbPath = meta.thumbPath,
+                    serverId = resolvedServerId,
+                    uniqueListeners = candidate.uniqueListeners,
+                )
+            }.sortedWith(topTrackCandidateComparator(metric))
+            .take(safeLimit)
+
+    return TopMusicStatsRollup(
+        totalPlays = ranked.totalPlays,
+        totalListenDurationSec = ranked.totalListenDurationSec,
+        uniqueTracksCount = ranked.uniqueTracksCount,
+        topTracks = resolvedTracks,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun queryFullMonthlyTracksRankedSql(
+    jdbc: Connection,
+    cast: String,
+    scope: StatsQueryScope,
+    split: MonthlyRangeSplit,
+    isPersonal: Boolean,
+    metric: TopMediaSortMetric,
+    limit: Int,
+): RankedTrackRollupResult {
+    val clauses = mutableListOf("r.media_type = 'track'")
+    val params = mutableListOf<Any>()
+    scope.serverId?.let {
+        clauses += "r.server_id = ?"
+        params += it
+    }
+    appendUserFilter(clauses, params, scope.userIds, prefix = "r.")
+    split.fullFromMonth?.let {
+        clauses += "r.utc_month >= ?"
+        params += it
+    }
+    split.fullToMonth?.let {
+        clauses += "r.utc_month <= ?"
+        params += it
+    }
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val orderSql =
+        when (metric) {
+            TopMediaSortMetric.PLAYS -> "pc DESC, wd DESC"
+            TopMediaSortMetric.DURATION -> "wd DESC, pc DESC"
+        }
+    val sql =
+        if (isPersonal) {
+            """
+            WITH agg AS (
+                SELECT r.media_key,
+                       SUM(r.play_count)$cast AS pc,
+                       SUM(r.watch_duration_sec)$cast AS wd
+                FROM monthly_media_rollups r
+                $whereSql
+                GROUP BY r.media_key
+            ),
+            ranked AS (
+                SELECT media_key, pc, wd,
+                       COUNT(*) OVER () AS unique_count,
+                       SUM(pc) OVER ()$cast AS grand_plays,
+                       SUM(wd) OVER ()$cast AS grand_duration,
+                       RANK() OVER (ORDER BY $orderSql) AS rnk
+                FROM agg
+            )
+            SELECT media_key, pc, wd, unique_count, grand_plays, grand_duration
+            FROM ranked
+            WHERE rnk <= ?
+            """.trimIndent()
+        } else {
+            """
+            WITH agg AS (
+                SELECT r.media_key,
+                       SUM(r.play_count)$cast AS pc,
+                       SUM(r.watch_duration_sec)$cast AS wd,
+                       COUNT(DISTINCT COALESCE(amu.account_id, r.user_id)) AS ul
+                FROM monthly_media_rollups r
+                LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id
+                $whereSql
+                GROUP BY r.media_key
+            ),
+            ranked AS (
+                SELECT media_key, pc, wd, ul,
+                       COUNT(*) OVER () AS unique_count,
+                       SUM(pc) OVER ()$cast AS grand_plays,
+                       SUM(wd) OVER ()$cast AS grand_duration,
+                       RANK() OVER (ORDER BY $orderSql) AS rnk
+                FROM agg
+            )
+            SELECT media_key, pc, wd, ul, unique_count, grand_plays, grand_duration
+            FROM ranked
+            WHERE rnk <= ?
+            """.trimIndent()
+        }
 
     var totalPlays = 0L
-    var totalListenDurationSec = 0L
-    val buckets = HashMap<String, TrackAggregationBucket>()
+    var totalDuration = 0L
+    var uniqueCount = 0
+    val candidates = ArrayList<RankedTrackKey>()
     jdbc.prepareStatement(sql).use { stmt ->
-        bindParams(stmt, params, startIndex = 1)
+        val nextIdx = bindParams(stmt, params, startIndex = 1)
+        stmt.setInt(nextIdx, limit)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
-                val serverId = rs.getString(TRACK_COL_SERVER_ID)
-                val ratingKey = rs.getString(TRACK_COL_RATING_KEY)
-                val title = rs.getString(TRACK_COL_TITLE)
-                val album = rs.getString(TRACK_COL_PARENT_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
-                val artist = rs.getString(TRACK_COL_GRANDPARENT_TITLE)?.trim()?.takeIf { it.isNotEmpty() }
-                val thumbPath = rs.getString(TRACK_COL_THUMB_PATH)?.trim()?.takeIf { it.isNotEmpty() }
-                val listenSec = rs.getInt(TRACK_COL_WATCHED_SEC).coerceAtLeast(0).toLong()
-
-                totalPlays++
-                totalListenDurationSec += listenSec
-                val trackKey = normalizeTrackKey(artist, title)
-                val bucket =
-                    buckets.getOrPut(trackKey) {
-                        TrackAggregationBucket(
-                            serverId = serverId,
-                            ratingKey = ratingKey,
-                            title = title,
-                            artist = artist,
-                            album = album,
-                        )
-                    }
-                bucket.serverId = serverId
-                bucket.ratingKey = ratingKey
-                bucket.title = title
-                if (artist != null) bucket.artist = artist
-                if (album != null) bucket.album = album
-                if (thumbPath != null) {
-                    bucket.thumbPath = thumbPath
-                    bucket.latestThumbServerId = serverId
-                    bucket.latestThumbRatingKey = ratingKey
-                }
-                bucket.playCount++
-                bucket.listenDurationSec += listenSec
-                if (!isPersonal) {
-                    bucket.listeners += rs.getString(TRACK_COL_VIEWER_ID)
+                val key = rs.getString(1)
+                val plays = rs.getLong(2)
+                val duration = rs.getLong(3)
+                if (isPersonal) {
+                    uniqueCount = rs.getInt(4)
+                    totalPlays = rs.getLong(5)
+                    totalDuration = rs.getLong(6)
+                    candidates += RankedTrackKey(key, plays, duration, uniqueListeners = null)
+                } else {
+                    val listeners = rs.getInt(4)
+                    uniqueCount = rs.getInt(5)
+                    totalPlays = rs.getLong(6)
+                    totalDuration = rs.getLong(7)
+                    candidates += RankedTrackKey(key, plays, duration, uniqueListeners = listeners)
                 }
             }
         }
     }
+    return RankedTrackRollupResult(totalPlays, totalDuration, uniqueCount, candidates)
+}
 
-    if (buckets.isEmpty()) return TopMusicStatsRollup.EMPTY
-    val safeLimit = limit.coerceAtLeast(0)
-    val ranked =
-        if (safeLimit == 0) {
-            emptyList()
-        } else {
-            buckets.values
-                .map { bucket ->
-                    val resolvedServerId = bucket.latestThumbServerId ?: bucket.serverId
-                    val resolvedRatingKey = bucket.latestThumbRatingKey ?: bucket.ratingKey
-                    TopTrackRollupCandidate(
-                        ratingKey = resolvedRatingKey,
-                        title = bucket.title,
-                        artist = bucket.artist,
-                        album = bucket.album,
-                        playCount = bucket.playCount,
-                        listenDurationSec = bucket.listenDurationSec,
-                        thumbPath = bucket.thumbPath,
-                        serverId = resolvedServerId,
-                        uniqueListeners = if (isPersonal) null else bucket.listeners.size,
-                    )
-                }.sortedWith(topTrackCandidateComparator(metric))
-                .take(safeLimit)
+@Suppress("LongParameterList")
+private fun queryMixedMonthlyTracksRollup(
+    jdbc: Connection,
+    cast: String,
+    scope: StatsQueryScope,
+    split: MonthlyRangeSplit,
+    isPersonal: Boolean,
+    metric: TopMediaSortMetric,
+    limit: Int,
+): RankedTrackRollupResult {
+    val totals = HashMap<String, LongArray>()
+    val listenersByTrack = if (isPersonal) null else HashMap<String, MutableSet<String>>()
+
+    if (split.hasFullMonths) {
+        foldFullMonthlyTracksSql(jdbc, cast, scope, split, isPersonal, totals, listenersByTrack)
+    }
+    for (partial in listOfNotNull(split.partialStart, split.partialEnd)) {
+        foldPartialMonthlyTracksSql(jdbc, scope, partial, isPersonal, totals, listenersByTrack)
+    }
+    if (totals.isEmpty()) {
+        return RankedTrackRollupResult(0L, 0L, 0, emptyList())
+    }
+
+    var totalPlays = 0L
+    var totalDuration = 0L
+    val all = ArrayList<RankedTrackKey>(totals.size)
+    for ((key, vals) in totals) {
+        totalPlays += vals[0]
+        totalDuration += vals[1]
+        if (limit > 0) {
+            all +=
+                RankedTrackKey(
+                    key = key,
+                    playCount = vals[0],
+                    listenDurationSec = vals[1],
+                    uniqueListeners = listenersByTrack?.get(key)?.size,
+                )
         }
-    return TopMusicStatsRollup(
-        totalPlays = totalPlays,
-        totalListenDurationSec = totalListenDurationSec,
-        uniqueTracksCount = buckets.size,
-        topTracks = ranked,
+    }
+    val top = if (limit > 0) selectTopKeysWithTies(all, topTrackKeyComparator(metric), limit) else emptyList()
+    return RankedTrackRollupResult(totalPlays, totalDuration, totals.size, top)
+}
+
+@Suppress("LongParameterList")
+private fun foldFullMonthlyTracksSql(
+    jdbc: Connection,
+    cast: String,
+    scope: StatsQueryScope,
+    split: MonthlyRangeSplit,
+    isPersonal: Boolean,
+    totals: MutableMap<String, LongArray>,
+    listenersByTrack: MutableMap<String, MutableSet<String>>?,
+) {
+    val clauses = mutableListOf("r.media_type = 'track'")
+    val params = mutableListOf<Any>()
+    scope.serverId?.let {
+        clauses += "r.server_id = ?"
+        params += it
+    }
+    appendUserFilter(clauses, params, scope.userIds, prefix = "r.")
+    split.fullFromMonth?.let {
+        clauses += "r.utc_month >= ?"
+        params += it
+    }
+    split.fullToMonth?.let {
+        clauses += "r.utc_month <= ?"
+        params += it
+    }
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val sql =
+        if (isPersonal) {
+            "SELECT r.media_key, SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
+                "FROM monthly_media_rollups r $whereSql GROUP BY r.media_key"
+        } else {
+            "SELECT r.media_key, COALESCE(amu.account_id, r.user_id), " +
+                "SUM(r.play_count)$cast, SUM(r.watch_duration_sec)$cast " +
+                "FROM monthly_media_rollups r " +
+                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = r.user_id " +
+                "$whereSql GROUP BY r.media_key, COALESCE(amu.account_id, r.user_id)"
+        }
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = rs.getString(1)
+                if (isPersonal) {
+                    addDimensionCounts(totals, key, rs.getLong(2), rs.getLong(3))
+                } else {
+                    val viewerId = rs.getString(2)
+                    addDimensionCounts(totals, key, rs.getLong(3), rs.getLong(4))
+                    listenersByTrack?.getOrPut(key) { HashSet() }?.add(viewerId)
+                }
+            }
+        }
+    }
+}
+
+@Suppress("LongParameterList")
+private fun foldPartialMonthlyTracksSql(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    partial: TimeRange,
+    isPersonal: Boolean,
+    totals: MutableMap<String, LongArray>,
+    listenersByTrack: MutableMap<String, MutableSet<String>>?,
+) {
+    val clauses = mutableListOf("LOWER(m.media_type) = 'track'")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
+    val sql =
+        if (isPersonal) {
+            "SELECT m.title, m.grandparent_title, p.watched_duration_sec " +
+                "FROM playback_history p " +
+                "JOIN history_media_dim m ON m.id = p.media_dim_id $whereSql"
+        } else {
+            "SELECT m.title, m.grandparent_title, p.watched_duration_sec, COALESCE(amu.account_id, p.user_id) " +
+                "FROM playback_history p " +
+                "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+                "LEFT JOIN auth_account_media_users amu ON amu.media_user_id = p.user_id $whereSql"
+        }
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val title = rs.getString(1)
+                val artist = rs.getString(2)?.trim()?.takeIf { it.isNotEmpty() }
+                val listenSec = rs.getInt(3).coerceAtLeast(0).toLong()
+                val key = normalizeTrackKey(artist, title)
+                addDimensionCounts(totals, key, 1L, listenSec)
+                if (!isPersonal) {
+                    listenersByTrack?.getOrPut(key) { HashSet() }?.add(rs.getString(4))
+                }
+            }
+        }
+    }
+}
+
+private fun lookupLatestTrackMetadataFromDims(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    trackKeys: List<String>,
+): Map<String, LatestTrackMeta> {
+    if (trackKeys.isEmpty()) return emptyMap()
+    val asciiKeys = ArrayList<Pair<String, Pair<String, String>>>()
+    val fallbackKeys = LinkedHashSet<String>()
+    for (key in trackKeys) {
+        val parsed = parseTrackKey(key)
+        val isAscii = parsed.first.all { it.code <= ASCII_MAX } && parsed.second.all { it.code <= ASCII_MAX }
+        if (isAscii) asciiKeys += key to parsed else fallbackKeys += key
+    }
+
+    val bucketsByKey = HashMap<String, TrackDimIdBuckets>(trackKeys.size)
+    if (asciiKeys.isNotEmpty()) {
+        if (isPostgresConnection(jdbc)) {
+            collectAsciiTrackDimBucketsPg(jdbc, asciiKeys, bucketsByKey)
+        } else {
+            collectAsciiTrackDimBucketsSqlite(jdbc, asciiKeys, bucketsByKey)
+        }
+        asciiKeys.map { it.first }.filterTo(fallbackKeys) { it !in bucketsByKey }
+    }
+
+    if (fallbackKeys.isNotEmpty()) {
+        collectFallbackTrackDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    }
+
+    val result = HashMap<String, LatestTrackMeta>(bucketsByKey.size)
+    if (isPostgresConnection(jdbc)) {
+        resolveTrackMetaBatchPg(jdbc, scope, bucketsByKey, result)
+    } else {
+        resolveTrackMetaPerKey(jdbc, scope, bucketsByKey, result)
+    }
+    return result
+}
+
+private fun addTrackDimBucket(
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+    trackKey: String,
+    id: Long,
+    rawAlbum: String?,
+    rawThumb: String?,
+) {
+    val album = rawAlbum?.trim()?.takeIf { it.isNotEmpty() }
+    val thumb = rawThumb?.trim()?.takeIf { it.isNotEmpty() }
+    val bucket = bucketsByKey.getOrPut(trackKey) { TrackDimIdBuckets() }
+    bucket.allIds += id
+    if (album != null) bucket.albumIds += id
+    if (thumb != null) bucket.thumbIds += id
+}
+
+private fun collectAsciiTrackDimBucketsSqlite(
+    jdbc: Connection,
+    asciiKeys: List<Pair<String, Pair<String, String>>>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    val sql =
+        "SELECT id, parent_title, thumb_path FROM history_media_dim " +
+            "WHERE LOWER(media_type) = 'track' " +
+            "AND LOWER(TRIM(COALESCE(grandparent_title, ''))) = ? " +
+            "AND LOWER(TRIM(title)) = ?"
+    jdbc.prepareStatement(sql).use { stmt ->
+        for ((trackKey, parsed) in asciiKeys) {
+            stmt.setString(1, parsed.first)
+            stmt.setString(2, parsed.second)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    addTrackDimBucket(bucketsByKey, trackKey, rs.getLong(1), rs.getString(2), rs.getString(3))
+                }
+            }
+        }
+    }
+}
+
+private fun collectAsciiTrackDimBucketsPg(
+    jdbc: Connection,
+    asciiKeys: List<Pair<String, Pair<String, String>>>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    val sql =
+        """
+        SELECT k.media_key, m.id, m.parent_title, m.thumb_path
+        FROM UNNEST(?::text[], ?::text[], ?::text[]) AS k(media_key, norm_artist, norm_title)
+        JOIN history_media_dim m
+          ON LOWER(m.media_type) = 'track'
+         AND LOWER(TRIM(COALESCE(m.grandparent_title, ''))) = k.norm_artist
+         AND LOWER(TRIM(m.title)) = k.norm_title
+        """.trimIndent()
+    val keysArr = jdbc.createArrayOf("text", asciiKeys.map { it.first }.toTypedArray())
+    val artistsArr = jdbc.createArrayOf("text", asciiKeys.map { it.second.first }.toTypedArray())
+    val titlesArr = jdbc.createArrayOf("text", asciiKeys.map { it.second.second }.toTypedArray())
+    try {
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.setArray(1, keysArr)
+            stmt.setArray(2, artistsArr)
+            stmt.setArray(3, titlesArr)
+            readKeyedTrackDimBuckets(stmt, bucketsByKey)
+        }
+    } finally {
+        keysArr.free()
+        artistsArr.free()
+        titlesArr.free()
+    }
+}
+
+private fun readKeyedTrackDimBuckets(
+    stmt: PreparedStatement,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    stmt.executeQuery().use { rs ->
+        while (rs.next()) {
+            addTrackDimBucket(bucketsByKey, rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4))
+        }
+    }
+}
+
+private fun collectFallbackTrackDimBuckets(
+    jdbc: Connection,
+    fallbackKeys: Set<String>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    val sql = "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'track'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeTrackKey(rs.getString(2), rs.getString(3))
+                if (key !in fallbackKeys) continue
+                val id = rs.getLong(1)
+                val album = rs.getString(4)?.trim()?.takeIf { it.isNotEmpty() }
+                val thumb = rs.getString(5)?.trim()?.takeIf { it.isNotEmpty() }
+                val bucket = bucketsByKey.getOrPut(key) { TrackDimIdBuckets() }
+                bucket.allIds += id
+                if (album != null) bucket.albumIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
+}
+
+private fun resolveTrackMetaPerKey(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    bucketsByKey: Map<String, TrackDimIdBuckets>,
+    result: MutableMap<String, LatestTrackMeta>,
+) {
+    for ((key, bucket) in bucketsByKey) {
+        var meta = findLatestTrackMetaForDimIds(jdbc, scope, bucket.allIds) ?: continue
+        if (meta.album == null && bucket.albumIds.isNotEmpty()) {
+            val albumMeta = findLatestTrackMetaForDimIds(jdbc, scope, bucket.albumIds)
+            if (albumMeta?.album != null) {
+                meta = meta.copy(album = albumMeta.album)
+            }
+        }
+        if (meta.thumbPath == null && bucket.thumbIds.isNotEmpty()) {
+            val thumbMeta = findLatestTrackMetaForDimIds(jdbc, scope, bucket.thumbIds)
+            if (thumbMeta?.thumbPath != null) {
+                meta =
+                    meta.copy(
+                        thumbServerId = thumbMeta.serverId,
+                        thumbRatingKey = thumbMeta.ratingKey,
+                        thumbPath = thumbMeta.thumbPath,
+                    )
+            }
+        }
+        result[key] = meta
+    }
+}
+
+private fun resolveTrackMetaBatchPg(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    bucketsByKey: Map<String, TrackDimIdBuckets>,
+    result: MutableMap<String, LatestTrackMeta>,
+) {
+    val latestPairs = ArrayList<Pair<String, Long>>()
+    for ((key, bucket) in bucketsByKey) {
+        for (id in bucket.allIds) latestPairs += key to id
+    }
+    if (latestPairs.isNotEmpty()) {
+        result.putAll(queryLatestTrackMetaBatchPg(jdbc, scope, latestPairs))
+    }
+
+    val albumPairs = ArrayList<Pair<String, Long>>()
+    for ((key, bucket) in bucketsByKey) {
+        val existing = result[key] ?: continue
+        if (existing.album == null && bucket.albumIds.isNotEmpty()) {
+            for (id in bucket.albumIds) albumPairs += key to id
+        }
+    }
+    if (albumPairs.isNotEmpty()) {
+        for ((key, albumMeta) in queryLatestTrackMetaBatchPg(jdbc, scope, albumPairs)) {
+            val existing = result[key] ?: continue
+            if (albumMeta.album != null) {
+                result[key] = existing.copy(album = albumMeta.album)
+            }
+        }
+    }
+
+    val thumbPairs = ArrayList<Pair<String, Long>>()
+    for ((key, bucket) in bucketsByKey) {
+        val existing = result[key] ?: continue
+        if (existing.thumbPath == null && bucket.thumbIds.isNotEmpty()) {
+            for (id in bucket.thumbIds) thumbPairs += key to id
+        }
+    }
+    if (thumbPairs.isNotEmpty()) {
+        for ((key, thumbMeta) in queryLatestTrackMetaBatchPg(jdbc, scope, thumbPairs)) {
+            val existing = result[key] ?: continue
+            if (thumbMeta.thumbPath != null) {
+                result[key] =
+                    existing.copy(
+                        thumbServerId = thumbMeta.serverId,
+                        thumbRatingKey = thumbMeta.ratingKey,
+                        thumbPath = thumbMeta.thumbPath,
+                    )
+            }
+        }
+    }
+}
+
+private fun queryLatestTrackMetaBatchPg(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    keyDimPairs: List<Pair<String, Long>>,
+): Map<String, LatestTrackMeta> {
+    val clauses = mutableListOf("p.media_dim_id = d.id")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        """
+        SELECT DISTINCT ON (d.k)
+               d.k, latest.stopped_at_ms, latest.id, latest.server_id,
+               m.rating_key, m.title, m.grandparent_title, m.parent_title, m.thumb_path
+        FROM UNNEST(?::text[], ?::bigint[]) AS d(k, id)
+        CROSS JOIN LATERAL (
+            SELECT p.stopped_at_ms, p.id, p.server_id, p.media_dim_id
+            FROM playback_history p
+            WHERE ${clauses.joinToString(" AND ")}
+            ORDER BY p.stopped_at_ms DESC, p.id DESC
+            LIMIT 1
+        ) latest
+        JOIN history_media_dim m ON m.id = latest.media_dim_id
+        ORDER BY d.k, latest.stopped_at_ms DESC, latest.id DESC
+        """.trimIndent()
+    val keysArr = jdbc.createArrayOf("text", keyDimPairs.map { it.first }.toTypedArray())
+    val idsArr = jdbc.createArrayOf("bigint", keyDimPairs.map { it.second }.toTypedArray())
+    val out = HashMap<String, LatestTrackMeta>()
+    try {
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.setArray(1, keysArr)
+            stmt.setArray(2, idsArr)
+            bindParams(stmt, params, startIndex = 3)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    out[rs.getString(1)] = readDatedLatestTrackMeta(rs, startCol = 2).meta
+                }
+            }
+        }
+    } finally {
+        keysArr.free()
+        idsArr.free()
+    }
+    return out
+}
+
+private fun findLatestTrackMetaForDimIds(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    mediaDimIds: List<Long>,
+): LatestTrackMeta? {
+    if (mediaDimIds.isEmpty()) return null
+    var best: DatedLatestTrackMeta? = null
+    for (chunk in mediaDimIds.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        val candidate = queryChunkLatestTrackMeta(jdbc, scope, chunk) ?: continue
+        val current = best
+        val isNewer =
+            current == null ||
+                candidate.stoppedAtMs > current.stoppedAtMs ||
+                (candidate.stoppedAtMs == current.stoppedAtMs && candidate.playId > current.playId)
+        if (isNewer) {
+            best = candidate
+        }
+    }
+    return best?.meta
+}
+
+private fun queryChunkLatestTrackMeta(
+    jdbc: Connection,
+    scope: StatsQueryScope,
+    chunk: List<Long>,
+): DatedLatestTrackMeta? {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val clauses = mutableListOf("p.media_dim_id IN ($placeholders)")
+    val params = ArrayList<Any>(chunk.size + 4)
+    params.addAll(chunk)
+    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    val sql =
+        "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.title, " +
+            "m.grandparent_title, m.parent_title, m.thumb_path " +
+            "FROM playback_history p " +
+            "JOIN history_media_dim m ON m.id = p.media_dim_id " +
+            "WHERE ${clauses.joinToString(" AND ")} " +
+            "ORDER BY p.stopped_at_ms DESC, p.id DESC LIMIT 1"
+    jdbc.prepareStatement(sql).use { stmt ->
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            if (!rs.next()) return null
+            return readDatedLatestTrackMeta(rs)
+        }
+    }
+}
+
+private fun readDatedLatestTrackMeta(
+    rs: java.sql.ResultSet,
+    startCol: Int = 1,
+): DatedLatestTrackMeta {
+    val sid = rs.getString(startCol + 2)
+    val rk = rs.getString(startCol + 3)
+    val title = rs.getString(startCol + 4)
+    val artist = rs.getString(startCol + 5)?.trim()?.takeIf { it.isNotEmpty() }
+    val album = rs.getString(startCol + 6)?.trim()?.takeIf { it.isNotEmpty() }
+    val thumb = rs.getString(startCol + 7)?.trim()?.takeIf { it.isNotEmpty() }
+    return DatedLatestTrackMeta(
+        stoppedAtMs = rs.getLong(startCol),
+        playId = rs.getString(startCol + 1),
+        meta =
+            LatestTrackMeta(
+                serverId = sid,
+                ratingKey = rk,
+                title = title,
+                artist = artist,
+                album = album,
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+            ),
     )
 }
 

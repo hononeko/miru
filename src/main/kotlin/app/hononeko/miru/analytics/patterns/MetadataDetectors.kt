@@ -1,8 +1,5 @@
 package app.hononeko.miru.analytics.patterns
 
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
-import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import kotlin.math.roundToInt
 
 private const val DIRECTOR_MIN_MOVIES = 3
@@ -71,21 +68,6 @@ internal fun resolveTitleEnrichedMetadata(
         enrichedMetadata[MediaItemKey(play.serverId, play.ratingKey)]?.let { return it }
     }
     return null
-}
-
-private fun resolvePriorPlayEnrichedMetadata(
-    play: PriorMediaPlayRow,
-    enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata>,
-): EnrichedMediaMetadata? {
-    val serverId = play.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    if (play.mediaType.equals("episode", ignoreCase = true)) {
-        val gpKey = play.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-        if (gpKey != null) {
-            enrichedMetadata[MediaItemKey(serverId, gpKey)]?.let { return it }
-        }
-    }
-    val ratingKey = play.ratingKey?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return enrichedMetadata[MediaItemKey(serverId, ratingKey)]
 }
 
 private fun selectTopBucket(
@@ -207,32 +189,29 @@ object SignatureGenreDetector : WrappedPatternDetector {
         currentTopBucket: MetadataGroupBucket,
         currentSharePct: Double,
     ): WrappedPatternCandidate? {
-        if (ctx.priorPlays.isEmpty()) return null
-        val priorGenresByTitle = LinkedHashMap<String, Pair<String, Set<String>>>()
+        val priorGenres = ctx.effectivePriorSummary.priorGenresByTitle
+        if (priorGenres.isEmpty()) return null
         val displayNames = HashMap<String, String>()
-        for (play in ctx.priorPlays) {
-            if (!play.isWatched) continue
-            val metadata = resolvePriorPlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
-            val cleaned = metadata.genres.map { it.trim() }.filter { it.isNotEmpty() }
-            if (cleaned.isEmpty()) continue
-            val titleKey = priorTitleKey(play) ?: continue
-            val normalizedSet =
-                cleaned.mapTo(LinkedHashSet()) { genre ->
-                    val key = genre.lowercase()
-                    displayNames.putIfAbsent(key, genre)
-                    key
-                }
-            priorGenresByTitle.putIfAbsent(titleKey, titleKey to normalizedSet)
-        }
-        val priorTaggedCount = priorGenresByTitle.size
-        if (priorTaggedCount < GENRE_MIN_TITLES) return null
-
         val priorCounts = HashMap<String, Int>()
-        for ((_, genres) in priorGenresByTitle.values) {
-            for (genreKey in genres) {
+        var priorTaggedCount = 0
+        for (genres in priorGenres.values) {
+            val normalizedSet =
+                genres
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .mapTo(LinkedHashSet()) { genre ->
+                        val key = genre.lowercase()
+                        displayNames.putIfAbsent(key, genre)
+                        key
+                    }
+            if (normalizedSet.isEmpty()) continue
+            priorTaggedCount++
+            for (genreKey in normalizedSet) {
                 priorCounts[genreKey] = (priorCounts[genreKey] ?: 0) + 1
             }
         }
+        if (priorTaggedCount < GENRE_MIN_TITLES) return null
+
         val priorTop =
             priorCounts.entries
                 .filter { it.value >= GENRE_MIN_TITLES }
@@ -265,14 +244,6 @@ object SignatureGenreDetector : WrappedPatternDetector {
             dedupeKey = "genre:$currentTopKey",
         )
     }
-
-    private fun priorTitleKey(play: PriorMediaPlayRow): String? =
-        when {
-            play.mediaType.equals("movie", ignoreCase = true) -> "movie:${normalizeMovieKey(play.title, play.year)}"
-            play.mediaType.equals("episode", ignoreCase = true) ->
-                "show:${normalizeShowTitle(play.grandparentTitle, play.title).lowercase()}"
-            else -> null
-        }
 }
 
 /** Metadata detector: Same top-billed cast member appearing across >= 4 distinct completed movies in the year. */

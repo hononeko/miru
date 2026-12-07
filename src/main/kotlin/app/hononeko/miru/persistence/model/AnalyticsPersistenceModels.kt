@@ -1,5 +1,7 @@
 package app.hononeko.miru.persistence.model
 
+import java.time.LocalDate
+
 /** Plays that stopped within one UTC hour, numbered from the epoch (hour 0 starts at 1970-01-01T00:00Z). */
 data class HourlyPlayBucket(
     val utcHour: Long,
@@ -277,3 +279,32 @@ data class PriorMediaPlayRow(
     val ratingKey: String? = null,
     val grandparentRatingKey: String? = null,
 )
+
+/** Per-title aggregated prior history (`stopped_at_ms < beforeMs`) for a movie or show watched in the target year. */
+data class PriorTitlePatternSummary(
+    val mediaType: String,
+    val mediaKey: String,
+    val latestCompletedAtMs: Long? = null,
+    val completedDates: Set<LocalDate> = emptySet(),
+    val episodeProgressYears: Set<Int> = emptySet(),
+    val maxSeason: Int? = null,
+    val maxEpisode: Int? = null,
+)
+
+/**
+ * Bounded SQL-aggregated prior-history summary for multi-year Wrapped pattern detectors, avoiding
+ * hydrating every lifetime `PriorMediaPlayRow` into JVM heap for power users.
+ */
+data class PriorHistoryPatternSummary(
+    val hasAnyPriorPlays: Boolean = false,
+    val completedMovieCount: Int = 0,
+    val completedEpisodeCount: Int = 0,
+    val totalWatchedDurationSec: Long = 0L,
+    val watchedDurationSecByYear: Map<Int, Long> = emptyMap(),
+    val titlesByKey: Map<String, PriorTitlePatternSummary> = emptyMap(),
+    val priorGenresByTitle: Map<String, List<String>> = emptyMap(),
+) {
+    companion object {
+        val EMPTY = PriorHistoryPatternSummary()
+    }
+}

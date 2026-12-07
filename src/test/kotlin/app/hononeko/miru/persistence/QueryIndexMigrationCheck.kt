@@ -52,6 +52,7 @@ internal fun indexColumns(
  * Migrates an empty database to V15, stores plays and library items as an existing install has them, and runs the
  * remaining migrations. V16 and V17 must index those rows, and the reads they serve must still find them.
  */
+@Suppress("LongMethod")
 internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseConfig) {
     val target =
         when (config) {
@@ -154,6 +155,18 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         indexColumns(handle, "idx_playback_history_stopped_rewatch") shouldContainExactly emptyList()
         indexColumns(handle, "idx_playback_history_user_stopped_rewatch") shouldContainExactly emptyList()
         indexColumns(handle, "idx_playback_history_rating_stopped_id") shouldContainExactly emptyList()
+        // V53 & V54 added stream-tech, hourly playback, and partial track-key lookup indexes
+        indexColumns(handle, "idx_monthly_stream_tech_rollups_user_month") shouldContainExactly
+            listOf("user_id ASC", "utc_month ASC")
+        indexColumns(handle, "idx_monthly_stream_tech_rollups_server_month") shouldContainExactly
+            listOf("server_id ASC", "utc_month ASC")
+        indexColumns(handle, "idx_hourly_playback_rollups_user_hour") shouldContainExactly
+            listOf("user_id ASC", "utc_hour ASC")
+        indexColumns(handle, "idx_hourly_playback_rollups_server_hour") shouldContainExactly
+            listOf("server_id ASC", "utc_hour ASC")
+        indexColumns(handle, "idx_server_hourly_playback_rollups_server_hour") shouldContainExactly
+            listOf("server_id ASC", "utc_hour ASC")
+        indexColumns(handle, "idx_history_media_dim_track_key").size shouldBe 2
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

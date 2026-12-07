@@ -9,6 +9,7 @@ import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
 import app.hononeko.miru.analytics.patterns.WrappedPatternContext
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
+import app.hononeko.miru.analytics.patterns.aggregateCompletedTitles
 import app.hononeko.miru.analytics.patterns.resolvedMediaDedupeKey
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
@@ -180,8 +181,35 @@ class WrappedPatternsService(
             }
 
             val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
-            val priorPlays =
+            val priorSummary =
                 if (plays.isNotEmpty()) {
+                    val orderedPlays = plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
+                    val candidateMovieKeys =
+                        aggregateCompletedTitles(
+                            orderedPlays = orderedPlays.filter { it.mediaType.equals("movie", ignoreCase = true) },
+                            isMovie = true,
+                            watchedThresholdPercent = watchedThresholdPercent,
+                        ).mapTo(HashSet()) { it.mediaKey }
+                    val candidateShowKeys =
+                        aggregateCompletedTitles(
+                            orderedPlays = orderedPlays.filter { it.mediaType.equals("episode", ignoreCase = true) },
+                            isMovie = false,
+                            watchedThresholdPercent = watchedThresholdPercent,
+                        ).mapTo(HashSet()) { it.mediaKey }
+                    analyticsQueryRepository
+                        .summarizePersonalPriorHistoryForPatterns(
+                            userIds = userIds,
+                            beforeMs = fromMs,
+                            timeZone = effectiveZone,
+                            candidateMovieKeys = candidateMovieKeys,
+                            candidateShowKeys = candidateShowKeys,
+                            includePriorGenresFromCache = libraryRepository != null,
+                        ).bind()
+                } else {
+                    null
+                }
+            val priorPlays =
+                if (plays.isNotEmpty() && priorSummary == null) {
                     analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
                 } else {
                     emptyList()
@@ -204,6 +232,7 @@ class WrappedPatternsService(
                         timeZone = timeZone,
                         plays = plays,
                         priorPlays = priorPlays,
+                        priorSummary = priorSummary,
                         dailyBuckets = dailyBuckets,
                         bulkImportedDays = bulkDays,
                         watchedThresholdPercent = watchedThresholdPercent,

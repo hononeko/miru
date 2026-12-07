@@ -3,7 +3,6 @@ package app.hononeko.miru.analytics.patterns
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
-import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import java.time.Instant
 import java.time.LocalDate
 import java.time.Month
@@ -143,16 +142,21 @@ private data class RitualMatch(
  */
 object AnnualRitualDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.priorPlays.isEmpty()) return emptyList()
+        val prior = ctx.effectivePriorSummary
+        if (!prior.hasAnyPriorPlays || prior.titlesByKey.isEmpty()) return emptyList()
         val zone = ctx.effectiveZone
-        val priorDatesByKey = indexPriorCompletedDates(ctx.priorPlays, zone)
-        if (priorDatesByKey.isEmpty()) return emptyList()
 
         val allCompleted = ctx.completedMovies + ctx.completedShows
         val bestMatch =
             allCompleted
-                .mapNotNull { aggregate -> evaluateRitual(aggregate, ctx.year, zone, priorDatesByKey) }
-                .maxWithOrNull(
+                .mapNotNull { aggregate ->
+                    val priorDates =
+                        prior.titlesByKey["${aggregate.mediaType}:${aggregate.mediaKey}"]
+                            ?.completedDates
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: return@mapNotNull null
+                    evaluateRitual(aggregate, ctx.year, zone, priorDates)
+                }.maxWithOrNull(
                     compareBy<RitualMatch> { it.score }
                         .thenBy { it.matchedYears.size }
                         .thenByDescending { it.title.title.lowercase() },
@@ -193,36 +197,12 @@ object AnnualRitualDetector : WrappedPatternDetector {
         )
     }
 
-    private fun indexPriorCompletedDates(
-        priorPlays: List<PriorMediaPlayRow>,
-        zone: ZoneId,
-    ): Map<String, List<LocalDate>> {
-        val map = HashMap<String, MutableList<LocalDate>>()
-        for (play in priorPlays) {
-            if (!play.isWatched) continue
-            val isMovie = play.mediaType.equals("movie", ignoreCase = true)
-            val isEpisode = play.mediaType.equals("episode", ignoreCase = true)
-            if (!isMovie && !isEpisode) continue
-            val key =
-                if (isMovie) {
-                    "movie:${normalizeMovieKey(play.title, play.year)}"
-                } else {
-                    "show:${normalizeShowTitle(play.grandparentTitle, play.title).lowercase()}"
-                }
-            val date = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate()
-            map.getOrPut(key) { ArrayList() } += date
-        }
-        return map
-    }
-
     private fun evaluateRitual(
         aggregate: CompletedTitleAggregate,
         currentYear: Int,
         zone: ZoneId,
-        priorDatesByKey: Map<String, List<LocalDate>>,
+        priorDates: Collection<LocalDate>,
     ): RitualMatch? {
-        val lookupKey = "${aggregate.mediaType}:${aggregate.mediaKey}"
-        val priorDates = priorDatesByKey[lookupKey] ?: return null
         val currentCompletedDate =
             aggregate.plays
                 .lastOrNull { it.isWatched }

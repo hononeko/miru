@@ -855,9 +855,9 @@ class JellyfinMediaServerAdapter(
         private const val MIN_ARTWORK_QUALITY = 1
         private const val MAX_ARTWORK_QUALITY = 100
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
-        private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,People,ParentId"
+        private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,People,ParentId,ProviderIds"
         private const val DETAILS_QUERY_FIELDS =
-            "Overview,Genres,Studios,People,MediaSources,MediaStreams,DateCreated,ChildCount,RecursiveItemCount,ParentId"
+            "Overview,Genres,Studios,People,MediaSources,MediaStreams,DateCreated,ChildCount,RecursiveItemCount,ParentId,ProviderIds"
         private const val ASCII_SPACE = 0x20
         private const val ASCII_DEL = 0x7F
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256

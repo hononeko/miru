@@ -27,8 +27,10 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
+import java.sql.Connection
 import java.sql.SQLException
 import java.util.Locale
 
@@ -468,10 +470,15 @@ class ExposedMediaServerRepository(
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("media_server_delete") {
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            val affectedEntityIds = MediaGraphStore.findEntityIdsByLiveServer(jdbc, id)
             val deletedTotals = snapshotServerRollupTotalsBeforeDelete(id)
             val deleted = MediaServersTable.deleteWhere { MediaServersTable.id eq id } > 0
             if (deleted) {
                 applyRollupStateAfterServerDelete(deletedTotals)
+                if (affectedEntityIds.isNotEmpty()) {
+                    MediaGraphStore.refreshEntitiesLiveState(jdbc, isPostgresJdbc(jdbc), affectedEntityIds)
+                }
             }
             deleted
         }

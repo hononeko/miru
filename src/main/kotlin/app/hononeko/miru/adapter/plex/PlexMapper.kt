@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaProviderGuid
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -236,10 +237,19 @@ object PlexMapper {
                 ?.takeIf { it.isNotEmpty() }
                 ?.sum()
 
+        val mediaType = mapMediaType(metadata)
+        val externalGuids = MediaProviderGuid.fromPlexGuids(metadata.guid, metadata.guids?.map { it.id })
+        val grandparentProviderGuid =
+            if (mediaType == MediaType.EPISODE || mediaType == MediaType.TRACK) {
+                MediaProviderGuid.extractShowGuid(metadata.grandparentGuid, metadata.guid)
+            } else {
+                null
+            }
+
         return LibraryItemInfo(
             ratingKey = metadata.ratingKey.orEmpty(),
             sectionKey = metadata.librarySectionID?.takeIf { it.isNotBlank() } ?: sectionKey,
-            mediaType = mapMediaType(metadata),
+            mediaType = mediaType,
             title = metadata.title?.takeIf { it.isNotBlank() } ?: "Unknown",
             parentTitle = metadata.parentTitle?.takeIf { it.isNotBlank() },
             grandparentTitle = metadata.grandparentTitle?.takeIf { it.isNotBlank() },
@@ -256,6 +266,9 @@ object PlexMapper {
             directors = extractTags(metadata.director),
             cast = extractTags(metadata.role).take(MAX_LIBRARY_CAST_MEMBERS),
             studio = metadata.studio?.trim()?.takeIf { it.isNotEmpty() },
+            providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+            externalGuids = externalGuids,
+            grandparentProviderGuid = grandparentProviderGuid,
         )
     }
 
@@ -458,6 +471,14 @@ private fun mapStreamMedia(
                 null
             }
 
+    val externalGuids = MediaProviderGuid.fromPlexGuids(metadata.guid, metadata.guids?.map { it.id })
+    val grandparentProviderGuid =
+        if (mediaType == MediaType.EPISODE || mediaType == MediaType.TRACK) {
+            MediaProviderGuid.extractShowGuid(metadata.grandparentGuid, metadata.guid)
+        } else {
+            null
+        }
+
     return StreamMedia(
         ratingKey = metadata.ratingKey.orEmpty(),
         mediaType = mediaType,
@@ -472,6 +493,9 @@ private fun mapStreamMedia(
         grandparentThumbPath = metadata.grandparentThumb?.takeIf { it.isNotBlank() },
         artPath = metadata.art?.takeIf { it.isNotBlank() },
         librarySectionId = metadata.librarySectionID?.takeIf { it.isNotBlank() },
+        providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+        externalGuids = externalGuids,
+        grandparentProviderGuid = grandparentProviderGuid,
     )
 }
 

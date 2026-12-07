@@ -339,6 +339,7 @@ private fun accumulateRollupRebuildChunk(
             HistoryMediaDimTable.year,
             HistoryMediaDimTable.librarySectionKey,
             HistoryMediaDimTable.durationMs,
+            HistoryMediaDimTable.mediaEntityId,
             HistoryStreamProfileDimTable.streamDecision,
             HistoryStreamProfileDimTable.videoDecision,
             HistoryStreamProfileDimTable.audioDecision,
@@ -385,6 +386,7 @@ private fun accumulateRollupRebuildChunk(
             audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
             deviceDimId = row[PlaybackHistoryTable.deviceDimId],
             streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
+            mediaEntityId = row[HistoryMediaDimTable.mediaEntityId],
         )
         chunkRows++
         chunkMaxStopped = maxNullableLong(chunkMaxStopped, stoppedAtMs)

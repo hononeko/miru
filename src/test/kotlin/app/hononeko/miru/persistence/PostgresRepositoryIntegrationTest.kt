@@ -116,6 +116,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V59 backfills Canonical Media Graph cleanly when upgrading from V56") {
+            assertMediaGraphUpgradeFromV56(
+                SharedPostgresContainer.createDatabaseConfig("miru_media_graph_upgrade", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory
@@ -140,7 +146,7 @@ class PostgresRepositoryIntegrationTest :
                     conn.createStatement().use { stmt ->
                         stmt.execute(
                             "VACUUM ANALYZE playback_history, history_device_dim, history_stream_profile_dim, " +
-                                "history_media_dim, daily_playback_rollups, " +
+                                "history_media_dim, media_entities, media_entity_keys, daily_playback_rollups, " +
                                 "hourly_playback_rollups, server_hourly_playback_rollups, " +
                                 "monthly_stream_tech_rollups, " +
                                 "monthly_decision_rollups, monthly_dimension_rollups, " +
@@ -320,6 +326,41 @@ private data class BenchDimCatalog(
     val episodeMediaIds: Map<Triple<String, Int, Int>, Long>,
 )
 
+private fun seedBenchmarkEntitiesJdbc(conn: java.sql.Connection): Pair<Map<Int, Long>, Map<Int, Long>> {
+    val movieEntityIds = HashMap<Int, Long>(500)
+    val showEntityIds = HashMap<Int, Long>(150)
+    val copyEntitiesSql =
+        """
+        COPY media_entities (
+            id, canonical_key, media_type, title, norm_title, is_available, last_synced_at_ms
+        ) FROM STDIN WITH (FORMAT text)
+        """.trimIndent()
+    val entitiesCopyIn = conn.unwrap(PGConnection::class.java).copyAPI.copyIn(copyEntitiesSql)
+    val eb = StringBuilder(64 * 1024)
+    var nextEntityId = 1L
+    for (m in 0 until 500) {
+        val eid = nextEntityId++
+        movieEntityIds[m] = eid
+        eb
+            .append(eid).append("\tfallback:movie:movie title ").append(m).append("::\tmovie\tMovie Title ")
+            .append(m).append("\tmovie title ").append(m).append("\tf\t1000\n")
+    }
+    for (show in 0 until 150) {
+        val eid = nextEntityId++
+        showEntityIds[show] = eid
+        eb
+            .append(eid).append("\tfallback:show:show series ").append(show).append("::\tshow\tShow Series ")
+            .append(show).append("\tshow series ").append(show).append("\tf\t1000\n")
+    }
+    val entityBytes = eb.toString().toByteArray(StandardCharsets.UTF_8)
+    entitiesCopyIn.writeToCopy(entityBytes, 0, entityBytes.size)
+    entitiesCopyIn.endCopy()
+    conn.createStatement().use { stmt ->
+        stmt.execute("SELECT setval(pg_get_serial_sequence('media_entities', 'id'), $nextEntityId, false)")
+    }
+    return movieEntityIds to showEntityIds
+}
+
 private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
     val deviceIds = HashMap<Pair<Int, Int>, Int>()
     conn
@@ -370,13 +411,15 @@ private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
             }
         }
 
+    val (movieEntityIds, showEntityIds) = seedBenchmarkEntitiesJdbc(conn)
+
     val movieMediaIds = HashMap<Pair<String, Int>, Long>(1_000)
     val episodeMediaIds = HashMap<Triple<String, Int, Int>, Long>(3_000)
     val copyMediaSql =
         """
         COPY history_media_dim (
             id, server_id, fingerprint, rating_key, media_type, title, grandparent_title,
-            thumb_path, library_section_key, duration_ms
+            thumb_path, library_section_key, duration_ms, media_entity_id
         ) FROM STDIN WITH (FORMAT text)
         """.trimIndent()
     val mediaCopyIn = conn.unwrap(PGConnection::class.java).copyAPI.copyIn(copyMediaSql)
@@ -390,9 +433,11 @@ private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
             mb
                 .append(id).append('\t').append(serverId).append("\tbench-m-").append(id)
                 .append("\tmov-").append(m).append("\tmovie\tMovie Title ").append(m)
-                .append("\t\\N\t/library/metadata/mov-").append(m).append("/thumb\tsec-movies\t7200000\n")
+                .append("\t\\N\t/library/metadata/mov-").append(m).append("/thumb\tsec-movies\t7200000\t")
+                .append(movieEntityIds.getValue(m)).append('\n')
         }
         for (show in 0 until 150) {
+            val showEid = showEntityIds.getValue(show)
             for (ep in 0 until 10) {
                 val id = nextMediaId++
                 episodeMediaIds[Triple(serverId, show, ep)] = id
@@ -401,7 +446,7 @@ private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
                     .append("\tep-").append(show).append('-').append(ep)
                     .append("\tepisode\tEpisode ").append(ep).append("\tShow Series ").append(show)
                     .append("\t/library/metadata/ep-").append(show).append('-').append(ep)
-                    .append("/thumb\tsec-tv\t2700000\n")
+                    .append("/thumb\tsec-tv\t2700000\t").append(showEid).append('\n')
             }
         }
     }

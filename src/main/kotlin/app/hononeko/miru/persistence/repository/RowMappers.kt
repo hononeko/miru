@@ -96,6 +96,8 @@ internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =
                 thumbPath = this[ActiveSessionsTable.thumbPath],
                 librarySectionKey = this[ActiveSessionsTable.librarySectionKey],
                 durationMs = this[ActiveSessionsTable.durationMs],
+                providerGuid = this[ActiveSessionsTable.providerGuid],
+                grandparentProviderGuid = this[ActiveSessionsTable.grandparentProviderGuid],
             ),
         viewOffsetMs = this[ActiveSessionsTable.viewOffsetMs],
         state = this[ActiveSessionsTable.state],
@@ -350,6 +352,9 @@ internal fun ResultRow.toMediaItemCacheRecord(): MediaItemCacheRecord =
         cast = decodeStringListJson(this[MediaItemsCacheTable.castJson]),
         studio = this[MediaItemsCacheTable.studio]?.trim()?.takeIf { it.isNotEmpty() },
         metadataSyncedAtMs = this[MediaItemsCacheTable.metadataSyncedAtMs],
+        providerGuid = this[MediaItemsCacheTable.providerGuid]?.trim()?.takeIf { it.isNotEmpty() },
+        externalGuids = decodeStringListJson(this[MediaItemsCacheTable.externalGuidsJson]),
+        grandparentProviderGuid = this[MediaItemsCacheTable.grandparentProviderGuid]?.trim()?.takeIf { it.isNotEmpty() },
     )
 
 internal fun ResultRow.toMediaItemEnrichedMetadataRecord(): MediaItemEnrichedMetadataRecord =

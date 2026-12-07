@@ -1032,6 +1032,8 @@ class SessionStateEngine(
             thumbPath = thumbPath,
             librarySectionKey = librarySectionId,
             durationMs = durationMs?.takeIf { it > 0L } ?: fallbackDurationMs,
+            providerGuid = providerGuid,
+            grandparentProviderGuid = grandparentProviderGuid,
         )
 
     private fun StreamTechnicalInfo.toStreamTechRecord(): StreamTechRecord =

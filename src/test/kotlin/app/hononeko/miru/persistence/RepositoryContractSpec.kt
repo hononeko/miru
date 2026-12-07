@@ -3434,6 +3434,258 @@ private fun FunSpecRootScope.libraryMediaAvailabilityTests(ctxProvider: () -> Co
             trackResolved[trkStaleDisambiguated] shouldBe ResolvedMediaTarget("srv-2", "trk-live-3", hasThumb = true)
             ctx.library.resolveLiveTrackTargets(listOf(trkStaleMatch), scopeServerId = "srv-2").shouldBeRight() shouldBe emptyMap()
         }
+
+        test("Canonical Media Graph maintains GUID re-matches, title renames, multi-server failover, and partial episode pruning") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "mach-mg-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-mg-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+
+            fun sec(
+                serverId: String,
+                sectionKey: String,
+                type: String,
+            ) = LibrarySectionRecord(
+                serverId = serverId,
+                sectionKey = sectionKey,
+                title = "Sec $sectionKey",
+                sectionType = type,
+                lastSyncedAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+            ctx.library.upsertSection(sec("srv-1", "1", "movie")).shouldBeRight()
+            ctx.library.upsertSection(sec("srv-1", "2", "show")).shouldBeRight()
+            ctx.library.upsertSection(sec("srv-1", "3", "artist")).shouldBeRight()
+            ctx.library.upsertSection(sec("srv-2", "10", "movie")).shouldBeRight()
+            ctx.library.upsertSection(sec("srv-2", "20", "show")).shouldBeRight()
+            for ((sid, sk) in listOf("srv-1" to "1", "srv-1" to "2", "srv-1" to "3", "srv-2" to "10", "srv-2" to "20")) {
+                ctx.library
+                    .insertSnapshot(sampleSnapshot(id = "snap-mg-$sid-$sk", serverId = sid, sectionKey = sk, capturedAtMs = 1_000L))
+                    .shouldBeRight()
+            }
+
+            // 1. Active session persists providerGuid + grandparentProviderGuid cleanly
+            val activeSession =
+                ActiveSessionRecord(
+                    serverId = "srv-1",
+                    sessionKey = "sess-guid",
+                    userId = "u-1",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "ep-sess-1",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            durationMs = 3_000_000L,
+                            providerGuid = "tvdb://349232",
+                            grandparentProviderGuid = "tvdb://81189",
+                        ),
+                    viewOffsetMs = 100_000L,
+                    state = "playing",
+                    streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                    player = PlayerRecord(playerName = "Apple TV"),
+                    startedAtMs = 1_000L,
+                    lastSeenAtMs = 2_000L,
+                )
+            ctx.sessions.upsert(activeSession).shouldBeRight()
+            val reloadedSession = ctx.sessions.findByKey(activeSession.key).shouldBeRight()!!
+            reloadedSession.media.providerGuid shouldBe "tvdb://349232"
+            reloadedSession.media.grandparentProviderGuid shouldBe "tvdb://81189"
+
+            // 2. Historical play WITHOUT GUID -> later library sync WITH GUID enriches entity in place ->
+            //    Radarr upgrade renames movie & changes rating_key with SAME tmdb:// GUID -> resolves via PK join!
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-dune-old",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "mov-dune-old",
+                        title = "Dune",
+                        stoppedAtMs = 10_000L,
+                    ).let { rec -> rec.copy(media = rec.media.copy(year = 2021)) },
+                ).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-dune-old",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            thumbPath = "/thumb/dune-v1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            providerGuid = "tmdb://438631",
+                            externalGuids = listOf("tmdb://438631", "imdb://tt1160419"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val cachedDune = ctx.library.findRecentlyAdded("srv-1", "1", limit = 5).shouldBeRight().single()
+            cachedDune.providerGuid shouldBe "tmdb://438631"
+            cachedDune.externalGuids shouldBe listOf("tmdb://438631", "imdb://tt1160419")
+
+            // Radarr upgrades & Plex re-matches with a new ratingKey AND renamed title "Dune: Part One"
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-dune-4k",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Dune: Part One",
+                            year = 2021,
+                            thumbPath = "/thumb/dune-4k",
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                            providerGuid = "tmdb://438631",
+                            externalGuids = listOf("tmdb://438631", "imdb://tt1160419"),
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.library.deleteItemsNotIn("srv-1", "1", setOf("mov-dune-4k")).shouldBeRight() shouldBe 1
+
+            val renamedLookup = MovieTargetLookup("srv-1", "mov-dune-old", "Dune", 2021)
+            ctx.library.resolveLiveMovieTargets(listOf(renamedLookup)).shouldBeRight()[renamedLookup] shouldBe
+                ResolvedMediaTarget("srv-1", "mov-dune-4k", hasThumb = true)
+            ctx.library
+                .findMediaAvailability(setOf("srv-1" to "mov-dune-old", "srv-1" to "mov-dune-4k"))
+                .shouldBeRight() shouldBe mapOf(("srv-1" to "mov-dune-old") to false, ("srv-1" to "mov-dune-4k") to true)
+
+            // 3. Episode partial pruning preserves live show key until the last episode is removed;
+            //    multi-server show fails over to srv-2 when srv-1 is pruned!
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-bb-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "show-bb-1",
+                            grandparentProviderGuid = "tvdb://81189",
+                            thumbPath = "/thumb/bb-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-bb-2",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Cat's in the Bag...",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "show-bb-1",
+                            grandparentProviderGuid = "tvdb://81189",
+                            thumbPath = "/thumb/bb-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "ep-bb-s2",
+                            sectionKey = "20",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "show-bb-2",
+                            grandparentProviderGuid = "tvdb://81189",
+                            thumbPath = "/thumb/bb-2",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Prune ep-bb-1 only -> show-bb-1 MUST remain live on srv-1
+            ctx.library.deleteItemsNotIn("srv-1", "2", setOf("ep-bb-2")).shouldBeRight() shouldBe 1
+            ctx.library
+                .findMediaAvailability(setOf("srv-1" to "ep-bb-1", "srv-1" to "ep-bb-2", "srv-1" to "show-bb-1"))
+                .shouldBeRight() shouldBe
+                mapOf(("srv-1" to "ep-bb-1") to false, ("srv-1" to "ep-bb-2") to true, ("srv-1" to "show-bb-1") to true)
+
+            // Prune ep-bb-2 too -> show-bb-1 goes offline on srv-1, stale lookup fails over to srv-2!
+            ctx.library.deleteItemsNotIn("srv-1", "2", emptySet()).shouldBeRight() shouldBe 1
+            ctx.library.findMediaAvailability(setOf("srv-1" to "show-bb-1")).shouldBeRight() shouldBe
+                mapOf(("srv-1" to "show-bb-1") to false)
+            val failoverShowLookup = ShowTargetLookup("srv-1", "ep-bb-1", "Breaking Bad")
+            ctx.library.resolveLiveShowTargets(listOf(failoverShowLookup)).shouldBeRight()[failoverShowLookup] shouldBe
+                ResolvedMediaTarget("srv-2", "show-bb-2", hasThumb = true)
+
+            // 4. Track GUID re-match across title rename + artist grandparent availability
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "trk-old",
+                            sectionKey = "3",
+                            mediaType = "track",
+                            title = "Jóga",
+                            grandparentTitle = "Björk",
+                            grandparentRatingKey = "artist-bjork",
+                            providerGuid = "mbid://track-joga-1",
+                            thumbPath = "/thumb/joga-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "trk-new",
+                            sectionKey = "3",
+                            mediaType = "track",
+                            title = "Jóga (Remastered)",
+                            grandparentTitle = "Björk",
+                            grandparentRatingKey = "artist-bjork",
+                            providerGuid = "mbid://track-joga-1",
+                            thumbPath = "/thumb/joga-2",
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.library.deleteItemsNotIn("srv-1", "3", setOf("trk-new")).shouldBeRight() shouldBe 1
+            val trackRenameLookup = TrackTargetLookup("srv-1", "trk-old", "Jóga", "Björk")
+            ctx.library.resolveLiveTrackTargets(listOf(trackRenameLookup)).shouldBeRight()[trackRenameLookup] shouldBe
+                ResolvedMediaTarget("srv-1", "trk-new", hasThumb = true)
+            ctx.library.findMediaAvailability(setOf("srv-1" to "artist-bjork")).shouldBeRight() shouldBe
+                mapOf(("srv-1" to "artist-bjork") to true)
+
+            // 5. Server deletion refreshes media_entities live state onto remaining live server
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            ratingKey = "mov-dune-srv2",
+                            sectionKey = "10",
+                            mediaType = "movie",
+                            title = "Dune: Part One",
+                            year = 2021,
+                            thumbPath = "/thumb/dune-srv2",
+                            addedAtMs = 3_000L,
+                            updatedAtMs = 3_000L,
+                            providerGuid = "tmdb://438631",
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.servers.delete("srv-1").shouldBeRight() shouldBe true
+            val postDeleteLookup = MovieTargetLookup(null, "mov-missing", "Dune: Part One", 2021)
+            ctx.library.resolveLiveMovieTargets(listOf(postDeleteLookup)).shouldBeRight()[postDeleteLookup] shouldBe
+                ResolvedMediaTarget("srv-2", "mov-dune-srv2", hasThumb = true)
+        }
     }
 }
 

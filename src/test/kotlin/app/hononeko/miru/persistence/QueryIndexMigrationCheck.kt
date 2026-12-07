@@ -169,6 +169,14 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         indexColumns(handle, "idx_history_media_dim_track_key").size shouldBe 2
         // V55 added engine-native history search indexes over existing history_media_dim rows
         assertV55SearchIndexes(handle)
+        // V57 & V58 added Canonical Media Graph tables, columns, and partial indexes
+        indexColumns(handle, "idx_media_entities_type_guid") shouldContainExactly listOf("media_type ASC", "provider_guid ASC")
+        indexColumns(handle, "idx_media_entities_type_norm_title") shouldContainExactly
+            listOf("media_type ASC", "norm_title ASC", "year ASC")
+        indexColumns(handle, "idx_media_entity_keys_entity_live") shouldContainExactly
+            listOf("entity_id ASC", "is_live ASC", "server_id ASC", "rating_key ASC")
+        indexColumns(handle, "idx_history_media_dim_entity") shouldContainExactly listOf("media_entity_id ASC")
+        indexColumns(handle, "idx_media_items_cache_provider_guid") shouldContainExactly listOf("media_type ASC", "provider_guid ASC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

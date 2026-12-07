@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaProviderGuid
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -209,6 +210,8 @@ object JellyfinMapper {
                 else -> item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
             }
 
+        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+
         return LibraryItemInfo(
             ratingKey = item.id?.trim().orEmpty(),
             sectionKey = sectionKey,
@@ -229,6 +232,8 @@ object JellyfinMapper {
             directors = extractDirectors(item),
             cast = extractCast(item),
             studio = firstNonBlankStudio(item),
+            providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+            externalGuids = externalGuids,
         )
     }
 
@@ -596,6 +601,8 @@ private fun mapStreamMedia(
             else -> null
         }
 
+    val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+
     return StreamMedia(
         ratingKey = item.id?.trim().orEmpty(),
         mediaType = mediaType,
@@ -610,6 +617,8 @@ private fun mapStreamMedia(
         grandparentThumbPath = grandparentThumbPath,
         artPath = resolveBackdropImagePath(item),
         librarySectionId = null,
+        providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+        externalGuids = externalGuids,
     )
 }
 

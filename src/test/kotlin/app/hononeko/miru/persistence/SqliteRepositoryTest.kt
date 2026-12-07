@@ -155,6 +155,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V59 backfills Canonical Media Graph cleanly when upgrading from V56") {
+            val dir = Files.createTempDirectory("miru-sqlite-media-graph-upgrade-")
+            try {
+                assertMediaGraphUpgradeFromV56(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

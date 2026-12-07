@@ -1,0 +1,604 @@
+@file:Suppress("TooManyFunctions")
+
+package app.hononeko.miru.persistence.repository
+
+import app.hononeko.miru.adapter.foldTitleForGraph
+import app.hononeko.miru.persistence.model.MovieTargetLookup
+import app.hononeko.miru.persistence.model.ResolvedMediaTarget
+import app.hononeko.miru.persistence.model.ShowTargetLookup
+import app.hononeko.miru.persistence.model.TrackTargetLookup
+import java.sql.Connection
+
+private const val QUERY_CHUNK_SIZE = 500
+
+/**
+ * Indexed read queries over the Canonical Media Graph (`media_entities` + `media_entity_keys`),
+ * replacing query-time `media_items_cache` scans and non-ASCII full-table reconciliation.
+ */
+internal object MediaGraphQueries {
+    private data class KeyWithEntity(
+        val serverId: String,
+        val ratingKey: String,
+        val entityId: Long,
+        val keyMediaType: String,
+        val isLive: Boolean,
+        val thumbPath: String?,
+        val entityMediaType: String,
+        val parentEntityId: Long?,
+        val entityIsAvailable: Boolean,
+    )
+
+    private data class LiveMovieCandidate(
+        val serverId: String,
+        val ratingKey: String,
+        val year: Int?,
+        val hasThumb: Boolean,
+    )
+
+    private data class LiveTrackCandidate(
+        val serverId: String,
+        val ratingKey: String,
+        val normArtist: String?,
+        val hasThumb: Boolean,
+    )
+
+    fun findLiveKeysInServer(
+        conn: Connection,
+        serverId: String,
+        ratingKeys: Set<String>,
+    ): Set<String> {
+        if (ratingKeys.isEmpty()) return emptySet()
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val found = HashSet<String>(ratingKeys.size)
+        for (chunk in ratingKeys.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT rating_key FROM media_entity_keys " +
+                    "WHERE server_id = ? AND rating_key IN ($placeholders) AND is_live = $trueLiteral"
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, serverId)
+                chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 2, rk) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) found += rs.getString(1)
+                }
+            }
+        }
+        return found
+    }
+
+    fun findLiveKeysInAnyServer(
+        conn: Connection,
+        ratingKeys: Set<String>,
+    ): Set<String> {
+        if (ratingKeys.isEmpty()) return emptySet()
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val found = HashSet<String>(ratingKeys.size)
+        for (chunk in ratingKeys.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT DISTINCT rating_key FROM media_entity_keys " +
+                    "WHERE rating_key IN ($placeholders) AND is_live = $trueLiteral"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 1, rk) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) found += rs.getString(1)
+                }
+            }
+        }
+        return found
+    }
+
+    fun resolveLiveShowTargets(
+        conn: Connection,
+        lookups: List<ShowTargetLookup>,
+        scopeServerId: String?,
+    ): Map<ShowTargetLookup, ResolvedMediaTarget> {
+        if (lookups.isEmpty()) return emptyMap()
+        val allKeys = lookups.mapNotNullTo(LinkedHashSet()) { it.ratingKey.trim().takeIf(String::isNotEmpty) }
+        val keysByRatingKey = loadKeysWithEntities(conn, allKeys, scopeServerId)
+
+        val referencedShowEntityIds = LinkedHashSet<Long>()
+        for (rows in keysByRatingKey.values) {
+            for (row in rows) {
+                when {
+                    row.entityMediaType == "episode" && row.parentEntityId != null -> referencedShowEntityIds += row.parentEntityId
+                    row.entityMediaType == "show" && !row.isLive && row.entityIsAvailable -> referencedShowEntityIds += row.entityId
+                }
+            }
+        }
+        val liveKeysByEntity = loadLiveKeysByEntityIds(conn, referencedShowEntityIds, scopeServerId)
+
+        val result = LinkedHashMap<ShowTargetLookup, ResolvedMediaTarget>(lookups.size)
+        val unresolved = ArrayList<ShowTargetLookup>()
+        for (lookup in lookups) {
+            val matched = matchShowLookupByKey(lookup, keysByRatingKey[lookup.ratingKey.trim()].orEmpty(), liveKeysByEntity, scopeServerId)
+            if (matched != null) {
+                result[lookup] = matched
+            } else {
+                unresolved += lookup
+            }
+        }
+
+        if (unresolved.isNotEmpty()) {
+            val foldedTitles = unresolved.mapNotNullTo(LinkedHashSet()) { foldTitleForGraph(it.title).takeIf(String::isNotEmpty) }
+            if (foldedTitles.isNotEmpty()) {
+                val candidatesByNormTitle = loadLiveShowCandidatesByNormTitle(conn, foldedTitles, scopeServerId)
+                for (lookup in unresolved) {
+                    val normTitle = foldTitleForGraph(lookup.title)
+                    val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                    pickBestTarget(candidatesByNormTitle[normTitle], pref, scopeServerId)?.let { result[lookup] = it }
+                }
+            }
+        }
+        return result
+    }
+
+    fun resolveLiveMovieTargets(
+        conn: Connection,
+        lookups: List<MovieTargetLookup>,
+        scopeServerId: String?,
+    ): Map<MovieTargetLookup, ResolvedMediaTarget> {
+        if (lookups.isEmpty()) return emptyMap()
+        val allKeys = lookups.mapNotNullTo(LinkedHashSet()) { it.ratingKey.trim().takeIf(String::isNotEmpty) }
+        val keysByRatingKey = loadKeysWithEntities(conn, allKeys, scopeServerId)
+
+        val offlineMovieEntityIds = LinkedHashSet<Long>()
+        val offlineLookups = ArrayList<Pair<MovieTargetLookup, Long>>()
+        val titleFallbackLookups = ArrayList<MovieTargetLookup>()
+
+        for (lookup in lookups) {
+            val key = lookup.ratingKey.trim()
+            val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+            val checkServer = pref ?: scopeServerId
+            val rows = keysByRatingKey[key].orEmpty()
+            val liveServers = rows.filter { it.isLive }.mapTo(HashSet()) { it.serverId }
+            val alreadyLive = if (checkServer != null) checkServer in liveServers else liveServers.isNotEmpty()
+            if (alreadyLive) continue
+
+            val offlineMatch =
+                rows.firstOrNull {
+                    !it.isLive &&
+                        it.entityMediaType == "movie" &&
+                        it.entityIsAvailable &&
+                        (checkServer == null || it.serverId == checkServer)
+                }
+            if (offlineMatch != null) {
+                offlineMovieEntityIds += offlineMatch.entityId
+                offlineLookups += lookup to offlineMatch.entityId
+            } else {
+                titleFallbackLookups += lookup
+            }
+        }
+
+        val result = LinkedHashMap<MovieTargetLookup, ResolvedMediaTarget>(lookups.size)
+        if (offlineLookups.isNotEmpty()) {
+            val liveKeysByEntity = loadLiveKeysByEntityIds(conn, offlineMovieEntityIds, scopeServerId)
+            for ((lookup, entityId) in offlineLookups) {
+                val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                val target = pickBestTarget(liveKeysByEntity[entityId], pref, scopeServerId)
+                if (target != null) {
+                    result[lookup] = target
+                } else {
+                    titleFallbackLookups += lookup
+                }
+            }
+        }
+
+        if (titleFallbackLookups.isNotEmpty()) {
+            val foldedTitles =
+                titleFallbackLookups.mapNotNullTo(LinkedHashSet()) { foldTitleForGraph(it.title).takeIf(String::isNotEmpty) }
+            if (foldedTitles.isNotEmpty()) {
+                val candidatesByNormTitle = loadLiveMovieCandidatesByNormTitle(conn, foldedTitles, scopeServerId)
+                for (lookup in titleFallbackLookups) {
+                    val normTitle = foldTitleForGraph(lookup.title)
+                    val candidates = candidatesByNormTitle[normTitle].orEmpty()
+                    if (candidates.isEmpty()) continue
+                    val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                    pickMovieCandidate(candidates, lookup.year, pref, scopeServerId)?.let { result[lookup] = it }
+                }
+            }
+        }
+        return result
+    }
+
+    fun resolveLiveTrackTargets(
+        conn: Connection,
+        lookups: List<TrackTargetLookup>,
+        scopeServerId: String?,
+    ): Map<TrackTargetLookup, ResolvedMediaTarget> {
+        if (lookups.isEmpty()) return emptyMap()
+        val allKeys = lookups.mapNotNullTo(LinkedHashSet()) { it.ratingKey.trim().takeIf(String::isNotEmpty) }
+        val keysByRatingKey = loadKeysWithEntities(conn, allKeys, scopeServerId)
+
+        val offlineTrackEntityIds = LinkedHashSet<Long>()
+        val offlineLookups = ArrayList<Pair<TrackTargetLookup, Long>>()
+        val titleFallbackLookups = ArrayList<TrackTargetLookup>()
+
+        for (lookup in lookups) {
+            val key = lookup.ratingKey.trim()
+            val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+            val checkServer = pref ?: scopeServerId
+            val rows = keysByRatingKey[key].orEmpty()
+            val liveServers = rows.filter { it.isLive }.mapTo(HashSet()) { it.serverId }
+            val alreadyLive = if (checkServer != null) checkServer in liveServers else liveServers.isNotEmpty()
+            if (alreadyLive) continue
+
+            val offlineMatch =
+                rows.firstOrNull {
+                    !it.isLive &&
+                        it.entityMediaType == "track" &&
+                        it.entityIsAvailable &&
+                        (checkServer == null || it.serverId == checkServer)
+                }
+            if (offlineMatch != null) {
+                offlineTrackEntityIds += offlineMatch.entityId
+                offlineLookups += lookup to offlineMatch.entityId
+            } else {
+                titleFallbackLookups += lookup
+            }
+        }
+
+        val result = LinkedHashMap<TrackTargetLookup, ResolvedMediaTarget>(lookups.size)
+        if (offlineLookups.isNotEmpty()) {
+            val liveKeysByEntity = loadLiveKeysByEntityIds(conn, offlineTrackEntityIds, scopeServerId)
+            for ((lookup, entityId) in offlineLookups) {
+                val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                val target = pickBestTarget(liveKeysByEntity[entityId], pref, scopeServerId)
+                if (target != null) {
+                    result[lookup] = target
+                } else {
+                    titleFallbackLookups += lookup
+                }
+            }
+        }
+
+        if (titleFallbackLookups.isNotEmpty()) {
+            val foldedTitles =
+                titleFallbackLookups.mapNotNullTo(LinkedHashSet()) { foldTitleForGraph(it.title).takeIf(String::isNotEmpty) }
+            if (foldedTitles.isNotEmpty()) {
+                val candidatesByNormTitle = loadLiveTrackCandidatesByNormTitle(conn, foldedTitles, scopeServerId)
+                for (lookup in titleFallbackLookups) {
+                    val normTitle = foldTitleForGraph(lookup.title)
+                    val candidates = candidatesByNormTitle[normTitle].orEmpty()
+                    if (candidates.isEmpty()) continue
+                    val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+                    val normArtist = lookup.artist?.let(::foldTitleForGraph)?.takeIf(String::isNotEmpty)
+                    pickTrackCandidate(candidates, normArtist, pref, scopeServerId)?.let { result[lookup] = it }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun matchShowLookupByKey(
+        lookup: ShowTargetLookup,
+        rows: List<KeyWithEntity>,
+        liveKeysByEntity: Map<Long, Map<Pair<String, String>, Boolean>>,
+        scopeServerId: String?,
+    ): ResolvedMediaTarget? {
+        if (rows.isEmpty()) return null
+        val pref = lookup.preferredServerId?.trim()?.takeIf(String::isNotEmpty)
+
+        // 1. Direct live show match (strictly scoped to pref when provided so recycled/colliding keys on another server never match)
+        val liveShows =
+            rows.filter {
+                it.isLive &&
+                    it.entityMediaType == "show" &&
+                    (pref == null || it.serverId == pref) &&
+                    (scopeServerId == null || it.serverId == scopeServerId)
+            }
+        if (liveShows.isNotEmpty()) {
+            val best = liveShows.minWith(compareBy<KeyWithEntity> { it.serverId }.thenBy { it.ratingKey })
+            return ResolvedMediaTarget(
+                serverId = best.serverId,
+                ratingKey = best.ratingKey,
+                hasThumb = !best.thumbPath.isNullOrBlank(),
+            )
+        }
+
+        // 2. Direct live episode -> parent show target on the same server
+        val liveEpisodes =
+            rows.filter {
+                it.isLive &&
+                    it.entityMediaType == "episode" &&
+                    it.parentEntityId != null &&
+                    (pref == null || it.serverId == pref) &&
+                    (scopeServerId == null || it.serverId == scopeServerId)
+            }
+        if (liveEpisodes.isNotEmpty()) {
+            val ep = liveEpisodes.minWith(compareBy<KeyWithEntity> { it.serverId }.thenBy { it.ratingKey })
+            val showTargets = ep.parentEntityId?.let { liveKeysByEntity[it] }
+            val target =
+                pickBestTarget(
+                    candidates = showTargets,
+                    preferredServerId = ep.serverId,
+                    scopeServerId = scopeServerId,
+                    requirePreferredServer = true,
+                )
+            if (target != null) return target
+        }
+
+        // 3. Stale/replaced episode or show key -> live canonical show entity via direct PK join
+        val offlineMatch =
+            rows.firstOrNull {
+                !it.isLive &&
+                    (pref == null || it.serverId == pref) &&
+                    (
+                        (it.entityMediaType == "show" && it.entityIsAvailable) ||
+                            (it.entityMediaType == "episode" && it.parentEntityId != null)
+                    )
+            }
+        if (offlineMatch != null) {
+            val showEntityId =
+                if (offlineMatch.entityMediaType == "show") offlineMatch.entityId else offlineMatch.parentEntityId
+            val target = showEntityId?.let { pickBestTarget(liveKeysByEntity[it], pref, scopeServerId) }
+            if (target != null) return target
+        }
+
+        return null
+    }
+
+    private fun loadKeysWithEntities(
+        conn: Connection,
+        ratingKeys: Set<String>,
+        scopeServerId: String?,
+    ): Map<String, List<KeyWithEntity>> {
+        if (ratingKeys.isEmpty()) return emptyMap()
+        val result = HashMap<String, MutableList<KeyWithEntity>>(ratingKeys.size)
+        val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
+        for (chunk in ratingKeys.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT k.server_id, k.rating_key, k.entity_id, k.media_type, k.is_live, k.thumb_path, " +
+                    "e.media_type, e.parent_entity_id, e.is_available " +
+                    "FROM media_entity_keys k " +
+                    "JOIN media_entities e ON e.id = k.entity_id " +
+                    "WHERE k.rating_key IN ($placeholders)$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 1, rk) }
+                if (scopeServerId != null) {
+                    stmt.setString(chunk.size + 1, scopeServerId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val row =
+                            KeyWithEntity(
+                                serverId = rs.getString(1),
+                                ratingKey = rs.getString(2),
+                                entityId = rs.getLong(3),
+                                keyMediaType = rs.getString(4),
+                                isLive = rs.getBoolean(5),
+                                thumbPath = rs.getString(6),
+                                entityMediaType = rs.getString(7),
+                                parentEntityId = (rs.getObject(8) as? Number)?.toLong(),
+                                entityIsAvailable = rs.getBoolean(9),
+                            )
+                        result.getOrPut(row.ratingKey) { ArrayList(2) } += row
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadLiveKeysByEntityIds(
+        conn: Connection,
+        entityIds: Set<Long>,
+        scopeServerId: String?,
+    ): Map<Long, Map<Pair<String, String>, Boolean>> {
+        if (entityIds.isEmpty()) return emptyMap()
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val serverClause = if (scopeServerId != null) " AND server_id = ?" else ""
+        val result = HashMap<Long, MutableMap<Pair<String, String>, Boolean>>(entityIds.size)
+        for (chunk in entityIds.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT entity_id, server_id, rating_key, thumb_path FROM media_entity_keys " +
+                    "WHERE entity_id IN ($placeholders) AND is_live = $trueLiteral$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                if (scopeServerId != null) {
+                    stmt.setString(chunk.size + 1, scopeServerId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val eid = rs.getLong(1)
+                        val pair = rs.getString(2) to rs.getString(3)
+                        val hasThumb = !rs.getString(4).isNullOrBlank()
+                        val map = result.getOrPut(eid) { LinkedHashMap() }
+                        map[pair] = (map[pair] == true) || hasThumb
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadLiveShowCandidatesByNormTitle(
+        conn: Connection,
+        foldedTitles: Set<String>,
+        scopeServerId: String?,
+    ): Map<String, Map<Pair<String, String>, Boolean>> {
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
+        val result = HashMap<String, MutableMap<Pair<String, String>, Boolean>>(foldedTitles.size)
+        for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT e.norm_title, k.server_id, k.rating_key, k.thumb_path " +
+                    "FROM media_entities e " +
+                    "JOIN media_entity_keys k ON k.entity_id = e.id AND k.is_live = $trueLiteral " +
+                    "WHERE e.media_type = 'show' AND e.is_available = $trueLiteral " +
+                    "AND e.norm_title IN ($placeholders)$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, t -> stmt.setString(idx + 1, t) }
+                if (scopeServerId != null) {
+                    stmt.setString(chunk.size + 1, scopeServerId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val normTitle = rs.getString(1)
+                        val pair = rs.getString(2) to rs.getString(3)
+                        val hasThumb = !rs.getString(4).isNullOrBlank()
+                        val map = result.getOrPut(normTitle) { LinkedHashMap() }
+                        map[pair] = (map[pair] == true) || hasThumb
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadLiveMovieCandidatesByNormTitle(
+        conn: Connection,
+        foldedTitles: Set<String>,
+        scopeServerId: String?,
+    ): Map<String, List<LiveMovieCandidate>> {
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
+        val grouped = HashMap<String, MutableList<LiveMovieCandidate>>(foldedTitles.size)
+        for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT e.norm_title, e.year, k.server_id, k.rating_key, k.thumb_path " +
+                    "FROM media_entities e " +
+                    "JOIN media_entity_keys k ON k.entity_id = e.id AND k.is_live = $trueLiteral " +
+                    "WHERE e.media_type = 'movie' AND e.is_available = $trueLiteral " +
+                    "AND e.norm_title IN ($placeholders)$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, t -> stmt.setString(idx + 1, t) }
+                if (scopeServerId != null) {
+                    stmt.setString(chunk.size + 1, scopeServerId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val normTitle = rs.getString(1)
+                        grouped.getOrPut(normTitle) { ArrayList() } +=
+                            LiveMovieCandidate(
+                                serverId = rs.getString(3),
+                                ratingKey = rs.getString(4),
+                                year = (rs.getObject(2) as? Number)?.toInt(),
+                                hasThumb = !rs.getString(5).isNullOrBlank(),
+                            )
+                    }
+                }
+            }
+        }
+        val comparator = compareBy<LiveMovieCandidate> { it.serverId }.thenBy { it.ratingKey }
+        return grouped.mapValues { (_, list) -> list.sortedWith(comparator) }
+    }
+
+    private fun loadLiveTrackCandidatesByNormTitle(
+        conn: Connection,
+        foldedTitles: Set<String>,
+        scopeServerId: String?,
+    ): Map<String, List<LiveTrackCandidate>> {
+        val trueLiteral = if (isPostgresJdbc(conn)) "TRUE" else "1"
+        val serverClause = if (scopeServerId != null) " AND k.server_id = ?" else ""
+        val grouped = HashMap<String, MutableList<LiveTrackCandidate>>(foldedTitles.size)
+        for (chunk in foldedTitles.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT e.norm_title, e.norm_parent_title, k.server_id, k.rating_key, k.thumb_path " +
+                    "FROM media_entities e " +
+                    "JOIN media_entity_keys k ON k.entity_id = e.id AND k.is_live = $trueLiteral " +
+                    "WHERE e.media_type = 'track' AND e.is_available = $trueLiteral " +
+                    "AND e.norm_title IN ($placeholders)$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, t -> stmt.setString(idx + 1, t) }
+                if (scopeServerId != null) {
+                    stmt.setString(chunk.size + 1, scopeServerId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val normTitle = rs.getString(1)
+                        grouped.getOrPut(normTitle) { ArrayList() } +=
+                            LiveTrackCandidate(
+                                serverId = rs.getString(3),
+                                ratingKey = rs.getString(4),
+                                normArtist = rs.getString(2)?.takeIf(String::isNotEmpty),
+                                hasThumb = !rs.getString(5).isNullOrBlank(),
+                            )
+                    }
+                }
+            }
+        }
+        val comparator = compareBy<LiveTrackCandidate> { it.serverId }.thenBy { it.ratingKey }
+        return grouped.mapValues { (_, list) -> list.sortedWith(comparator) }
+    }
+
+    private fun pickBestTarget(
+        candidates: Map<Pair<String, String>, Boolean>?,
+        preferredServerId: String?,
+        scopeServerId: String?,
+        requirePreferredServer: Boolean = false,
+    ): ResolvedMediaTarget? {
+        if (candidates.isNullOrEmpty()) return null
+        val sorted =
+            candidates.entries
+                .map { (pair, hasThumb) -> ResolvedMediaTarget(serverId = pair.first, ratingKey = pair.second, hasThumb = hasThumb) }
+                .sortedWith(compareBy<ResolvedMediaTarget> { it.serverId }.thenBy { it.ratingKey })
+        if (preferredServerId != null) {
+            sorted.firstOrNull { it.serverId == preferredServerId }?.let { return it }
+            if (requirePreferredServer) {
+                return null
+            }
+            if (scopeServerId != null && preferredServerId != scopeServerId) {
+                return sorted.firstOrNull { it.serverId == scopeServerId }
+            }
+        }
+        return if (scopeServerId == null) {
+            sorted.firstOrNull()
+        } else {
+            sorted.firstOrNull { it.serverId == scopeServerId }
+        }
+    }
+
+    private fun pickMovieCandidate(
+        candidates: List<LiveMovieCandidate>,
+        year: Int?,
+        preferredServerId: String?,
+        scopeServerId: String?,
+    ): ResolvedMediaTarget? {
+        val matching = if (year != null) candidates.filter { it.year == year } else candidates
+        if (matching.isEmpty()) return null
+        val chosen =
+            if (preferredServerId != null) {
+                val onPreferred = matching.filter { it.serverId == preferredServerId }
+                when {
+                    year != null && onPreferred.isNotEmpty() -> onPreferred.first()
+                    year == null && onPreferred.size == 1 -> onPreferred.single()
+                    year == null && onPreferred.size > 1 -> null
+                    scopeServerId == null -> if (year != null) matching.firstOrNull() else matching.singleOrNull()
+                    else -> null
+                }
+            } else {
+                if (year != null) matching.firstOrNull() else matching.singleOrNull()
+            }
+        return chosen?.let { ResolvedMediaTarget(serverId = it.serverId, ratingKey = it.ratingKey, hasThumb = it.hasThumb) }
+    }
+
+    private fun pickTrackCandidate(
+        candidates: List<LiveTrackCandidate>,
+        normArtist: String?,
+        preferredServerId: String?,
+        scopeServerId: String?,
+    ): ResolvedMediaTarget? {
+        val matching = if (normArtist != null) candidates.filter { it.normArtist == normArtist } else candidates
+        if (matching.isEmpty()) return null
+        val chosen =
+            if (preferredServerId != null) {
+                val onPreferred = matching.filter { it.serverId == preferredServerId }
+                when {
+                    normArtist != null && onPreferred.isNotEmpty() -> onPreferred.first()
+                    normArtist == null && onPreferred.size == 1 -> onPreferred.single()
+                    normArtist == null && onPreferred.size > 1 -> null
+                    scopeServerId == null -> if (normArtist != null) matching.firstOrNull() else matching.singleOrNull()
+                    else -> null
+                }
+            } else {
+                if (normArtist != null) matching.firstOrNull() else matching.singleOrNull()
+            }
+        return chosen?.let { ResolvedMediaTarget(serverId = it.serverId, ratingKey = it.ratingKey, hasThumb = it.hasThumb) }
+    }
+}

@@ -901,6 +901,9 @@ class LibraryStatsCollector(
             cast = cast,
             studio = studio,
             metadataSyncedAtMs = if (markMetadataSynced) nowMs else null,
+            providerGuid = providerGuid,
+            externalGuids = externalGuids,
+            grandparentProviderGuid = grandparentProviderGuid,
         )
 
     private suspend fun run() {

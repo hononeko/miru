@@ -123,6 +123,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
+import app.hononeko.miru.scheduler.runStatsRollupMaintenance
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
@@ -361,13 +362,19 @@ internal fun createServerRuntime(
         )
     val playbackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle).invalidatingStats(statsCache)
     val reconcileRollups: suspend (String) -> Unit = { phase ->
-        playbackHistoryRepository.reconcileStatsRollupsIfNeeded().fold(
+        playbackHistoryRepository.reconcileStatsRollupsChunked().fold(
             ifLeft = { error ->
                 logger.warn("Failed to reconcile playback stats rollups during {}: {}", phase, error.message)
             },
-            ifRight = { rebuilt ->
-                if (rebuilt) {
-                    logger.info("Rebuilt playback stats rollups from playback_history during {}", phase)
+            ifRight = { summary ->
+                if (summary.rebuilt) {
+                    logger.info(
+                        "Rebuilt playback stats rollups from playback_history during {} (rows={}, chunks={}, resumed={})",
+                        phase,
+                        summary.rowsProcessed,
+                        summary.chunksProcessed,
+                        summary.resumed,
+                    )
                 }
             },
         )
@@ -840,6 +847,12 @@ internal fun createCoreServiceWiring(
             scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
             refreshWrappedPatterns = refreshWrappedPatterns,
             refreshPersonalHighlights = refreshPersonalHighlights,
+            runRollupMaintenance = {
+                runStatsRollupMaintenance(
+                    playbackHistoryRepository = playbackHistoryRepository,
+                    optimizeQueryPlanner = databaseHandle::optimizeQueryPlanner,
+                )
+            },
             releaseCheckService = releaseCheckService,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
         ) {
@@ -1287,6 +1300,7 @@ internal fun createSyncServices(
     scheduledJobRepository: ScheduledJobRepository? = null,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
     onLibrarySynced: (suspend () -> Unit)? = null,
     afterUserSync: suspend () -> Unit = {},
@@ -1364,6 +1378,7 @@ internal fun createSyncServices(
                         mediaServerRegistry = mediaServerRegistry,
                         refreshWrappedPatterns = refreshWrappedPatterns,
                         refreshPersonalHighlights = refreshPersonalHighlights,
+                        runRollupMaintenance = runRollupMaintenance,
                         releaseCheckService = releaseCheckService,
                         libraryRepository = libraryRepository,
                         webhookTargetRepository = webhookTargetRepository,

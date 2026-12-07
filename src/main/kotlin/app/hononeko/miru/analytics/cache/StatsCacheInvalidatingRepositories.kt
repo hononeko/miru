@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.cache
 
+import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
@@ -72,6 +73,23 @@ class StatsInvalidatingPlaybackHistoryRepository(
         try {
             val result = delegate.reconcileStatsRollupsIfNeeded(nowMs)
             val shouldInvalidate = result.fold(ifLeft = { true }, ifRight = { rebuilt -> rebuilt })
+            if (shouldInvalidate) {
+                runAfterTransactionCommit(invalidate)
+            }
+            result
+        } catch (t: Throwable) {
+            invalidate()
+            throw t
+        }
+
+    override suspend fun reconcileStatsRollupsChunked(
+        nowMs: Long,
+        chunkSize: Int,
+        interChunkDelayMs: Long,
+    ): Either<MiruError.PersistenceError, RollupReconcileSummary> =
+        try {
+            val result = delegate.reconcileStatsRollupsChunked(nowMs, chunkSize, interChunkDelayMs)
+            val shouldInvalidate = result.fold(ifLeft = { true }, ifRight = { summary -> summary.rebuilt })
             if (shouldInvalidate) {
                 runAfterTransactionCommit(invalidate)
             }

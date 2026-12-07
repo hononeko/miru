@@ -9,11 +9,15 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.analytics.rollup.RebuildChunkOutcome
+import app.hononeko.miru.analytics.rollup.RebuildStartAction
 import app.hononeko.miru.analytics.rollup.StatsQueryScope
+import app.hononeko.miru.analytics.rollup.beginOrResumeRollupRebuildInTransaction
 import app.hononeko.miru.analytics.rollup.lookupLatestMovieMetadataFromDims
 import app.hononeko.miru.analytics.rollup.lookupLatestShowMetadataFromDims
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.normalizeShowKey
+import app.hononeko.miru.analytics.rollup.processRollupRebuildChunkInTransaction
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.SessionConfig
@@ -2579,6 +2583,155 @@ private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () ->
             ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight().totalCount shouldBe 4L
             ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe true
             ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 4L
+        }
+
+        test("reconciles stats rollups in bounded resumable chunks with live writes and server deletes mid-rebuild") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2", username = "bob")).shouldBeRight()
+
+            val baseMs = Instant.parse("2025-06-01T12:00:00Z").toEpochMilli()
+            val seeded =
+                (1..12).map { i ->
+                    val onSrv2 = i % 4 == 0
+                    val stoppedAt = if (i in 5..7) baseMs + 50_000L else baseMs + i.toLong() * 10_000L
+                    sampleHistory(
+                        id = "h-chunk-${i.toString().padStart(2, '0')}",
+                        serverId = if (onSrv2) "srv-2" else "srv-1",
+                        userId = if (onSrv2) "u-2" else "u-1",
+                        ratingKey = "m-$i",
+                        title = "Chunk Movie $i",
+                        startedAtMs = stoppedAt - 1_000L,
+                        stoppedAtMs = stoppedAt,
+                    ).copy(watchedDurationSec = 100 + i * 10, completionPercent = 80.0 + (i % 10))
+                }
+            seeded.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            // 1. Full chunked rebuild on exact multiple of chunkSize (12 / 4 -> 3 data chunks + 1 finalizing chunk)
+            ctx.handle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+            }
+            val fullSummary =
+                ctx.history
+                    .reconcileStatsRollupsChunked(nowMs = baseMs + 500_000L, chunkSize = 4, interChunkDelayMs = 1L)
+                    .shouldBeRight()
+            fullSummary.rebuilt shouldBe true
+            fullSummary.resumed shouldBe false
+            fullSummary.chunksProcessed shouldBe 4
+            fullSummary.rowsProcessed shouldBe 12L
+            ctx.history.reconcileStatsRollupsChunked(chunkSize = 4).shouldBeRight().rebuilt shouldBe false
+
+            // 2. Simulate crash after chunk 1, execute live writes above and below cursor, then resume cleanly
+            ctx.handle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+            }
+            org.jetbrains.exposed.v1.jdbc.transactions.transaction(ctx.handle.database) {
+                beginOrResumeRollupRebuildInTransaction(baseMs + 600_000L) shouldBe RebuildStartAction.StartedFresh
+            }
+            org.jetbrains.exposed.v1.jdbc.transactions.transaction(ctx.handle.database) {
+                processRollupRebuildChunkInTransaction(chunkSize = 4, nowMs = baseMs + 600_000L) shouldBe
+                    RebuildChunkOutcome.MoreChunks(rowsProcessed = 4L)
+            }
+
+            // Mid-rebuild history count falls back to exact COUNT(*)
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 12L
+
+            // Live insert ABOVE DESC cursor (newer play) + historical insert BELOW DESC cursor (older play)
+            val liveAbove =
+                sampleHistory(
+                    id = "h-live-above",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    ratingKey = "m-live",
+                    title = "Live Above Cursor",
+                    startedAtMs = baseMs + 900_000L,
+                    stoppedAtMs = baseMs + 901_000L,
+                ).copy(watchedDurationSec = 450, completionPercent = 95.0)
+            val histBelow =
+                sampleHistory(
+                    id = "h-hist-below",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    ratingKey = "m-old",
+                    title = "Hist Below Cursor",
+                    startedAtMs = baseMs - 900_000L,
+                    stoppedAtMs = baseMs - 899_000L,
+                ).copy(watchedDurationSec = 220, completionPercent = 60.0)
+            ctx.history.insert(liveAbove).shouldBeRight()
+            ctx.history.insert(histBelow).shouldBeRight()
+
+            // Live merge ABOVE cursor and merge BELOW cursor
+            val mergedAbove = liveAbove.copy(watchedDurationSec = 500, stoppedAtMs = baseMs + 905_000L, completionPercent = 100.0)
+            val mergedBelow = histBelow.copy(watchedDurationSec = 260, completionPercent = 70.0)
+            ctx.history.updateMergedSession(mergedAbove).shouldBeRight() shouldBe true
+            ctx.history.updateMergedSession(mergedBelow).shouldBeRight() shouldBe true
+
+            // Resume from checkpoint -> finishes remaining chunks without restarting from scratch
+            val resumedSummary =
+                ctx.history
+                    .reconcileStatsRollupsChunked(nowMs = baseMs + 910_000L, chunkSize = 4)
+                    .shouldBeRight()
+            resumedSummary.rebuilt shouldBe true
+            resumedSummary.resumed shouldBe true
+            resumedSummary.rowsProcessed shouldBe 14L
+            ctx.history.reconcileStatsRollupsChunked(chunkSize = 4).shouldBeRight().rebuilt shouldBe false
+
+            val expectedTotalWatched =
+                seeded.sumOf { it.watchedDurationSec.toLong() } +
+                    mergedAbove.watchedDurationSec.toLong() +
+                    mergedBelow.watchedDurationSec.toLong()
+            val dailyStats = ctx.history.aggregateDailyPlaybackStats().shouldBeRight()
+            dailyStats.decisions.sumOf { it.playCount } shouldBe 14L
+            dailyStats.decisions.sumOf { it.watchDurationSec } shouldBe expectedTotalWatched
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 14L
+
+            // 3. Server deletion mid-rebuild invalidates checkpoint and triggers clean restart
+            ctx.handle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+            }
+            org.jetbrains.exposed.v1.jdbc.transactions.transaction(ctx.handle.database) {
+                beginOrResumeRollupRebuildInTransaction(baseMs + 920_000L) shouldBe RebuildStartAction.StartedFresh
+            }
+            org.jetbrains.exposed.v1.jdbc.transactions.transaction(ctx.handle.database) {
+                processRollupRebuildChunkInTransaction(chunkSize = 4, nowMs = baseMs + 920_000L) shouldBe
+                    RebuildChunkOutcome.MoreChunks(rowsProcessed = 4L)
+            }
+            ctx.servers.delete("srv-2").shouldBeRight() shouldBe true
+
+            val afterDeleteSummary =
+                ctx.history
+                    .reconcileStatsRollupsChunked(nowMs = baseMs + 930_000L, chunkSize = 4)
+                    .shouldBeRight()
+            afterDeleteSummary.rebuilt shouldBe true
+            afterDeleteSummary.resumed shouldBe false
+            afterDeleteSummary.rowsProcessed shouldBe 11L
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 11L
+
+            // 4. Concurrent inserts across separate connections never lose stats_rollup_state increments
+            coroutineScope {
+                (1..16)
+                    .map { idx ->
+                        async(Dispatchers.IO) {
+                            val stoppedAt = baseMs + 2_000_000L + idx.toLong() * 1_000L
+                            ctx.history
+                                .insert(
+                                    sampleHistory(
+                                        id = "h-conc-rollup-$idx",
+                                        serverId = "srv-1",
+                                        userId = "u-1",
+                                        ratingKey = "m-conc-$idx",
+                                        title = "Concurrent Rollup $idx",
+                                        startedAtMs = stoppedAt - 1_000L,
+                                        stoppedAtMs = stoppedAt,
+                                    ).copy(watchedDurationSec = 100),
+                                ).shouldBeRight()
+                        }
+                    }.awaitAll()
+            }
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 27L
+            ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe false
         }
     }
 }

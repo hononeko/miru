@@ -3,6 +3,7 @@ package app.hononeko.miru.scheduler
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
@@ -30,6 +31,7 @@ import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
+import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -471,6 +473,56 @@ class BuiltInScheduledJobsTest :
                 emitted shouldHaveSize 3
             } finally {
                 scope.cancel()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("stats_rollup_maintenance job reports in-sync, enrichment bump, and chunked drift rebuilds") {
+            val dir = Files.createTempDirectory("miru-rollup-maint-job-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            try {
+                val historyRepo = ExposedPlaybackHistoryRepository(handle)
+                var optimizeCalls = 0
+                val optimize: suspend () -> Either<MiruError, Unit> = {
+                    optimizeCalls++
+                    handle.optimizeQueryPlanner()
+                }
+                val defs =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = null,
+                        mediaServerRegistry = null,
+                        runRollupMaintenance = { runStatsRollupMaintenance(historyRepo, optimize, interChunkDelayMs = 0L) },
+                    )
+                val maintDef = defs.single { it.id == BuiltInScheduledJobs.STATS_ROLLUP_MAINTENANCE }
+                maintDef.category shouldBe "maintenance"
+                maintDef.defaultCron shouldBe "30 3 * * *"
+                maintDef.supportsManualRun shouldBe true
+
+                // Already in sync
+                maintDef.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Stats rollups in sync"
+                optimizeCalls shouldBe 1
+
+                // Stale enrichment_version bumps watermark without full rebuild
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("UPDATE stats_rollup_state SET enrichment_version = 0")
+                    }
+                }
+                maintDef.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe
+                    "Updated rollup enrichment watermark; stats rollups in sync"
+                optimizeCalls shouldBe 2
+
+                // Drifted state triggers chunked rebuild
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("DELETE FROM stats_rollup_state")
+                    }
+                }
+                maintDef.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe
+                    "Rebuilt stats rollups (0 plays in 1 chunk)"
+                optimizeCalls shouldBe 3
+            } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

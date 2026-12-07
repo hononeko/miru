@@ -5,11 +5,16 @@ import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
+import app.hononeko.miru.analytics.rollup.RebuildChunkOutcome
+import app.hononeko.miru.analytics.rollup.RebuildStartAction
+import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
+import app.hononeko.miru.analytics.rollup.beginOrResumeRollupRebuildInTransaction
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
 import app.hononeko.miru.analytics.rollup.effectiveCompletionsDivisor
 import app.hononeko.miru.analytics.rollup.hybridSublinearWeight
+import app.hononeko.miru.analytics.rollup.isCoveredByRebuildCursor
 import app.hononeko.miru.analytics.rollup.normalizeClientKey
 import app.hononeko.miru.analytics.rollup.normalizeLibrarySectionKey
 import app.hononeko.miru.analytics.rollup.normalizeMovieKey
@@ -19,7 +24,17 @@ import app.hononeko.miru.analytics.rollup.normalizeShowKey
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.parseMovieKey
 import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
+import app.hononeko.miru.analytics.rollup.processRollupRebuildChunkInTransaction
 import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
+import app.hononeko.miru.analytics.cache.StatsInvalidatingPlaybackHistoryRepository
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import arrow.core.Either
+import io.mockk.coEvery
+import io.mockk.mockk
 import app.hononeko.miru.analytics.rollup.rollupUtcMonth
 import app.hononeko.miru.analytics.rollup.rollupUtcYear
 import app.hononeko.miru.analytics.rollup.splitRangeByUtcDay
@@ -668,6 +683,105 @@ class StatsRollupSupportTest :
                 repo.aggregateDailyPlaybackStats().shouldBeRight() shouldBe singleFlushDaily
                 repo.aggregateDailyDimensionStats(includeClients = true, includePlayerPlatforms = true).shouldBeRight() shouldBe
                     singleFlushDims
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("isCoveredByRebuildCursor, cross-cursor merges, and cache invalidation behave deterministically") {
+            isCoveredByRebuildCursor(stoppedAtMs = 6_000L, id = "z", cursorStoppedAtMs = 5_000L, cursorId = "b") shouldBe true
+            isCoveredByRebuildCursor(stoppedAtMs = 5_000L, id = "a", cursorStoppedAtMs = 5_000L, cursorId = "b") shouldBe true
+            isCoveredByRebuildCursor(stoppedAtMs = 5_000L, id = "b", cursorStoppedAtMs = 5_000L, cursorId = "b") shouldBe true
+            isCoveredByRebuildCursor(stoppedAtMs = 5_000L, id = "c", cursorStoppedAtMs = 5_000L, cursorId = "b") shouldBe false
+            isCoveredByRebuildCursor(stoppedAtMs = 4_000L, id = "a", cursorStoppedAtMs = 5_000L, cursorId = "b") shouldBe false
+
+            // Cache-invalidating wrapper invalidates only when chunked reconcile rebuilds
+            val delegate = mockk<PlaybackHistoryRepository>()
+            var invalidations = 0
+            val wrapper = StatsInvalidatingPlaybackHistoryRepository(delegate) { invalidations++ }
+            coEvery { delegate.reconcileStatsRollupsChunked(any(), any(), any()) } returnsMany
+                listOf(
+                    Either.Right(RollupReconcileSummary(rebuilt = false)),
+                    Either.Right(RollupReconcileSummary(rebuilt = true, chunksProcessed = 2, rowsProcessed = 10L)),
+                )
+            wrapper.reconcileStatsRollupsChunked().shouldBeRight().rebuilt shouldBe false
+            invalidations shouldBe 0
+            wrapper.reconcileStatsRollupsChunked().shouldBeRight().rebuilt shouldBe true
+            invalidations shouldBe 1
+
+            // Cross-cursor merge during an in-progress rebuild stays exact
+            val dir = Files.createTempDirectory("miru-rollup-crosscursor-")
+            val dbPath = dir.resolve("crosscursor.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val servers = app.hononeko.miru.persistence.repository.ExposedMediaServerRepository(handle)
+                val users = app.hononeko.miru.persistence.repository.ExposedUserRepository(handle)
+                val repo = ExposedPlaybackHistoryRepository(handle)
+                servers
+                    .upsert(
+                        app.hononeko.miru.persistence.model.MediaServerRecord(
+                            id = "srv-cc",
+                            name = "Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-cc",
+                            baseUrl = "http://plex.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                users.upsert(UserRecord("u-cc", "srv-cc", "1", "alice", createdAtMs = 1_000L, updatedAtMs = 1_000L)).shouldBeRight()
+
+                val baseMs = Instant.parse("2025-07-01T12:00:00Z").toEpochMilli()
+                val playHigh =
+                    PlaybackHistoryRecord(
+                        id = "p-high",
+                        serverId = "srv-cc",
+                        userId = "u-cc",
+                        media = MediaMetadataRecord("m-1", "movie", "High", durationMs = 1_000_000L),
+                        viewOffsetMs = 500_000L,
+                        watchedDurationSec = 500,
+                        completionPercent = 50.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord("direct_play"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = baseMs + 10_000L,
+                        stoppedAtMs = baseMs + 20_000L,
+                    )
+                val playLow =
+                    playHigh.copy(
+                        id = "p-low",
+                        media = MediaMetadataRecord("m-2", "movie", "Low", durationMs = 1_000_000L),
+                        watchedDurationSec = 300,
+                        startedAtMs = baseMs,
+                        stoppedAtMs = baseMs + 5_000L,
+                    )
+                repo.insert(playHigh).shouldBeRight()
+                repo.insert(playLow).shouldBeRight()
+
+                // Start rebuild and pause after chunk 1 (covering only playHigh)
+                handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt -> stmt.executeUpdate("DELETE FROM stats_rollup_state") }
+                }
+                transaction(handle.database) {
+                    beginOrResumeRollupRebuildInTransaction(baseMs + 30_000L) shouldBe RebuildStartAction.StartedFresh
+                    processRollupRebuildChunkInTransaction(chunkSize = 1, nowMs = baseMs + 30_000L) shouldBe
+                        RebuildChunkOutcome.MoreChunks(1L)
+                }
+
+                // Merge playLow so its stoppedAtMs jumps ABOVE playHigh (crosses below -> above cursor)
+                repo
+                    .updateMergedSession(playLow.copy(watchedDurationSec = 400, stoppedAtMs = baseMs + 25_000L))
+                    .shouldBeRight() shouldBe true
+                // Merge playHigh so its stoppedAtMs drops BELOW cursor (crosses above -> below cursor)
+                repo
+                    .updateMergedSession(playHigh.copy(watchedDurationSec = 600, stoppedAtMs = baseMs + 2_000L))
+                    .shouldBeRight() shouldBe true
+
+                val summary = repo.reconcileStatsRollupsChunked(nowMs = baseMs + 40_000L, chunkSize = 1).shouldBeRight()
+                summary.rebuilt shouldBe true
+                summary.rowsProcessed shouldBe 2L
+                repo.aggregateDailyPlaybackStats().shouldBeRight().decisions.sumOf { it.watchDurationSec } shouldBe 1_000L
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()

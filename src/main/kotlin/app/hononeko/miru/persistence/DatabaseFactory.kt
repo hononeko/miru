@@ -54,6 +54,31 @@ class DatabaseHandle(
         }
     }
 
+    /**
+     * Runs a non-blocking `PRAGMA wal_checkpoint(PASSIVE)` on the SQLite write connection to keep
+     * WAL file size bounded during chunked rollup rebuilds and bulk imports. No-op for PostgreSQL.
+     */
+    suspend fun checkpointWalPassive(): Either<MiruError.PersistenceError, Unit> {
+        if (dialect != DatabaseDialect.SQLITE) return Either.Right(Unit)
+        return withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            stmt.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                        }
+                    }
+                    Unit
+                }.mapLeft { ex ->
+                    MiruError.PersistenceError(
+                        operation = "sqlite_wal_checkpoint",
+                        message = "Failed to checkpoint SQLite WAL: ${ex.message ?: ex.javaClass.simpleName}",
+                        cause = ex,
+                    )
+                }
+        }
+    }
+
     override fun close() {
         var firstError: Throwable? = null
         if (readDataSource !== dataSource) {
@@ -188,7 +213,9 @@ object DatabaseFactory {
                     addDataSourceProperty("busy_timeout", "5000")
                     addDataSourceProperty("foreign_keys", "true")
                     addDataSourceProperty("synchronous", "NORMAL")
-                    addDataSourceProperty("temp_store", "MEMORY")
+                    // FILE keeps small temp B-trees in SQLite's bounded 16 MiB page cache and spills
+                    // large ad-hoc sorts to /tmp instead of unbounded native heap (prevents 512 MiB OOM).
+                    addDataSourceProperty("temp_store", "FILE")
                     addDataSourceProperty("cache_size", SQLITE_CACHE_SIZE_KIB)
                     addDataSourceProperty("mmap_size", SQLITE_MMAP_SIZE_BYTES)
                 }
@@ -216,7 +243,7 @@ object DatabaseFactory {
             connectionInitSql = SQLITE_READ_INIT_SQL
             addDataSourceProperty("busy_timeout", "5000")
             addDataSourceProperty("foreign_keys", "true")
-            addDataSourceProperty("temp_store", "MEMORY")
+            addDataSourceProperty("temp_store", "FILE")
             addDataSourceProperty("cache_size", SQLITE_CACHE_SIZE_KIB)
             addDataSourceProperty("mmap_size", SQLITE_MMAP_SIZE_BYTES)
         }

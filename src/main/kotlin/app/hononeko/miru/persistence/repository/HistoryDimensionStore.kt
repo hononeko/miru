@@ -3,17 +3,31 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
 import app.hononeko.miru.analytics.service.TranscodeCause
 import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.model.ClientStatsRow
+import app.hononeko.miru.persistence.model.HistoryFilter
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
+import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
+import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import org.jetbrains.exposed.v1.core.LikePattern
+import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.and
+import org.jetbrains.exposed.v1.core.eq
+import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
+import org.jetbrains.exposed.v1.core.like
+import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.select
@@ -24,6 +38,7 @@ import java.util.concurrent.ConcurrentHashMap
 
 private const val DIM_QUERY_CHUNK_SIZE = 500
 private const val INT_BYTES = 4
+private const val LONG_BYTES = 8
 private const val HEX_MASK = 0xFF
 private const val HEX_SHIFT = 4
 private const val HEX_LOW_MASK = 0x0F
@@ -242,6 +257,59 @@ internal data class HistoryStreamProfileDimRow(
         }
 }
 
+internal data class HistoryMediaDimKey(
+    val serverId: String,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val parentTitle: String?,
+    val grandparentTitle: String?,
+    val parentIndex: Int?,
+    val mediaIndex: Int?,
+    val year: Int?,
+    val thumbPath: String?,
+    val librarySectionKey: String?,
+    val durationMs: Long,
+) {
+    val fingerprint: String by lazy {
+        sha256Fingerprint {
+            putString(serverId)
+            putString(ratingKey)
+            putString(mediaType)
+            putString(title)
+            putNullableString(parentTitle)
+            putNullableString(grandparentTitle)
+            putNullableInt(parentIndex)
+            putNullableInt(mediaIndex)
+            putNullableInt(year)
+            putNullableString(thumbPath)
+            putNullableString(librarySectionKey)
+            putLong(durationMs)
+        }
+    }
+
+    companion object {
+        fun fromMedia(
+            serverId: String,
+            media: MediaMetadataRecord,
+        ): HistoryMediaDimKey =
+            HistoryMediaDimKey(
+                serverId = serverId,
+                ratingKey = media.ratingKey,
+                mediaType = media.mediaType,
+                title = media.title,
+                parentTitle = media.parentTitle,
+                grandparentTitle = media.grandparentTitle,
+                parentIndex = media.parentIndex,
+                mediaIndex = media.mediaIndex,
+                year = media.year,
+                thumbPath = media.thumbPath,
+                librarySectionKey = media.librarySectionKey,
+                durationMs = media.durationMs,
+            )
+    }
+}
+
 internal data class PendingDimensionCacheUpdates(
     val devices: List<HistoryDeviceDimRow> = emptyList(),
     val profiles: List<HistoryStreamProfileDimRow> = emptyList(),
@@ -253,6 +321,13 @@ internal data class PendingDimensionCacheUpdates(
 internal data class ResolvedRecordDimensions(
     val deviceDimId: Int,
     val streamProfileDimId: Int,
+    val mediaDimId: Long,
+    val pendingUpdates: PendingDimensionCacheUpdates,
+)
+
+internal data class ResolvedMergeDimensions(
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
     val pendingUpdates: PendingDimensionCacheUpdates,
 )
 
@@ -260,6 +335,7 @@ internal data class ResolvedBatchRecord(
     val record: PlaybackHistoryRecord,
     val deviceDimId: Int,
     val streamProfileDimId: Int,
+    val mediaDimId: Long,
 )
 
 internal data class ResolvedBatchDimensions(
@@ -301,12 +377,34 @@ class HistoryDimensionStore {
             }.limit(1)
             .any()
 
+    internal fun hasMissingMediaDimensionRows(): Boolean =
+        PlaybackHistoryTable
+            .select(PlaybackHistoryTable.id)
+            .where { PlaybackHistoryTable.mediaDimId.isNull() }
+            .limit(1)
+            .any()
+
     internal fun resolveForRecord(record: PlaybackHistoryRecord): ResolvedRecordDimensions {
+        val deviceKey = HistoryDeviceDimKey.fromPlayer(record.player)
+        val profileKey = HistoryStreamProfileDimKey.fromRecord(record)
+        val mediaKey = HistoryMediaDimKey.fromMedia(record.serverId, record.media)
+        val (deviceIds, pendingDevices) = resolveDeviceIds(listOf(deviceKey))
+        val (profileIds, pendingProfiles) = resolveStreamProfileIds(listOf(profileKey))
+        val mediaIds = resolveMediaIds(listOf(mediaKey))
+        return ResolvedRecordDimensions(
+            deviceDimId = deviceIds.getValue(deviceKey.fingerprint),
+            streamProfileDimId = profileIds.getValue(profileKey.fingerprint),
+            mediaDimId = mediaIds.getValue(mediaKey.fingerprint),
+            pendingUpdates = PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles),
+        )
+    }
+
+    internal fun resolveForMerge(record: PlaybackHistoryRecord): ResolvedMergeDimensions {
         val deviceKey = HistoryDeviceDimKey.fromPlayer(record.player)
         val profileKey = HistoryStreamProfileDimKey.fromRecord(record)
         val (deviceIds, pendingDevices) = resolveDeviceIds(listOf(deviceKey))
         val (profileIds, pendingProfiles) = resolveStreamProfileIds(listOf(profileKey))
-        return ResolvedRecordDimensions(
+        return ResolvedMergeDimensions(
             deviceDimId = deviceIds.getValue(deviceKey.fingerprint),
             streamProfileDimId = profileIds.getValue(profileKey.fingerprint),
             pendingUpdates = PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles),
@@ -316,20 +414,73 @@ class HistoryDimensionStore {
     internal fun resolveForRecords(records: List<PlaybackHistoryRecord>): ResolvedBatchDimensions {
         val deviceKeys = records.map { HistoryDeviceDimKey.fromPlayer(it.player) }
         val profileKeys = records.map { HistoryStreamProfileDimKey.fromRecord(it) }
+        val mediaKeys = records.map { HistoryMediaDimKey.fromMedia(it.serverId, it.media) }
         val (deviceIds, pendingDevices) = resolveDeviceIds(deviceKeys)
         val (profileIds, pendingProfiles) = resolveStreamProfileIds(profileKeys)
+        val mediaIds = resolveMediaIds(mediaKeys)
         val resolvedRecords =
             records.indices.map { i ->
                 ResolvedBatchRecord(
                     record = records[i],
                     deviceDimId = deviceIds.getValue(deviceKeys[i].fingerprint),
                     streamProfileDimId = profileIds.getValue(profileKeys[i].fingerprint),
+                    mediaDimId = mediaIds.getValue(mediaKeys[i].fingerprint),
                 )
             }
         return ResolvedBatchDimensions(
             records = resolvedRecords,
             pendingUpdates = PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles),
         )
+    }
+
+    /**
+     * Resolves or inserts [HistoryMediaDimTable] IDs directly against the database without a write-side
+     * in-memory cache so server `ON DELETE CASCADE` and high-cardinality libraries (50k–100k+ items)
+     * never hold stale foreign keys or bloat JVM heap.
+     */
+    internal fun resolveMediaIds(keys: Collection<HistoryMediaDimKey>): Map<String, Long> {
+        val uniqueByFp = LinkedHashMap<String, HistoryMediaDimKey>(keys.size)
+        for (key in keys) {
+            uniqueByFp.putIfAbsent(key.fingerprint, key)
+        }
+        if (uniqueByFp.isEmpty()) {
+            return emptyMap()
+        }
+
+        val resolved = HashMap<String, Long>(uniqueByFp.size)
+        val remaining = LinkedHashMap(uniqueByFp)
+        fetchMediaIdsByFingerprints(remaining.keys).forEach { (fp, id) ->
+            resolved[fp] = id
+            remaining.remove(fp)
+        }
+
+        if (remaining.isNotEmpty()) {
+            for (chunk in remaining.values.chunked(DIM_QUERY_CHUNK_SIZE)) {
+                HistoryMediaDimTable.batchInsert(
+                    data = chunk,
+                    ignore = true,
+                    shouldReturnGeneratedValues = false,
+                ) { key ->
+                    this[HistoryMediaDimTable.serverId] = key.serverId
+                    this[HistoryMediaDimTable.fingerprint] = key.fingerprint
+                    this[HistoryMediaDimTable.ratingKey] = key.ratingKey
+                    this[HistoryMediaDimTable.mediaType] = key.mediaType
+                    this[HistoryMediaDimTable.title] = key.title
+                    this[HistoryMediaDimTable.parentTitle] = key.parentTitle
+                    this[HistoryMediaDimTable.grandparentTitle] = key.grandparentTitle
+                    this[HistoryMediaDimTable.parentIndex] = key.parentIndex
+                    this[HistoryMediaDimTable.mediaIndex] = key.mediaIndex
+                    this[HistoryMediaDimTable.year] = key.year
+                    this[HistoryMediaDimTable.thumbPath] = key.thumbPath
+                    this[HistoryMediaDimTable.librarySectionKey] = key.librarySectionKey
+                    this[HistoryMediaDimTable.durationMs] = key.durationMs
+                }
+            }
+            fetchMediaIdsByFingerprints(remaining.keys).forEach { (fp, id) ->
+                resolved[fp] = id
+            }
+        }
+        return resolved
     }
 
     internal fun resolveDeviceIds(keys: Collection<HistoryDeviceDimKey>): Pair<Map<String, Int>, List<HistoryDeviceDimRow>> {
@@ -529,6 +680,96 @@ class HistoryDimensionStore {
         return matching
     }
 
+    internal fun findMatchingMediaIdsForSearch(
+        filter: HistoryFilter,
+        queryText: String,
+        limitPlusOne: Int,
+    ): List<Long> {
+        val pattern = LikePattern("%${escapeLikePattern(queryText.lowercase())}%", escapeChar = '\\')
+        var dimCond: Op<Boolean> =
+            (HistoryMediaDimTable.title.lowerCase() like pattern) or
+                (HistoryMediaDimTable.parentTitle.lowerCase() like pattern) or
+                (HistoryMediaDimTable.grandparentTitle.lowerCase() like pattern)
+        filter.serverId?.let { dimCond = dimCond and (HistoryMediaDimTable.serverId eq it) }
+        filter.mediaType?.let { dimCond = dimCond and (HistoryMediaDimTable.mediaType eq it) }
+        filter.mediaTypes?.takeIf { it.isNotEmpty() }?.let { dimCond = dimCond and (HistoryMediaDimTable.mediaType inList it) }
+        filter.librarySectionKey?.let { dimCond = dimCond and (HistoryMediaDimTable.librarySectionKey eq it) }
+        filter.librarySectionKeys
+            ?.takeIf { it.isNotEmpty() }
+            ?.let { dimCond = dimCond and (HistoryMediaDimTable.librarySectionKey inList it) }
+        filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { dimCond = dimCond and (HistoryMediaDimTable.ratingKey inList it) }
+        return HistoryMediaDimTable
+            .select(HistoryMediaDimTable.id)
+            .where { dimCond }
+            .limit(limitPlusOne)
+            .map { it[HistoryMediaDimTable.id] }
+    }
+
+    internal fun findMediaIdsByRatingKey(
+        ratingKey: String,
+        serverId: String?,
+        limitPlusOne: Int,
+    ): List<Long> {
+        var condition: Op<Boolean> = HistoryMediaDimTable.ratingKey eq ratingKey
+        if (serverId != null) {
+            condition = condition and (HistoryMediaDimTable.serverId eq serverId)
+        }
+        return HistoryMediaDimTable
+            .select(HistoryMediaDimTable.id)
+            .where { condition }
+            .limit(limitPlusOne)
+            .map { it[HistoryMediaDimTable.id] }
+    }
+
+    internal fun findMediaIdsBySeriesTitle(
+        seriesTitle: String,
+        serverId: String?,
+        limitPlusOne: Int,
+    ): List<Long> {
+        var condition: Op<Boolean> =
+            (HistoryMediaDimTable.mediaType eq "episode") and
+                HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                (HistoryMediaDimTable.grandparentTitle.lowerCase() eq seriesTitle.lowercase())
+        if (serverId != null) {
+            condition = condition and (HistoryMediaDimTable.serverId eq serverId)
+        }
+        return HistoryMediaDimTable
+            .select(HistoryMediaDimTable.id)
+            .where { condition }
+            .limit(limitPlusOne)
+            .map { it[HistoryMediaDimTable.id] }
+    }
+
+    internal fun findMediaIdsForCriteria(
+        criteria: MediaPlayMatchCriteria,
+        serverId: String?,
+        limitPlusOne: Int,
+    ): List<Long>? {
+        val basePredicate = buildMediaDimMatchPredicate(criteria) ?: return null
+        val condition =
+            if (serverId != null) {
+                basePredicate and (HistoryMediaDimTable.serverId eq serverId)
+            } else {
+                basePredicate
+            }
+        return HistoryMediaDimTable
+            .select(HistoryMediaDimTable.id)
+            .where { condition }
+            .limit(limitPlusOne)
+            .map { it[HistoryMediaDimTable.id] }
+    }
+
+    private fun fetchMediaIdsByFingerprints(fingerprints: Collection<String>): List<Pair<String, Long>> {
+        val rows = ArrayList<Pair<String, Long>>(fingerprints.size)
+        for (chunk in fingerprints.chunked(DIM_QUERY_CHUNK_SIZE)) {
+            HistoryMediaDimTable
+                .select(HistoryMediaDimTable.fingerprint, HistoryMediaDimTable.id)
+                .where { HistoryMediaDimTable.fingerprint inList chunk }
+                .forEach { rows += it[HistoryMediaDimTable.fingerprint] to it[HistoryMediaDimTable.id] }
+        }
+        return rows
+    }
+
     private fun fetchDevicesByFingerprints(fingerprints: Collection<String>): List<HistoryDeviceDimRow> {
         val rows = ArrayList<HistoryDeviceDimRow>(fingerprints.size)
         for (chunk in fingerprints.chunked(DIM_QUERY_CHUNK_SIZE)) {
@@ -596,6 +837,7 @@ private fun ResultRow.toHistoryStreamProfileDimRow(): HistoryStreamProfileDimRow
 private class FingerprintHasher {
     private val digest = MessageDigest.getInstance("SHA-256")
     private val intBuf = ByteBuffer.allocate(INT_BYTES)
+    private val longBuf = ByteBuffer.allocate(LONG_BYTES)
 
     fun putString(value: String) {
         val bytes = value.toByteArray(Charsets.UTF_8)
@@ -625,6 +867,12 @@ private class FingerprintHasher {
         }
     }
 
+    fun putLong(value: Long) {
+        longBuf.clear()
+        longBuf.putLong(value)
+        digest.update(longBuf.array(), 0, LONG_BYTES)
+    }
+
     fun finishHex(): String {
         val bytes = digest.digest()
         val chars = CharArray(bytes.size * 2)
@@ -645,3 +893,140 @@ private class FingerprintHasher {
 
 private inline fun sha256Fingerprint(block: FingerprintHasher.() -> Unit): String =
     FingerprintHasher().apply(block).finishHex()
+
+private fun buildMediaDimMatchPredicate(criteria: MediaPlayMatchCriteria): Op<Boolean>? =
+    when (criteria) {
+        is MediaPlayMatchCriteria.ExactItem ->
+            criteria.ratingKey.trim().takeIf { it.isNotEmpty() }?.let { HistoryMediaDimTable.ratingKey eq it }
+        is MediaPlayMatchCriteria.Show -> buildMediaDimShowPredicate(criteria)
+        is MediaPlayMatchCriteria.Season -> buildMediaDimSeasonPredicate(criteria)
+        is MediaPlayMatchCriteria.Album -> buildMediaDimAlbumPredicate(criteria)
+        is MediaPlayMatchCriteria.Artist -> buildMediaDimArtistPredicate(criteria)
+    }
+
+private fun buildMediaDimShowPredicate(criteria: MediaPlayMatchCriteria.Show): Op<Boolean>? {
+    val showKey = criteria.showRatingKey.trim().takeIf { it.isNotEmpty() }
+    val seriesTitle = criteria.seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val episodeMatch =
+        listOfNotNull(
+            showKey?.let(::mediaDimCachedGrandparentMatch),
+            seriesTitle?.let {
+                HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                    (HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase())
+            },
+        ).reduceOrNull { acc, next -> acc or next }
+    val childCondition = episodeMatch?.let { (HistoryMediaDimTable.mediaType eq "episode") and it }
+    return listOfNotNull(
+        showKey?.let { HistoryMediaDimTable.ratingKey eq it },
+        childCondition,
+    ).reduceOrNull { acc, next -> acc or next }
+}
+
+private fun buildMediaDimSeasonPredicate(criteria: MediaPlayMatchCriteria.Season): Op<Boolean>? {
+    val seasonKey = criteria.seasonRatingKey.trim().takeIf { it.isNotEmpty() }
+    val showKey = criteria.showRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+    val seriesTitle = criteria.seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val seasonTitle = criteria.seasonTitle?.trim()?.takeIf { it.isNotEmpty() }
+
+    val seriesMatch =
+        listOfNotNull(
+            showKey?.let(::mediaDimCachedGrandparentMatch),
+            seriesTitle?.let {
+                HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                    (HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase())
+            },
+        ).reduceOrNull { acc, next -> acc or next }
+
+    val seasonFilter =
+        criteria.seasonIndex?.let { HistoryMediaDimTable.parentIndex eq it }
+            ?: seasonTitle?.let {
+                HistoryMediaDimTable.parentTitle.isNotNull() and
+                    (HistoryMediaDimTable.parentTitle.lowerCase() eq it.lowercase())
+            }
+
+    val childCondition =
+        if (seriesMatch != null && seasonFilter != null) {
+            (HistoryMediaDimTable.mediaType eq "episode") and seriesMatch and seasonFilter
+        } else {
+            null
+        }
+
+    return listOfNotNull(
+        seasonKey?.let { HistoryMediaDimTable.ratingKey eq it },
+        childCondition,
+    ).reduceOrNull { acc, next -> acc or next }
+}
+
+private fun buildMediaDimAlbumPredicate(criteria: MediaPlayMatchCriteria.Album): Op<Boolean>? {
+    val albumKey = criteria.albumRatingKey.trim().takeIf { it.isNotEmpty() }
+    val albumTitle = criteria.albumTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val artistKey = criteria.artistRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+    val artistName = criteria.artistName?.trim()?.takeIf { it.isNotEmpty() }
+
+    val cachedTrackMatch =
+        if (albumTitle != null && artistKey != null) {
+            exists(
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.ratingKey)
+                    .where {
+                        (MediaItemsCacheTable.serverId eq HistoryMediaDimTable.serverId) and
+                            (MediaItemsCacheTable.ratingKey eq HistoryMediaDimTable.ratingKey) and
+                            (MediaItemsCacheTable.mediaType eq "track") and
+                            (MediaItemsCacheTable.grandparentRatingKey eq artistKey) and
+                            (MediaItemsCacheTable.parentTitle.lowerCase() eq albumTitle.lowercase())
+                    },
+            )
+        } else {
+            null
+        }
+
+    val titleTrackMatch =
+        albumTitle?.let { album ->
+            val albumCond =
+                HistoryMediaDimTable.parentTitle.isNotNull() and
+                    (HistoryMediaDimTable.parentTitle.lowerCase() eq album.lowercase())
+            if (artistName != null) {
+                albumCond and
+                    HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                    (HistoryMediaDimTable.grandparentTitle.lowerCase() eq artistName.lowercase())
+            } else {
+                albumCond
+            }
+        }
+
+    val trackMatch = listOfNotNull(cachedTrackMatch, titleTrackMatch).reduceOrNull { acc, next -> acc or next }
+    val childCondition = trackMatch?.let { (HistoryMediaDimTable.mediaType eq "track") and it }
+    return listOfNotNull(
+        albumKey?.let { HistoryMediaDimTable.ratingKey eq it },
+        childCondition,
+    ).reduceOrNull { acc, next -> acc or next }
+}
+
+private fun buildMediaDimArtistPredicate(criteria: MediaPlayMatchCriteria.Artist): Op<Boolean>? {
+    val artistKey = criteria.artistRatingKey.trim().takeIf { it.isNotEmpty() }
+    val artistName = criteria.artistName?.trim()?.takeIf { it.isNotEmpty() }
+    val trackMatch =
+        listOfNotNull(
+            artistKey?.let(::mediaDimCachedGrandparentMatch),
+            artistName?.let {
+                HistoryMediaDimTable.grandparentTitle.isNotNull() and
+                    (HistoryMediaDimTable.grandparentTitle.lowerCase() eq it.lowercase())
+            },
+        ).reduceOrNull { acc, next -> acc or next }
+    val childCondition = trackMatch?.let { (HistoryMediaDimTable.mediaType eq "track") and it }
+    return listOfNotNull(
+        artistKey?.let { HistoryMediaDimTable.ratingKey eq it },
+        childCondition,
+    ).reduceOrNull { acc, next -> acc or next }
+}
+
+private fun mediaDimCachedGrandparentMatch(grandparentKey: String): Op<Boolean> =
+    exists(
+        MediaItemsCacheTable
+            .select(MediaItemsCacheTable.ratingKey)
+            .where {
+                (MediaItemsCacheTable.serverId eq HistoryMediaDimTable.serverId) and
+                    (MediaItemsCacheTable.ratingKey eq HistoryMediaDimTable.ratingKey) and
+                    (MediaItemsCacheTable.grandparentRatingKey eq grandparentKey)
+            },
+    )

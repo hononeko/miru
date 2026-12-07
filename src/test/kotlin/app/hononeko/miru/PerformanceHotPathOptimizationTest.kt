@@ -19,6 +19,7 @@ import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.analytics.service.DailyMediaAccumulator
 import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
+import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.artwork.ArtworkKind
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.BoundedArtworkCache
@@ -42,11 +43,15 @@ import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.ShowTargetLookup
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserPreferencesRecord
 import app.hononeko.miru.persistence.model.UserRecord
@@ -756,6 +761,373 @@ class PerformanceHotPathOptimizationTest :
                 accessReads.get() shouldBe 2
             } finally {
                 handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("SQLite V44 media_items_cache indexes, COUNT(*) covering index, and optimizeQueryPlanner work end-to-end") {
+            val dir = Files.createTempDirectory("miru-v44-plans-")
+            try {
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+                try {
+                    val servers = ExposedMediaServerRepository(handle)
+                    val users = ExposedUserRepository(handle)
+                    val history = ExposedPlaybackHistoryRepository(handle)
+                    val libraries = ExposedLibraryRepository(handle)
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-1",
+                                serverType = "plex",
+                                name = "Plex",
+                                machineId = "mach-1",
+                                baseUrl = "http://plex.local:32400",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    users
+                        .upsert(
+                            UserRecord(
+                                id = "u-1",
+                                serverId = "srv-1",
+                                externalUserId = "1",
+                                username = "alice",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    libraries
+                        .upsertSection(
+                            LibrarySectionRecord(
+                                serverId = "srv-1",
+                                sectionKey = "1",
+                                title = "Shows",
+                                sectionType = "show",
+                                itemCount = 2,
+                                lastSyncedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    libraries
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-1",
+                                    ratingKey = "ep-1",
+                                    sectionKey = "1",
+                                    mediaType = "episode",
+                                    title = "Pilot",
+                                    grandparentTitle = "Severance",
+                                    grandparentRatingKey = "show-1",
+                                    thumbPath = "/thumb/show-1",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                                MediaItemCacheRecord(
+                                    serverId = "srv-1",
+                                    ratingKey = "mov-1",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Arrival",
+                                    year = 2016,
+                                    thumbPath = "/thumb/mov-1",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                        ).shouldBeRight()
+                    history
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "h-plan-1",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "mov-1",
+                                        mediaType = "movie",
+                                        title = "Arrival",
+                                        durationMs = 6_000_000L,
+                                    ),
+                                viewOffsetMs = 6_000_000L,
+                                watchedDurationSec = 600,
+                                pausedDurationSec = 0,
+                                completionPercent = 100.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                                startedAtMs = 1_760_000_000_000L,
+                                stoppedAtMs = 1_760_000_600_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    handle.optimizeQueryPlanner().shouldBeRight()
+
+                    fun explainPlan(sql: String): String =
+                        handle.readDataSource.connection.use { conn ->
+                            conn.createStatement().use { stmt ->
+                                stmt.executeQuery("EXPLAIN QUERY PLAN $sql").use { rs ->
+                                    buildList {
+                                        while (rs.next()) add(rs.getString(4))
+                                    }.joinToString(" | ")
+                                }
+                            }
+                        }
+
+                    explainPlan(
+                        "SELECT server_id, grandparent_rating_key, thumb_path FROM media_items_cache " +
+                            "WHERE grandparent_rating_key IS NOT NULL AND grandparent_rating_key IN ('show-1')",
+                    ).contains("idx_media_items_cache_grandparent_key") shouldBe true
+
+                    explainPlan(
+                        "SELECT server_id, grandparent_rating_key, LOWER(TRIM(grandparent_title)) FROM media_items_cache " +
+                            "WHERE LOWER(media_type) = 'episode' AND grandparent_rating_key IS NOT NULL " +
+                            "AND grandparent_title IS NOT NULL AND LOWER(TRIM(grandparent_title)) IN ('severance')",
+                    ).contains("idx_media_items_cache_episode_gp_title") shouldBe true
+
+                    explainPlan(
+                        "SELECT server_id, rating_key, title FROM media_items_cache " +
+                            "WHERE LOWER(media_type) = 'movie' AND LOWER(TRIM(title)) IN ('arrival')",
+                    ).contains("idx_media_items_cache_movie_title") shouldBe true
+
+                    explainPlan(
+                        "SELECT (stopped_at_ms / 3600000), COUNT(*), SUM(CAST(watched_duration_sec AS BIGINT)) " +
+                            "FROM playback_history WHERE stopped_at_ms >= 1760000000000 GROUP BY 1",
+                    ).contains("COVERING INDEX") shouldBe true
+
+                    val stat1Count =
+                        handle.readDataSource.connection.use { conn ->
+                            conn.createStatement().use { stmt ->
+                                stmt.executeQuery("SELECT COUNT(*) FROM sqlite_stat1").use { rs ->
+                                    if (rs.next()) rs.getInt(1) else 0
+                                }
+                            }
+                        }
+                    (stat1Count > 0) shouldBe true
+                } finally {
+                    handle.close()
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("StatsOverviewService batches live target resolution into one pass per request and runs overview in one read transaction") {
+            val dir = Files.createTempDirectory("miru-overview-batch-")
+            try {
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+                try {
+                    val servers = ExposedMediaServerRepository(handle)
+                    val users = ExposedUserRepository(handle)
+                    val history = ExposedPlaybackHistoryRepository(handle)
+                    val libraries = ExposedLibraryRepository(handle)
+                    val nowMs = 1_760_500_000_000L
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-1",
+                                serverType = "plex",
+                                name = "Plex",
+                                machineId = "mach-1",
+                                baseUrl = "http://plex.local:32400",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    users
+                        .upsert(
+                            UserRecord(
+                                id = "u-1",
+                                serverId = "srv-1",
+                                externalUserId = "1",
+                                username = "alice",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    libraries
+                        .upsertSection(
+                            LibrarySectionRecord(
+                                serverId = "srv-1",
+                                sectionKey = "1",
+                                title = "Library",
+                                sectionType = "movie",
+                                itemCount = 2,
+                                lastSyncedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    libraries
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-1",
+                                    ratingKey = "ep-live-1",
+                                    sectionKey = "1",
+                                    mediaType = "episode",
+                                    title = "Pilot",
+                                    grandparentTitle = "It\u2019s Always Sunny in Philadelphia",
+                                    grandparentRatingKey = "show-live-1",
+                                    thumbPath = "/thumb/show-live-1",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                                MediaItemCacheRecord(
+                                    serverId = "srv-1",
+                                    ratingKey = "mov-live-1",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Am\u00e9lie",
+                                    year = 2001,
+                                    thumbPath = "/thumb/mov-live-1",
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    // Non-ASCII titles (curly apostrophe & accent) also exercise the early-exit JDBC metadata fallback
+                    history
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "h-ep-old",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "ep-old-1",
+                                        mediaType = "episode",
+                                        title = "Ep 1",
+                                        grandparentTitle = "It\u2019s Always Sunny in Philadelphia",
+                                        thumbPath = "/thumb/ep-old-1",
+                                        durationMs = 1_800_000L,
+                                    ),
+                                viewOffsetMs = 1_800_000L,
+                                watchedDurationSec = 1_500,
+                                pausedDurationSec = 0,
+                                completionPercent = 95.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                                startedAtMs = nowMs - 86_400_000L * 2,
+                                stoppedAtMs = nowMs - 86_400_000L * 2 + 1_500_000L,
+                            ),
+                        ).shouldBeRight()
+                    history
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "h-ep-new",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "ep-new-2",
+                                        mediaType = "episode",
+                                        title = "Ep 2",
+                                        grandparentTitle = "It\u2019s Always Sunny in Philadelphia",
+                                        thumbPath = null,
+                                        durationMs = 1_800_000L,
+                                    ),
+                                viewOffsetMs = 1_800_000L,
+                                watchedDurationSec = 1_500,
+                                pausedDurationSec = 0,
+                                completionPercent = 95.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                                startedAtMs = nowMs - 3_600_000L,
+                                stoppedAtMs = nowMs - 1_800_000L,
+                            ),
+                        ).shouldBeRight()
+                    history
+                        .insert(
+                            PlaybackHistoryRecord(
+                                id = "h-mov-1",
+                                serverId = "srv-1",
+                                userId = "u-1",
+                                media =
+                                    MediaMetadataRecord(
+                                        ratingKey = "mov-old-1",
+                                        mediaType = "movie",
+                                        title = "Am\u00e9lie",
+                                        year = 2001,
+                                        thumbPath = "/thumb/mov-old-1",
+                                        durationMs = 7_200_000L,
+                                    ),
+                                viewOffsetMs = 7_200_000L,
+                                watchedDurationSec = 7_000,
+                                pausedDurationSec = 0,
+                                completionPercent = 97.0,
+                                isWatched = true,
+                                streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                                player = PlayerRecord(playerName = "Web", playerPlatform = "Chrome", playerProduct = "Plex Web"),
+                                startedAtMs = nowMs - 7_200_000L,
+                                stoppedAtMs = nowMs - 600_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    val showTargetCalls = AtomicInteger(0)
+                    val movieTargetCalls = AtomicInteger(0)
+                    val readTxCalls = AtomicInteger(0)
+                    val countingLibs =
+                        object : app.hononeko.miru.persistence.repository.LibraryRepository by libraries {
+                            override suspend fun resolveLiveShowTargets(
+                                lookups: Collection<ShowTargetLookup>,
+                                scopeServerId: String?,
+                            ) = libraries.resolveLiveShowTargets(lookups, scopeServerId).also { showTargetCalls.incrementAndGet() }
+
+                            override suspend fun resolveLiveMovieTargets(
+                                lookups: Collection<MovieTargetLookup>,
+                                scopeServerId: String?,
+                            ) = libraries.resolveLiveMovieTargets(lookups, scopeServerId).also { movieTargetCalls.incrementAndGet() }
+                        }
+                    val baseRunner = ExposedTransactionRunner(handle)
+                    val countingRunner =
+                        object : DatabaseTransactionRunner by baseRunner {
+                            override suspend fun <T> withReadTransaction(
+                                operation: String,
+                                block: suspend arrow.core.raise.Raise<MiruError>.() -> T,
+                            ): arrow.core.Either<MiruError, T> {
+                                if (operation == "stats_overview") readTxCalls.incrementAndGet()
+                                return baseRunner.withReadTransaction(operation, block)
+                            }
+                        }
+
+                    val service =
+                        StatsOverviewService(
+                            analyticsQueryRepository = history,
+                            userRepository = users,
+                            clock = { nowMs },
+                            libraryRepository = countingLibs,
+                            transactionRunner = countingRunner,
+                        )
+                    val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
+
+                    val overview = service.getOverviewStats(admin, rangeRaw = "30d", metricRaw = "plays").shouldBeRight()
+                    readTxCalls.get() shouldBe 1
+                    showTargetCalls.get() shouldBe 1
+                    movieTargetCalls.get() shouldBe 1
+                    overview.topShows.single().title shouldBe "It\u2019s Always Sunny in Philadelphia"
+                    overview.topShows.single().ratingKey shouldBe "show-live-1"
+                    overview.topMovies.single().title shouldBe "Am\u00e9lie"
+                    overview.topMovies.single().ratingKey shouldBe "mov-live-1"
+
+                    // Verify non-ASCII fallback also fills missing thumb (and uses thumb's ratingKey) from older play
+                    val topRaw =
+                        history
+                            .aggregateTopMediaStats(
+                                fromMs = nowMs - 86_400_000L * 30,
+                                metric = TopMediaSortMetric.PLAYS,
+                            ).shouldBeRight()
+                    topRaw.topShows.single().ratingKey shouldBe "ep-old-1"
+                    topRaw.topShows.single().thumbPath shouldBe "/thumb/ep-old-1"
+                    topRaw.topMovies.single().ratingKey shouldBe "mov-old-1"
+                    topRaw.topMovies.single().thumbPath shouldBe "/thumb/mov-old-1"
+                } finally {
+                    handle.close()
+                }
+            } finally {
                 dir.toFile().deleteRecursively()
             }
         }

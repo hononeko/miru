@@ -478,18 +478,29 @@ internal class AnalyticsScopeSupport(
         scopeServerId: String? = null,
     ): List<TopMediaRollupCandidate> {
         if (candidates.isEmpty() || libraryRepository == null) return candidates
-        val lookups =
-            candidates.map {
-                ShowTargetLookup(
-                    preferredServerId = it.serverId ?: scopeServerId,
-                    ratingKey = it.ratingKey,
-                    title = it.title,
-                )
-            }
+        val lookups = candidates.map { showLookupFor(it, scopeServerId) }
         val targets = resolveLiveShowTargets(lookups, scopeServerId)
-        if (targets.isEmpty()) return candidates
-        return candidates.mapIndexed { idx, candidate ->
-            val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate
+        return applyShowTargets(candidates, targets, scopeServerId)
+    }
+
+    internal fun showLookupFor(
+        candidate: TopMediaRollupCandidate,
+        scopeServerId: String?,
+    ): ShowTargetLookup =
+        ShowTargetLookup(
+            preferredServerId = candidate.serverId ?: scopeServerId,
+            ratingKey = candidate.ratingKey,
+            title = candidate.title,
+        )
+
+    internal fun applyShowTargets(
+        candidates: List<TopMediaRollupCandidate>,
+        targets: Map<ShowTargetLookup, ResolvedMediaTarget>,
+        scopeServerId: String?,
+    ): List<TopMediaRollupCandidate> {
+        if (candidates.isEmpty() || targets.isEmpty()) return candidates
+        return candidates.map { candidate ->
+            val resolved = targets[showLookupFor(candidate, scopeServerId)] ?: return@map candidate
             candidate.copy(
                 serverId = resolved.serverId,
                 ratingKey = resolved.ratingKey,
@@ -503,19 +514,30 @@ internal class AnalyticsScopeSupport(
         scopeServerId: String? = null,
     ): List<TopMediaRollupCandidate> {
         if (candidates.isEmpty() || libraryRepository == null) return candidates
-        val lookups =
-            candidates.map {
-                MovieTargetLookup(
-                    preferredServerId = it.serverId ?: scopeServerId,
-                    ratingKey = it.ratingKey,
-                    title = it.title,
-                    year = it.year,
-                )
-            }
+        val lookups = candidates.map { movieLookupFor(it, scopeServerId) }
         val targets = resolveLiveMovieTargets(lookups, scopeServerId)
-        if (targets.isEmpty()) return candidates
-        return candidates.mapIndexed { idx, candidate ->
-            val resolved = targets[lookups[idx]] ?: return@mapIndexed candidate
+        return applyMovieTargets(candidates, targets, scopeServerId)
+    }
+
+    internal fun movieLookupFor(
+        candidate: TopMediaRollupCandidate,
+        scopeServerId: String?,
+    ): MovieTargetLookup =
+        MovieTargetLookup(
+            preferredServerId = candidate.serverId ?: scopeServerId,
+            ratingKey = candidate.ratingKey,
+            title = candidate.title,
+            year = candidate.year,
+        )
+
+    internal fun applyMovieTargets(
+        candidates: List<TopMediaRollupCandidate>,
+        targets: Map<MovieTargetLookup, ResolvedMediaTarget>,
+        scopeServerId: String?,
+    ): List<TopMediaRollupCandidate> {
+        if (candidates.isEmpty() || targets.isEmpty()) return candidates
+        return candidates.map { candidate ->
+            val resolved = targets[movieLookupFor(candidate, scopeServerId)] ?: return@map candidate
             candidate.copy(
                 serverId = resolved.serverId,
                 ratingKey = resolved.ratingKey,
@@ -559,27 +581,32 @@ internal class AnalyticsScopeSupport(
         scopeServerId: String? = null,
     ): List<RewatchedMediaRollupCandidate> {
         if (candidates.isEmpty() || libraryRepository == null) return candidates
-        val movieLookups =
-            candidates
-                .filter { it.mediaType.equals("movie", ignoreCase = true) }
-                .map {
-                    MovieTargetLookup(
-                        preferredServerId = it.serverId ?: scopeServerId,
-                        ratingKey = it.ratingKey,
-                        title = it.title,
-                    )
-                }
+        val movieLookups = candidates.mapNotNull { rewatchedMovieLookupFor(it, scopeServerId) }
         if (movieLookups.isEmpty()) return candidates
         val targets = resolveLiveMovieTargets(movieLookups, scopeServerId)
-        if (targets.isEmpty()) return candidates
+        return applyRewatchedMovieTargets(candidates, targets, scopeServerId)
+    }
+
+    internal fun rewatchedMovieLookupFor(
+        candidate: RewatchedMediaRollupCandidate,
+        scopeServerId: String?,
+    ): MovieTargetLookup? {
+        if (!candidate.mediaType.equals("movie", ignoreCase = true)) return null
+        return MovieTargetLookup(
+            preferredServerId = candidate.serverId ?: scopeServerId,
+            ratingKey = candidate.ratingKey,
+            title = candidate.title,
+        )
+    }
+
+    internal fun applyRewatchedMovieTargets(
+        candidates: List<RewatchedMediaRollupCandidate>,
+        targets: Map<MovieTargetLookup, ResolvedMediaTarget>,
+        scopeServerId: String?,
+    ): List<RewatchedMediaRollupCandidate> {
+        if (candidates.isEmpty() || targets.isEmpty()) return candidates
         return candidates.map { candidate ->
-            if (!candidate.mediaType.equals("movie", ignoreCase = true)) return@map candidate
-            val lookup =
-                MovieTargetLookup(
-                    preferredServerId = candidate.serverId ?: scopeServerId,
-                    ratingKey = candidate.ratingKey,
-                    title = candidate.title,
-                )
+            val lookup = rewatchedMovieLookupFor(candidate, scopeServerId) ?: return@map candidate
             val resolved = targets[lookup] ?: return@map candidate
             candidate.copy(
                 serverId = resolved.serverId,

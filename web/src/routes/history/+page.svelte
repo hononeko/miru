@@ -9,8 +9,8 @@
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
-		ClientStatsResponse,
 		HistoryDetailResponse,
+		HistoryFilterOptionsResponse,
 		HistoryItemDto,
 		TranscodeCauseCode,
 		UserSummaryDto
@@ -858,7 +858,12 @@
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/users', {
-						...(sid ? { params: { query: { serverId: sid } } } : {}),
+						params: {
+							query: {
+								...(sid ? { serverId: sid } : {}),
+								includeStats: false
+							}
+						},
 						signal
 					})
 					.then(unwrap)
@@ -866,22 +871,16 @@
 		};
 	});
 
-	const historyClientOptionsQuery = createMiruQuery<ClientStatsResponse>(() => {
+	const historyFilterOptionsQuery = createMiruQuery<HistoryFilterOptionsResponse>(() => {
 		const sid = selectedServerId;
 		return {
-			key: queryKeys.historyClients('all', 'plays', sid),
+			key: queryKeys.historyFilterOptions(sid),
 			enabled: !authStore.isUnlinkedUser,
 			staleTimeMs: ROUTE_CACHE_TTL_MS,
 			fetcher: (signal) =>
 				api
-					.GET('/api/v1/stats/clients', {
-						params: {
-							query: {
-								range: 'all',
-								metric: 'plays',
-								...(sid ? { serverId: sid } : {})
-							}
-						},
+					.GET('/api/v1/history/filter-options', {
+						...(sid ? { params: { query: { serverId: sid } } } : {}),
 						signal
 					})
 					.then(unwrap)
@@ -890,14 +889,14 @@
 
 	const users = $derived(authStore.isAdmin ? (historyUsersQuery.data ?? []) : []);
 	const availablePlayers = $derived(
-		(historyClientOptionsQuery.data?.players ?? [])
-			.map((p) => p.name)
-			.filter((name) => Boolean(name && name !== 'Unknown'))
+		(historyFilterOptionsQuery.data?.players ?? []).filter(
+			(name) => Boolean(name && name !== 'Unknown')
+		)
 	);
 	const availablePlatforms = $derived(
-		(historyClientOptionsQuery.data?.platforms ?? [])
-			.map((p) => p.name)
-			.filter((name) => Boolean(name && name !== 'Unknown'))
+		(historyFilterOptionsQuery.data?.platforms ?? []).filter(
+			(name) => Boolean(name && name !== 'Unknown')
+		)
 	);
 
 	const liveSearchParsed = $derived.by(() =>

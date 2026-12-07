@@ -1231,6 +1231,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/history/filter-options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List distinct player and platform filter values from pre-aggregated history rollups */
+        get: operations["getPlaybackHistoryFilterOptions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/history/{id}": {
         parameters: {
             query?: never;
@@ -2275,6 +2292,10 @@ export interface components {
             /** Format: int64 */
             totalCount?: number | null;
             totalPages?: number | null;
+        };
+        HistoryFilterOptionsResponse: {
+            players: string[];
+            platforms: string[];
         };
         HistoryMediaDto: {
             ratingKey: string;
@@ -7965,6 +7986,8 @@ export interface operations {
                 serverId?: string;
                 /** @description Whether to merge media users linked to the same Miru account when `serverId` is omitted */
                 merged?: boolean;
+                /** @description When false, skips play-count, watch-duration, and active-stream aggregation for lightweight identity and dropdown lookups */
+                includeStats?: boolean;
             };
             header?: never;
             path?: never;
@@ -7979,6 +8002,15 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["UsersListResponse"];
+                };
+            };
+            /** @description Invalid query parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
             /** @description Authentication required */
@@ -8184,6 +8216,37 @@ export interface operations {
             };
             /** @description Forbidden access to requested media user */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getPlaybackHistoryFilterOptions: {
+        parameters: {
+            query?: {
+                serverId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Distinct player and platform filter options ordered by play volume */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HistoryFilterOptionsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

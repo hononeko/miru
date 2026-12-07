@@ -5,12 +5,16 @@ import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import com.zaxxer.hikari.HikariConfig
 import com.zaxxer.hikari.HikariDataSource
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
 import org.flywaydb.core.Flyway
 import org.flywaydb.database.postgresql.PostgreSQLConfigurationExtension
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.slf4j.LoggerFactory
 import java.nio.file.Files
 import java.nio.file.Path
+
+private const val SQLITE_ANALYSIS_LIMIT = 1000
 
 enum class DatabaseDialect {
     SQLITE,
@@ -24,6 +28,32 @@ class DatabaseHandle(
     val readDataSource: HikariDataSource = dataSource,
     val readDatabase: Database = database,
 ) : AutoCloseable {
+    /**
+     * Runs SQLite's bounded `PRAGMA optimize(0x10002)` on the write connection so `sqlite_stat1`
+     * stays accurate after startup/migrations or bulk imports. No-op for PostgreSQL.
+     */
+    suspend fun optimizeQueryPlanner(): Either<MiruError.PersistenceError, Unit> {
+        if (dialect != DatabaseDialect.SQLITE) return Either.Right(Unit)
+        return withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    dataSource.connection.use { conn ->
+                        conn.createStatement().use { stmt ->
+                            stmt.execute("PRAGMA analysis_limit = $SQLITE_ANALYSIS_LIMIT")
+                            stmt.execute("PRAGMA optimize(0x10002)")
+                        }
+                    }
+                    Unit
+                }.mapLeft { ex ->
+                    MiruError.PersistenceError(
+                        operation = "sqlite_optimize_planner",
+                        message = "Failed to optimize SQLite query planner: ${ex.message ?: ex.javaClass.simpleName}",
+                        cause = ex,
+                    )
+                }
+        }
+    }
+
     override fun close() {
         var firstError: Throwable? = null
         if (readDataSource !== dataSource) {
@@ -53,8 +83,8 @@ object DatabaseFactory {
 
     private const val SQLITE_LOCATION = "classpath:db/migration/sqlite"
     private const val POSTGRES_LOCATION = "classpath:db/migration/postgres"
-    private const val SQLITE_CACHE_SIZE_KIB = "-16000"
-    private const val SQLITE_MMAP_SIZE_BYTES = "134217728"
+    private const val SQLITE_CACHE_SIZE_KIB = "-64000"
+    private const val SQLITE_MMAP_SIZE_BYTES = "268435456"
     private const val SQLITE_INIT_SQL = "PRAGMA foreign_keys = ON;"
     private const val SQLITE_READ_INIT_SQL = "PRAGMA query_only = ON;"
 

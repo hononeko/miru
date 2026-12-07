@@ -345,7 +345,7 @@ describe('Multi-server Admin & Users views', () => {
 		render(UsersPage);
 		await waitFor(() => {
 			expect(usersGetSpy).toHaveBeenCalledWith('/api/v1/users', {
-				params: { query: { merged: false } },
+				params: { query: { merged: false, includeStats: false } },
 				signal: expect.any(AbortSignal)
 			});
 		});

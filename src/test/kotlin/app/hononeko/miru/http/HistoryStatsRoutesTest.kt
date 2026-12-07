@@ -11,6 +11,7 @@ import app.hononeko.miru.analytics.service.WrappedPatternsSnapshotPayload
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
+import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.analytics.http.UserStatsResponse
@@ -3620,6 +3621,220 @@ class HistoryStatsRoutesTest :
                     topTrack.mediaAvailable shouldBe true
                     topTrack.thumbUrl shouldBe "/api/v1/media/trk-feather-live/thumb?serverId=srv-1"
                     topTrack.playCount shouldBe 2L
+                }
+            }
+        }
+
+        test("GET /api/v1/history/filter-options serves rollup-backed players and platforms with server and RBAC scoping") {
+            createHistoryHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-1",
+                            serverType = "plex",
+                            name = "Home Plex",
+                            machineId = "mach-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-1",
+                            serverId = "srv-1",
+                            externalUserId = "1",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-2",
+                            serverId = "srv-1",
+                            externalUserId = "2",
+                            username = "bob",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            serverType = "jellyfin",
+                            name = "Studio Jellyfin",
+                            machineId = "mach-2",
+                            baseUrl = "http://jf.local:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-jf-2",
+                            serverId = "srv-2",
+                            externalUserId = "jf-2",
+                            username = "carol",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "bobuser",
+                        password = "Bob-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-2"),
+                    ).shouldBeRight()
+                val bobLogin = harness.authService.login("bobuser", "Bob-password-123").shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "unlinked",
+                        password = "Unlinked-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = emptySet(),
+                    ).shouldBeRight()
+                val unlinkedLogin = harness.authService.login("unlinked", "Unlinked-password-123").shouldBeRight()
+
+                val appleTv = PlayerRecord(playerName = "Living Room", playerPlatform = "tvOS", playerProduct = "Plex for Apple TV")
+                val webChrome = PlayerRecord(playerName = "Browser", playerPlatform = "Chrome", playerProduct = "Plex Web")
+                val jfAndroid = PlayerRecord(playerName = "Pixel", playerPlatform = "Android", playerProduct = "Jellyfin Android")
+                val unknownPlayer = PlayerRecord(playerName = null, playerPlatform = null, playerProduct = null)
+
+                val directPlay = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false)
+                listOf(
+                    historyMovieRecord(
+                        id = "fo-1",
+                        userId = "u-1",
+                        ratingKey = "m-1",
+                        title = "Dune",
+                        year = 2021,
+                        thumbPath = null,
+                        watchedDurationSec = 1_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = appleTv,
+                        startedAt = "2026-04-10T18:00:00Z",
+                        stoppedAt = "2026-04-10T18:20:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "fo-2",
+                        userId = "u-1",
+                        ratingKey = "m-2",
+                        title = "Arrival",
+                        year = 2016,
+                        thumbPath = null,
+                        watchedDurationSec = 1_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = appleTv,
+                        startedAt = "2026-04-11T18:00:00Z",
+                        stoppedAt = "2026-04-11T18:20:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "fo-3",
+                        userId = "u-2",
+                        ratingKey = "m-3",
+                        title = "Akira",
+                        year = 1988,
+                        thumbPath = null,
+                        watchedDurationSec = 900,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = webChrome,
+                        startedAt = "2026-04-12T18:00:00Z",
+                        stoppedAt = "2026-04-12T18:20:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "fo-4",
+                        userId = "u-1",
+                        ratingKey = "m-4",
+                        title = "Unknown Play",
+                        year = 2020,
+                        thumbPath = null,
+                        watchedDurationSec = 500,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = unknownPlayer,
+                        startedAt = "2026-04-12T19:00:00Z",
+                        stoppedAt = "2026-04-12T19:10:00Z",
+                    ),
+                    historyMovieRecord(
+                        id = "fo-5",
+                        userId = "u-jf-2",
+                        ratingKey = "m-5",
+                        title = "Blade Runner",
+                        year = 1982,
+                        thumbPath = null,
+                        watchedDurationSec = 1_200,
+                        pausedDurationSec = 0,
+                        completionPercent = 95.0,
+                        streamTech = directPlay,
+                        player = jfAndroid,
+                        startedAt = "2026-04-13T18:00:00Z",
+                        stoppedAt = "2026-04-13T18:20:00Z",
+                    ).copy(serverId = "srv-2"),
+                ).forEach { harness.historyRepo.insert(it).shouldBeRight() }
+
+                testApplication {
+                    setupApp(harness)
+
+                    client.get("/api/v1/history/filter-options").status shouldBe HttpStatusCode.Unauthorized
+
+                    val allOptions =
+                        MiruJson.decodeFromString<HistoryFilterOptionsResponse>(
+                            client
+                                .get("/api/v1/history/filter-options") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    allOptions.players shouldContainExactly listOf("Plex for Apple TV", "Jellyfin Android", "Plex Web")
+                    allOptions.platforms shouldContainExactly listOf("tvOS", "Android", "Chrome")
+
+                    val srv2Options =
+                        MiruJson.decodeFromString<HistoryFilterOptionsResponse>(
+                            client
+                                .get("/api/v1/history/filter-options?serverId=srv-2") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    srv2Options.players shouldContainExactly listOf("Jellyfin Android")
+                    srv2Options.platforms shouldContainExactly listOf("Android")
+
+                    val bobOptions =
+                        MiruJson.decodeFromString<HistoryFilterOptionsResponse>(
+                            client
+                                .get("/api/v1/history/filter-options") {
+                                    cookie(SESSION_COOKIE_NAME, bobLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    bobOptions.players shouldContainExactly listOf("Plex Web")
+                    bobOptions.platforms shouldContainExactly listOf("Chrome")
+
+                    val unlinkedOptions =
+                        MiruJson.decodeFromString<HistoryFilterOptionsResponse>(
+                            client
+                                .get("/api/v1/history/filter-options") {
+                                    cookie(SESSION_COOKIE_NAME, unlinkedLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    unlinkedOptions.players shouldBe emptyList()
+                    unlinkedOptions.platforms shouldBe emptyList()
                 }
             }
         }

@@ -371,6 +371,22 @@ internal fun createServerRuntime(
                 }
             },
         )
+        playbackHistoryRepository.backfillNormalizedPlatformIfNeeded().fold(
+            ifLeft = { error ->
+                logger.warn("Failed to backfill normalized_platform during {}: {}", phase, error.message)
+            },
+            ifRight = { backfilled ->
+                if (backfilled > 0) {
+                    logger.info("Backfilled normalized_platform for {} historical plays during {}", backfilled, phase)
+                }
+            },
+        )
+        databaseHandle.optimizeQueryPlanner().fold(
+            ifLeft = { error ->
+                logger.warn("Failed to optimize SQLite query planner during {}: {}", phase, error.message)
+            },
+            ifRight = {},
+        )
     }
     if (!appConfig.leaderElection.enabled) {
         runBlocking { reconcileRollups("startup") }
@@ -461,6 +477,14 @@ internal fun createServerRuntime(
             authAccountRepository = accountRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+            onHistoryOptimized = {
+                databaseHandle.optimizeQueryPlanner().fold(
+                    ifLeft = { error ->
+                        logger.warn("Failed to optimize SQLite query planner after Tautulli import: {}", error.message)
+                    },
+                    ifRight = {},
+                )
+            },
         ) {
             authService.invalidateAccount(it)
         }

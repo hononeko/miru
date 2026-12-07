@@ -72,6 +72,7 @@ export type UserRecentPlayDto = Schemas['UserRecentPlayDto'];
 
 export type HistoryItemDto = Schemas['HistoryItemDto'];
 export type HistoryListResponse = Schemas['HistoryListResponse'];
+export type HistoryFilterOptionsResponse = Schemas['HistoryFilterOptionsResponse'];
 export type HistoryDetailResponse = Schemas['HistoryDetailResponse'];
 
 export type DailyMediaPlayDto = Schemas['DailyMediaPlayDto'];

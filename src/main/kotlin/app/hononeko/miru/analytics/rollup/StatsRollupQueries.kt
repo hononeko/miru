@@ -19,17 +19,7 @@ import app.hononeko.miru.persistence.model.TopMoviesRankingMode
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.classifyStreamDecision
-import app.hononeko.miru.persistence.table.PlaybackHistoryTable
-import org.jetbrains.exposed.v1.core.Op
-import org.jetbrains.exposed.v1.core.SortOrder
-import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.greaterEq
-import org.jetbrains.exposed.v1.core.inList
-import org.jetbrains.exposed.v1.core.lessEq
-import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
-import org.jetbrains.exposed.v1.jdbc.select
 import java.sql.Connection
 import java.sql.PreparedStatement
 
@@ -1932,7 +1922,7 @@ private fun lookupLatestShowMetadata(
     }
 
     if (fallbackKeys.isNotEmpty()) {
-        lookupShowMetadataKotlinFallback(scope, fallbackKeys, result)
+        lookupShowMetadataKotlinFallback(jdbc, scope, fallbackKeys, result)
     }
     return result
 }
@@ -2033,57 +2023,66 @@ private fun lookupLatestShowsLateralPg(
 }
 
 private fun lookupShowMetadataKotlinFallback(
+    jdbc: Connection,
     scope: StatsQueryScope,
     targetShowKeys: Set<String>,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
-    val cond = buildHistoryCondition(scope.serverId, scope.userIds, scope.fromMs, scope.toMs) and
-        (PlaybackHistoryTable.mediaType.lowerCase() eq "episode")
+    val clauses = mutableListOf("LOWER(media_type) = 'episode'")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope)
+    val sql =
+        "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path " +
+            "FROM playback_history WHERE ${clauses.joinToString(" AND ")} " +
+            "ORDER BY stopped_at_ms DESC, id DESC"
     val remainingLatest = HashSet(targetShowKeys)
     val remainingThumb = HashSet(targetShowKeys)
 
-    PlaybackHistoryTable
-        .select(
-            PlaybackHistoryTable.serverId,
-            PlaybackHistoryTable.ratingKey,
-            PlaybackHistoryTable.mediaType,
-            PlaybackHistoryTable.title,
-            PlaybackHistoryTable.grandparentTitle,
-            PlaybackHistoryTable.thumbPath,
-        ).where { cond }
-        .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.DESC)
-        .forEach { row ->
-            if (remainingLatest.isEmpty() && remainingThumb.isEmpty()) return@forEach
-            val rawTitle = row[PlaybackHistoryTable.title]
-            val gp = row[PlaybackHistoryTable.grandparentTitle]
-            val showKey = normalizeShowKey(gp, rawTitle)
-            if (showKey !in targetShowKeys) return@forEach
-
-            val sid = row[PlaybackHistoryTable.serverId]
-            val rk = row[PlaybackHistoryTable.ratingKey]
-            val thumb = row[PlaybackHistoryTable.thumbPath]?.takeIf { it.isNotBlank() }
-            if (remainingLatest.remove(showKey)) {
-                result[showKey] =
-                    LatestPlayMeta(
-                        serverId = sid,
-                        ratingKey = rk,
-                        mediaType = row[PlaybackHistoryTable.mediaType],
-                        title = normalizeShowTitle(gp, rawTitle),
-                        grandparentTitle = gp,
-                        thumbServerId = if (thumb != null) sid else null,
-                        thumbRatingKey = if (thumb != null) rk else null,
-                        thumbPath = thumb,
-                    )
-                if (thumb != null) {
-                    remainingThumb.remove(showKey)
-                }
-            } else if (thumb != null && remainingThumb.remove(showKey)) {
-                val existing = result[showKey]
-                if (existing != null) {
-                    result[showKey] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
-                }
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.fetchSize = REWATCH_RATING_KEY_CHUNK_SIZE
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                applyFallbackShowRow(rs, targetShowKeys, remainingLatest, remainingThumb, result)
+                if (remainingLatest.isEmpty() && remainingThumb.isEmpty()) break
             }
         }
+    }
+}
+
+private fun applyFallbackShowRow(
+    rs: java.sql.ResultSet,
+    targetShowKeys: Set<String>,
+    remainingLatest: MutableSet<String>,
+    remainingThumb: MutableSet<String>,
+    result: MutableMap<String, LatestPlayMeta>,
+) {
+    val rawTitle = rs.getString(4)
+    val gp = rs.getString(5)
+    val showKey = normalizeShowKey(gp, rawTitle)
+    if (showKey !in targetShowKeys) return
+
+    val sid = rs.getString(1)
+    val rk = rs.getString(2)
+    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
+    if (remainingLatest.remove(showKey)) {
+        result[showKey] =
+            LatestPlayMeta(
+                serverId = sid,
+                ratingKey = rk,
+                mediaType = rs.getString(3),
+                title = normalizeShowTitle(gp, rawTitle),
+                grandparentTitle = gp,
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+            )
+        if (thumb != null) remainingThumb.remove(showKey)
+    } else if (thumb != null && remainingThumb.remove(showKey)) {
+        result[showKey]?.let { existing ->
+            result[showKey] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
+        }
+    }
 }
 
 private fun lookupLatestMovieMetadata(
@@ -2126,7 +2125,7 @@ private fun lookupLatestMovieMetadata(
     }
 
     if (fallbackKeys.isNotEmpty()) {
-        lookupMovieMetadataKotlinFallback(scope, fallbackKeys, result)
+        lookupMovieMetadataKotlinFallback(jdbc, scope, fallbackKeys, result)
     }
     return result
 }
@@ -2256,60 +2255,67 @@ private fun fillMissingMovieThumbs(
 }
 
 private fun lookupMovieMetadataKotlinFallback(
+    jdbc: Connection,
     scope: StatsQueryScope,
     targetMovieKeys: Set<String>,
     result: MutableMap<String, LatestPlayMeta>,
 ) {
-    val cond =
-        buildHistoryCondition(scope.serverId, scope.userIds, scope.fromMs, scope.toMs) and
-            (PlaybackHistoryTable.mediaType.lowerCase() eq "movie")
+    val clauses = mutableListOf("LOWER(media_type) = 'movie'")
+    val params = mutableListOf<Any>()
+    appendHistoryScopeClauses(clauses, params, scope)
+    val sql =
+        "SELECT server_id, rating_key, media_type, title, grandparent_title, thumb_path, year " +
+            "FROM playback_history WHERE ${clauses.joinToString(" AND ")} " +
+            "ORDER BY stopped_at_ms DESC, id DESC"
     val remainingLatest = HashSet(targetMovieKeys)
     val remainingThumb = HashSet(targetMovieKeys)
 
-    PlaybackHistoryTable
-        .select(
-            PlaybackHistoryTable.serverId,
-            PlaybackHistoryTable.ratingKey,
-            PlaybackHistoryTable.mediaType,
-            PlaybackHistoryTable.title,
-            PlaybackHistoryTable.grandparentTitle,
-            PlaybackHistoryTable.thumbPath,
-            PlaybackHistoryTable.year,
-        ).where { cond }
-        .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.DESC)
-        .forEach { row ->
-            if (remainingLatest.isEmpty() && remainingThumb.isEmpty()) return@forEach
-            val rawTitle = row[PlaybackHistoryTable.title]
-            val year = row[PlaybackHistoryTable.year]
-            val movieKey = normalizeMovieKey(rawTitle, year)
-            if (movieKey !in targetMovieKeys) return@forEach
-
-            val sid = row[PlaybackHistoryTable.serverId]
-            val rk = row[PlaybackHistoryTable.ratingKey]
-            val thumb = row[PlaybackHistoryTable.thumbPath]?.takeIf { it.isNotBlank() }
-            if (remainingLatest.remove(movieKey)) {
-                result[movieKey] =
-                    LatestPlayMeta(
-                        serverId = sid,
-                        ratingKey = rk,
-                        mediaType = row[PlaybackHistoryTable.mediaType],
-                        title = rawTitle,
-                        grandparentTitle = row[PlaybackHistoryTable.grandparentTitle],
-                        thumbServerId = if (thumb != null) sid else null,
-                        thumbRatingKey = if (thumb != null) rk else null,
-                        thumbPath = thumb,
-                        year = year,
-                    )
-                if (thumb != null) {
-                    remainingThumb.remove(movieKey)
-                }
-            } else if (thumb != null && remainingThumb.remove(movieKey)) {
-                val existing = result[movieKey]
-                if (existing != null) {
-                    result[movieKey] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
-                }
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.fetchSize = REWATCH_RATING_KEY_CHUNK_SIZE
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                applyFallbackMovieRow(rs, targetMovieKeys, remainingLatest, remainingThumb, result)
+                if (remainingLatest.isEmpty() && remainingThumb.isEmpty()) break
             }
         }
+    }
+}
+
+private fun applyFallbackMovieRow(
+    rs: java.sql.ResultSet,
+    targetMovieKeys: Set<String>,
+    remainingLatest: MutableSet<String>,
+    remainingThumb: MutableSet<String>,
+    result: MutableMap<String, LatestPlayMeta>,
+) {
+    val rawTitle = rs.getString(4)
+    val year = rs.getObject(7)?.let { (it as Number).toInt() }
+    val movieKey = normalizeMovieKey(rawTitle, year)
+    if (movieKey !in targetMovieKeys) return
+
+    val sid = rs.getString(1)
+    val rk = rs.getString(2)
+    val thumb = rs.getString(6)?.takeIf { it.isNotBlank() }
+    if (remainingLatest.remove(movieKey)) {
+        result[movieKey] =
+            LatestPlayMeta(
+                serverId = sid,
+                ratingKey = rk,
+                mediaType = rs.getString(3),
+                title = rawTitle,
+                grandparentTitle = rs.getString(5),
+                thumbServerId = if (thumb != null) sid else null,
+                thumbRatingKey = if (thumb != null) rk else null,
+                thumbPath = thumb,
+                year = year,
+            )
+        if (thumb != null) remainingThumb.remove(movieKey)
+    } else if (thumb != null && remainingThumb.remove(movieKey)) {
+        result[movieKey]?.let { existing ->
+            result[movieKey] = existing.copy(thumbServerId = sid, thumbRatingKey = rk, thumbPath = thumb)
+        }
+    }
 }
 
 private fun findFirstNonBlankThumb(stmt: PreparedStatement): Triple<String, String, String>? {
@@ -2494,27 +2500,6 @@ private fun buildMonthlyRollupSqlFilter(
     }
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
     return SqlFilterClause(whereSql, params)
-}
-
-private fun buildHistoryCondition(
-    serverId: String?,
-    userIds: Set<String>?,
-    fromMs: Long?,
-    toMs: Long?,
-): Op<Boolean> {
-    val predicates = mutableListOf<Op<Boolean>>()
-    serverId?.let { predicates += PlaybackHistoryTable.serverId eq it }
-    userIds?.let {
-        predicates +=
-            if (it.size == 1) {
-                PlaybackHistoryTable.userId eq it.single()
-            } else {
-                PlaybackHistoryTable.userId inList it
-            }
-    }
-    fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
-    toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
-    return if (predicates.isEmpty()) Op.TRUE else predicates.reduce { acc, next -> acc and next }
 }
 
 private fun buildHistorySqlFilter(scope: StatsQueryScope): SqlFilterClause {

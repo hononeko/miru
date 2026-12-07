@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.rollup.applyRollupStateAfterServerDelete
 import app.hononeko.miru.analytics.rollup.snapshotServerRollupTotalsBeforeDelete
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.SqlCountAll
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.isUniqueConstraintViolation
@@ -378,7 +379,7 @@ class ExposedMediaServerRepository(
 
     override suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>> =
         readDatabase.exposedReadQuery("media_server_count_all_data") {
-            val playCountExpr = PlaybackHistoryTable.id.count()
+            val playCountExpr = SqlCountAll
             val playsByServer =
                 PlaybackHistoryTable
                     .select(PlaybackHistoryTable.serverId, playCountExpr)

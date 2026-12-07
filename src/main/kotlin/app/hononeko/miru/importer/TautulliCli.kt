@@ -90,6 +90,7 @@ object TautulliCli {
                     onHistoryImported = {
                         wrappedSnapshotRepository.deleteAll()
                         personalHighlightsSnapshotRepository.deleteAll()
+                        handle.optimizeQueryPlanner()
                     },
                 )
 

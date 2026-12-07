@@ -135,6 +135,7 @@ internal fun createTautulliImporterService(
     authAccountRepository: AuthAccountRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
+    onHistoryOptimized: suspend () -> Unit = {},
     onAccountProfileChanged: (String) -> Unit,
 ): TautulliImporterService =
     TautulliImporterService(
@@ -147,5 +148,6 @@ internal fun createTautulliImporterService(
         onHistoryImported = {
             wrappedSnapshotRepository?.deleteAll()
             personalHighlightsSnapshotRepository?.deleteAll()
+            onHistoryOptimized()
         },
     )

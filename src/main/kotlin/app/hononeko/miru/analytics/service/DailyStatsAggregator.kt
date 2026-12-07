@@ -131,9 +131,22 @@ internal class DailyMediaAccumulator(
         metric: AnalyticsMetric,
         fallbackServerId: String? = null,
     ) {
-        val topBuckets = ArrayList<DailyMediaBucket>()
         val showLookups = LinkedHashSet<ShowTargetLookup>()
         val movieLookups = LinkedHashSet<MovieTargetLookup>()
+        val topBuckets = collectLiveTargetLookups(metric, fallbackServerId, showLookups, movieLookups)
+        val showTargets = scopeSupport.resolveLiveShowTargets(showLookups, scopeServerId = fallbackServerId)
+        val movieTargets = scopeSupport.resolveLiveMovieTargets(movieLookups, scopeServerId = fallbackServerId)
+        applyResolvedLiveTargets(topBuckets, fallbackServerId, showTargets, movieTargets)
+    }
+
+    /** Collects live show and movie target lookups for the top daily media buckets so callers can batch them with top media. */
+    internal fun collectLiveTargetLookups(
+        metric: AnalyticsMetric,
+        fallbackServerId: String?,
+        showLookups: MutableSet<ShowTargetLookup>,
+        movieLookups: MutableSet<MovieTargetLookup>,
+    ): List<DailyMediaBucket> {
+        val topBuckets = ArrayList<DailyMediaBucket>()
         for (mediaBuckets in mediaByDay.values) {
             mediaBuckets.values
                 .sortedWith(bucketComparator(metric))
@@ -149,8 +162,16 @@ internal class DailyMediaAccumulator(
                     }
                 }
         }
-        val showTargets = scopeSupport.resolveLiveShowTargets(showLookups, scopeServerId = fallbackServerId)
-        val movieTargets = scopeSupport.resolveLiveMovieTargets(movieLookups, scopeServerId = fallbackServerId)
+        return topBuckets
+    }
+
+    /** Applies pre-resolved live show and movie targets to [topBuckets]. */
+    internal fun applyResolvedLiveTargets(
+        topBuckets: List<DailyMediaBucket>,
+        fallbackServerId: String?,
+        showTargets: Map<ShowTargetLookup, app.hononeko.miru.persistence.model.ResolvedMediaTarget>,
+        movieTargets: Map<MovieTargetLookup, app.hononeko.miru.persistence.model.ResolvedMediaTarget>,
+    ) {
         for (bucket in topBuckets) {
             val (sid, rk) = bucket.resolveKey(fallbackServerId)
             val resolved =
@@ -231,7 +252,7 @@ internal class DailyMediaAccumulator(
                     .thenBy { it.lastTitle.lowercase() }
         }
 
-    private class DailyMediaBucket(
+    internal class DailyMediaBucket(
         val isEpisode: Boolean,
         val mediaType: String,
         var lastRatingKey: String,

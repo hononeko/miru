@@ -78,6 +78,9 @@ function analyticsMockResponse(url: string) {
 	if (url === '/api/v1/stats/heatmap') {
 		return { data: EMPTY_HEATMAP, response: new Response(null, { status: 200 }) };
 	}
+	if (url === '/api/v1/history/filter-options') {
+		return { data: { players: [], platforms: [] }, response: new Response(null, { status: 200 }) };
+	}
 	return null;
 }
 
@@ -1011,6 +1014,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: makeRichOverview(), response: new Response(null, { status: 200 }) };
 			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: clientsWithPlayer, response: new Response(null, { status: 200 }) };
 			}
@@ -1125,6 +1137,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: unifiedOverview, response: new Response(null, { status: 200 }) };
 			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
 			}
@@ -1210,6 +1231,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: overview, response: new Response(null, { status: 200 }) };
 			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
 			}
@@ -1246,6 +1276,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: emptyOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
@@ -1321,6 +1360,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: sparseOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
@@ -1424,6 +1472,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: overviewWithTop, response: new Response(null, { status: 200 }) };
 			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
 			}
@@ -1466,6 +1523,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: currentOverview, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
 			if (url === '/api/v1/stats/clients') {
 				return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
@@ -1530,7 +1596,16 @@ describe('History Activity Overview & Playback Log layout', () => {
 				if (url === '/api/v1/stats/overview') {
 					return { data: EMPTY_OVERVIEW, response: new Response(null, { status: 200 }) };
 				}
-				if (url === '/api/v1/stats/clients') {
+				if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/clients') {
 					return { data: EMPTY_CLIENTS, response: new Response(null, { status: 200 }) };
 				}
 				if (url === '/api/v1/stats/heatmap') {
@@ -1637,6 +1712,15 @@ describe('History Activity Overview & Playback Log layout', () => {
 		) => {
 			if (url === '/api/v1/stats/overview') {
 				return { data: EMPTY_OVERVIEW, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
+					response: new Response(null, { status: 200 })
+				};
 			}
 			if (url === '/api/v1/stats/clients') {
 				return {
@@ -1867,6 +1951,15 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 					init?.params?.query?.scope === 'all_conversions' ? 'all_conversions' : 'video_transcode';
 				return {
 					data: makeTranscodeCauses(scope),
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return {
+					data: {
+						players: ['Plex Web', 'Plezy'],
+						platforms: ['Chrome', 'Android']
+					},
 					response: new Response(null, { status: 200 })
 				};
 			}
@@ -2199,5 +2292,25 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(screen.getByLabelText('Filter by transcode cause').textContent).toContain('Audio Codec Transcode');
 		expect(screen.getByLabelText('Filter by player').textContent).toContain('Jellyfin Web');
 		expect(screen.queryByTestId('history-platform-facet')).toBeNull();
+	});
+
+	it('loads filter options from /api/v1/history/filter-options and /api/v1/users?includeStats=false without calling stats/clients?range=all', async () => {
+		const spy = mockHistoryAndStats();
+		render(HistoryPage);
+
+		await waitFor(() => {
+			expect(spy).toHaveBeenCalledWith('/api/v1/history/filter-options', {
+				signal: expect.any(AbortSignal)
+			});
+			expect(spy).toHaveBeenCalledWith('/api/v1/users', {
+				params: { query: { includeStats: false } },
+				signal: expect.any(AbortSignal)
+			});
+		});
+
+		const clientAllCalls = (
+			spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+		).filter(([url, init]) => url === '/api/v1/stats/clients' && init?.params?.query?.range === 'all');
+		expect(clientAllCalls).toHaveLength(0);
 	});
 });

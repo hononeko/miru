@@ -3687,6 +3687,13 @@ paths:
           schema:
             type: boolean
             default: true
+        - name: includeStats
+          in: query
+          required: false
+          description: When false, skips play-count, watch-duration, and active-stream aggregation for lightweight identity and dropdown lookups
+          schema:
+            type: boolean
+            default: true
       responses:
         '200':
           description: List of media users
@@ -3694,6 +3701,12 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/UsersListResponse'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
           content:
@@ -4008,6 +4021,35 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '403':
           description: Forbidden access to requested media user
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/history/filter-options:
+    get:
+      tags: [History]
+      operationId: getPlaybackHistoryFilterOptions
+      summary: List distinct player and platform filter values from pre-aggregated history rollups
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Distinct player and platform filter options ordered by play volume
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/HistoryFilterOptionsResponse'
+        '401':
+          description: Authentication required
           content:
             application/problem+json:
               schema:
@@ -6861,6 +6903,19 @@ components:
         totalPages:
           type: integer
           nullable: true
+
+    HistoryFilterOptionsResponse:
+      type: object
+      required: [players, platforms]
+      properties:
+        players:
+          type: array
+          items:
+            type: string
+        platforms:
+          type: array
+          items:
+            type: string
 
     HistoryMediaDto:
       type: object

@@ -34,6 +34,7 @@ import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.model.mergeHistoryCandidate
 import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
+import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.UsersTable
@@ -180,6 +181,7 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
 
     suspend fun summarizeByUser(
         userIds: Set<String>? = null,
+        serverId: String? = null,
     ): Either<MiruError.PersistenceError, Map<String, UserPlaybackSummary>>
 
     suspend fun summarizeByRatingKey(
@@ -276,6 +278,13 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
     suspend fun reconcileStatsRollupsIfNeeded(
         nowMs: Long = System.currentTimeMillis(),
     ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    /**
+     * Populates `normalized_platform` for historical rows that predate V43 so platform-filtered history
+     * queries use SQL pushdown instead of streaming and post-filtering the table in Kotlin.
+     * Returns the number of rows updated (`0` when already backfilled).
+     */
+    suspend fun backfillNormalizedPlatformIfNeeded(): Either<MiruError.PersistenceError, Int> = Either.Right(0)
 }
 
 @Suppress("TooManyFunctions")
@@ -932,6 +941,70 @@ class ExposedPlaybackHistoryRepository(
             reconcileStatsRollupsInTransaction(nowMs)
         }
 
+    override suspend fun backfillNormalizedPlatformIfNeeded(): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("playback_history_backfill_normalized_platform") {
+            val hasNullRows =
+                PlaybackHistoryTable
+                    .select(PlaybackHistoryTable.id)
+                    .where { PlaybackHistoryTable.normalizedPlatform.isNull() }
+                    .limit(1)
+                    .any()
+            if (!hasNullRows) {
+                return@exposedQuery 0
+            }
+
+            val distinctTuples =
+                PlaybackHistoryTable
+                    .select(
+                        PlaybackHistoryTable.playerPlatform,
+                        PlaybackHistoryTable.playerProduct,
+                        PlaybackHistoryTable.playerName,
+                    ).where { PlaybackHistoryTable.normalizedPlatform.isNull() }
+                    .withDistinct()
+                    .map { row ->
+                        Triple(
+                            row[PlaybackHistoryTable.playerPlatform],
+                            row[PlaybackHistoryTable.playerProduct],
+                            row[PlaybackHistoryTable.playerName],
+                        )
+                    }
+
+            var updated = 0
+            for ((rawPlatform, rawProduct, rawName) in distinctTuples) {
+                val resolved =
+                    normalizePlatformKey(
+                        playerPlatform = rawPlatform,
+                        playerProduct = rawProduct,
+                        playerName = rawName,
+                    )
+                val platformCond =
+                    if (rawPlatform != null) {
+                        PlaybackHistoryTable.playerPlatform eq rawPlatform
+                    } else {
+                        PlaybackHistoryTable.playerPlatform.isNull()
+                    }
+                val productCond =
+                    if (rawProduct != null) {
+                        PlaybackHistoryTable.playerProduct eq rawProduct
+                    } else {
+                        PlaybackHistoryTable.playerProduct.isNull()
+                    }
+                val nameCond =
+                    if (rawName != null) {
+                        PlaybackHistoryTable.playerName eq rawName
+                    } else {
+                        PlaybackHistoryTable.playerName.isNull()
+                    }
+                updated +=
+                    PlaybackHistoryTable.update({
+                        PlaybackHistoryTable.normalizedPlatform.isNull() and platformCond and productCond and nameCond
+                    }) {
+                        it[PlaybackHistoryTable.normalizedPlatform] = resolved
+                    }
+            }
+            updated
+        }
+
     /** Titles as the UI lists them: episodes under their show, in season and episode order. */
     private fun displayTitleSortExpressions(): List<Expression<*>> {
         val isEpisodeOfShow = (PlaybackHistoryTable.mediaType eq "episode") and PlaybackHistoryTable.grandparentTitle.isNotNull()
@@ -948,33 +1021,54 @@ class ExposedPlaybackHistoryRepository(
 
     override suspend fun summarizeByUser(
         userIds: Set<String>?,
+        serverId: String?,
     ): Either<MiruError.PersistenceError, Map<String, UserPlaybackSummary>> {
         if (userIds != null && userIds.isEmpty()) {
             return Either.Right(emptyMap())
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_user") {
-            val playCountExpr = PlaybackHistoryTable.id.count()
-            val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            val query =
-                PlaybackHistoryTable
-                    .select(PlaybackHistoryTable.userId, playCountExpr, watchDurationExpr)
-                    .let { base ->
-                        if (userIds != null) {
-                            base.where { PlaybackHistoryTable.userId inList userIds }
-                        } else {
-                            base
-                        }
-                    }.groupBy(PlaybackHistoryTable.userId)
-
+            val playCountExpr = DailyPlaybackRollupsTable.playCount.sum()
+            val watchDurationExpr = DailyPlaybackRollupsTable.watchDurationSec.sum()
             val summaries = linkedMapOf<String, UserPlaybackSummary>()
-            for (row in query) {
-                val uid = row[PlaybackHistoryTable.userId]
-                summaries[uid] =
-                    UserPlaybackSummary(
-                        userId = uid,
-                        totalPlays = row[playCountExpr],
-                        totalWatchDurationSec = row[watchDurationExpr] ?: 0L,
-                    )
+
+            fun accumulate(chunk: Collection<String>?) {
+                val condition =
+                    listOfNotNull(
+                        chunk?.let { DailyPlaybackRollupsTable.userId inList it },
+                        serverId?.let { DailyPlaybackRollupsTable.serverId eq it },
+                    ).reduceOrNull { acc, next -> acc and next }
+                val query =
+                    DailyPlaybackRollupsTable
+                        .select(DailyPlaybackRollupsTable.userId, playCountExpr, watchDurationExpr)
+                        .let { base -> if (condition != null) base.where { condition } else base }
+                        .groupBy(DailyPlaybackRollupsTable.userId)
+                for (row in query) {
+                    val uid = row[DailyPlaybackRollupsTable.userId]
+                    val plays = row[playCountExpr] ?: 0L
+                    val watched = row[watchDurationExpr] ?: 0L
+                    if (plays > 0L || watched > 0L) {
+                        val existing = summaries[uid]
+                        summaries[uid] =
+                            if (existing == null) {
+                                UserPlaybackSummary(
+                                    userId = uid,
+                                    totalPlays = plays,
+                                    totalWatchDurationSec = watched,
+                                )
+                            } else {
+                                existing.copy(
+                                    totalPlays = existing.totalPlays + plays,
+                                    totalWatchDurationSec = existing.totalWatchDurationSec + watched,
+                                )
+                            }
+                    }
+                }
+            }
+
+            if (userIds == null) {
+                accumulate(null)
+            } else {
+                userIds.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE).forEach(::accumulate)
             }
             summaries
         }

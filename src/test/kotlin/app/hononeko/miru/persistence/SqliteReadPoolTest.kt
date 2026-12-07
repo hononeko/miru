@@ -79,7 +79,7 @@ class SqliteReadPoolTest :
                                 }
                                 stmt.executeQuery("PRAGMA cache_size").use { rs ->
                                     rs.next() shouldBe true
-                                    rs.getInt(1) shouldBe -64000
+                                    rs.getInt(1) shouldBe -16000
                                 }
                                 stmt.executeQuery("PRAGMA mmap_size").use { rs ->
                                     rs.next() shouldBe true

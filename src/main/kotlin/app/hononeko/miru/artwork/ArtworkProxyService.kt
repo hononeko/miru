@@ -390,7 +390,10 @@ class ArtworkProxyService(
             val raw =
                 if (localFormat != null) {
                     val originalResult = targetAdapter.fetchArtwork(artworkPath, width = null, height = null)
-                    if (originalResult is Either.Left && (width != null || height != null)) {
+                    val shouldRetryResized =
+                        originalResult.isLeft { it is MiruError.UpstreamUnavailable } &&
+                            (width != null || height != null)
+                    if (shouldRetryResized) {
                         targetAdapter.fetchArtwork(artworkPath, width = width, height = height).bind()
                     } else {
                         originalResult.bind()

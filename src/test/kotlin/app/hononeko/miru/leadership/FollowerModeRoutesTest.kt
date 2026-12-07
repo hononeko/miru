@@ -78,6 +78,7 @@ import io.ktor.client.request.cookie
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.prepareGet
 import io.ktor.client.request.put
@@ -525,6 +526,12 @@ class FollowerModeRoutesTest :
 
                     client.post("/api/v1/libraries/sync") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
                     client.post("/api/v1/admin/servers/srv-1/disconnect") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.delete("/api/v1/admin/servers/srv-1") { cookie(SESSION_COOKIE_NAME, adminCookie) }.shouldBeStandby503()
+                    client.patch("/api/v1/admin/servers/srv-1") {
+                        cookie(SESSION_COOKIE_NAME, adminCookie)
+                        header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                        setBody("""{"name":"Renamed"}""")
+                    }.shouldBeStandby503()
                     client.post("/api/v1/admin/servers/connect") {
                         cookie(SESSION_COOKIE_NAME, adminCookie)
                         header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
@@ -623,6 +630,16 @@ class FollowerModeRoutesTest :
                             "disconnect" to
                                 client.post("/api/v1/admin/servers/missing/disconnect") {
                                     cookie(SESSION_COOKIE_NAME, adminCookie)
+                                }.status,
+                            "delete-server" to
+                                client.delete("/api/v1/admin/servers/missing") {
+                                    cookie(SESSION_COOKIE_NAME, adminCookie)
+                                }.status,
+                            "patch-server" to
+                                client.patch("/api/v1/admin/servers/missing") {
+                                    cookie(SESSION_COOKIE_NAME, adminCookie)
+                                    header(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                    setBody("""{"name":"Renamed"}""")
                                 }.status,
                             "terminate" to
                                 client.post("/api/v1/streams/missing/terminate") {

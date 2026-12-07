@@ -339,4 +339,24 @@ describe('StreamsStore live connection watchdog', () => {
 		expect(received).toHaveLength(1);
 		store.disconnect();
 	});
+
+	it('patches sessionId in place when session_updated populates or rotates it', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const es = FakeEventSource.latest();
+		const baseStream = snapshot.streams[0];
+		es.emit('snapshot', { streams: [{ ...baseStream, sessionId: undefined }], totalCount: 1 });
+		expect(store.streams[0]?.sessionId).toBeUndefined();
+
+		es.emit('session_updated', {
+			stream: { ...baseStream, sessionId: 'sess-live-1', viewOffsetMs: 25_000 }
+		});
+		expect(store.streams[0]?.sessionId).toBe('sess-live-1');
+
+		es.emit('session_updated', {
+			stream: { ...baseStream, sessionId: 'sess-live-2', viewOffsetMs: 35_000 }
+		});
+		expect(store.streams[0]?.sessionId).toBe('sess-live-2');
+		store.disconnect();
+	});
 });

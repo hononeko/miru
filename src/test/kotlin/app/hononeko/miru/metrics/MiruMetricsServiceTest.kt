@@ -144,7 +144,7 @@ class MiruMetricsServiceTest :
 
             try {
                 service.start()
-                awaitCondition { "miru_websocket_connected" in service.scrape() }
+                awaitCondition { "miru_websocket_connected" in service.scrape() && sessionEvents.subscriptionCount.value > 0 }
 
                 val movie1 = sessionRecord(sessionKey = "s-1", ratingKey = "rk-1", title = "Dune: Part Two", ipAddress = "10.0.0.99")
                 val movie2 = sessionRecord(sessionKey = "s-2", ratingKey = "rk-2", title = "Interstellar")

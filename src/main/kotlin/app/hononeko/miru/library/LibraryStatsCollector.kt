@@ -216,6 +216,7 @@ class LibraryStatsCollector(
                     }
                 }
             libraryRepository.replaceUserLibraryAccess(serverId, records).bind()
+            onLibrarySynced?.invoke()
             records.size
         }
 

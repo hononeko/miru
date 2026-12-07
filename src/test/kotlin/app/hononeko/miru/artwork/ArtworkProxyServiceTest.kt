@@ -29,6 +29,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import io.mockk.coEvery
+import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import kotlinx.coroutines.CompletableDeferred
@@ -637,5 +638,61 @@ class ArtworkProxyServiceTest :
                     preferredFormat = ImageOutputFormat.WEBP,
                 ).shouldBeRight()
             transcoderCalls shouldBe listOf(Triple(320, null, 78), Triple(1280, null, 82))
+        }
+
+        test("local transcode mode preserves 404 NotFound without resized upstream fallback and populates negative cache") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            every { adapter.serverType } returns "plex"
+            every { adapter.mediaArtworkPath("rk-missing", true) } returns "/library/metadata/rk-missing/art"
+            coEvery { adapter.fetchArtwork("/library/metadata/rk-missing/art", null, null) } returns
+                MiruError.NotFound(resource = "Artwork", id = "rk-missing").left()
+
+            val transcoder =
+                object : ImageTranscoder {
+                    override val isAvailable: Boolean = true
+
+                    override suspend fun transcode(
+                        input: ByteArray,
+                        maxWidth: Int?,
+                        maxHeight: Int?,
+                        format: ImageOutputFormat,
+                        quality: Int,
+                    ): Either<MiruError, TranscodedImage> =
+                        error("transcoder must not be invoked on upstream 404")
+                }
+
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter = adapter, serverId = "srv-plex"),
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    imageTranscoder = transcoder,
+                )
+
+            // First call gets NotFound from original fetch and must NOT call fetchArtwork with width=960
+            service
+                .getMediaArtwork(
+                    principal = adminPrincipal,
+                    ratingKey = "rk-missing",
+                    kind = ArtworkKind.ART,
+                    width = 960,
+                    serverId = "srv-plex",
+                    preferredFormat = ImageOutputFormat.WEBP,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+
+            // Second call is served from the negative cache (still only 1 upstream call total)
+            service
+                .getMediaArtwork(
+                    principal = adminPrincipal,
+                    ratingKey = "rk-missing",
+                    kind = ArtworkKind.ART,
+                    width = 960,
+                    serverId = "srv-plex",
+                    preferredFormat = ImageOutputFormat.WEBP,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+
+            coVerify(exactly = 1) { adapter.fetchArtwork("/library/metadata/rk-missing/art", null, null) }
+            coVerify(exactly = 0) { adapter.fetchArtwork("/library/metadata/rk-missing/art", 960, any()) }
         }
     })

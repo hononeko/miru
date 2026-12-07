@@ -86,37 +86,49 @@ fun Route.serverRoutes(
             }
         }
 
-        delete("/api/v1/admin/servers/{id}") {
-            val service =
-                mediaServerManagementService
-                    ?: return@delete call.respondError(MiruError.InternalError("Server management service is not configured"))
-            val result =
-                either {
-                    val principal = call.requireMiruPrincipal().bind()
-                    service.removeServer(principal, call.parameters["id"].orEmpty()).bind()
-                }
-            call.respondEither(result)
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Removing a media server is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            delete("/api/v1/admin/servers/{id}") {
+                val service =
+                    mediaServerManagementService
+                        ?: return@delete call.respondError(MiruError.InternalError("Server management service is not configured"))
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        service.removeServer(principal, call.parameters["id"].orEmpty()).bind()
+                    }
+                call.respondEither(result)
+            }
         }
 
-        patch("/api/v1/admin/servers/{id}") {
-            val service =
-                mediaServerManagementService
-                    ?: return@patch call.respondError(MiruError.InternalError("Server management service is not configured"))
-            val result =
-                either {
-                    val principal = call.requireMiruPrincipal().bind()
-                    val body = call.receive<JsonObject>()
-                    val patch = parseServerPatch(body).bind()
-                    service
-                        .updateServer(
-                            principal = principal,
-                            serverId = call.parameters["id"].orEmpty(),
-                            externalUrl = patch.externalUrl,
-                            slug = patch.slug,
-                            name = patch.name,
-                        ).bind()
-                }
-            call.respondEither(result)
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Updating a media server is temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            patch("/api/v1/admin/servers/{id}") {
+                val service =
+                    mediaServerManagementService
+                        ?: return@patch call.respondError(MiruError.InternalError("Server management service is not configured"))
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        val body = call.receive<JsonObject>()
+                        val patch = parseServerPatch(body).bind()
+                        service
+                            .updateServer(
+                                principal = principal,
+                                serverId = call.parameters["id"].orEmpty(),
+                                externalUrl = patch.externalUrl,
+                                slug = patch.slug,
+                                name = patch.name,
+                            ).bind()
+                    }
+                call.respondEither(result)
+            }
         }
     }
 }

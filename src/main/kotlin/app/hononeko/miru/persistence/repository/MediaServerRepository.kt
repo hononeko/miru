@@ -6,6 +6,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.isUniqueConstraintViolation
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
@@ -103,10 +104,31 @@ class ExposedMediaServerRepository(
         readDatabase = handle.readDatabase,
     )
 
-    override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> =
-        database.exposedQuery("media_server_upsert") {
-            upsertLocked(server)
+    override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> {
+        val autoSlug = server.slug.trim().isEmpty()
+        val maxAttempts = if (autoSlug) MAX_AUTO_SLUG_RETRY_ATTEMPTS else 1
+        var lastError: MiruError.PersistenceError? = null
+        repeat(maxAttempts) { attempt ->
+            val result =
+                database.exposedQuery("media_server_upsert") {
+                    upsertLocked(server)
+                }
+            when (result) {
+                is Either.Right -> return result
+                is Either.Left -> {
+                    lastError = result.value
+                    val canRetry =
+                        autoSlug &&
+                            attempt + 1 < maxAttempts &&
+                            isUniqueConstraintViolation(result.value.cause)
+                    if (!canRetry) {
+                        return result
+                    }
+                }
+            }
         }
+        return Either.Left(lastError ?: MiruError.PersistenceError("media_server_upsert", "Failed to upsert media server"))
+    }
 
     private fun upsertLocked(server: MediaServerRecord): MediaServerRecord {
         updateExistingServerById(server)?.let { return it }
@@ -452,4 +474,8 @@ class ExposedMediaServerRepository(
             }
             deleted
         }
+
+    private companion object {
+        const val MAX_AUTO_SLUG_RETRY_ATTEMPTS = 8
+    }
 }

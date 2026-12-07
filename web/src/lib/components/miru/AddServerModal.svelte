@@ -270,6 +270,8 @@
 		return !isReconnecting && connectedMachineIds.has(machineId);
 	}
 
+	let plexFlowToken = 0;
+
 	function stopOAuthTimers() {
 		if (plexPollTimerId !== null) {
 			clearInterval(plexPollTimerId);
@@ -279,6 +281,11 @@
 			clearInterval(plexCountdownTimerId);
 			plexCountdownTimerId = null;
 		}
+	}
+
+	function invalidatePlexFlow() {
+		plexFlowToken += 1;
+		stopOAuthTimers();
 	}
 
 	function stopJellyfinTimers() {
@@ -293,7 +300,7 @@
 	}
 
 	function stopAllTimers() {
-		stopOAuthTimers();
+		invalidatePlexFlow();
 		stopJellyfinTimers();
 	}
 
@@ -327,7 +334,7 @@
 	}
 
 	function resetPlexState() {
-		stopOAuthTimers();
+		invalidatePlexFlow();
 		plexStep = 'starting';
 		plexError = null;
 		oauthPinId = null;
@@ -453,10 +460,16 @@
 
 	// --- Plex PIN OAuth flow ---
 
+	function isActivePlexFlow(token: number): boolean {
+		return token === plexFlowToken && open && activeFlow === 'plex-oauth';
+	}
+
 	async function startPlexOAuth() {
 		resetPlexState();
+		const token = plexFlowToken;
 		try {
 			const started = unwrap(await api.POST('/api/v1/admin/plex/oauth/start'));
+			if (!isActivePlexFlow(token)) return;
 			oauthPinId = started.pinId;
 			oauthAuthUrl = started.authUrl;
 			oauthExpiresAtMs = started.expiresAtMs;
@@ -464,6 +477,10 @@
 			plexStep = 'waiting';
 
 			plexCountdownTimerId = setInterval(() => {
+				if (!isActivePlexFlow(token)) {
+					stopOAuthTimers();
+					return;
+				}
 				nowTickMs = Date.now();
 				if (nowTickMs >= oauthExpiresAtMs && plexStep === 'waiting') {
 					stopOAuthTimers();
@@ -472,38 +489,43 @@
 			}, 1000);
 
 			plexPollTimerId = setInterval(() => {
-				void pollPlexPinOnce();
+				void pollPlexPinOnce(token);
 			}, 2000);
 		} catch (err) {
+			if (!isActivePlexFlow(token)) return;
 			plexError = formatApiError(err, 'Failed to start Plex sign-in');
 			plexStep = 'expired';
 		}
 	}
 
-	async function pollPlexPinOnce() {
-		if (oauthPinId === null || plexStep !== 'waiting') return;
+	async function pollPlexPinOnce(token: number) {
+		if (!isActivePlexFlow(token) || oauthPinId === null || plexStep !== 'waiting') return;
+		const pinId = oauthPinId;
 		try {
 			const poll = unwrap(
 				await api.GET('/api/v1/admin/plex/oauth/poll/{pinId}', {
-					params: { path: { pinId: oauthPinId } }
+					params: { path: { pinId } }
 				})
 			);
+			if (!isActivePlexFlow(token) || plexStep !== 'waiting') return;
 			oauthExpiresAtMs = poll.expiresAtMs;
 			if (poll.status === 'AUTHORIZED') {
 				stopOAuthTimers();
-				await loadDiscoveredPlexServers(oauthPinId);
+				await loadDiscoveredPlexServers(pinId, token);
 			} else if (poll.status === 'EXPIRED') {
 				stopOAuthTimers();
 				plexStep = 'expired';
 			}
 		} catch (err) {
+			if (!isActivePlexFlow(token)) return;
 			stopOAuthTimers();
 			plexError = formatApiError(err, 'Failed to poll Plex authorization');
 			plexStep = 'expired';
 		}
 	}
 
-	async function loadDiscoveredPlexServers(pinId: number) {
+	async function loadDiscoveredPlexServers(pinId: number, token: number) {
+		if (!isActivePlexFlow(token)) return;
 		plexStep = 'discovering';
 		plexError = null;
 		try {
@@ -512,6 +534,7 @@
 					params: { query: { pinId } }
 				})
 			);
+			if (!isActivePlexFlow(token)) return;
 			discoveredServers = res.servers;
 			const preferred =
 				(reconnectServer?.machineId
@@ -531,6 +554,7 @@
 			}
 			plexStep = 'select';
 		} catch (err) {
+			if (!isActivePlexFlow(token)) return;
 			plexError = formatApiError(err, 'Failed to discover Plex servers');
 			plexStep = 'expired';
 		}

@@ -1354,4 +1354,35 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("syncLibraryAccess invokes onLibrarySynced so cached library permissions invalidate immediately") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    var invalidatedCount = 0
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            libraryAccessResult =
+                                listOf(
+                                    MediaUserLibraryAccess(
+                                        externalUserId = "ext-user-1",
+                                        allLibraries = false,
+                                        sectionKeys = setOf("1"),
+                                    ),
+                                ).right(),
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            onLibrarySynced = { invalidatedCount++ },
+                        )
+
+                    collector.syncLibraryAccess().shouldBeRight() shouldBe 1
+                    invalidatedCount shouldBe 1
+                }
+            }
+        }
     })

@@ -407,6 +407,30 @@ class DiskAndTieredArtworkCacheTest :
                 } finally {
                     disk.close()
                 }
+
+                // TieredArtworkCache.fromConfig safely tolerates startup I/O errors during DiskArtworkCache.open
+                val brokenShardDir = tempRoot.resolve("tiered-startup-io-err")
+                val unreadableShard = brokenShardDir.resolve("ab")
+                Files.createDirectories(unreadableShard)
+                if (unreadableShard.fileSystem.supportedFileAttributeViews().contains("posix")) {
+                    Files.setPosixFilePermissions(unreadableShard, PosixFilePermissions.fromString("---------"))
+                    try {
+                        val tiered =
+                            TieredArtworkCache.fromConfig(
+                                appConfig(
+                                    db = DatabaseConfig.Sqlite(tempRoot.resolve("miru.db").toString()),
+                                    artwork = ArtworkCacheConfig(diskDir = brokenShardDir.toString()),
+                                ),
+                            )
+                        try {
+                            tiered.l2.shouldNotBeNull()
+                        } finally {
+                            tiered.close()
+                        }
+                    } finally {
+                        Files.setPosixFilePermissions(unreadableShard, PosixFilePermissions.fromString("rwx------"))
+                    }
+                }
             } finally {
                 tempRoot.toFile().deleteRecursively()
             }

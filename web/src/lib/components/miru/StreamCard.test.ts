@@ -255,4 +255,42 @@ describe('StreamCard layout with a long server name', () => {
 		delete document.documentElement.dataset.motion;
 		vi.restoreAllMocks();
 	});
+
+	it('restarts the smoothLiveProgress rAF loop after a >=15s gap when a fresh serverOffsetMs update arrives', async () => {
+		const rafCallbacks: FrameRequestCallback[] = [];
+		const cancelSpy = vi.fn();
+		vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+			rafCallbacks.push(cb);
+			return rafCallbacks.length;
+		});
+		vi.stubGlobal('cancelAnimationFrame', cancelSpy);
+		const nowSpy = vi.spyOn(performance, 'now').mockReturnValue(1_000);
+
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, smoothLiveProgress: true, motionPreference: 'full' };
+		const initial = makeStream('playing');
+		const rendered = render(StreamCard, { props: { stream: initial } });
+		const smoothBar = rendered.container.querySelector<HTMLElement>('[data-progress-bar]');
+		expect(rafCallbacks).toHaveLength(1);
+
+		// Simulate >= 15s gap without server update -> rAF stops scheduling new frames
+		rafCallbacks[0](17_000);
+		expect(rafCallbacks).toHaveLength(1);
+
+		// Fresh SSE tick advances viewOffsetMs -> anchor effect must restart the rAF loop
+		nowSpy.mockReturnValue(20_000);
+		await rendered.rerender({
+			stream: { ...initial, viewOffsetMs: 1_220_000, progressPercent: 46.9 }
+		});
+		expect(rafCallbacks).toHaveLength(2);
+
+		// Next frame at +3s smoothly advances from the new anchor: (1_220_000 + 3_000) / 2_600_000 = 0.47038
+		rafCallbacks[1](23_000);
+		expect(smoothBar?.style.transform).toBe('scaleX(0.47038)');
+		expect(rafCallbacks).toHaveLength(3);
+
+		rendered.unmount();
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		delete document.documentElement.dataset.motion;
+		vi.restoreAllMocks();
+	});
 });

@@ -250,6 +250,7 @@ class NativeImageTranscoderTest :
                     NATIVE_ERR_DIMENSIONS_EXCEEDED to MiruError.ValidationError::class,
                     NATIVE_ERR_RESIZE_FAILED to MiruError.InternalError::class,
                     NATIVE_ERR_ENCODE_FAILED to MiruError.InternalError::class,
+                    NATIVE_ERR_INTERNAL_PANIC to MiruError.InternalError::class,
                     -99 to MiruError.InternalError::class,
                 )
             for ((code, expectedClass) in cases) {
@@ -311,7 +312,7 @@ class NativeImageTranscoderTest :
                         input = byteArrayOf(1, 2, 3, 4),
                         maxWidth = 160,
                         maxHeight = 0,
-                        maxInputPixels = 40_000_000L,
+                        maxInputPixels = 16_000_000L,
                         maxInputDimension = 8_192,
                         format = ImageOutputFormat.WEBP,
                         quality = 80,
@@ -346,5 +347,18 @@ class NativeImageTranscoderTest :
                     FfmResizeKernel(missingFreeLookup, "fake.so")
                 }
             }
+        }
+
+        test("transcode uses 16MP default input pixel cap compatible with default container memory limits") {
+            var captured: NativeResizeRequest? = null
+            val transcoder =
+                NativeImageTranscoder(
+                    kernel = { req ->
+                        captured = req
+                        NativeResizeOutcome.Success(byteArrayOf(1, 2, 3), 160, 240)
+                    },
+                )
+            transcoder.transcode(byteArrayOf(9, 8, 7), maxWidth = 160).shouldBeRight()
+            captured?.maxInputPixels shouldBe 16_000_000L
         }
     })

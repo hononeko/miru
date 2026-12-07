@@ -6,7 +6,9 @@ import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.isUniqueConstraintViolation
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -749,10 +751,12 @@ class ServerInstanceRuntime(
                             existing.name
                         else -> identity.friendlyName
                     }
+                val explicitEnvSlug = staticConfig?.slug?.trim()?.lowercase()?.takeIf(String::isNotEmpty)
+                val initialSlug = resolveInitialSlug(explicitEnvSlug, existing, effectiveName)
                 val record =
                     MediaServerRecord(
                         id = existing?.id ?: targetServerId ?: idGenerator(),
-                        slug = staticConfig?.slug ?: existing?.slug.orEmpty(),
+                        slug = initialSlug,
                         name = effectiveName,
                         serverType = adapter.serverType,
                         machineId = resolvedMachineId,
@@ -763,20 +767,19 @@ class ServerInstanceRuntime(
                         createdAtMs = existing?.createdAtMs ?: nowMs,
                         updatedAtMs = nowMs,
                     )
-                mediaServerRepository.upsert(record).map { saved ->
+                upsertWithSlugFallback(
+                    record = record,
+                    existing = existing,
+                    explicitEnvSlug = explicitEnvSlug,
+                ).map { saved ->
                     cachedServerId = saved.id
-                    val explicitEnvSlug = staticConfig?.slug
-                    if (existing != null && explicitEnvSlug != null && saved.slug != explicitEnvSlug) {
-                        mediaServerRepository.updateSlug(saved.id, explicitEnvSlug, nowMs).onLeft { err ->
-                            runtimeLogger.warn(
-                                "Failed to apply configured slug '{}' for {} server '{}': {}",
-                                explicitEnvSlug,
-                                displayName,
-                                saved.name,
-                                err.message,
-                            )
-                        }
-                    }
+                    syncEnvConfiguredFields(
+                        saved = saved,
+                        existing = existing,
+                        explicitEnvSlug = explicitEnvSlug,
+                        staticConfig = staticConfig,
+                        nowMs = nowMs,
+                    )
                     onServerIdResolved?.invoke(runtimeKey, saved.id, resolvedMachineId)
                     saved.id
                 }
@@ -802,6 +805,84 @@ class ServerInstanceRuntime(
                 }
             },
         )
+    }
+
+    private suspend fun resolveInitialSlug(
+        explicitEnvSlug: String?,
+        existing: MediaServerRecord?,
+        effectiveName: String,
+    ): String {
+        if (explicitEnvSlug != null) return explicitEnvSlug
+        if (existing != null) return existing.slug
+        if (options.reservedSlugs.isEmpty()) return ""
+        val existingSlugs =
+            mediaServerRepository
+                .findAll()
+                .getOrNull()
+                .orEmpty()
+                .mapTo(HashSet()) { it.slug }
+        return MediaServerSlug.generateUnique(
+            effectiveName,
+            adapter.serverType,
+            existingSlugs + options.reservedSlugs,
+        )
+    }
+
+    private suspend fun syncEnvConfiguredFields(
+        saved: MediaServerRecord,
+        existing: MediaServerRecord?,
+        explicitEnvSlug: String?,
+        staticConfig: StaticServerConfig?,
+        nowMs: Long,
+    ) {
+        if (existing != null && explicitEnvSlug != null && saved.slug != explicitEnvSlug) {
+            mediaServerRepository.updateSlug(saved.id, explicitEnvSlug, nowMs).onLeft { err ->
+                runtimeLogger.warn(
+                    "Failed to apply configured slug '{}' for {} server '{}': {}",
+                    explicitEnvSlug,
+                    displayName,
+                    saved.name,
+                    err.message,
+                )
+            }
+        }
+        if (activeCredentialSource == CredentialSource.ENV_OVERRIDE &&
+            staticConfig != null &&
+            saved.externalUrl != staticConfig.externalUrl
+        ) {
+            mediaServerRepository.updateExternalUrl(saved.id, staticConfig.externalUrl, nowMs).onLeft { err ->
+                runtimeLogger.warn(
+                    "Failed to sync configured externalUrl for {} server '{}': {}",
+                    displayName,
+                    saved.name,
+                    err.message,
+                )
+            }
+        }
+    }
+
+    private suspend fun upsertWithSlugFallback(
+        record: MediaServerRecord,
+        existing: MediaServerRecord?,
+        explicitEnvSlug: String?,
+    ): Either<MiruError.PersistenceError, MediaServerRecord> {
+        val primary = mediaServerRepository.upsert(record)
+        if (primary is Either.Right || existing != null || record.slug.isBlank()) {
+            return primary
+        }
+        val err = (primary as Either.Left).value
+        if (!isUniqueConstraintViolation(err.cause)) {
+            return primary
+        }
+        if (explicitEnvSlug != null) {
+            runtimeLogger.warn(
+                "Configured slug '{}' for {} server '{}' is already in use; falling back to an auto-generated slug",
+                explicitEnvSlug,
+                displayName,
+                record.name,
+            )
+        }
+        return mediaServerRepository.upsert(record.copy(slug = ""))
     }
 
     private data class StopSnapshot(

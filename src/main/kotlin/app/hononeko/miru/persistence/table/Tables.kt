@@ -90,6 +90,8 @@ object ActiveSessionsTable : Table("active_sessions") {
     val lastSeenAtMs = long("last_seen_at_ms")
     val pausedDurationSec = integer("paused_duration_sec").default(0)
     val missedPolls = integer("missed_polls").default(0)
+    val providerGuid = text("provider_guid").nullable()
+    val grandparentProviderGuid = text("grandparent_provider_guid").nullable()
 
     override val primaryKey = PrimaryKey(serverId, sessionKey, ratingKey)
 }
@@ -134,6 +136,38 @@ object HistoryStreamProfileDimTable : Table("history_stream_profile_dim") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object MediaEntitiesTable : Table("media_entities") {
+    val id = long("id").autoIncrement()
+    val mediaType = text("media_type")
+    val providerGuid = text("provider_guid").nullable()
+    val canonicalKey = text("canonical_key").uniqueIndex()
+    val title = text("title")
+    val normTitle = text("norm_title")
+    val parentTitle = text("parent_title").nullable()
+    val normParentTitle = text("norm_parent_title").nullable()
+    val year = integer("year").nullable()
+    val parentEntityId = long("parent_entity_id").references(id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val liveServerId = text("live_server_id").references(MediaServersTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val liveRatingKey = text("live_rating_key").nullable()
+    val isAvailable = bool("is_available").default(false)
+    val thumbPath = text("thumb_path").nullable()
+    val lastSyncedAtMs = long("last_synced_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+object MediaEntityKeysTable : Table("media_entity_keys") {
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val ratingKey = text("rating_key")
+    val entityId = long("entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.CASCADE)
+    val mediaType = text("media_type")
+    val isLive = bool("is_live").default(false)
+    val thumbPath = text("thumb_path").nullable()
+    val lastSeenAtMs = long("last_seen_at_ms")
+
+    override val primaryKey = PrimaryKey(serverId, ratingKey)
+}
+
 object HistoryMediaDimTable : Table("history_media_dim") {
     val id = long("id").autoIncrement()
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -149,6 +183,7 @@ object HistoryMediaDimTable : Table("history_media_dim") {
     val thumbPath = text("thumb_path").nullable()
     val librarySectionKey = text("library_section_key").nullable()
     val durationMs = long("duration_ms")
+    val mediaEntityId = long("media_entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
 
     override val primaryKey = PrimaryKey(id)
 }
@@ -240,6 +275,9 @@ object MediaItemsCacheTable : Table("media_items_cache") {
     val castJson = text("cast_json").nullable()
     val studio = text("studio").nullable()
     val metadataSyncedAtMs = long("metadata_synced_at_ms").nullable()
+    val providerGuid = text("provider_guid").nullable()
+    val externalGuidsJson = text("external_guids_json").nullable()
+    val grandparentProviderGuid = text("grandparent_provider_guid").nullable()
 
     override val primaryKey = PrimaryKey(serverId, ratingKey)
 }
@@ -366,6 +404,7 @@ object MonthlyMediaRollupsTable : Table("monthly_media_rollups") {
     val watchDurationSec = long("watch_duration_sec").default(0L)
     val completedPlays = long("completed_plays").default(0L)
     val watchRatioBp = long("watch_ratio_bp").default(0L)
+    val mediaEntityId = long("media_entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
 
     override val primaryKey = PrimaryKey(utcMonth, serverId, userId, mediaType, mediaKey)
 }
@@ -379,6 +418,7 @@ object ServerMonthlyMediaRollupsTable : Table("server_monthly_media_rollups") {
     val watchDurationSec = long("watch_duration_sec").default(0L)
     val completedPlays = long("completed_plays").default(0L)
     val watchRatioBp = long("watch_ratio_bp").default(0L)
+    val mediaEntityId = long("media_entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
 
     override val primaryKey = PrimaryKey(utcMonth, serverId, mediaType, mediaKey)
 }
@@ -392,6 +432,7 @@ object YearlyMediaRollupsTable : Table("yearly_media_rollups") {
     val watchDurationSec = long("watch_duration_sec").default(0L)
     val completedPlays = long("completed_plays").default(0L)
     val watchRatioBp = long("watch_ratio_bp").default(0L)
+    val mediaEntityId = long("media_entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
 
     override val primaryKey = PrimaryKey(utcYear, serverId, mediaType, mediaKey)
 }

@@ -25,6 +25,7 @@ import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.castTo
+import org.jetbrains.exposed.v1.core.coalesce
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.lessEq
@@ -48,7 +49,7 @@ import java.time.ZoneOffset
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 7
+internal const val STATS_ROLLUP_VERSION = 8
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
 internal const val WATCH_RATIO_BP_MAX = 10_000L
@@ -656,6 +657,7 @@ internal class MediaRollupDelta(
     var watchDurationSec: Long = 0L,
     var completedPlays: Long = 0L,
     var watchRatioBp: Long = 0L,
+    var mediaEntityId: Long? = null,
 ) {
     fun isZero(): Boolean =
         playCount == 0L && watchDurationSec == 0L && completedPlays == 0L && watchRatioBp == 0L
@@ -689,6 +691,7 @@ internal class StatsRollupDeltaBatch {
         sign: Int = 1,
         deviceDimId: Int? = null,
         streamProfileDimId: Int? = null,
+        mediaEntityId: Long? = null,
     ) {
         addRow(
             serverId = record.serverId,
@@ -713,6 +716,7 @@ internal class StatsRollupDeltaBatch {
             audioDecision = record.streamTech.audioDecision,
             deviceDimId = deviceDimId,
             streamProfileDimId = streamProfileDimId,
+            mediaEntityId = mediaEntityId,
         )
     }
 
@@ -740,6 +744,7 @@ internal class StatsRollupDeltaBatch {
         audioDecision: String? = null,
         deviceDimId: Int? = null,
         streamProfileDimId: Int? = null,
+        mediaEntityId: Long? = null,
     ) {
         val factor = sign.toLong()
         val utcHour = rollupUtcHour(stoppedAtMs)
@@ -811,6 +816,7 @@ internal class StatsRollupDeltaBatch {
                 duration = mediaDuration,
                 completedDelta = mediaCompletedDelta,
                 watchRatioBpDelta = watchRatioBpDelta,
+                mediaEntityId = mediaEntityId,
             )
         }
     }
@@ -851,12 +857,14 @@ internal class StatsRollupDeltaBatch {
         duration: Long,
         completedDelta: Long,
         watchRatioBpDelta: Long,
+        mediaEntityId: Long?,
     ) {
         val monthlyDelta = monthlyMedia.getOrPut(MonthlyMediaKey(utcMonth, serverId, userId, mediaType, mediaKey)) { MediaRollupDelta() }
         monthlyDelta.playCount += factor
         monthlyDelta.watchDurationSec += duration
         monthlyDelta.completedPlays += completedDelta
         monthlyDelta.watchRatioBp += watchRatioBpDelta
+        if (mediaEntityId != null) monthlyDelta.mediaEntityId = mediaEntityId
 
         val serverMonthlyDelta =
             serverMonthlyMedia.getOrPut(ServerMonthlyMediaKey(utcMonth, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
@@ -864,12 +872,14 @@ internal class StatsRollupDeltaBatch {
         serverMonthlyDelta.watchDurationSec += duration
         serverMonthlyDelta.completedPlays += completedDelta
         serverMonthlyDelta.watchRatioBp += watchRatioBpDelta
+        if (mediaEntityId != null) serverMonthlyDelta.mediaEntityId = mediaEntityId
 
         val yearlyDelta = yearlyMedia.getOrPut(YearlyMediaKey(utcYear, serverId, mediaType, mediaKey)) { MediaRollupDelta() }
         yearlyDelta.playCount += factor
         yearlyDelta.watchDurationSec += duration
         yearlyDelta.completedPlays += completedDelta
         yearlyDelta.watchRatioBp += watchRatioBpDelta
+        if (mediaEntityId != null) yearlyDelta.mediaEntityId = mediaEntityId
     }
 
     @Suppress("LongParameterList")
@@ -1296,6 +1306,7 @@ internal class StatsRollupDeltaBatch {
         stmt[MonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
         stmt[MonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
         stmt[MonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+        stmt[MonthlyMediaRollupsTable.mediaEntityId] = delta.mediaEntityId
     }
 
     private fun applyMonthlyMediaDeltas(insertOnly: Boolean) {
@@ -1322,6 +1333,8 @@ internal class StatsRollupDeltaBatch {
                             MonthlyMediaRollupsTable.completedPlays + insertValue(MonthlyMediaRollupsTable.completedPlays)
                         it[MonthlyMediaRollupsTable.watchRatioBp] =
                             MonthlyMediaRollupsTable.watchRatioBp + insertValue(MonthlyMediaRollupsTable.watchRatioBp)
+                        it[MonthlyMediaRollupsTable.mediaEntityId] =
+                            coalesce(insertValue(MonthlyMediaRollupsTable.mediaEntityId), MonthlyMediaRollupsTable.mediaEntityId)
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
@@ -1361,6 +1374,7 @@ internal class StatsRollupDeltaBatch {
         stmt[ServerMonthlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
         stmt[ServerMonthlyMediaRollupsTable.completedPlays] = delta.completedPlays
         stmt[ServerMonthlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+        stmt[ServerMonthlyMediaRollupsTable.mediaEntityId] = delta.mediaEntityId
     }
 
     private fun applyServerMonthlyMediaDeltas(insertOnly: Boolean) {
@@ -1386,6 +1400,11 @@ internal class StatsRollupDeltaBatch {
                             ServerMonthlyMediaRollupsTable.completedPlays + insertValue(ServerMonthlyMediaRollupsTable.completedPlays)
                         it[ServerMonthlyMediaRollupsTable.watchRatioBp] =
                             ServerMonthlyMediaRollupsTable.watchRatioBp + insertValue(ServerMonthlyMediaRollupsTable.watchRatioBp)
+                        it[ServerMonthlyMediaRollupsTable.mediaEntityId] =
+                            coalesce(
+                                insertValue(ServerMonthlyMediaRollupsTable.mediaEntityId),
+                                ServerMonthlyMediaRollupsTable.mediaEntityId,
+                            )
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
@@ -1424,6 +1443,7 @@ internal class StatsRollupDeltaBatch {
         stmt[YearlyMediaRollupsTable.watchDurationSec] = delta.watchDurationSec
         stmt[YearlyMediaRollupsTable.completedPlays] = delta.completedPlays
         stmt[YearlyMediaRollupsTable.watchRatioBp] = delta.watchRatioBp
+        stmt[YearlyMediaRollupsTable.mediaEntityId] = delta.mediaEntityId
     }
 
     private fun applyYearlyMediaDeltas(insertOnly: Boolean) {
@@ -1449,6 +1469,8 @@ internal class StatsRollupDeltaBatch {
                             YearlyMediaRollupsTable.completedPlays + insertValue(YearlyMediaRollupsTable.completedPlays)
                         it[YearlyMediaRollupsTable.watchRatioBp] =
                             YearlyMediaRollupsTable.watchRatioBp + insertValue(YearlyMediaRollupsTable.watchRatioBp)
+                        it[YearlyMediaRollupsTable.mediaEntityId] =
+                            coalesce(insertValue(YearlyMediaRollupsTable.mediaEntityId), YearlyMediaRollupsTable.mediaEntityId)
                     },
                     shouldReturnGeneratedValues = false,
                 ) { (key, delta) ->
@@ -1479,6 +1501,7 @@ internal data class RollupHistoryEntry(
     val record: PlaybackHistoryRecord,
     val deviceDimId: Int,
     val streamProfileDimId: Int,
+    val mediaEntityId: Long? = null,
 )
 
 /**
@@ -1528,6 +1551,7 @@ internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
             sign = 1,
             deviceDimId = entry.deviceDimId,
             streamProfileDimId = entry.streamProfileDimId,
+            mediaEntityId = entry.mediaEntityId,
         )
         if (record.stoppedAtMs > maxStoppedAtMs) maxStoppedAtMs = record.stoppedAtMs
         sumWatchedSec += record.watchedDurationSec.toLong()
@@ -1561,6 +1585,7 @@ internal fun applyRollupMerge(
     merged: PlaybackHistoryRecord,
     mergedDeviceDimId: Int,
     mergedStreamProfileDimId: Int,
+    mediaEntityId: Long? = null,
 ) {
     val after = mergedRollupAfterRecord(previous, merged)
     val currentState = loadStatsRollupStateForWrite()
@@ -1573,6 +1598,7 @@ internal fun applyRollupMerge(
             after = after,
             mergedDeviceDimId = mergedDeviceDimId,
             mergedStreamProfileDimId = mergedStreamProfileDimId,
+            mediaEntityId = mediaEntityId,
         )
         return
     }
@@ -1582,12 +1608,14 @@ internal fun applyRollupMerge(
         sign = -1,
         deviceDimId = previousDeviceDimId,
         streamProfileDimId = previousStreamProfileDimId,
+        mediaEntityId = mediaEntityId,
     )
     batch.addRecord(
         record = after,
         sign = 1,
         deviceDimId = mergedDeviceDimId,
         streamProfileDimId = mergedStreamProfileDimId,
+        mediaEntityId = mediaEntityId,
     )
     batch.applyToDatabase()
     if (currentState != null) {
@@ -1604,6 +1632,7 @@ private fun applyRollupMergeDuringRebuild(
     after: PlaybackHistoryRecord,
     mergedDeviceDimId: Int,
     mergedStreamProfileDimId: Int,
+    mediaEntityId: Long? = null,
 ) {
     val cursorStoppedAtMs = currentState[StatsRollupStateTable.rebuildCursorStoppedAtMs] ?: return
     val cursorId = currentState[StatsRollupStateTable.rebuildCursorId] ?: return
@@ -1621,6 +1650,7 @@ private fun applyRollupMergeDuringRebuild(
             sign = -1,
             deviceDimId = previousDeviceDimId,
             streamProfileDimId = previousStreamProfileDimId,
+            mediaEntityId = mediaEntityId,
         )
         deltaRows -= 1L
         deltaWatched -= previous.watchedDurationSec.toLong()
@@ -1632,6 +1662,7 @@ private fun applyRollupMergeDuringRebuild(
             sign = 1,
             deviceDimId = mergedDeviceDimId,
             streamProfileDimId = mergedStreamProfileDimId,
+            mediaEntityId = mediaEntityId,
         )
         deltaRows += 1L
         deltaWatched += after.watchedDurationSec.toLong()
@@ -1924,6 +1955,7 @@ internal fun reconcileStatsRollupsInTransaction(
                 HistoryMediaDimTable.year,
                 HistoryMediaDimTable.librarySectionKey,
                 HistoryMediaDimTable.durationMs,
+                HistoryMediaDimTable.mediaEntityId,
                 HistoryStreamProfileDimTable.streamDecision,
                 HistoryStreamProfileDimTable.videoDecision,
                 HistoryStreamProfileDimTable.audioDecision,
@@ -1960,6 +1992,7 @@ internal fun reconcileStatsRollupsInTransaction(
             audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
             deviceDimId = row[PlaybackHistoryTable.deviceDimId],
             streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
+            mediaEntityId = row[HistoryMediaDimTable.mediaEntityId],
         )
         rebuiltCount++
         val currentMax = rebuiltMaxStopped

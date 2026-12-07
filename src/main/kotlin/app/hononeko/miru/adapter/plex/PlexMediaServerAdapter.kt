@@ -521,6 +521,7 @@ class PlexMediaServerAdapter(
                 ) {
                     parameter("X-Plex-Container-Start", start)
                     parameter("X-Plex-Container-Size", size)
+                    parameter("includeGuids", 1)
                     if (plexTypeCode != null) {
                         parameter("type", plexTypeCode)
                     }

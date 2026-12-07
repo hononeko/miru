@@ -32,8 +32,11 @@ import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.batchInsert
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import org.jetbrains.exposed.v1.jdbc.update
 import java.nio.ByteBuffer
 import java.security.MessageDigest
+import java.sql.Connection
 import java.util.concurrent.ConcurrentHashMap
 
 private const val DIM_QUERY_CHUNK_SIZE = 500
@@ -323,6 +326,7 @@ internal data class ResolvedRecordDimensions(
     val deviceDimId: Int,
     val streamProfileDimId: Int,
     val mediaDimId: Long,
+    val mediaEntityId: Long?,
     val pendingUpdates: PendingDimensionCacheUpdates,
 )
 
@@ -337,6 +341,7 @@ internal data class ResolvedBatchRecord(
     val deviceDimId: Int,
     val streamProfileDimId: Int,
     val mediaDimId: Long,
+    val mediaEntityId: Long?,
 )
 
 internal data class ResolvedBatchDimensions(
@@ -376,11 +381,13 @@ class HistoryDimensionStore {
         val mediaKey = HistoryMediaDimKey.fromMedia(record.serverId, record.media)
         val (deviceIds, pendingDevices) = resolveDeviceIds(listOf(deviceKey))
         val (profileIds, pendingProfiles) = resolveStreamProfileIds(listOf(profileKey))
-        val mediaIds = resolveMediaIds(listOf(mediaKey))
+        val mediaIds = resolveMediaIdsWithEntities(listOf(mediaKey to record.media))
+        val (mediaDimId, mediaEntityId) = mediaIds.getValue(mediaKey.fingerprint)
         return ResolvedRecordDimensions(
             deviceDimId = deviceIds.getValue(deviceKey.fingerprint),
             streamProfileDimId = profileIds.getValue(profileKey.fingerprint),
-            mediaDimId = mediaIds.getValue(mediaKey.fingerprint),
+            mediaDimId = mediaDimId,
+            mediaEntityId = mediaEntityId,
             pendingUpdates = PendingDimensionCacheUpdates(devices = pendingDevices, profiles = pendingProfiles),
         )
     }
@@ -400,17 +407,19 @@ class HistoryDimensionStore {
     internal fun resolveForRecords(records: List<PlaybackHistoryRecord>): ResolvedBatchDimensions {
         val deviceKeys = records.map { HistoryDeviceDimKey.fromPlayer(it.player) }
         val profileKeys = records.map { HistoryStreamProfileDimKey.fromRecord(it) }
-        val mediaKeys = records.map { HistoryMediaDimKey.fromMedia(it.serverId, it.media) }
+        val mediaKeyPairs = records.map { HistoryMediaDimKey.fromMedia(it.serverId, it.media) to it.media }
         val (deviceIds, pendingDevices) = resolveDeviceIds(deviceKeys)
         val (profileIds, pendingProfiles) = resolveStreamProfileIds(profileKeys)
-        val mediaIds = resolveMediaIds(mediaKeys)
+        val mediaIds = resolveMediaIdsWithEntities(mediaKeyPairs)
         val resolvedRecords =
             records.indices.map { i ->
+                val (mediaDimId, mediaEntityId) = mediaIds.getValue(mediaKeyPairs[i].first.fingerprint)
                 ResolvedBatchRecord(
                     record = records[i],
                     deviceDimId = deviceIds.getValue(deviceKeys[i].fingerprint),
                     streamProfileDimId = profileIds.getValue(profileKeys[i].fingerprint),
-                    mediaDimId = mediaIds.getValue(mediaKeys[i].fingerprint),
+                    mediaDimId = mediaDimId,
+                    mediaEntityId = mediaEntityId,
                 )
             }
         return ResolvedBatchDimensions(
@@ -424,20 +433,61 @@ class HistoryDimensionStore {
      * in-memory cache so server `ON DELETE CASCADE` and high-cardinality libraries (50k–100k+ items)
      * never hold stale foreign keys or bloat JVM heap.
      */
-    internal fun resolveMediaIds(keys: Collection<HistoryMediaDimKey>): Map<String, Long> {
-        val uniqueByFp = LinkedHashMap<String, HistoryMediaDimKey>(keys.size)
-        for (key in keys) {
-            uniqueByFp.putIfAbsent(key.fingerprint, key)
+    internal fun resolveMediaIds(keys: Collection<HistoryMediaDimKey>): Map<String, Long> =
+        resolveMediaIdsWithEntities(keys.map { it to null }).mapValues { (_, pair) -> pair.first }
+
+    private fun resolveMediaIdsWithEntities(
+        keyMediaPairs: Collection<Pair<HistoryMediaDimKey, MediaMetadataRecord?>>,
+    ): Map<String, Pair<Long, Long?>> {
+        val uniqueByFp = LinkedHashMap<String, Pair<HistoryMediaDimKey, MediaMetadataRecord?>>(keyMediaPairs.size)
+        for (pair in keyMediaPairs) {
+            val fp = pair.first.fingerprint
+            val existing = uniqueByFp[fp]
+            if (existing == null || (existing.second?.providerGuid == null && pair.second?.providerGuid != null)) {
+                uniqueByFp[fp] = pair
+            }
         }
         if (uniqueByFp.isEmpty()) {
             return emptyMap()
         }
 
-        val resolved = HashMap<String, Long>(uniqueByFp.size)
+        val resolved = HashMap<String, Pair<Long, Long?>>(uniqueByFp.size)
         val remaining = LinkedHashMap(uniqueByFp)
-        fetchMediaIdsByFingerprints(remaining.keys).forEach { (fp, id) ->
-            resolved[fp] = id
-            remaining.remove(fp)
+        val existingMissingEntity = ArrayList<Pair<Long, Pair<HistoryMediaDimKey, MediaMetadataRecord?>>>()
+
+        fetchMediaDimsByFingerprints(remaining.keys).forEach { (fp, dimAndEntity) ->
+            val pair = remaining.remove(fp)
+            if (dimAndEntity.second == null && pair != null) {
+                existingMissingEntity += dimAndEntity.first to pair
+            } else {
+                resolved[fp] = dimAndEntity
+            }
+        }
+
+        val inputsForGraph = ArrayList<HistoryMediaEntityInput>(remaining.size + existingMissingEntity.size)
+        for ((_, pair) in remaining) {
+            inputsForGraph += HistoryMediaEntityInput.fromDimKey(pair.first, pair.second)
+        }
+        for ((_, pair) in existingMissingEntity) {
+            inputsForGraph += HistoryMediaEntityInput.fromDimKey(pair.first, pair.second)
+        }
+        val entityIdsByFp =
+            if (inputsForGraph.isNotEmpty()) {
+                val jdbc = TransactionManager.current().connection.connection as Connection
+                MediaGraphStore.resolveEntitiesForHistoryMedia(jdbc, inputsForGraph)
+            } else {
+                emptyMap()
+            }
+
+        for ((dimId, pair) in existingMissingEntity) {
+            val fp = pair.first.fingerprint
+            val entityId = entityIdsByFp[fp]
+            if (entityId != null) {
+                HistoryMediaDimTable.update({ HistoryMediaDimTable.id eq dimId }) {
+                    it[mediaEntityId] = entityId
+                }
+            }
+            resolved[fp] = dimId to entityId
         }
 
         if (remaining.isNotEmpty()) {
@@ -446,7 +496,7 @@ class HistoryDimensionStore {
                     data = chunk,
                     ignore = true,
                     shouldReturnGeneratedValues = false,
-                ) { key ->
+                ) { (key, _) ->
                     this[HistoryMediaDimTable.serverId] = key.serverId
                     this[HistoryMediaDimTable.fingerprint] = key.fingerprint
                     this[HistoryMediaDimTable.ratingKey] = key.ratingKey
@@ -460,10 +510,11 @@ class HistoryDimensionStore {
                     this[HistoryMediaDimTable.thumbPath] = key.thumbPath
                     this[HistoryMediaDimTable.librarySectionKey] = key.librarySectionKey
                     this[HistoryMediaDimTable.durationMs] = key.durationMs
+                    this[HistoryMediaDimTable.mediaEntityId] = entityIdsByFp[key.fingerprint]
                 }
             }
-            fetchMediaIdsByFingerprints(remaining.keys).forEach { (fp, id) ->
-                resolved[fp] = id
+            fetchMediaDimsByFingerprints(remaining.keys).forEach { (fp, dimAndEntity) ->
+                resolved[fp] = dimAndEntity
             }
         }
         return resolved
@@ -781,13 +832,17 @@ class HistoryDimensionStore {
             .map { it[HistoryMediaDimTable.id] }
     }
 
-    private fun fetchMediaIdsByFingerprints(fingerprints: Collection<String>): List<Pair<String, Long>> {
-        val rows = ArrayList<Pair<String, Long>>(fingerprints.size)
+    private fun fetchMediaDimsByFingerprints(fingerprints: Collection<String>): List<Pair<String, Pair<Long, Long?>>> {
+        val rows = ArrayList<Pair<String, Pair<Long, Long?>>>(fingerprints.size)
         for (chunk in fingerprints.chunked(DIM_QUERY_CHUNK_SIZE)) {
             HistoryMediaDimTable
-                .select(HistoryMediaDimTable.fingerprint, HistoryMediaDimTable.id)
+                .select(HistoryMediaDimTable.fingerprint, HistoryMediaDimTable.id, HistoryMediaDimTable.mediaEntityId)
                 .where { HistoryMediaDimTable.fingerprint inList chunk }
-                .forEach { rows += it[HistoryMediaDimTable.fingerprint] to it[HistoryMediaDimTable.id] }
+                .forEach {
+                    rows +=
+                        it[HistoryMediaDimTable.fingerprint] to
+                            (it[HistoryMediaDimTable.id] to it[HistoryMediaDimTable.mediaEntityId])
+                }
         }
         return rows
     }

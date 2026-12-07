@@ -139,9 +139,17 @@ data class PlexTagDto(
 )
 
 @Serializable
+data class PlexGuidDto(
+    val id: String? = null,
+)
+
+@Serializable
 class PlexMetadataDto {
     var ratingKey: FlexibleString? = null
     var sessionKey: FlexibleString? = null
+    var guid: String? = null
+    var parentGuid: String? = null
+    var grandparentGuid: String? = null
     var type: String? = null
     var title: String? = null
     var parentTitle: String? = null
@@ -171,6 +179,9 @@ class PlexMetadataDto {
     var channelIdentifier: String? = null
     var channelCallSign: String? = null
     var channelTitle: String? = null
+
+    @SerialName("Guid")
+    var guids: List<PlexGuidDto>? = null
 
     @SerialName("Genre")
     var genre: List<PlexTagDto>? = null

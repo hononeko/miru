@@ -94,6 +94,9 @@ data class StreamMedia(
     val grandparentThumbPath: String? = null,
     val artPath: String? = null,
     val librarySectionId: String? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
 )
 
 data class StreamUser(
@@ -206,6 +209,9 @@ data class LibraryItemInfo(
     val directors: List<String> = emptyList(),
     val cast: List<String> = emptyList(),
     val studio: String? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
 )
 
 data class LibraryItemsPage(

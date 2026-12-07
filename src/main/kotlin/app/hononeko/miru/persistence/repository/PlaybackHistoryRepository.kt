@@ -347,6 +347,7 @@ class ExposedPlaybackHistoryRepository(
                             record = record,
                             deviceDimId = resolved.deviceDimId,
                             streamProfileDimId = resolved.streamProfileDimId,
+                            mediaEntityId = resolved.mediaEntityId,
                         ),
                     ),
                 )
@@ -395,6 +396,7 @@ class ExposedPlaybackHistoryRepository(
                                 record = record,
                                 deviceDimId = resolved.deviceDimId,
                                 streamProfileDimId = resolved.streamProfileDimId,
+                                mediaEntityId = resolved.mediaEntityId,
                             ),
                         ),
                     )
@@ -486,6 +488,7 @@ class ExposedPlaybackHistoryRepository(
                         record = item.record,
                         deviceDimId = item.deviceDimId,
                         streamProfileDimId = item.streamProfileDimId,
+                        mediaEntityId = item.mediaEntityId,
                     )
                 },
             )
@@ -626,6 +629,7 @@ class ExposedPlaybackHistoryRepository(
                     if (canMergeFinalizedCandidate(candidate, request)) {
                         val previousDeviceDimId = candidateRow[PlaybackHistoryTable.deviceDimId]
                         val previousStreamProfileDimId = candidateRow[PlaybackHistoryTable.streamProfileDimId]
+                        val candidateMediaEntityId = candidateRow[HistoryMediaDimTable.mediaEntityId]
                         val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
                         val resolved = dimensionStore.resolveForMerge(merged)
                         PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
@@ -644,6 +648,7 @@ class ExposedPlaybackHistoryRepository(
                             merged = merged,
                             mergedDeviceDimId = resolved.deviceDimId,
                             mergedStreamProfileDimId = resolved.streamProfileDimId,
+                            mediaEntityId = candidateMediaEntityId,
                         )
                         return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched) to resolved.pendingUpdates
                     }
@@ -676,6 +681,7 @@ class ExposedPlaybackHistoryRepository(
                             record = historyRecord,
                             deviceDimId = resolved.deviceDimId,
                             streamProfileDimId = resolved.streamProfileDimId,
+                            mediaEntityId = resolved.mediaEntityId,
                         ),
                     ),
                 )
@@ -698,6 +704,7 @@ class ExposedPlaybackHistoryRepository(
                 val previous = previousRow.toPlaybackHistoryRecord()
                 val previousDeviceDimId = previousRow[PlaybackHistoryTable.deviceDimId]
                 val previousStreamProfileDimId = previousRow[PlaybackHistoryTable.streamProfileDimId]
+                val previousMediaEntityId = previousRow[HistoryMediaDimTable.mediaEntityId]
                 val resolved = dimensionStore.resolveForMerge(record)
                 val updated =
                     PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq record.id }) {
@@ -717,6 +724,7 @@ class ExposedPlaybackHistoryRepository(
                         merged = record,
                         mergedDeviceDimId = resolved.deviceDimId,
                         mergedStreamProfileDimId = resolved.streamProfileDimId,
+                        mediaEntityId = previousMediaEntityId,
                     )
                 }
                 updated to resolved.pendingUpdates

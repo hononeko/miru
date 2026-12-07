@@ -143,6 +143,8 @@ class ExposedActiveSessionRepository(
         statement[ActiveSessionsTable.lastSeenAtMs] = session.lastSeenAtMs
         statement[ActiveSessionsTable.pausedDurationSec] = session.pausedDurationSec
         statement[ActiveSessionsTable.missedPolls] = session.missedPolls
+        statement[ActiveSessionsTable.providerGuid] = session.media.providerGuid
+        statement[ActiveSessionsTable.grandparentProviderGuid] = session.media.grandparentProviderGuid
     }
 
     override suspend fun findByKey(key: ActiveSessionKey): Either<MiruError.PersistenceError, ActiveSessionRecord?> =

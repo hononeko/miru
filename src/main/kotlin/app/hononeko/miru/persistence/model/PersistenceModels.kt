@@ -104,6 +104,8 @@ data class MediaMetadataRecord(
     val thumbPath: String? = null,
     val librarySectionKey: String? = null,
     val durationMs: Long,
+    val providerGuid: String? = null,
+    val grandparentProviderGuid: String? = null,
 )
 
 data class StreamTechRecord(
@@ -817,6 +819,9 @@ data class MediaItemCacheRecord(
     val cast: List<String> = emptyList(),
     val studio: String? = null,
     val metadataSyncedAtMs: Long? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
+    val grandparentProviderGuid: String? = null,
 )
 
 /** A show or artist that has items in the library cache. */

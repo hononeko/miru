@@ -99,6 +99,7 @@ data class JellyfinBaseItemDto(
     @SerialName("RecursiveItemCount") val recursiveItemCount: Int? = null,
     @SerialName("UserData") val userData: JellyfinUserItemDataDto? = null,
     @SerialName("CollectionType") val collectionType: String? = null,
+    @SerialName("ProviderIds") val providerIds: Map<String, String>? = null,
 )
 
 @Serializable

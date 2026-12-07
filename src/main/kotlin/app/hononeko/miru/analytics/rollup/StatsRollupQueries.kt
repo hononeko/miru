@@ -2,6 +2,7 @@
 
 package app.hononeko.miru.analytics.rollup
 
+import app.hononeko.miru.adapter.foldTitleForGraph
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
@@ -25,9 +26,6 @@ import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
 import java.sql.PreparedStatement
 
-private const val SHOW_KEY_SQL_EXPR =
-    "LOWER(COALESCE(NULLIF(TRIM(grandparent_title), ''), TRIM(title)))"
-private const val ASCII_MAX = 127
 private const val SECONDS_PER_HOUR = 3_600.0
 private const val REWATCH_RATING_KEY_CHUNK_SIZE = 500
 private const val MEDIA_DIM_LOOKUP_CHUNK_SIZE = 500
@@ -2334,20 +2332,27 @@ private data class DimIdBuckets(
     val thumbIds: MutableList<Long> = ArrayList(),
 )
 
-private fun collectDimBucketsFromQuery(
-    stmt: PreparedStatement,
-    key: String,
-    bucketsByKey: MutableMap<String, DimIdBuckets>,
-) {
-    stmt.executeQuery().use { rs ->
-        while (rs.next()) {
-            val id = rs.getLong(1)
-            val thumb = rs.getString(2)?.takeIf { it.isNotBlank() }
-            val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
-            bucket.allIds += id
-            if (thumb != null) bucket.thumbIds += id
+private fun lookupMediaEntityIdsFromRollups(
+    jdbc: Connection,
+    rollupMediaType: String,
+    mediaKeys: Set<String>,
+): Set<Long> {
+    if (mediaKeys.isEmpty()) return emptySet()
+    val ids = LinkedHashSet<Long>(mediaKeys.size)
+    for (chunk in mediaKeys.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        val placeholders = chunk.joinToString(",") { "?" }
+        val sql =
+            "SELECT DISTINCT media_entity_id FROM monthly_media_rollups " +
+                "WHERE media_type = ? AND media_key IN ($placeholders) AND media_entity_id IS NOT NULL"
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, rollupMediaType)
+            chunk.forEachIndexed { idx, key -> stmt.setString(idx + 2, key) }
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) ids += rs.getLong(1)
+            }
         }
     }
+    return ids
 }
 
 private data class RecentScanTracker(
@@ -2597,40 +2602,116 @@ internal fun lookupLatestShowMetadataFromDims(
     val unresolved = remainingLatest + remainingThumb
     if (unresolved.isEmpty()) return result
 
-    val asciiKeys = ArrayList<String>()
-    val fallbackKeys = LinkedHashSet<String>()
-    for (key in unresolved) {
-        if (key.all { it.code <= ASCII_MAX }) asciiKeys += key else fallbackKeys += key
-    }
-
     val bucketsByKey = HashMap<String, DimIdBuckets>(unresolved.size)
-    if (asciiKeys.isNotEmpty()) {
-        val sql =
-            "SELECT id, thumb_path FROM history_media_dim " +
-                "WHERE LOWER(media_type) = 'episode' AND $SHOW_KEY_SQL_EXPR = ?"
-        jdbc.prepareStatement(sql).use { stmt ->
-            for (showKey in asciiKeys) {
-                stmt.setString(1, showKey)
-                collectDimBucketsFromQuery(stmt, showKey, bucketsByKey)
-            }
-        }
-        asciiKeys.filterTo(fallbackKeys) { it !in bucketsByKey }
-    }
+    val foldedTitles = unresolved.mapNotNullTo(LinkedHashSet()) { foldTitleForGraph(it).takeIf(String::isNotEmpty) }
+    val matchedEntityIds = collectShowDimBucketsByFoldedTitles(jdbc, foldedTitles, unresolved, bucketsByKey)
 
-    if (fallbackKeys.isNotEmpty()) {
-        collectFallbackShowDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    val missingAfterGraph = unresolved.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+    if (missingAfterGraph.isNotEmpty()) {
+        val rollupEntityIds = lookupMediaEntityIdsFromRollups(jdbc, "episode", missingAfterGraph) - matchedEntityIds
+        if (rollupEntityIds.isNotEmpty()) {
+            collectShowDimBucketsByEntityIds(jdbc, rollupEntityIds, missingAfterGraph, bucketsByKey)
+        }
+        val stillMissing = missingAfterGraph.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+        if (stillMissing.isNotEmpty()) {
+            collectUnlinkedShowDimBuckets(jdbc, stillMissing, bucketsByKey)
+        }
     }
 
     resolveUnresolvedWithThumbFallback(jdbc, scope, bucketsByKey, isShow = true, result, remainingLatest, remainingThumb)
     return result
 }
 
-private fun collectFallbackShowDimBuckets(
+private fun collectShowDimBucketsByFoldedTitles(
+    jdbc: Connection,
+    foldedTitles: Set<String>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+): Set<Long> {
+    if (foldedTitles.isEmpty()) return emptySet()
+    val entityIds = LinkedHashSet<Long>(foldedTitles.size)
+    for (chunk in foldedTitles.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectShowDimBucketsByTitleChunk(jdbc, chunk, targetKeys, bucketsByKey, entityIds)
+    }
+    return entityIds
+}
+
+private fun collectShowDimBucketsByTitleChunk(
+    jdbc: Connection,
+    chunk: List<String>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+    entityIds: MutableSet<Long>,
+) {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val sql =
+        "SELECT d.id, d.title, d.grandparent_title, d.thumb_path, e.id " +
+            "FROM media_entities e " +
+            "JOIN history_media_dim d ON d.media_entity_id = e.id " +
+            "WHERE e.media_type = 'show' AND e.norm_title IN ($placeholders) AND LOWER(d.media_type) = 'episode'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        chunk.forEachIndexed { idx, title -> stmt.setString(idx + 1, title) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                entityIds += rs.getLong(5)
+                val key = normalizeShowKey(rs.getString(3), rs.getString(2))
+                if (key !in targetKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
+}
+
+private fun collectShowDimBucketsByEntityIds(
+    jdbc: Connection,
+    entityIds: Set<Long>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    if (entityIds.isEmpty()) return
+    for (chunk in entityIds.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectShowDimBucketsChunk(jdbc, chunk, targetKeys, bucketsByKey)
+    }
+}
+
+private fun collectShowDimBucketsChunk(
+    jdbc: Connection,
+    chunk: List<Long>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val sql =
+        "SELECT id, title, grandparent_title, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IN ($placeholders) AND LOWER(media_type) = 'episode'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeShowKey(rs.getString(3), rs.getString(2))
+                if (key !in targetKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
+        }
+    }
+}
+
+private fun collectUnlinkedShowDimBuckets(
     jdbc: Connection,
     fallbackKeys: Set<String>,
     bucketsByKey: MutableMap<String, DimIdBuckets>,
 ) {
-    val sql = "SELECT id, title, grandparent_title, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'episode'"
+    val sql =
+        "SELECT id, title, grandparent_title, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IS NULL AND LOWER(media_type) = 'episode'"
     jdbc.prepareStatement(sql).use { stmt ->
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
@@ -2746,102 +2827,132 @@ internal fun lookupLatestMovieMetadataFromDims(
     val result = HashMap<String, LatestPlayMeta>(movieKeys.size)
     val remainingLatest = LinkedHashSet(movieKeys)
     val remainingThumb = LinkedHashSet(movieKeys)
-    val allAsciiMovies = movieKeys.all { parseMovieKey(it).first.all { ch -> ch.code <= ASCII_MAX } }
-    // Movies have 1..2 media_dim rows per title+year, so batched dim lookup on PostgreSQL avoids scanning recent plays.
-    val skipRecentScan = isPostgresConnection(jdbc) && allAsciiMovies
-    if (!skipRecentScan) {
+    // Movies have 1..2 media_dim rows per entity, so batched graph lookup on PostgreSQL avoids scanning recent plays.
+    if (!isPostgresConnection(jdbc)) {
         scanRecentMediaMetadataFromDims(jdbc, scope, isShow = false, remainingLatest, remainingThumb, result, recentScanLimit)
     }
     val unresolved = remainingLatest + remainingThumb
     if (unresolved.isEmpty()) return result
 
-    val asciiKeys = ArrayList<Pair<String, Pair<String, Int?>>>()
-    val fallbackKeys = LinkedHashSet<String>()
-    for (key in unresolved) {
-        val parsed = parseMovieKey(key)
-        if (parsed.first.all { it.code <= ASCII_MAX }) asciiKeys += key to parsed else fallbackKeys += key
-    }
-
     val bucketsByKey = HashMap<String, DimIdBuckets>(unresolved.size)
-    if (asciiKeys.isNotEmpty()) {
-        if (isPostgresConnection(jdbc)) {
-            collectAsciiMovieDimBucketsPg(jdbc, asciiKeys, bucketsByKey)
-        } else {
-            val sql =
-                "SELECT id, thumb_path FROM history_media_dim " +
-                    "WHERE LOWER(media_type) = 'movie' AND LOWER(TRIM(title)) = ? AND COALESCE(year, 0) = ?"
-            jdbc.prepareStatement(sql).use { stmt ->
-                for ((movieKey, parsed) in asciiKeys) {
-                    stmt.setString(1, parsed.first)
-                    stmt.setInt(2, parsed.second ?: 0)
-                    collectDimBucketsFromQuery(stmt, movieKey, bucketsByKey)
-                }
-            }
+    val foldedTitles = LinkedHashSet<String>(unresolved.size)
+    for (key in unresolved) {
+        val (title, _) = parseMovieKey(key)
+        val folded = foldTitleForGraph(title)
+        if (folded.isNotEmpty()) {
+            foldedTitles += folded
         }
-        asciiKeys.map { it.first }.filterTo(fallbackKeys) { it !in bucketsByKey }
     }
+    val matchedEntityIds = collectMovieDimBucketsByFoldedTitles(jdbc, foldedTitles, unresolved, bucketsByKey)
 
-    if (fallbackKeys.isNotEmpty()) {
-        collectFallbackMovieDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    val missingAfterGraph = unresolved.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+    if (missingAfterGraph.isNotEmpty()) {
+        val rollupEntityIds = lookupMediaEntityIdsFromRollups(jdbc, "movie", missingAfterGraph) - matchedEntityIds
+        if (rollupEntityIds.isNotEmpty()) {
+            collectMovieDimBucketsByEntityIds(jdbc, rollupEntityIds, missingAfterGraph, bucketsByKey)
+        }
+        val stillMissing = missingAfterGraph.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+        if (stillMissing.isNotEmpty()) {
+            collectUnlinkedMovieDimBuckets(jdbc, stillMissing, bucketsByKey)
+        }
     }
 
     resolveUnresolvedWithThumbFallback(jdbc, scope, bucketsByKey, isShow = false, result, remainingLatest, remainingThumb)
     return result
 }
 
-private fun collectAsciiMovieDimBucketsPg(
+private fun collectMovieDimBucketsByFoldedTitles(
     jdbc: Connection,
-    asciiKeys: List<Pair<String, Pair<String, Int?>>>,
+    foldedTitles: Set<String>,
+    targetKeys: Set<String>,
     bucketsByKey: MutableMap<String, DimIdBuckets>,
+): Set<Long> {
+    if (foldedTitles.isEmpty()) return emptySet()
+    val entityIds = LinkedHashSet<Long>(foldedTitles.size)
+    for (chunk in foldedTitles.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectMovieDimBucketsByTitleChunk(jdbc, chunk, targetKeys, bucketsByKey, entityIds)
+    }
+    return entityIds
+}
+
+private fun collectMovieDimBucketsByTitleChunk(
+    jdbc: Connection,
+    chunk: List<String>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+    entityIds: MutableSet<Long>,
 ) {
+    val placeholders = chunk.joinToString(",") { "?" }
     val sql =
-        """
-        SELECT k.media_key, m.id, m.thumb_path
-        FROM UNNEST(?::text[], ?::text[], ?::int[]) AS k(media_key, norm_title, norm_year)
-        JOIN history_media_dim m
-          ON LOWER(m.media_type) = 'movie'
-         AND LOWER(TRIM(m.title)) = k.norm_title
-         AND COALESCE(m.year, 0) = k.norm_year
-        """.trimIndent()
-    val keysArr = jdbc.createArrayOf("text", asciiKeys.map { it.first }.toTypedArray())
-    val titlesArr = jdbc.createArrayOf("text", asciiKeys.map { it.second.first }.toTypedArray())
-    val yearsArr = jdbc.createArrayOf("int4", asciiKeys.map { it.second.second ?: 0 }.toTypedArray())
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, keysArr)
-            stmt.setArray(2, titlesArr)
-            stmt.setArray(3, yearsArr)
-            collectKeyedDimBucketsFromQuery(stmt, bucketsByKey)
+        "SELECT d.id, d.title, d.year, d.thumb_path, e.id " +
+            "FROM media_entities e " +
+            "JOIN history_media_dim d ON d.media_entity_id = e.id " +
+            "WHERE e.media_type = 'movie' AND e.norm_title IN ($placeholders) AND LOWER(d.media_type) = 'movie'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        chunk.forEachIndexed { idx, title -> stmt.setString(idx + 1, title) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                entityIds += rs.getLong(5)
+                val year = rs.getObject(3)?.let { (it as Number).toInt() }
+                val key = normalizeMovieKey(rs.getString(2), year)
+                if (key !in targetKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
         }
-    } finally {
-        keysArr.free()
-        titlesArr.free()
-        yearsArr.free()
     }
 }
 
-private fun collectKeyedDimBucketsFromQuery(
-    stmt: PreparedStatement,
+private fun collectMovieDimBucketsByEntityIds(
+    jdbc: Connection,
+    entityIds: Set<Long>,
+    targetKeys: Set<String>,
     bucketsByKey: MutableMap<String, DimIdBuckets>,
 ) {
-    stmt.executeQuery().use { rs ->
-        while (rs.next()) {
-            val key = rs.getString(1)
-            val id = rs.getLong(2)
-            val thumb = rs.getString(3)?.takeIf { it.isNotBlank() }
-            val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
-            bucket.allIds += id
-            if (thumb != null) bucket.thumbIds += id
+    if (entityIds.isEmpty()) return
+    for (chunk in entityIds.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectMovieDimBucketsChunk(jdbc, chunk, targetKeys, bucketsByKey)
+    }
+}
+
+private fun collectMovieDimBucketsChunk(
+    jdbc: Connection,
+    chunk: List<Long>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, DimIdBuckets>,
+) {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val sql =
+        "SELECT id, title, year, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IN ($placeholders) AND LOWER(media_type) = 'movie'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val year = rs.getObject(3)?.let { (it as Number).toInt() }
+                val key = normalizeMovieKey(rs.getString(2), year)
+                if (key !in targetKeys) continue
+                val id = rs.getLong(1)
+                val thumb = rs.getString(4)?.takeIf { it.isNotBlank() }
+                val bucket = bucketsByKey.getOrPut(key) { DimIdBuckets() }
+                bucket.allIds += id
+                if (thumb != null) bucket.thumbIds += id
+            }
         }
     }
 }
 
-private fun collectFallbackMovieDimBuckets(
+private fun collectUnlinkedMovieDimBuckets(
     jdbc: Connection,
     fallbackKeys: Set<String>,
     bucketsByKey: MutableMap<String, DimIdBuckets>,
 ) {
-    val sql = "SELECT id, title, year, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'movie'"
+    val sql =
+        "SELECT id, title, year, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IS NULL AND LOWER(media_type) = 'movie'"
     jdbc.prepareStatement(sql).use { stmt ->
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
@@ -3603,26 +3714,28 @@ private fun lookupLatestTrackMetadataFromDims(
     trackKeys: List<String>,
 ): Map<String, LatestTrackMeta> {
     if (trackKeys.isEmpty()) return emptyMap()
-    val asciiKeys = ArrayList<Pair<String, Pair<String, String>>>()
-    val fallbackKeys = LinkedHashSet<String>()
-    for (key in trackKeys) {
-        val parsed = parseTrackKey(key)
-        val isAscii = parsed.first.all { it.code <= ASCII_MAX } && parsed.second.all { it.code <= ASCII_MAX }
-        if (isAscii) asciiKeys += key to parsed else fallbackKeys += key
-    }
-
-    val bucketsByKey = HashMap<String, TrackDimIdBuckets>(trackKeys.size)
-    if (asciiKeys.isNotEmpty()) {
-        if (isPostgresConnection(jdbc)) {
-            collectAsciiTrackDimBucketsPg(jdbc, asciiKeys, bucketsByKey)
-        } else {
-            collectAsciiTrackDimBucketsSqlite(jdbc, asciiKeys, bucketsByKey)
+    val targetKeys = LinkedHashSet(trackKeys)
+    val bucketsByKey = HashMap<String, TrackDimIdBuckets>(targetKeys.size)
+    val foldedTitles = LinkedHashSet<String>(targetKeys.size)
+    for (key in targetKeys) {
+        val (_, title) = parseTrackKey(key)
+        val foldedTitle = foldTitleForGraph(title)
+        if (foldedTitle.isNotEmpty()) {
+            foldedTitles += foldedTitle
         }
-        asciiKeys.map { it.first }.filterTo(fallbackKeys) { it !in bucketsByKey }
     }
+    val matchedEntityIds = collectTrackDimBucketsByFoldedTitles(jdbc, foldedTitles, targetKeys, bucketsByKey)
 
-    if (fallbackKeys.isNotEmpty()) {
-        collectFallbackTrackDimBuckets(jdbc, fallbackKeys, bucketsByKey)
+    val missingAfterGraph = targetKeys.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+    if (missingAfterGraph.isNotEmpty()) {
+        val rollupEntityIds = lookupMediaEntityIdsFromRollups(jdbc, "track", missingAfterGraph) - matchedEntityIds
+        if (rollupEntityIds.isNotEmpty()) {
+            collectTrackDimBucketsByEntityIds(jdbc, rollupEntityIds, missingAfterGraph, bucketsByKey)
+        }
+        val stillMissing = missingAfterGraph.filterTo(LinkedHashSet()) { it !in bucketsByKey }
+        if (stillMissing.isNotEmpty()) {
+            collectUnlinkedTrackDimBuckets(jdbc, stillMissing, bucketsByKey)
+        }
     }
 
     val result = HashMap<String, LatestTrackMeta>(bucketsByKey.size)
@@ -3632,6 +3745,46 @@ private fun lookupLatestTrackMetadataFromDims(
         resolveTrackMetaPerKey(jdbc, scope, bucketsByKey, result)
     }
     return result
+}
+
+private fun collectTrackDimBucketsByFoldedTitles(
+    jdbc: Connection,
+    foldedTitles: Set<String>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+): Set<Long> {
+    if (foldedTitles.isEmpty()) return emptySet()
+    val entityIds = LinkedHashSet<Long>(foldedTitles.size)
+    for (chunk in foldedTitles.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectTrackDimBucketsByTitleChunk(jdbc, chunk, targetKeys, bucketsByKey, entityIds)
+    }
+    return entityIds
+}
+
+private fun collectTrackDimBucketsByTitleChunk(
+    jdbc: Connection,
+    chunk: List<String>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+    entityIds: MutableSet<Long>,
+) {
+    val placeholders = chunk.joinToString(",") { "?" }
+    val sql =
+        "SELECT d.id, d.grandparent_title, d.title, d.parent_title, d.thumb_path, e.id " +
+            "FROM media_entities e " +
+            "JOIN history_media_dim d ON d.media_entity_id = e.id " +
+            "WHERE e.media_type = 'track' AND e.norm_title IN ($placeholders) AND LOWER(d.media_type) = 'track'"
+    jdbc.prepareStatement(sql).use { stmt ->
+        chunk.forEachIndexed { idx, title -> stmt.setString(idx + 1, title) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                entityIds += rs.getLong(6)
+                val key = normalizeTrackKey(rs.getString(2), rs.getString(3))
+                if (key !in targetKeys) continue
+                addTrackDimBucket(bucketsByKey, key, rs.getLong(1), rs.getString(4), rs.getString(5))
+            }
+        }
+    }
 }
 
 private fun addTrackDimBucket(
@@ -3649,89 +3802,54 @@ private fun addTrackDimBucket(
     if (thumb != null) bucket.thumbIds += id
 }
 
-private fun collectAsciiTrackDimBucketsSqlite(
+private fun collectTrackDimBucketsByEntityIds(
     jdbc: Connection,
-    asciiKeys: List<Pair<String, Pair<String, String>>>,
+    entityIds: Set<Long>,
+    targetKeys: Set<String>,
     bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
 ) {
+    if (entityIds.isEmpty()) return
+    for (chunk in entityIds.chunked(MEDIA_DIM_LOOKUP_CHUNK_SIZE)) {
+        collectTrackDimBucketsChunk(jdbc, chunk, targetKeys, bucketsByKey)
+    }
+}
+
+private fun collectTrackDimBucketsChunk(
+    jdbc: Connection,
+    chunk: List<Long>,
+    targetKeys: Set<String>,
+    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
+) {
+    val placeholders = chunk.joinToString(",") { "?" }
     val sql =
-        "SELECT id, parent_title, thumb_path FROM history_media_dim " +
-            "WHERE LOWER(media_type) = 'track' " +
-            "AND LOWER(TRIM(COALESCE(grandparent_title, ''))) = ? " +
-            "AND LOWER(TRIM(title)) = ?"
+        "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IN ($placeholders) AND LOWER(media_type) = 'track'"
     jdbc.prepareStatement(sql).use { stmt ->
-        for ((trackKey, parsed) in asciiKeys) {
-            stmt.setString(1, parsed.first)
-            stmt.setString(2, parsed.second)
-            stmt.executeQuery().use { rs ->
-                while (rs.next()) {
-                    addTrackDimBucket(bucketsByKey, trackKey, rs.getLong(1), rs.getString(2), rs.getString(3))
-                }
+        chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val key = normalizeTrackKey(rs.getString(2), rs.getString(3))
+                if (key !in targetKeys) continue
+                addTrackDimBucket(bucketsByKey, key, rs.getLong(1), rs.getString(4), rs.getString(5))
             }
         }
     }
 }
 
-private fun collectAsciiTrackDimBucketsPg(
-    jdbc: Connection,
-    asciiKeys: List<Pair<String, Pair<String, String>>>,
-    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
-) {
-    val sql =
-        """
-        SELECT k.media_key, m.id, m.parent_title, m.thumb_path
-        FROM UNNEST(?::text[], ?::text[], ?::text[]) AS k(media_key, norm_artist, norm_title)
-        JOIN history_media_dim m
-          ON LOWER(m.media_type) = 'track'
-         AND LOWER(TRIM(COALESCE(m.grandparent_title, ''))) = k.norm_artist
-         AND LOWER(TRIM(m.title)) = k.norm_title
-        """.trimIndent()
-    val keysArr = jdbc.createArrayOf("text", asciiKeys.map { it.first }.toTypedArray())
-    val artistsArr = jdbc.createArrayOf("text", asciiKeys.map { it.second.first }.toTypedArray())
-    val titlesArr = jdbc.createArrayOf("text", asciiKeys.map { it.second.second }.toTypedArray())
-    try {
-        jdbc.prepareStatement(sql).use { stmt ->
-            stmt.setArray(1, keysArr)
-            stmt.setArray(2, artistsArr)
-            stmt.setArray(3, titlesArr)
-            readKeyedTrackDimBuckets(stmt, bucketsByKey)
-        }
-    } finally {
-        keysArr.free()
-        artistsArr.free()
-        titlesArr.free()
-    }
-}
-
-private fun readKeyedTrackDimBuckets(
-    stmt: PreparedStatement,
-    bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
-) {
-    stmt.executeQuery().use { rs ->
-        while (rs.next()) {
-            addTrackDimBucket(bucketsByKey, rs.getString(1), rs.getLong(2), rs.getString(3), rs.getString(4))
-        }
-    }
-}
-
-private fun collectFallbackTrackDimBuckets(
+private fun collectUnlinkedTrackDimBuckets(
     jdbc: Connection,
     fallbackKeys: Set<String>,
     bucketsByKey: MutableMap<String, TrackDimIdBuckets>,
 ) {
-    val sql = "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim WHERE LOWER(media_type) = 'track'"
+    val sql =
+        "SELECT id, grandparent_title, title, parent_title, thumb_path FROM history_media_dim " +
+            "WHERE media_entity_id IS NULL AND LOWER(media_type) = 'track'"
     jdbc.prepareStatement(sql).use { stmt ->
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
                 val key = normalizeTrackKey(rs.getString(2), rs.getString(3))
                 if (key !in fallbackKeys) continue
-                val id = rs.getLong(1)
-                val album = rs.getString(4)?.trim()?.takeIf { it.isNotEmpty() }
-                val thumb = rs.getString(5)?.trim()?.takeIf { it.isNotEmpty() }
-                val bucket = bucketsByKey.getOrPut(key) { TrackDimIdBuckets() }
-                bucket.allIds += id
-                if (album != null) bucket.albumIds += id
-                if (thumb != null) bucket.thumbIds += id
+                addTrackDimBucket(bucketsByKey, key, rs.getLong(1), rs.getString(4), rs.getString(5))
             }
         }
     }

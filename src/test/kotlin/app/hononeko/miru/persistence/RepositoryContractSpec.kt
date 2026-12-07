@@ -9,6 +9,11 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.analytics.rollup.StatsQueryScope
+import app.hononeko.miru.analytics.rollup.lookupLatestMovieMetadataFromDims
+import app.hononeko.miru.analytics.rollup.lookupLatestShowMetadataFromDims
+import app.hononeko.miru.analytics.rollup.normalizeMovieKey
+import app.hononeko.miru.analytics.rollup.normalizeShowKey
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.SessionConfig
@@ -245,6 +250,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         historyDimensionBackfillAndParityTests { ctx }
         historyMediaDimensionWriteAndCascadeTests { ctx }
         historyMediaDimensionSearchAndLookupParityTests { ctx }
+        historyLegacyColumnsWipedParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -8142,6 +8148,255 @@ private fun FunSpecRootScope.historyMediaDimensionSearchAndLookupParityTests(ctx
             ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyAlbum
             ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyArtist
             ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyExact
+        }
+    }
+}
+
+private data class StarSchemaReadSnapshot(
+    val byId: PlaybackHistoryRecord?,
+    val queryTitleSorted: List<String>,
+    val queryFiltered: List<String>,
+    val recentByUser: List<PlaybackHistoryRecord>,
+    val seenDevice: Boolean,
+    val mergeCandidate: PlaybackHistoryRecord?,
+    val byRatingKey: MediaPlaySummary,
+    val bySeries: MediaPlaySummary,
+    val latestByRk: PlaybackHistoryRecord?,
+    val showRecent: MediaPlaySummaryWithRecent,
+    val breakdown: Set<UserPlaybackBreakdownRow>,
+    val bySection: Map<String, LibrarySectionPlaySummary>,
+    val watchTimePlays: Set<MediaPlayRow>,
+    val statsRows: List<app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow>,
+    val overviewRows: List<app.hononeko.miru.persistence.model.OverviewStatsRow>,
+    val clientRows: Set<app.hononeko.miru.persistence.model.ClientStatsRow>,
+    val dailyMediaRows: List<app.hononeko.miru.persistence.model.DailyMediaPlayRow>,
+    val dailyPlayback: app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup,
+    val dailyDimensions: app.hononeko.miru.persistence.model.DailyDimensionStatsRollup,
+    val topMedia: app.hononeko.miru.persistence.model.TopMediaStatsRollup,
+    val mostRewatched: List<app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate>,
+    val topMusic: app.hononeko.miru.persistence.model.TopMusicStatsRollup,
+    val highlightMovies: List<app.hononeko.miru.persistence.model.PersonalMoviePlayRow>,
+    val patternPlays: List<app.hononeko.miru.persistence.model.PersonalPatternPlayRow>,
+    val priorPlays: List<app.hononeko.miru.persistence.model.PriorMediaPlayRow>,
+)
+
+private suspend fun captureStarSchemaReadSnapshot(
+    history: PlaybackHistoryRepository,
+    fromMs: Long,
+    toMs: Long,
+): StarSchemaReadSnapshot {
+    val watchTime = mutableListOf<MediaPlayRow>()
+    history.forEachWatchTimePlay("srv-1", "u-1", "rk-ep-1", "It\u2019s Always Sunny", setOf("episode")) { watchTime += it }.shouldBeRight()
+    val stats = mutableListOf<app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow>()
+    history.forEachStatsRow(serverId = "srv-1") { stats += it }.shouldBeRight()
+    val overview = mutableListOf<app.hononeko.miru.persistence.model.OverviewStatsRow>()
+    history.forEachOverviewStatsRow(serverId = "srv-1") { overview += it }.shouldBeRight()
+    val clients = mutableListOf<app.hononeko.miru.persistence.model.ClientStatsRow>()
+    history.forEachClientStatsRow(serverId = "srv-1") { clients += it }.shouldBeRight()
+    val dailyMedia = mutableListOf<app.hononeko.miru.persistence.model.DailyMediaPlayRow>()
+    history.forEachDailyMediaPlay(serverId = "srv-1") { dailyMedia += it }.shouldBeRight()
+    val showCrit = MediaPlayMatchCriteria.Show("rk-show-1", "It\u2019s Always Sunny")
+    return StarSchemaReadSnapshot(
+        byId = history.findById("wipe-mov-1").shouldBeRight(),
+        queryTitleSorted =
+            history
+                .query(HistoryFilter(sortBy = HistorySortField.TITLE, sortDir = HistorySortDirection.ASC))
+                .shouldBeRight()
+                .items
+                .map { it.id },
+        queryFiltered =
+            history
+                .query(HistoryFilter(mediaType = "movie", librarySectionKey = "1", streamDecision = "transcode", q = "am\u00e9lie"))
+                .shouldBeRight()
+                .items
+                .map { it.id },
+        recentByUser = history.listRecentByUser("u-1", limit = 10).shouldBeRight(),
+        seenDevice = history.hasUserSeenDevice("u-1", "mach-atv").shouldBeRight(),
+        mergeCandidate = history.findLatestMergeCandidate("srv-1", "u-1", "rk-mov", 0L, "mach-atv").shouldBeRight(),
+        byRatingKey = history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight(),
+        bySeries = history.summarizeSeriesByTitle("It\u2019s Always Sunny", serverId = "srv-1").shouldBeRight(),
+        latestByRk = history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight(),
+        showRecent = history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight(),
+        breakdown = history.summarizeUserPlaybackBreakdown(setOf("u-1"), serverId = "srv-1").shouldBeRight().toSet(),
+        bySection = history.summarizeByLibrarySection("srv-1").shouldBeRight(),
+        watchTimePlays = watchTime.toSet(),
+        statsRows = stats,
+        overviewRows = overview,
+        clientRows = clients.toSet(),
+        dailyMediaRows = dailyMedia,
+        dailyPlayback = history.aggregateDailyPlaybackStats("srv-1", fromMs = fromMs, toMs = toMs).shouldBeRight(),
+        dailyDimensions =
+            history
+                .aggregateDailyDimensionStats("srv-1", fromMs = fromMs, toMs = toMs, includeLibraries = true, includeClients = true)
+                .shouldBeRight(),
+        topMedia = history.aggregateTopMediaStats("srv-1", fromMs = fromMs, toMs = toMs, limit = 10).shouldBeRight(),
+        mostRewatched = history.aggregateMostRewatched("srv-1", fromMs = fromMs, toMs = toMs, limit = 10).shouldBeRight(),
+        topMusic = history.aggregateTopMusicStats("srv-1", fromMs = fromMs, toMs = toMs, limit = 10).shouldBeRight(),
+        highlightMovies = history.listPersonalMoviePlaysForHighlights("srv-1", setOf("u-1"), fromMs, toMs).shouldBeRight(),
+        patternPlays = history.listPersonalPlaysForPatterns(setOf("u-1"), fromMs, toMs).shouldBeRight(),
+        priorPlays = history.listPersonalPriorHistoryForPatterns(setOf("u-1"), toMs + 1L).shouldBeRight(),
+    )
+}
+
+private fun sampleLegacyWipeRecords(): List<PlaybackHistoryRecord> {
+    val movMeta =
+        MediaMetadataRecord(
+            ratingKey = "rk-mov",
+            mediaType = "movie",
+            title = "Am\u00e9lie",
+            year = 2001,
+            thumbPath = "/thumb/amelie",
+            librarySectionKey = "1",
+            durationMs = 7_200_000L,
+        )
+    val asciiMovMeta =
+        MediaMetadataRecord(
+            ratingKey = "rk-mov-2",
+            mediaType = "movie",
+            title = "Inception",
+            year = 2010,
+            thumbPath = "/thumb/inception",
+            librarySectionKey = "1",
+            durationMs = 8_880_000L,
+        )
+    val epMeta =
+        MediaMetadataRecord(
+            ratingKey = "rk-ep-1",
+            mediaType = "episode",
+            title = "Ep 1",
+            parentTitle = "Season 1",
+            grandparentTitle = "It\u2019s Always Sunny",
+            parentIndex = 1,
+            mediaIndex = 1,
+            year = 2005,
+            thumbPath = "/thumb/sunny",
+            librarySectionKey = "2",
+            durationMs = 1_800_000L,
+        )
+    val asciiEpMeta =
+        MediaMetadataRecord(
+            ratingKey = "rk-ep-2",
+            mediaType = "episode",
+            title = "Good News About Hell",
+            parentTitle = "Season 1",
+            grandparentTitle = "Severance",
+            parentIndex = 1,
+            mediaIndex = 1,
+            year = 2022,
+            thumbPath = "/thumb/severance",
+            librarySectionKey = "2",
+            durationMs = 3_400_000L,
+        )
+    val trkMeta = MediaMetadataRecord("rk-trk-1", "track", "Time", "Dark Side", "Pink Floyd", 1, 4, 1973, "/thumb/pf", "3", 413_000L)
+    val atv = PlayerRecord("Apple TV", "tvOS", "Plex for Apple TV", "mach-atv")
+    val web = PlayerRecord("Chrome", "Chrome", "Plex Web", "mach-web")
+    val tc =
+        StreamTechRecord(
+            streamDecision = "transcode",
+            videoDecision = "transcode",
+            audioDecision = "copy",
+            hwTranscode = true,
+            videoCodec = "hevc",
+            audioCodec = "eac3",
+            videoResolution = "4k",
+            transcodeVideoCodec = "h264",
+            container = "mkv",
+            transcodeContainer = "mp4",
+        )
+    fun play(
+        id: String,
+        media: MediaMetadataRecord,
+        startedAtMs: Long,
+        watchedSec: Int,
+        player: PlayerRecord,
+        tech: StreamTechRecord = StreamTechRecord("direct_play"),
+        cause: String? = null,
+    ) = sampleHistory(id = id, userId = "u-1", ratingKey = media.ratingKey, startedAtMs = startedAtMs, stoppedAtMs = startedAtMs + 60_000L)
+        .copy(
+            media = media,
+            watchedDurationSec = watchedSec,
+            isWatched = true,
+            completionPercent = 97.0,
+            player = player,
+            streamTech = tech,
+            primaryTranscodeCause = cause,
+            transcodeCauses = cause,
+        )
+    return listOf(
+        play("wipe-mov-1", movMeta, 1_750_000_000_000L, 7000, atv, tc, "video_codec"),
+        play("wipe-mov-2", movMeta.copy(thumbPath = null), 1_750_100_000_000L, 7000, atv),
+        play("wipe-mov-3", asciiMovMeta, 1_750_150_000_000L, 8800, atv),
+        play("wipe-ep-1", epMeta, 1_750_200_000_000L, 1700, web),
+        play("wipe-ep-2", epMeta.copy(thumbPath = null), 1_750_300_000_000L, 1700, web),
+        play("wipe-ep-3", asciiEpMeta, 1_750_350_000_000L, 3300, web),
+        play("wipe-trk-1", trkMeta, 1_750_400_000_000L, 413, web),
+    )
+}
+
+private fun FunSpecRootScope.historyLegacyColumnsWipedParityTests(ctxProvider: () -> ContractContext) {
+    context("Star Schema Slice 3A: zero read dependency on legacy playback_history columns") {
+        test("all reads, summaries, filters, and full rollup rebuild return identical results with all 35 legacy columns wiped") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            sampleLegacyWipeRecords().forEach { ctx.history.insert(it).shouldBeRight() }
+
+            val fromMs = 1_749_999_000_000L
+            val toMs = 1_750_500_000_000L
+            val before = captureStarSchemaReadSnapshot(ctx.history, fromMs, toMs)
+
+            // Overwrite all 35 legacy denormalized columns with NULL/garbage sentinels and force full rollup rebuild
+            val isPg = ctx.handle.dialect == DatabaseDialect.POSTGRES
+            val boolFalse = if (isPg) "FALSE" else "0"
+            ctx.handle.database
+                .exposedQuery("wipe_all_35_legacy_columns") {
+                    exec(
+                        """
+                        UPDATE playback_history SET
+                            media_type = '__LEGACY__', title = '__LEGACY__', parent_title = NULL,
+                            grandparent_title = NULL, parent_index = NULL, media_index = NULL,
+                            year = NULL, thumb_path = NULL, library_section_key = NULL, duration_ms = 0,
+                            stream_decision = '__LEGACY__', video_decision = NULL, audio_decision = NULL,
+                            hw_transcode = $boolFalse, video_codec = NULL, audio_codec = NULL,
+                            video_resolution = NULL, transcode_video_codec = NULL, transcode_audio_codec = NULL,
+                            transcode_video_resolution = NULL, container = NULL, transcode_container = NULL,
+                            subtitle_decision = NULL, subtitle_codec = NULL, audio_channels = NULL,
+                            transcode_audio_channels = NULL, hdr_tone_mapped = $boolFalse,
+                            server_transcode_reasons = NULL, primary_transcode_cause = NULL,
+                            transcode_causes = NULL, player_name = NULL, player_platform = NULL,
+                            normalized_platform = NULL, player_product = NULL, player_machine_id = NULL
+                        """.trimIndent(),
+                    )
+                    exec("DELETE FROM stats_rollup_state")
+                }.shouldBeRight()
+
+            ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe true
+            val after = captureStarSchemaReadSnapshot(ExposedPlaybackHistoryRepository(ctx.handle), fromMs, toMs)
+            after shouldBe before
+
+            // Verify recent-window scan (Phase 1), hybrid fallback, and pure dim-index fallback (Phase 2) match identically
+            val showKeys = listOf(normalizeShowKey("It\u2019s Always Sunny", "Ep 1"), normalizeShowKey("Severance", "Good News About Hell"))
+            val movieKeys = listOf(normalizeMovieKey("Am\u00e9lie", 2001), normalizeMovieKey("Inception", 2010))
+            val scope = StatsQueryScope(serverId = "srv-1", userIds = null, fromMs = fromMs, toMs = toMs)
+            ctx.handle.database
+                .exposedReadQuery("verify_dim_metadata_lookup_modes") {
+                    val jdbc = connection.connection as java.sql.Connection
+                    val showsFull = lookupLatestShowMetadataFromDims(jdbc, scope, showKeys, recentScanLimit = 2_500)
+                    val showsHybrid = lookupLatestShowMetadataFromDims(jdbc, scope, showKeys, recentScanLimit = 2)
+                    val showsDimOnly = lookupLatestShowMetadataFromDims(jdbc, scope, showKeys, recentScanLimit = 0)
+                    showsHybrid shouldBe showsFull
+                    showsDimOnly shouldBe showsFull
+                    showsFull[showKeys[0]]?.thumbPath shouldBe "/thumb/sunny"
+                    showsFull[showKeys[1]]?.thumbPath shouldBe "/thumb/severance"
+
+                    val moviesFull = lookupLatestMovieMetadataFromDims(jdbc, scope, movieKeys, recentScanLimit = 2_500)
+                    val moviesHybrid = lookupLatestMovieMetadataFromDims(jdbc, scope, movieKeys, recentScanLimit = 2)
+                    val moviesDimOnly = lookupLatestMovieMetadataFromDims(jdbc, scope, movieKeys, recentScanLimit = 0)
+                    moviesHybrid shouldBe moviesFull
+                    moviesDimOnly shouldBe moviesFull
+                    moviesFull[movieKeys[0]]?.thumbPath shouldBe "/thumb/amelie"
+                    moviesFull[movieKeys[1]]?.thumbPath shouldBe "/thumb/inception"
+                }.shouldBeRight()
         }
     }
 }

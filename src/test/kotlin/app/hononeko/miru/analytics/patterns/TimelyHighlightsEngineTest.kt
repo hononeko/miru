@@ -815,4 +815,66 @@ class TimelyHighlightsEngineTest :
                 dedupeKeyOf = { it.resolvedDedupeKey() },
             ).shouldBeEmpty()
         }
+
+        test("deduplicates year-tagged movies consistently between explicit dedupeKey and mediaRef fallback during rotation") {
+            val today = LocalDate.of(2026, 10, 15)
+            // Halloween (1978) triggers seasonal Last Halloween (explicit dedupeKey with year)
+            // AND evergreen Night Owl (dedupeKey = null, mediaRef with year = 1978)
+            val plays =
+                listOf(
+                    timelyPlay("rk-h1", "Halloween", "2025-10-31T21:00:00Z", year = 1978),
+                    // 02:30 EDT = 06:30 UTC -> triggers NightOwlDetector on Halloween (1978)
+                    timelyPlay("rk-h1", "Halloween", "2026-10-14T06:30:00Z", year = 1978, bandwidthKbps = 45_000),
+                    // Additional plays so DataStreamed qualifies as an alternative evergreen backfill
+                    timelyPlay("rk-m2", "Alien", "2026-10-13T18:00:00Z", year = 1979, bandwidthKbps = 45_000),
+                )
+            val ctx = TimelyHighlightsContext(today = today, timeZone = nyZone, allPlays = plays)
+            val pool = engine.evaluatePools(ctx)
+            pool.seasonalCandidates.any { it.kind == "timely_halloween_last_year" } shouldBe true
+            pool.evergreenCandidates.any { it.kind == "night_owl" } shouldBe true
+
+            for (day in 1..40) {
+                val seed = highlightsRotationSeed("account:alice", "2026:halloween", "2026-10-$day")
+                val res = engine.evaluate(ctx, rotationSeed = seed)
+                res.patterns.first().kind shouldBe "timely_halloween_last_year"
+                // Night Owl on the exact same movie "Halloween (1978)" must NEVER co-appear with Last Halloween
+                res.patterns.none { it.kind == "night_owl" } shouldBe true
+            }
+
+            // Distinct movies sharing a title across different years must keep distinct dedupe keys
+            val dune1984 =
+                WrappedPatternCandidate(
+                    id = "c1",
+                    kind = "night_owl",
+                    family = PatternFamily.HABITS,
+                    surpriseScore = 85.0,
+                    headline = "Dune 1984",
+                    subtitle = "1984",
+                    metricLabel = "1984",
+                    mediaRef = WrappedPatternMediaRef("srv-1", "rk-1984", "movie", "Dune", 1984),
+                )
+            val dune2021 =
+                WrappedPatternCandidate(
+                    id = "c2",
+                    kind = "dust_collector",
+                    family = PatternFamily.LIBRARY_ERA,
+                    surpriseScore = 84.0,
+                    headline = "Dune 2021",
+                    subtitle = "2021",
+                    metricLabel = "2021",
+                    mediaRef = WrappedPatternMediaRef("srv-1", "rk-2021", "movie", "Dune", 2021),
+                )
+            val bothDunes =
+                selectStratifiedHighlights(
+                    seasonalCandidates = emptyList(),
+                    evergreenCandidates = listOf(dune1984, dune2021),
+                    maxCards = 3,
+                    rotationSeed = 123L,
+                    idOf = { it.id },
+                    familyOf = { it.family.code },
+                    scoreOf = { it.surpriseScore },
+                    dedupeKeyOf = { it.resolvedDedupeKey() },
+                )
+            bothDunes.map { it.id } shouldBe listOf("c1", "c2")
+        }
     })

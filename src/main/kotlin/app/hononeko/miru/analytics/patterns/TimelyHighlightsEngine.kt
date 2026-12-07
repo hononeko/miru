@@ -1510,6 +1510,7 @@ private fun detectFreshSeriesStart(
         subtitle = "Started $count brand-new series across past Springs including ${sample.joinToString(", ")}",
         metricLabel = "$count new series",
         mediaRef = rep.toMediaRef(),
+        dedupeKey = "timely_spring_fresh_series:$count",
     )
 }
 
@@ -1872,6 +1873,7 @@ private fun detectDecemberBingeDay(
         subtitle = "Logged $hours across ${plays.size} plays on $dateLabel",
         metricLabel = "$hours • ${plays.size} plays",
         mediaRef = rep.toMediaRef(),
+        dedupeKey = "timely_festive_dec_binge:$date",
     )
 }
 
@@ -1958,6 +1960,7 @@ private fun detectHalloweenWeekMoviePeak(
         subtitle = "Finished $count movies during Oct 25–Nov 1, $year including ${sample.joinToString(", ")}",
         metricLabel = "$count movies",
         mediaRef = rep.toMediaRef(),
+        dedupeKey = "timely_halloween_week_peak:$year",
     )
 }
 
@@ -2122,6 +2125,7 @@ private fun detectBest24hMarathon(
         subtitle = "Watched ${bestTitles.take(MAX_SAMPLE_TITLES).joinToString(", ")} $contextLabel",
         metricLabel = "$bestCount movies • ${hours}h",
         mediaRef = bestFirst?.toMediaRef(),
+        dedupeKey = "$idPrefix:$bestCount",
     )
 }
 

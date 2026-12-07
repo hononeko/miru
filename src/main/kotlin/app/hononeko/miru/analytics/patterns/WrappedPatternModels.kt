@@ -156,6 +156,17 @@ data class WrappedPatternMediaRef(
     val thumbPath: String? = null,
 )
 
+internal fun resolvedMediaDedupeKey(
+    mediaType: String,
+    title: String,
+    year: Int?,
+): String =
+    if (mediaType.equals("movie", ignoreCase = true)) {
+        "movie:${normalizeMovieKey(title, year)}"
+    } else {
+        "${mediaType.lowercase()}:${title.trim().lowercase()}"
+    }
+
 data class WrappedPatternCandidate(
     val id: String,
     val kind: String,
@@ -166,13 +177,13 @@ data class WrappedPatternCandidate(
     val subtitle: String,
     val metricLabel: String,
     val mediaRef: WrappedPatternMediaRef? = null,
-    /** Optional explicit deduplication key; falls back to normalized `(mediaType, title)` of [mediaRef]. */
+    /** Optional explicit deduplication key; falls back to normalized `(mediaType, title, year)` of [mediaRef]. */
     val dedupeKey: String? = null,
     val eyebrow: String? = null,
 ) {
     fun resolvedDedupeKey(): String? =
         dedupeKey
-            ?: mediaRef?.let { "${it.mediaType.lowercase()}:${it.title.trim().lowercase()}" }
+            ?: mediaRef?.let { resolvedMediaDedupeKey(it.mediaType, it.title, it.year) }
 }
 
 fun interface WrappedPatternDetector {

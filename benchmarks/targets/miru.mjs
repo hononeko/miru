@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { chmodSync, readFileSync } from 'node:fs';
+import { chmodSync, closeSync, openSync, readFileSync, readSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { DEFAULTS, REPO_ROOT } from '../lib/config.mjs';
 import {
@@ -100,6 +100,7 @@ export async function startMiruPostgresCompanion(docker) {
 	docker.runDetached('miru-bench-pg', [
 		'--network',
 		docker.networkName,
+		'--shm-size=512m',
 		'-e',
 		'POSTGRES_DB=miru',
 		'-e',
@@ -194,7 +195,143 @@ export async function loginAndSetupMiru(miruUrl) {
 	return { cookieValue, apiKey: keyBody.rawKey };
 }
 
+const CHUNKED_IMPORT_THRESHOLD_BYTES = 200 * 1024 * 1024; // Switch to chunked API before legacy 256 MiB multipart cap
+
+async function importTautulliToMiruChunked(miruUrl, apiKey, dbPath, fileSize) {
+	const t0 = performance.now();
+	const createResp = await fetch(`${miruUrl}/api/v1/admin/imports/tautulli/uploads`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			'X-Api-Key': apiKey
+		},
+		body: JSON.stringify({
+			fileName: 'tautulli.db',
+			contentEncoding: 'identity',
+			totalSizeBytes: fileSize
+		})
+	});
+	const createText = await createResp.text();
+	if (createResp.status !== 201) {
+		throw new Error(`Miru create staged upload failed HTTP ${createResp.status}: ${createText}`);
+	}
+	const { uploadId, maxChunkBytes } = JSON.parse(createText);
+	const chunkSize = Math.min(Number(maxChunkBytes) || 8 * 1024 * 1024, 8 * 1024 * 1024);
+
+	console.log(
+		`  [import] Miru (${miruUrl}) staging ${(fileSize / 1024 ** 2).toFixed(1)} MiB via chunked upload (${uploadId})...`
+	);
+
+	const fd = openSync(dbPath, 'r');
+	try {
+		const buf = Buffer.allocUnsafe(chunkSize);
+		let offset = 0;
+		let chunkIndex = 0;
+		while (offset < fileSize) {
+			const toRead = Math.min(chunkSize, fileSize - offset);
+			const bytesRead = readSync(fd, buf, 0, toRead, offset);
+			if (bytesRead <= 0) break;
+			const payload = buf.subarray(0, bytesRead);
+			const chunkResp = await fetch(`${miruUrl}/api/v1/admin/imports/tautulli/uploads/${uploadId}/chunks/${chunkIndex}`, {
+				method: 'PUT',
+				headers: {
+					'Content-Type': 'application/octet-stream',
+					'X-Api-Key': apiKey
+				},
+				body: payload
+			});
+			if (!chunkResp.ok) {
+				throw new Error(
+					`Miru upload chunk #${chunkIndex} failed HTTP ${chunkResp.status}: ${await chunkResp.text()}`
+				);
+			}
+			offset += bytesRead;
+			chunkIndex += 1;
+		}
+	} finally {
+		closeSync(fd);
+	}
+
+	const finResp = await fetch(`${miruUrl}/api/v1/admin/imports/tautulli/uploads/${uploadId}/finalize`, {
+		method: 'POST',
+		headers: { 'X-Api-Key': apiKey }
+	});
+	const finText = await finResp.text();
+	if (!finResp.ok) {
+		throw new Error(`Miru finalize upload failed HTTP ${finResp.status}: ${finText}`);
+	}
+	const uploadMs = performance.now() - t0;
+
+	const tImport0 = performance.now();
+	const runResp = await fetch(`${miruUrl}/api/v1/admin/imports/tautulli/uploads/${uploadId}/run`, {
+		method: 'POST',
+		headers: {
+			'Content-Type': 'application/json',
+			'X-Api-Key': apiKey
+		},
+		body: JSON.stringify({ dryRun: false })
+	});
+	const runText = await runResp.text();
+	if (runResp.status !== 202) {
+		throw new Error(`Miru start import job failed HTTP ${runResp.status}: ${runText}`);
+	}
+	const { jobId } = JSON.parse(runText);
+	console.log(
+		`  [import] Miru (${miruUrl}) staged in ${(uploadMs / 1000).toFixed(2)}s; polling job ${jobId}...`
+	);
+
+	const deadline = performance.now() + 60 * 60 * 1000; // 60 min ceiling for huge datasets
+	let lastLogAt = performance.now();
+	let finalJob = null;
+	while (performance.now() < deadline) {
+		const jobResp = await fetch(`${miruUrl}/api/v1/admin/imports/tautulli/jobs/${jobId}`, {
+			headers: { 'X-Api-Key': apiKey }
+		});
+		if (!jobResp.ok) {
+			throw new Error(`Miru poll import job failed HTTP ${jobResp.status}: ${await jobResp.text()}`);
+		}
+		const job = await jobResp.json();
+		if (job.status === 'COMPLETED') {
+			finalJob = job;
+			break;
+		}
+		if (job.status === 'FAILED') {
+			throw new Error(`Miru async import job ${jobId} failed: ${JSON.stringify(job.error ?? job)}`);
+		}
+		const now = performance.now();
+		if (now - lastLogAt >= 10_000) {
+			const p = job.progress ?? {};
+			console.log(
+				`  [import] Miru (${miruUrl}) progress: phase=${p.phase} read=${p.rowsRead ?? 0} imported=${p.historyImported ?? 0} (${((now - tImport0) / 1000).toFixed(1)}s)`
+			);
+			lastLogAt = now;
+		}
+		await sleep(500);
+	}
+	if (!finalJob) {
+		throw new Error(`Timed out waiting for Miru import job ${jobId}`);
+	}
+
+	const importMs = performance.now() - tImport0;
+	const elapsedMs = performance.now() - t0;
+	const body = finalJob.report;
+	console.log(
+		`  [import] Miru (${miruUrl}) imported via chunked job in ${elapsedMs.toFixed(1)}ms (upload=${uploadMs.toFixed(1)}ms, import=${importMs.toFixed(1)}ms):`,
+		JSON.stringify(body)
+	);
+	return {
+		elapsedMs: Number(elapsedMs.toFixed(1)),
+		uploadMs: Number(uploadMs.toFixed(1)),
+		importMs: Number(importMs.toFixed(1)),
+		summary: body
+	};
+}
+
 export async function importTautulliToMiru(miruUrl, apiKey, dbPath) {
+	const fileSize = statSync(dbPath).size;
+	if (fileSize > CHUNKED_IMPORT_THRESHOLD_BYTES) {
+		return importTautulliToMiruChunked(miruUrl, apiKey, dbPath, fileSize);
+	}
 	const fileBytes = readFileSync(dbPath);
 	const form = new FormData();
 	form.append('file', new Blob([fileBytes], { type: 'application/octet-stream' }), 'tautulli.db');

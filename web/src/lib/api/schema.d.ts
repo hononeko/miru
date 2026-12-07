@@ -1057,7 +1057,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Proxy media thumbnail artwork from the media server */
+        /**
+         * Proxy media thumbnail artwork from the media server
+         * @description Enforces shared-library RBAC before checking Miru's L1/L2 artwork caches. Supports `Accept: image/webp` content negotiation (`Vary: Accept`), server-side dimension bucketing (`160, 320, 640, 960, 1280`) with local downscaling when available, strong `ETag` revalidation (`304 Not Modified`), and private browser caching (`Cache-Control: private, max-age=31536000, immutable` when `?v=` is supplied).
+         */
         get: operations["getMediaThumb"];
         put?: never;
         post?: never;
@@ -1074,7 +1077,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Proxy media background art from the media server */
+        /**
+         * Proxy media background art from the media server
+         * @description Enforces shared-library RBAC before checking Miru's L1/L2 artwork caches. Supports `Accept: image/webp` content negotiation (`Vary: Accept`), server-side dimension bucketing (`160, 320, 640, 960, 1280`) with local downscaling when available, strong `ETag` revalidation (`304 Not Modified`), and private browser caching (`Cache-Control: private, max-age=31536000, immutable` when `?v=` is supplied).
+         */
         get: operations["getMediaArt"];
         put?: never;
         post?: never;
@@ -1093,7 +1099,7 @@ export interface paths {
         };
         /**
          * Proxy user avatar from the media server or allowlisted HTTPS avatar host
-         * @description For a media user id, returns that media user's avatar from its server. For a Miru account id, returns the account's own uploaded or imported avatar, else its first linked media user's avatar.
+         * @description For a media user id, returns that media user's avatar from its server. For a Miru account id, returns the account's own uploaded or imported avatar, else its first linked media user's avatar. Supports `Accept: image/webp` content negotiation (`Vary: Accept`), strong `ETag` revalidation (`304 Not Modified`), and private browser caching (`Cache-Control: private, max-age=31536000, immutable` when `?v=` is supplied).
          */
         get: operations["getUserAvatar"];
         put?: never;
@@ -1319,7 +1325,7 @@ export interface paths {
         };
         /**
          * Retrieve calendar-gated Timely Personal Highlights for the authenticated viewer
-         * @description Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards aggregated across all linked media servers, along with Year in Review spotlight season flags. Strictly personal — returns empty `patterns` for unlinked accounts or when `AUTH_MODE=NONE`.
+         * @description Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards aggregated across all linked media servers, along with Year in Review spotlight season flags. When more than 3 highlights qualify, applies deterministic daily score-weighted rotation in the viewer's timezone while strictly preserving seasonal/holiday priority ahead of general/evergreen highlights (backfilling remaining slots from evergreen when 1–2 seasonal highlights qualify). Strictly personal — returns empty `patterns` for unlinked accounts or when `AUTH_MODE=NONE` without linked media users.
          */
         get: operations["getCurrentPersonalHighlights"];
         put?: never;
@@ -1610,7 +1616,7 @@ export interface components {
             status: string;
             /** @example miru */
             service: string;
-            /** @example 1.0.0 */
+            /** @example 2.0.0 */
             version: string;
         };
         DependencyCheckStatus: {
@@ -4026,6 +4032,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Too many OIDC login attempts from this client IP */
+            429: {
+                headers: {
+                    /** @description Seconds until the client may retry */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description OIDC discovery metadata unavailable */
             502: {
                 headers: {
@@ -4085,6 +4102,17 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Too many OIDC callback attempts from this client IP */
+            429: {
+                headers: {
+                    /** @description Seconds until the client may retry */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description OIDC token exchange, verification, or discovery failed */
             502: {
                 headers: {
@@ -4105,9 +4133,11 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to OIDC end_session_endpoint or /login */
+            /** @description Redirect to OIDC end_session_endpoint or /login with private browser cache cleared */
             302: {
                 headers: {
+                    /** @description Emits `"cache"` so private artwork cached by the browser is cleared on sign-out */
+                    "Clear-Site-Data"?: string;
                     [name: string]: unknown;
                 };
                 content?: never;
@@ -4515,6 +4545,17 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            /** @description Too many password change attempts from this client IP or account */
+            429: {
+                headers: {
+                    /** @description Seconds until the client may retry */
+                    "Retry-After"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
         };
     };
     listAccounts: {
@@ -7193,7 +7234,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Requested slug is already in use by another media server */
+            /** @description Active server cap (MIRU_MAX_MEDIA_SERVERS) reached, server is env-managed, or requested slug is already in use by another media server */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7358,6 +7399,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     updateAdminServer: {
@@ -7420,7 +7462,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Slug is already in use by another media server */
+            /** @description Server is env-managed or requested slug is already in use by another media server */
             409: {
                 headers: {
                     [name: string]: unknown;
@@ -7430,6 +7472,7 @@ export interface operations {
                 };
             };
             413: components["responses"]["PayloadTooLarge"];
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     getMediaDetails: {

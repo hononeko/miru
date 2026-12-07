@@ -1,7 +1,7 @@
 openapi: 3.1.0
 info:
   title: Miru API
-  version: 1.0.0
+  version: 2.0.0
   description: >-
     Lightweight media server telemetry, live stream monitor, playback history tracker,
     and library analytics API. See https://github.com/hononeko/miru/blob/main/docs/compatibility.md
@@ -18,7 +18,7 @@ tags:
   - name: System
     description: Liveness, readiness, and API contract endpoints
   - name: Auth
-    description: Local authentication, first-run admin setup, and session management
+    description: Local authentication, OIDC SSO, first-run admin setup, and session management
   - name: Admin
     description: Administrator-only account, media user linking, and API key management
   - name: Artwork
@@ -39,7 +39,7 @@ tags:
   - name: Servers
     description: Configured media server metadata, connection health, and WebSocket readiness
   - name: Tautulli
-    description: The part of Tautulli's API that Kometa and similar tools use (ENABLE_TAUTULLI_COMPAT_API)
+    description: Per-Plex-server Tautulli API v2 compatibility under /tautulli/{serverRef}/api/v2 (ENABLE_TAUTULLI_COMPAT_API)
 paths:
   /healthz:
     get:
@@ -139,6 +139,17 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Too many OIDC login attempts from this client IP
+          headers:
+            Retry-After:
+              description: Seconds until the client may retry
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: OIDC discovery metadata unavailable
           content:
@@ -193,6 +204,17 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Too many OIDC callback attempts from this client IP
+          headers:
+            Retry-After:
+              description: Seconds until the client may retry
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: OIDC token exchange, verification, or discovery failed
           content:
@@ -207,7 +229,12 @@ paths:
       summary: Invalidate Miru session and redirect to OIDC RP-Initiated Logout endpoint if configured
       responses:
         '302':
-          description: Redirect to OIDC end_session_endpoint or /login
+          description: Redirect to OIDC end_session_endpoint or /login with private browser cache cleared
+          headers:
+            Clear-Site-Data:
+              description: Emits `"cache"` so private artwork cached by the browser is cleared on sign-out
+              schema:
+                type: string
 
   /api/v1/auth/setup:
     post:
@@ -551,6 +578,17 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          description: Too many password change attempts from this client IP or account
+          headers:
+            Retry-After:
+              description: Seconds until the client may retry
+              schema:
+                type: string
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/admin/accounts:
     get:
@@ -2884,7 +2922,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Requested slug is already in use by another media server
+          description: Active server cap (MIRU_MAX_MEDIA_SERVERS) reached, server is env-managed, or requested slug is already in use by another media server
           content:
             application/problem+json:
               schema:
@@ -3018,13 +3056,15 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '409':
-          description: Slug is already in use by another media server
+          description: Server is env-managed or requested slug is already in use by another media server
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
     delete:
       tags: [Admin, Servers]
       operationId: removeAdminServer
@@ -3076,6 +3116,8 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/media/{ratingKey}:
     get:
@@ -3151,6 +3193,11 @@ paths:
       tags: [Artwork]
       operationId: getMediaThumb
       summary: Proxy media thumbnail artwork from the media server
+      description: >-
+        Enforces shared-library RBAC before checking Miru's L1/L2 artwork caches. Supports `Accept: image/webp`
+        content negotiation (`Vary: Accept`), server-side dimension bucketing (`160, 320, 640, 960, 1280`) with
+        local downscaling when available, strong `ETag` revalidation (`304 Not Modified`), and private browser
+        caching (`Cache-Control: private, max-age=31536000, immutable` when `?v=` is supplied).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -3259,6 +3306,11 @@ paths:
       tags: [Artwork]
       operationId: getMediaArt
       summary: Proxy media background art from the media server
+      description: >-
+        Enforces shared-library RBAC before checking Miru's L1/L2 artwork caches. Supports `Accept: image/webp`
+        content negotiation (`Vary: Accept`), server-side dimension bucketing (`160, 320, 640, 960, 1280`) with
+        local downscaling when available, strong `ETag` revalidation (`304 Not Modified`), and private browser
+        caching (`Cache-Control: private, max-age=31536000, immutable` when `?v=` is supplied).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -3370,6 +3422,9 @@ paths:
       description: >-
         For a media user id, returns that media user's avatar from its server. For a Miru account id,
         returns the account's own uploaded or imported avatar, else its first linked media user's avatar.
+        Supports `Accept: image/webp` content negotiation (`Vary: Accept`), strong `ETag` revalidation
+        (`304 Not Modified`), and private browser caching (`Cache-Control: private, max-age=31536000, immutable`
+        when `?v=` is supplied).
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -4260,7 +4315,13 @@ paths:
       tags: [Stats]
       operationId: getCurrentPersonalHighlights
       summary: Retrieve calendar-gated Timely Personal Highlights for the authenticated viewer
-      description: Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards aggregated across all linked media servers, along with Year in Review spotlight season flags. Strictly personal — returns empty `patterns` for unlinked accounts or when `AUTH_MODE=NONE`.
+      description: >-
+        Returns up to 3 timely holiday, astronomical season-start, or evergreen rolling personal highlight cards
+        aggregated across all linked media servers, along with Year in Review spotlight season flags. When more
+        than 3 highlights qualify, applies deterministic daily score-weighted rotation in the viewer's timezone
+        while strictly preserving seasonal/holiday priority ahead of general/evergreen highlights (backfilling
+        remaining slots from evergreen when 1–2 seasonal highlights qualify). Strictly personal — returns empty
+        `patterns` for unlinked accounts or when `AUTH_MODE=NONE` without linked media users.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -5408,7 +5469,7 @@ components:
           example: miru
         version:
           type: string
-          example: 1.0.0
+          example: 2.0.0
 
     DependencyCheckStatus:
       type: object

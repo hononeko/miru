@@ -2,9 +2,10 @@ import http from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { WebSocketServer, type WebSocket } from 'ws';
 
-// Valid 1x1 transparent PNG
-const ONE_BY_ONE_PNG = Buffer.from(
-	'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=',
+// Valid 160x240 PNG matching the smallest canonical artwork bucket so density-corrected
+// `naturalWidth` stays non-zero when `<img srcset="... 160w" sizes="70px">` loads in Chromium.
+const MOCK_ARTWORK_PNG = Buffer.from(
+	'iVBORw0KGgoAAAANSUhEUgAAAKAAAADwCAYAAACHQW/aAAABx0lEQVR42u3SMQ0AAAjAMJTwowH/ukAGCelRA8siqweuhAgYEAOCATEgGBADggExIBgQA4IBMSAYEAOCATEgGBADggExIBgQA4IBMSAYEAOCATEgGBADggExIAYUAgNiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAyIAUXAgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMiAHBgBgQDIgBwYAYEAyIATEgGBADggExIBgQA4IBMSAYEAOCATEgGBADggExIBgQA4IBMSAYEAOCATEgGBADggExIBgQA4IBMSAGBANiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAwIAYEA2JAMCAGBANiQDAgBgQDYkAMKAIGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMCAbEgGBADAgGxIBgQAwIBsSAYEAMiAHBgBgQDIgBwYAYEAyIAcGAGBAMyCcLEc6jMBatYdQAAAAASUVORK5CYII=',
 	'base64'
 );
 
@@ -1051,18 +1052,18 @@ export async function startMockPlexServer(options: MockPlexOptions = {}): Promis
 			}
 			res.writeHead(200, {
 				'Content-Type': 'image/png',
-				'Content-Length': ONE_BY_ONE_PNG.length
+				'Content-Length': MOCK_ARTWORK_PNG.length
 			});
-			res.end(ONE_BY_ONE_PNG);
+			res.end(MOCK_ARTWORK_PNG);
 			return;
 		}
 
 		if (/^\/library\/metadata\/[^/]+\/(thumb|art)$/.test(pathname)) {
 			res.writeHead(200, {
 				'Content-Type': 'image/png',
-				'Content-Length': ONE_BY_ONE_PNG.length
+				'Content-Length': MOCK_ARTWORK_PNG.length
 			});
-			res.end(ONE_BY_ONE_PNG);
+			res.end(MOCK_ARTWORK_PNG);
 			return;
 		}
 

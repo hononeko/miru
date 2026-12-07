@@ -7,7 +7,7 @@ From 1.0.0 on, Miru follows [semantic versioning](https://semver.org/). Anything
 - **REST API:** the endpoints under `/api/v1`, `/healthz` and `/readyz` as described by [`openapi.yaml`](../src/main/resources/openapi/openapi.yaml), which Miru serves at `/api/v1/openapi.yaml`: paths, parameters, fields and enum values.
 - **API authentication:** the `X-Api-Key` and `Authorization: Bearer` headers.
 - **Errors:** the Problem Details format and its `type` URIs under `https://miru.hononeko.app/errors/`.
-- **Live updates:** the events on `/api/v1/streams/events` (`snapshot`, `session_started`, `session_updated`, `session_stopped` and `heartbeat`) and their data.
+- **Live updates:** the events on `/api/v1/streams/events` (`snapshot`, `session_started`, `session_updated`, `session_stopped`, `server_status` and `heartbeat`) and their data.
 - **Webhooks:** the events, headers, signature and payloads in [webhooks.md](webhooks.md).
 - **Configuration:** the [environment variables](environment-variables.md) and the keys in [`application.conf`](../src/main/resources/application.conf).
 

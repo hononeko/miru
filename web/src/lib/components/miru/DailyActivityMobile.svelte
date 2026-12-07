@@ -1,7 +1,7 @@
 <script lang="ts">
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
-	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsRange } from '$api/types';
+	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -9,12 +9,12 @@
 	import { serversStore } from '$stores/servers.svelte';
 	import {
 		cn,
-		formatCalendarDate,
-		formatCalendarMonthDay,
+		formatActivityBucketHeading,
+		formatActivityBucketShort,
 		formatCount,
 		formatDurationSec,
 		mediaUserLabel,
-		zonedDateBoundsMs
+		zonedDateRangeBoundsMs
 	} from '$lib/utils';
 
 	export interface ViewerLegendEntry {
@@ -28,6 +28,7 @@
 		peakDay: DailyPlayStatDto | null;
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
+		granularity?: StatsGranularity;
 		legend: ViewerLegendEntry[];
 		colorMap: Map<string, string>;
 		otherColorClass: string;
@@ -47,6 +48,7 @@
 		peakDay,
 		range,
 		metric,
+		granularity = 'day',
 		legend,
 		colorMap,
 		otherColorClass,
@@ -63,6 +65,7 @@
 
 	const WINDOW_SIZE = 7;
 	const WEEKDAY_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
+	const MONTH_SHORT = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 
 	let windowEnd = $state(0);
 	let selectedDate = $state<string | null>(null);
@@ -72,15 +75,19 @@
 		return metric === 'duration' ? day.watchDurationSec : day.playCount;
 	}
 
-	function dayHistoryHref(isoDate: string): string {
+	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
 		const params = new URLSearchParams();
-		const bounds = zonedDateBoundsMs(isoDate, timeZone ?? preferencesStore.prefs.timeZone ?? 'UTC');
+		const bounds = zonedDateRangeBoundsMs(
+			bucket.date,
+			bucket.endDate,
+			timeZone ?? preferencesStore.prefs.timeZone ?? 'UTC'
+		);
 		if (bounds) {
-			params.set('from', new Date(bounds.startOfDayMs).toISOString());
-			params.set('to', new Date(bounds.endOfDayMs).toISOString());
+			params.set('from', new Date(bounds.fromMs).toISOString());
+			params.set('to', new Date(bounds.toMs).toISOString());
 		} else {
-			params.set('from', `${isoDate}T00:00:00.000Z`);
-			params.set('to', `${isoDate}T23:59:59.999Z`);
+			params.set('from', `${bucket.date}T00:00:00.000Z`);
+			params.set('to', `${bucket.endDate ?? bucket.date}T23:59:59.999Z`);
 		}
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
@@ -104,16 +111,33 @@
 		return normalized ? normalized.charAt(0).toUpperCase() + normalized.slice(1) : 'Media';
 	}
 
-	function shortWeekday(isoDate: string): string {
+	function bucketTickLabels(isoDate: string): { primary: string; secondary: string } {
 		const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec(isoDate);
-		if (!m) return '';
-		const dow = new Date(Date.UTC(Number(m[1]), Number(m[2]) - 1, Number(m[3]))).getUTCDay();
-		return WEEKDAY_SHORT[dow] ?? '';
+		if (!m) return { primary: isoDate, secondary: '' };
+		const year = Number(m[1]);
+		const month = Number(m[2]);
+		const day = Number(m[3]);
+		if (granularity === 'month') {
+			return { primary: MONTH_SHORT[month - 1] ?? m[2], secondary: `'${m[1].slice(2)}` };
+		}
+		if (granularity === 'week') {
+			return { primary: m[3], secondary: MONTH_SHORT[month - 1] ?? m[2] };
+		}
+		const dow = new Date(Date.UTC(year, month - 1, day)).getUTCDay();
+		return { primary: m[3], secondary: WEEKDAY_SHORT[dow] ?? '' };
 	}
 
-	function shortDayNumber(isoDate: string): string {
-		return isoDate.slice(8, 10) || isoDate;
-	}
+	const chartTitle = $derived.by(() => {
+		const unit = granularity === 'month' ? 'Month' : granularity === 'week' ? 'Week' : 'Day';
+		return `${metric === 'duration' ? 'Watch Time' : 'Plays'} Per ${unit}`;
+	});
+	const chartAriaLabel = $derived.by(() => {
+		const unit = granularity === 'month' ? 'month' : granularity === 'week' ? 'week' : 'day';
+		return `${metric === 'duration' ? 'Watch time' : 'Plays'} per ${unit}`;
+	});
+	const windowUnitPlural = $derived(
+		granularity === 'month' ? 'months' : granularity === 'week' ? 'weeks' : 'days'
+	);
 
 	function defaultSelectedInSlice(slice: DailyPlayStatDto[]): string | null {
 		for (let i = slice.length - 1; i >= 0; i--) {
@@ -165,8 +189,10 @@
 		const first = visibleDays[0];
 		const last = visibleDays.at(-1);
 		if (!first || !last) return '';
-		if (first.date === last.date) return formatCalendarMonthDay(first.date, dateFormat);
-		return `${formatCalendarMonthDay(first.date, dateFormat)} – ${formatCalendarMonthDay(last.date, dateFormat)}`;
+		const firstLabel = formatActivityBucketShort(first, granularity, dateFormat);
+		if (first.date === last.date) return firstLabel;
+		const lastLabel = formatActivityBucketShort(last, granularity, dateFormat);
+		return `${firstLabel} – ${lastLabel}`;
 	});
 
 	function stepWindow(delta: number) {
@@ -222,7 +248,7 @@
 	<div class="flex flex-col gap-1.5">
 		<div class="flex items-center justify-between gap-2">
 			<h3 class="font-heading text-sm font-semibold text-fg-primary">
-				{metric === 'duration' ? 'Watch Time Per Day' : 'Plays Per Day'} ({range})
+				{chartTitle} ({range})
 			</h3>
 			{#if legend.length > 1}
 				<button
@@ -246,7 +272,7 @@
 				metric === 'duration'
 					? formatDurationSec(peakDay.watchDurationSec)
 					: formatCount(peakDay.playCount, 'play', 'plays')}
-			{@const peakDateShort = formatCalendarMonthDay(peakDay.date, dateFormat)}
+			{@const peakDateShort = formatActivityBucketShort(peakDay, granularity, dateFormat)}
 			<div class="flex items-center justify-between gap-2 text-xs">
 				{#if !peakInCurrentWindow}
 					<button
@@ -304,7 +330,7 @@
 					type="button"
 					disabled={!canPrev}
 					onclick={() => stepWindow(-WINDOW_SIZE)}
-					aria-label="Previous 7 days"
+					aria-label={`Previous ${WINDOW_SIZE} ${windowUnitPlural}`}
 					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronLeft class="h-4 w-4" />
@@ -316,7 +342,7 @@
 					type="button"
 					disabled={!canNext}
 					onclick={() => stepWindow(WINDOW_SIZE)}
-					aria-label="Next 7 days"
+					aria-label={`Next ${WINDOW_SIZE} ${windowUnitPlural}`}
 					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronRight class="h-4 w-4" />
@@ -350,7 +376,7 @@
 				{#key `${effectiveStart}-${effectiveEnd}`}
 					<div
 						role="group"
-						aria-label={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
+						aria-label={chartAriaLabel}
 						class={cn(
 							'relative z-[1] grid h-36 grid-cols-7 gap-1.5 py-1',
 							pageDirection === 'left'
@@ -365,14 +391,13 @@
 							{@const isSelected = selectedDay?.date === day.date}
 							{@const isPeak = !byViewer && peakDay?.date === day.date && val > 0}
 							{@const segments = buildSegments(day)}
-							{@const formattedDate = formatCalendarDate(day.date, dateFormat)}
-							{@const dayNum = shortDayNumber(day.date)}
-							{@const weekday = shortWeekday(day.date)}
+							{@const formattedDate = formatActivityBucketHeading(day, granularity, dateFormat)}
+							{@const ticks = bucketTickLabels(day.date)}
 							{@const playsText = formatCount(day.playCount, 'play', 'plays')}
 							<button
 								type="button"
 								aria-pressed={isSelected}
-								aria-label={`${dayNum} ${weekday}, ${formattedDate}: ${playsText}, ${formatDurationSec(day.watchDurationSec)}`}
+								aria-label={`${ticks.primary} ${ticks.secondary}, ${formattedDate}: ${playsText}, ${formatDurationSec(day.watchDurationSec)}`}
 								onclick={() => (selectedDate = day.date)}
 								class={cn(
 									'group flex h-full min-w-0 cursor-pointer flex-col items-center justify-end gap-1 rounded-md px-0.5 transition-colors focus-visible:outline-none',
@@ -431,10 +456,10 @@
 											isSelected || isPeak ? 'font-semibold text-fg-primary' : 'text-fg-muted'
 										)}
 									>
-										{dayNum}
+										{ticks.primary}
 									</span>
 									<span class="font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
-										{weekday}
+										{ticks.secondary}
 									</span>
 								</div>
 							</button>
@@ -453,7 +478,7 @@
 				<div class="flex items-center justify-between gap-2">
 					<div class="flex items-center gap-1.5">
 						<span class="font-mono text-xs font-semibold text-fg-primary tabular-nums">
-							{formatCalendarDate(selectedDay.date, dateFormat)}
+							{formatActivityBucketHeading(selectedDay, granularity, dateFormat)}
 						</span>
 						{#if peakDay?.date === selectedDay.date && dayValue(selectedDay) > 0}
 							<Tag tone="neutral">Peak</Tag>
@@ -538,7 +563,7 @@
 					{:else}
 						<div class="border-t border-border/70 pt-1.5">
 							<a
-								href={dayHistoryHref(selectedDay.date)}
+								href={bucketHistoryHref(selectedDay)}
 								class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 							>
 								View plays in log →

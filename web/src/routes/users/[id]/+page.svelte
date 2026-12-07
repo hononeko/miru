@@ -668,6 +668,7 @@
 					playsPerDay={stats.playsPerDay}
 					range={displayedRange}
 					metric={analyticsMetric}
+					granularity={stats.granularity ?? 'day'}
 					selectedServerId={userServerId}
 					timeZone={stats.timeZone ?? effectiveTimeZone}
 					{userId}

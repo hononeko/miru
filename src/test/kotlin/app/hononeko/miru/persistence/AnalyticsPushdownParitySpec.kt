@@ -103,6 +103,19 @@ private class RawRowReference(
             includeDailyBuckets,
         )
 
+    override suspend fun listActiveUserIds(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        super<PlaybackHistoryRepository>.listActiveUserIds(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+        )
+
     override suspend fun aggregateDailyDimensionStats(
         serverId: String?,
         userIds: Set<String>?,
@@ -281,9 +294,13 @@ private suspend fun assertFullAnalyticsParity(handle: DatabaseHandle) {
     val overview90d = pushedDown.statsOverview.getOverviewStats(admin, "90d").shouldBeRight()
     overview90d.playsPerDay.any { it.media.isNotEmpty() } shouldBe true
     val overviewAll = pushedDown.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
+    overviewAll.granularity shouldBe "month"
     overviewAll.topMovies shouldHaveSize 10
     overviewAll.topShows shouldHaveSize 10
-    overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
+    overviewAll.playsPerDay.all { it.media.isEmpty() && it.users.isEmpty() && it.endDate != null } shouldBe true
+    val overviewAllDaily = pushedDown.statsOverview.getOverviewStats(admin, "all", granularityRaw = "day").shouldBeRight()
+    overviewAllDaily.granularity shouldBe "day"
+    overviewAllDaily.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() && it.endDate == null } shouldBe true
 
     assertHeatmapMatchesRawCells(history, pushedDown, admin)
     val clients = pushedDown.statsOverview.getClientStats(admin, "all").shouldBeRight()
@@ -315,6 +332,8 @@ private suspend fun assertDirectRollupBoundaryParity(
                     actual.decisions.toSet() shouldBe expected.decisions.toSet()
                     actual.dailyBuckets.toSet() shouldBe expected.dailyBuckets.toSet()
                 }
+                history.listActiveUserIds(serverId, userIds, fromMs, toMs).shouldBeRight() shouldBe
+                    raw.listActiveUserIds(serverId, userIds, fromMs, toMs).shouldBeRight()
                 for ((incLib, incCli, incPP) in listOf(
                     Triple(false, false, false),
                     Triple(true, false, true),
@@ -403,14 +422,36 @@ private suspend fun assertOverviewRangeParity(
     for (serverId in listOf(null, "srv-a", "srv-b")) {
         for (metric in listOf("plays", "duration")) {
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                val overview = pushedDown.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
-                overview shouldBe rawRows.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
-                if (range in setOf("365d", "all")) {
-                    overview.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
-                }
+                assertSingleOverviewRangeParity(pushedDown, rawRows, principal, serverId, metric, range)
             }
         }
     }
+}
+
+@Suppress("LongParameterList")
+private suspend fun assertSingleOverviewRangeParity(
+    pushedDown: AnalyticsServices,
+    rawRows: AnalyticsServices,
+    principal: MiruPrincipal,
+    serverId: String?,
+    metric: String,
+    range: String,
+) {
+    val overview = pushedDown.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+    overview shouldBe rawRows.statsOverview.getOverviewStats(principal, range, metric, serverId).shouldBeRight()
+    if (range !in setOf("365d", "all")) return
+    overview.granularity shouldBe if (range == "365d") "week" else "month"
+    overview.playsPerDay.all { it.media.isEmpty() && it.users.isEmpty() && it.endDate != null } shouldBe true
+    val daily =
+        pushedDown.statsOverview
+            .getOverviewStats(principal, range, metric, serverId, granularityRaw = "day")
+            .shouldBeRight()
+    daily shouldBe
+        rawRows.statsOverview
+            .getOverviewStats(principal, range, metric, serverId, granularityRaw = "day")
+            .shouldBeRight()
+    daily.granularity shouldBe "day"
+    daily.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() && it.endDate == null } shouldBe true
 }
 
 private suspend fun assertUserStatsRangeParity(
@@ -422,14 +463,37 @@ private suspend fun assertUserStatsRangeParity(
     for (serverId in listOf(null, "srv-a", "srv-b")) {
         for (metric in listOf("plays", "duration")) {
             for (range in listOf("7d", "30d", "90d", "365d", "all")) {
-                val userStats = pushedDown.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
-                userStats shouldBe rawRows.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
-                if (range in setOf("365d", "all")) {
-                    userStats.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() } shouldBe true
-                }
+                assertSingleUserStatsRangeParity(pushedDown, rawRows, principal, targetUser, serverId, metric, range)
             }
         }
     }
+}
+
+@Suppress("LongParameterList")
+private suspend fun assertSingleUserStatsRangeParity(
+    pushedDown: AnalyticsServices,
+    rawRows: AnalyticsServices,
+    principal: MiruPrincipal,
+    targetUser: String,
+    serverId: String?,
+    metric: String,
+    range: String,
+) {
+    val userStats = pushedDown.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+    userStats shouldBe rawRows.statsOverview.getUserStats(principal, targetUser, range, metric, serverId).shouldBeRight()
+    if (range !in setOf("365d", "all")) return
+    userStats.granularity shouldBe if (range == "365d") "week" else "month"
+    userStats.playsPerDay.all { it.media.isEmpty() && it.users.isEmpty() && it.endDate != null } shouldBe true
+    val daily =
+        pushedDown.statsOverview
+            .getUserStats(principal, targetUser, range, metric, serverId, granularityRaw = "day")
+            .shouldBeRight()
+    daily shouldBe
+        rawRows.statsOverview
+            .getUserStats(principal, targetUser, range, metric, serverId, granularityRaw = "day")
+            .shouldBeRight()
+    daily.granularity shouldBe "day"
+    daily.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() && it.endDate == null } shouldBe true
 }
 
 private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {

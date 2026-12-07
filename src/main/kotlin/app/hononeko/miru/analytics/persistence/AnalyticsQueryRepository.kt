@@ -16,6 +16,7 @@ import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.normalizeTrackKey
 import app.hononeko.miru.analytics.rollup.parsePlayerPlatformKey
 import app.hononeko.miru.analytics.rollup.queryActiveUserIdsInWindow
+import app.hononeko.miru.analytics.rollup.queryActiveUserIdsRollup
 import app.hononeko.miru.analytics.rollup.queryBulkImportedMovieDays
 import app.hononeko.miru.analytics.rollup.queryDailyDimensionRollup
 import app.hononeko.miru.analytics.rollup.queryDailyPlaybackRollup
@@ -363,6 +364,20 @@ interface AnalyticsQueryRepository {
                     },
             )
         }
+    }
+
+    /** Distinct raw media `user_id`s with at least one play in the stats window. */
+    suspend fun listActiveUserIds(
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        if (userIds != null && userIds.isEmpty()) return Either.Right(emptySet())
+        val active = HashSet<String>()
+        return forEachStatsRow(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            active += row.userId
+        }.map { active }
     }
 
     /** Platform, client, library, and `(player, platform)` breakdowns across the stats window. */
@@ -970,6 +985,23 @@ class ExposedAnalyticsQueryRepository(
                 scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
                 includePerDayUsers = includePerDayUsers,
                 includeDailyBuckets = includeDailyBuckets,
+            )
+        }
+    }
+
+    override suspend fun listActiveUserIds(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        if (userIds != null && userIds.isEmpty()) {
+            return Either.Right(emptySet())
+        }
+        return readDatabase.exposedReadQuery("playback_history_list_active_user_ids") {
+            queryActiveUserIdsRollup(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
             )
         }
     }

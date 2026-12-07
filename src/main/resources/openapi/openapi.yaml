@@ -4132,6 +4132,17 @@ paths:
           description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
           schema:
             type: string
+        - name: granularity
+          in: query
+          required: false
+          description: >-
+            Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`,
+            `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. Coarse (`week`/`month`) buckets omit
+            per-bucket `users` and `media` arrays to keep long-range payloads compact.
+          schema:
+            type: string
+            enum: [auto, day, week, month]
+            default: auto
       responses:
         '200':
           description: Aggregated overview playback statistics
@@ -4140,7 +4151,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OverviewStatsResponse'
         '400':
-          description: Invalid range, metric, or tz parameter
+          description: Invalid range, metric, tz, or granularity parameter
           content:
             application/problem+json:
               schema:
@@ -4515,6 +4526,17 @@ paths:
           description: Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` and streaks into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`.
           schema:
             type: string
+        - name: granularity
+          in: query
+          required: false
+          description: >-
+            Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`,
+            `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. `longestBingeStreakDays` and
+            `maxDailyPlays` are always computed from daily activity regardless of granularity.
+          schema:
+            type: string
+            enum: [auto, day, week, month]
+            default: auto
       responses:
         '200':
           description: User-scoped playback statistics
@@ -4523,7 +4545,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/UserStatsResponse'
         '400':
-          description: Invalid range, metric, or tz parameter
+          description: Invalid range, metric, tz, or granularity parameter
           content:
             application/problem+json:
               schema:
@@ -7174,13 +7196,22 @@ components:
           type: integer
           format: int64
 
+    StatsGranularity:
+      type: string
+      enum: [day, week, month]
+      description: Resolved time-series bucket granularity for `playsPerDay`.
+
     DailyPlayStatDto:
       type: object
       required: [date, playCount, watchDurationSec, media, users]
       properties:
         date:
           type: string
-          description: UTC date in YYYY-MM-DD format
+          description: Bucket start calendar date in `YYYY-MM-DD` format (in the response's `timeZone`)
+        endDate:
+          type: string
+          nullable: true
+          description: Inclusive bucket end calendar date in `YYYY-MM-DD` format for `week` or `month` buckets (omitted for `day`).
         playCount:
           type: integer
           format: int64
@@ -7189,11 +7220,12 @@ components:
           format: int64
         media:
           type: array
-          description: Top 10 titles played on this UTC day (populated for ranges up to 90d; empty for 365d and all).
+          description: Top 10 titles played on this calendar day (populated for daily granularity up to 90d; empty for coarse buckets, 365d, and all).
           items:
             $ref: '#/components/schemas/DailyMediaPlayDto'
         users:
           type: array
+          description: Per-day viewer breakdown (populated for daily granularity; empty for coarse `week`/`month` buckets).
           items:
             $ref: '#/components/schemas/DailyUserPlayDto'
 
@@ -7337,6 +7369,8 @@ components:
           type: string
           default: UTC
           description: Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
+        granularity:
+          $ref: '#/components/schemas/StatsGranularity'
         totalPlays:
           type: integer
           format: int64
@@ -8276,6 +8310,8 @@ components:
           type: string
           default: UTC
           description: Effective IANA time zone used to bucket `playsPerDay` (e.g. `Europe/Berlin`, `UTC`).
+        granularity:
+          $ref: '#/components/schemas/StatsGranularity'
         totalPlays:
           type: integer
           format: int64

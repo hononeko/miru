@@ -18,6 +18,9 @@ import java.util.TreeMap
 private const val DAILY_MEDIA_LIMIT = 10
 private const val DENSE_DAY_SPAN_LIMIT = 20_000
 private const val LINEAR_DAY_USER_THRESHOLD = 32
+private const val DAYS_PER_WEEK = 7L
+private const val EPOCH_THURSDAY_TO_MONDAY_OFFSET = 3L
+private const val MONTHS_PER_YEAR = 12
 
 /**
  * Accumulates short-range (`7d`/`30d`/`90d`) per-day media tooltips and local-day play totals from plays
@@ -385,6 +388,69 @@ internal fun buildDailyPlayStatsFromRollup(
             users = slot.buildUsers(viewerTable, metric),
         )
     }
+}
+
+/**
+ * Aggregates daily playback buckets into coarse ISO-week (Monday–Sunday) or calendar-month buckets
+ * with omitted per-bucket `users` and `media` breakdowns, keeping long-range responses compact.
+ */
+internal fun buildCoarsePlayStatsFromRollup(
+    dailyBuckets: List<DailyUserRollupBucket>,
+    granularity: StatsGranularity,
+): List<DailyPlayStatDto> {
+    if (dailyBuckets.isEmpty()) return emptyList()
+    return when (granularity) {
+        StatsGranularity.WEEK -> {
+            val byWeek = TreeMap<Long, CountDuration>()
+            for (bucket in dailyBuckets) {
+                val weekStartEpochDay =
+                    bucket.utcDay - Math.floorMod(bucket.utcDay + EPOCH_THURSDAY_TO_MONDAY_OFFSET, DAYS_PER_WEEK)
+                byWeek.getOrPut(weekStartEpochDay) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
+            }
+            byWeek.entries.map { (weekStartEpochDay, totals) ->
+                DailyPlayStatDto(
+                    date = LocalDate.ofEpochDay(weekStartEpochDay).toString(),
+                    endDate = LocalDate.ofEpochDay(weekStartEpochDay + DAYS_PER_WEEK - 1L).toString(),
+                    playCount = totals.playCount,
+                    watchDurationSec = totals.watchDurationSec,
+                )
+            }
+        }
+        StatsGranularity.MONTH -> {
+            val byMonth = TreeMap<Int, CountDuration>()
+            for (bucket in dailyBuckets) {
+                val localDate = LocalDate.ofEpochDay(bucket.utcDay)
+                val monthKey = localDate.year * MONTHS_PER_YEAR + (localDate.monthValue - 1)
+                byMonth.getOrPut(monthKey) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
+            }
+            byMonth.entries.map { (monthKey, totals) ->
+                val year = Math.floorDiv(monthKey, MONTHS_PER_YEAR)
+                val month = Math.floorMod(monthKey, MONTHS_PER_YEAR) + 1
+                val monthStart = LocalDate.of(year, month, 1)
+                val monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth())
+                DailyPlayStatDto(
+                    date = monthStart.toString(),
+                    endDate = monthEnd.toString(),
+                    playCount = totals.playCount,
+                    watchDurationSec = totals.watchDurationSec,
+                )
+            }
+        }
+        StatsGranularity.DAY -> error("buildCoarsePlayStatsFromRollup requires WEEK or MONTH granularity")
+    }
+}
+
+/** Computes the peak single-day play count directly from daily buckets (unaffected by coarse response bucketing). */
+internal fun computeMaxDailyPlays(dailyBuckets: List<DailyUserRollupBucket>): Int {
+    if (dailyBuckets.isEmpty()) return 0
+    val byDay = HashMap<Long, Long>(dailyBuckets.size)
+    var maxPlays = 0L
+    for (bucket in dailyBuckets) {
+        val next = (byDay[bucket.utcDay] ?: 0L) + bucket.playCount
+        byDay[bucket.utcDay] = next
+        if (next > maxPlays) maxPlays = next
+    }
+    return maxPlays.toInt()
 }
 
 private class DailyViewerTable(

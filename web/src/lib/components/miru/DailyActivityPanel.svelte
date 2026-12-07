@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsRange } from '$api/types';
+	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import BarChart, { type BarPoint, type BarSegment } from './BarChart.svelte';
 	import DailyActivityMobile, { type ViewerLegendEntry } from './DailyActivityMobile.svelte';
@@ -12,19 +12,20 @@
 	import {
 		cn,
 		fillDailyPlaySeries,
-		formatCalendarDate,
-		formatCalendarMonthDay,
+		formatActivityBucketHeading,
+		formatActivityBucketShort,
 		formatCount,
 		formatDurationSec,
-		getCalendarDateAxisParts,
+		getActivityBucketAxisParts,
 		mediaUserLabel,
-		zonedDateBoundsMs
+		zonedDateRangeBoundsMs
 	} from '$lib/utils';
 
 	type Props = {
 		playsPerDay: DailyPlayStatDto[];
 		range: StatsRange;
 		metric: AnalyticsMetricPreference;
+		granularity?: StatsGranularity;
 		selectedServerId?: string | null;
 		userId?: string | null;
 		/** IANA time zone used to anchor "today" when padding sparse daily series. */
@@ -39,6 +40,7 @@
 		playsPerDay,
 		range,
 		metric,
+		granularity = 'day',
 		selectedServerId = null,
 		userId = null,
 		timeZone = null,
@@ -90,8 +92,17 @@
 	const effectiveTimeZone = $derived(timeZone ?? preferencesStore.prefs.timeZone ?? undefined);
 
 	const dailyDays = $derived(
-		fillDailyPlaySeries(playsPerDay, range, Date.now(), effectiveTimeZone)
+		fillDailyPlaySeries(playsPerDay, range, Date.now(), effectiveTimeZone, granularity)
 	);
+
+	const chartTitle = $derived.by(() => {
+		const unit = granularity === 'month' ? 'Month' : granularity === 'week' ? 'Week' : 'Day';
+		return `${metric === 'duration' ? 'Watch Time' : 'Plays'} Per ${unit}`;
+	});
+	const chartAriaLabel = $derived.by(() => {
+		const unit = granularity === 'month' ? 'month' : granularity === 'week' ? 'week' : 'day';
+		return `${metric === 'duration' ? 'Watch time' : 'Plays'} per ${unit}`;
+	});
 
 	const dailyUserLegend = $derived.by<ViewerLegendEntry[]>(() => {
 		const totals = new Map<string, { id: string; label: string; total: number }>();
@@ -148,7 +159,7 @@
 		const days = dailyDays;
 		const colorOrder = new Map(dailyUserLegend.map((item, i) => [item.id, i]));
 		return days.map((d, idx) => {
-			const axis = getCalendarDateAxisParts(d.date, idx > 0 ? days[idx - 1].date : null);
+			const axis = getActivityBucketAxisParts(d.date, idx > 0 ? days[idx - 1].date : null, granularity);
 			const value = metric === 'duration' ? d.watchDurationSec : d.playCount;
 			let segments: BarSegment[] | undefined;
 			if (showStackedUsers && (d.users?.length ?? 0) > 0) {
@@ -180,7 +191,7 @@
 						colorClass
 					}));
 			}
-			const formattedDate = formatCalendarDate(d.date, preferencesStore.prefs.dateFormat);
+			const formattedDate = formatActivityBucketHeading(d, granularity, preferencesStore.prefs.dateFormat);
 			const playsText = formatCount(d.playCount, 'play', 'plays');
 			return {
 				id: d.date,
@@ -209,15 +220,15 @@
 
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 
-	function dayHistoryHref(isoDate: string): string {
+	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
 		const params = new URLSearchParams();
-		const bounds = zonedDateBoundsMs(isoDate, effectiveTimeZone ?? 'UTC');
+		const bounds = zonedDateRangeBoundsMs(bucket.date, bucket.endDate, effectiveTimeZone ?? 'UTC');
 		if (bounds) {
-			params.set('from', new Date(bounds.startOfDayMs).toISOString());
-			params.set('to', new Date(bounds.endOfDayMs).toISOString());
+			params.set('from', new Date(bounds.fromMs).toISOString());
+			params.set('to', new Date(bounds.toMs).toISOString());
 		} else {
-			params.set('from', `${isoDate}T00:00:00.000Z`);
-			params.set('to', `${isoDate}T23:59:59.999Z`);
+			params.set('from', `${bucket.date}T00:00:00.000Z`);
+			params.set('to', `${bucket.endDate ?? bucket.date}T23:59:59.999Z`);
 		}
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
@@ -247,6 +258,7 @@
 			{peakDay}
 			{range}
 			{metric}
+			{granularity}
 			legend={dailyUserLegend}
 			colorMap={dailyUserColorMap}
 			otherColorClass={DAILY_OTHER_COLOR}
@@ -263,7 +275,7 @@
 	{:else}
 		<div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
 			<h3 class="font-heading text-sm font-semibold text-fg-primary">
-				{metric === 'duration' ? 'Watch Time Per Day' : 'Plays Per Day'} ({range})
+				{chartTitle} ({range})
 			</h3>
 
 			<div class="flex flex-wrap items-center gap-2.5">
@@ -275,7 +287,7 @@
 					>
 						Peak: {metric === 'duration'
 							? formatDurationSec(peakDay.watchDurationSec)
-							: formatCount(peakDay.playCount, 'play', 'plays')} ({formatCalendarMonthDay(peakDay.date, dateFormat)})
+							: formatCount(peakDay.playCount, 'play', 'plays')} ({formatActivityBucketShort(peakDay, granularity, dateFormat)})
 					</button>
 				{/if}
 				{#if dailyUserLegend.length > 1}
@@ -335,7 +347,7 @@
 				formatTick={formatAxisTick}
 				highlightSegment={showStackedUsers ? highlightedViewer : null}
 				emptyMessage={loading ? 'Loading stats…' : 'No plays in this range'}
-				ariaLabel={metric === 'duration' ? 'Watch time per day' : 'Plays per day'}
+				ariaLabel={chartAriaLabel}
 			>
 			{#snippet detail(_point, idx, close)}
 				{@const day = dailyDays[idx]}
@@ -344,7 +356,7 @@
 						<div class="flex items-center justify-between gap-2 border-b border-border pb-2">
 							<div class="flex items-center gap-1.5">
 								<span class="font-mono text-xs font-semibold text-fg-primary">
-									{formatCalendarDate(day.date, dateFormat)}
+									{formatActivityBucketHeading(day, granularity, dateFormat)}
 								</span>
 								{#if peakDay?.date === day.date}
 									<Tag tone="neutral">Peak</Tag>
@@ -437,7 +449,7 @@
 						{:else if day.playCount > 0}
 							<div class="pt-0.5">
 								<a
-									href={dayHistoryHref(day.date)}
+									href={bucketHistoryHref(day)}
 									onclick={close}
 									class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
 								>

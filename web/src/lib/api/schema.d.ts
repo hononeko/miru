@@ -2402,15 +2402,23 @@ export interface components {
             /** Format: int64 */
             watchDurationSec: number;
         };
+        /**
+         * @description Resolved time-series bucket granularity for `playsPerDay`.
+         * @enum {string}
+         */
+        StatsGranularity: "day" | "week" | "month";
         DailyPlayStatDto: {
-            /** @description UTC date in YYYY-MM-DD format */
+            /** @description Bucket start calendar date in `YYYY-MM-DD` format (in the response's `timeZone`) */
             date: string;
+            /** @description Inclusive bucket end calendar date in `YYYY-MM-DD` format for `week` or `month` buckets (omitted for `day`). */
+            endDate?: string | null;
             /** Format: int64 */
             playCount: number;
             /** Format: int64 */
             watchDurationSec: number;
-            /** @description Top 10 titles played on this UTC day (populated for ranges up to 90d; empty for 365d and all). */
+            /** @description Top 10 titles played on this calendar day (populated for daily granularity up to 90d; empty for coarse buckets, 365d, and all). */
             media: components["schemas"]["DailyMediaPlayDto"][];
+            /** @description Per-day viewer breakdown (populated for daily granularity; empty for coarse `week`/`month` buckets). */
             users: components["schemas"]["DailyUserPlayDto"][];
         };
         TopMediaStatDto: {
@@ -2479,6 +2487,7 @@ export interface components {
              * @default UTC
              */
             timeZone: string;
+            granularity?: components["schemas"]["StatsGranularity"];
             /** Format: int64 */
             totalPlays: number;
             /** Format: int64 */
@@ -2883,6 +2892,7 @@ export interface components {
              * @default UTC
              */
             timeZone: string;
+            granularity?: components["schemas"]["StatsGranularity"];
             /** Format: int64 */
             totalPlays: number;
             /** Format: int64 */
@@ -8314,6 +8324,8 @@ export interface operations {
                 metric?: "plays" | "duration";
                 /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
                 tz?: string;
+                /** @description Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`, `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. Coarse (`week`/`month`) buckets omit per-bucket `users` and `media` arrays to keep long-range payloads compact. */
+                granularity?: "auto" | "day" | "week" | "month";
             };
             header?: never;
             path?: never;
@@ -8330,7 +8342,7 @@ export interface operations {
                     "application/json": components["schemas"]["OverviewStatsResponse"];
                 };
             };
-            /** @description Invalid range, metric, or tz parameter */
+            /** @description Invalid range, metric, tz, or granularity parameter */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -8633,6 +8645,8 @@ export interface operations {
                 metric?: "plays" | "duration";
                 /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` and streaks into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
                 tz?: string;
+                /** @description Time-series bucket granularity for `playsPerDay`. `auto` (default) uses `day` for `7d`/`30d`/`90d`, `week` (ISO Monday–Sunday) for `365d`, and `month` for `all`. `longestBingeStreakDays` and `maxDailyPlays` are always computed from daily activity regardless of granularity. */
+                granularity?: "auto" | "day" | "week" | "month";
             };
             header?: never;
             path: {
@@ -8652,7 +8666,7 @@ export interface operations {
                     "application/json": components["schemas"]["UserStatsResponse"];
                 };
             };
-            /** @description Invalid range, metric, or tz parameter */
+            /** @description Invalid range, metric, tz, or granularity parameter */
             400: {
                 headers: {
                     [name: string]: unknown;

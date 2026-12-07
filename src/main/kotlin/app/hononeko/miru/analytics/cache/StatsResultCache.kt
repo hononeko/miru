@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.cache
 
+import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.ClientStatsResponse
 import app.hononeko.miru.analytics.http.HeatmapStatsResponse
 import app.hononeko.miru.analytics.http.OverviewStatsResponse
@@ -17,12 +18,15 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.ExperimentalSerializationApi
 import kotlinx.serialization.KSerializer
-import kotlinx.serialization.descriptors.SerialDescriptor
-import kotlinx.serialization.encoding.AbstractEncoder
-import kotlinx.serialization.modules.EmptySerializersModule
-import kotlinx.serialization.modules.SerializersModule
+import kotlinx.serialization.json.decodeFromStream
+import kotlinx.serialization.json.encodeToStream
+import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
+import java.io.OutputStream
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
 
 private const val BYTES_PER_MEGABYTE = 1024L * 1024L
 private const val DEFAULT_MAX_BYTES = 16L * BYTES_PER_MEGABYTE
@@ -32,8 +36,78 @@ private const val MAX_ENTRY_SHARE_DIVISOR = 4L
 private const val INITIAL_CAPACITY = 16
 private const val LOAD_FACTOR = 0.75f
 
-// Strings dominate the payloads; object headers and references roughly double their JSON length on the heap
-private const val HEAP_BYTES_PER_JSON_CHAR = 2L
+/** Payloads at or above this threshold are pre-gzipped in the cache (matches Ktor's Compression minimumSize). */
+internal const val PRECOMPRESS_MIN_BYTES = 1024
+private const val GZIP_STREAM_BUFFER_BYTES = 4096
+private const val GUNZIP_COPY_BUFFER_BYTES = 8192
+private const val INITIAL_COMPRESSED_BUFFER_BYTES = 512
+private const val ENTRY_FIXED_OVERHEAD_BYTES = 128L
+
+/**
+ * Pre-serialized (and pre-gzipped when >= [PRECOMPRESS_MIN_BYTES]) JSON payload held in [StatsResultCache].
+ *
+ * Storing compressed bytes rather than Kotlin DTO object graphs cuts retained heap by ~10–25× and avoids
+ * re-serializing and re-compressing on every HTTP cache hit.
+ */
+class EncodedStatsPayload internal constructor(
+    val gzipBytes: ByteArray?,
+    val rawBytes: ByteArray?,
+    val uncompressedSize: Int,
+) {
+    val isCompressed: Boolean
+        get() = gzipBytes != null
+
+    val storedSizeBytes: Int
+        get() = gzipBytes?.size ?: rawBytes?.size ?: 0
+
+    val retainedBytes: Long
+        get() = storedSizeBytes.toLong() + ENTRY_FIXED_OVERHEAD_BYTES
+
+    /** Streams the uncompressed UTF-8 JSON bytes into [output] without allocating a full uncompressed buffer. */
+    fun writeUncompressedTo(output: OutputStream) {
+        val raw = rawBytes
+        if (raw != null) {
+            output.write(raw)
+            return
+        }
+        val gz = gzipBytes ?: return
+        GZIPInputStream(ByteArrayInputStream(gz), GUNZIP_COPY_BUFFER_BYTES).use { input ->
+            val buf = ByteArray(GUNZIP_COPY_BUFFER_BYTES)
+            while (true) {
+                val read = input.read(buf)
+                if (read < 0) break
+                output.write(buf, 0, read)
+            }
+        }
+    }
+
+    /** Decodes the cached JSON back into [T] (used only by direct Kotlin callers/tests, never on HTTP hits). */
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun <T : Any> decode(serializer: KSerializer<T>): T {
+        val raw = rawBytes
+        if (raw != null) {
+            return MiruJson.decodeFromStream(serializer, ByteArrayInputStream(raw))
+        }
+        val gz = gzipBytes ?: ByteArray(0)
+        return GZIPInputStream(ByteArrayInputStream(gz), GUNZIP_COPY_BUFFER_BYTES).use { input ->
+            MiruJson.decodeFromStream(serializer, input)
+        }
+    }
+}
+
+/**
+ * HTTP-layer return wrapper for cached stats endpoints: either a pre-serialized/pre-gzipped cache payload
+ * ([PreEncoded]) or a direct DTO ([Direct], used when the stats cache is disabled or on standby followers).
+ */
+sealed interface StatsHttpResponse<out T : Any> {
+    data class PreEncoded<T : Any>(
+        val payload: EncodedStatsPayload,
+    ) : StatsHttpResponse<T>
+
+    data class Direct<T : Any>(
+        val value: T,
+    ) : StatsHttpResponse<T>
+}
 
 /** A stats endpoint whose payloads [StatsResultCache] holds: its metrics label and its response type. */
 sealed class StatsCacheEndpoint<T : Any>(
@@ -43,12 +117,15 @@ sealed class StatsCacheEndpoint<T : Any>(
 ) {
     internal fun cast(value: Any): T = type.cast(value)
 
-    internal fun encodedLength(value: Any): Long {
+    @OptIn(ExperimentalSerializationApi::class)
+    internal fun encode(value: Any): EncodedStatsPayload {
         val typed = cast(value)
-        val counter = JsonLengthCountingEncoder()
-        serializer.serialize(counter, typed)
-        return counter.length
+        val out = ThresholdGzipOutputStream(PRECOMPRESS_MIN_BYTES)
+        MiruJson.encodeToStream(serializer, typed, out)
+        return out.toEncodedPayload()
     }
+
+    internal fun decode(payload: EncodedStatsPayload): T = payload.decode(serializer)
 
     override fun toString(): String = label
 
@@ -117,7 +194,7 @@ data class StatsCacheKey<T : Any>(
     val utcDay: Long?,
     /** Optional IANA time zone ID (e.g. Wrapped `?tz=`), keeping timezone-dependent payloads isolated. */
     val timeZoneId: String? = null,
-    /** Optional endpoint-specific variant discriminator (e.g. transcode-causes `scope`). */
+    /** Optional endpoint-specific variant discriminator (e.g. overview/user `granularity`, transcode-causes `scope`). */
     val variant: String? = null,
 )
 
@@ -130,7 +207,8 @@ fun interface StatsCacheListener {
 }
 
 /**
- * Thread-safe in-memory LRU cache of stats payloads, bounded by entry count and estimated bytes.
+ * Thread-safe in-memory LRU cache of pre-serialized, pre-gzipped stats payloads, bounded by entry count and
+ * exact retained byte size.
  *
  * Entries are keyed by a generation that [invalidate] bumps after every write that changes what stats render, so
  * a payload computed before a write is never served after it. Concurrent misses for one key share a single
@@ -142,7 +220,7 @@ class StatsResultCache(
     private val ttlMs: Long = DEFAULT_TTL_MS,
     private val maxEntries: Int = DEFAULT_MAX_ENTRIES,
     private val maxEntryBytes: Long = maxBytes / MAX_ENTRY_SHARE_DIVISOR,
-    private val weigher: (StatsCacheEndpoint<*>, Any) -> Long = ::estimatedRetainedBytes,
+    private val weigher: ((StatsCacheEndpoint<*>, Any) -> Long)? = null,
     private val isCacheActive: () -> Boolean = { true },
 ) {
     init {
@@ -153,16 +231,21 @@ class StatsResultCache(
     }
 
     private class Entry(
-        val value: Any,
+        val payload: EncodedStatsPayload,
         val weight: Long,
         val expiresAtMs: Long,
+    )
+
+    private class InFlightOutcome(
+        val payload: EncodedStatsPayload,
+        val value: Any,
     )
 
     private val generation = AtomicLong(0L)
     private val lock = Any()
     private val entries = LinkedHashMap<StatsCacheKey<*>, Entry>(INITIAL_CAPACITY, LOAD_FACTOR, true)
     private var currentBytes = 0L
-    private val inFlight = ConcurrentHashMap<StatsCacheKey<*>, CompletableDeferred<Either<MiruError, Any>>>()
+    private val inFlight = ConcurrentHashMap<StatsCacheKey<*>, CompletableDeferred<Either<MiruError, InFlightOutcome>>>()
 
     @Volatile
     var listener: StatsCacheListener? = null
@@ -186,8 +269,8 @@ class StatsResultCache(
     fun sizeBytes(): Long = synchronized(lock) { currentBytes }
 
     /**
-     * Returns the payload cached for [key] at [nowMs], or runs [compute] once for every caller waiting on [key]
-     * and caches a successful result. Errors are shared with the callers waiting at the time, never cached.
+     * Returns the decoded payload cached for [key] at [nowMs], or runs [compute] once for every caller waiting on
+     * [key] and caches the pre-serialized/pre-gzipped bytes. Errors are shared with waiting callers, never cached.
      */
     suspend fun <T : Any> getOrCompute(
         key: StatsCacheKey<T>,
@@ -198,58 +281,103 @@ class StatsResultCache(
         while (true) {
             lookup(key, nowMs)?.let { cached ->
                 listener?.onLookup(key.endpoint, true)
-                return Either.Right(cached)
+                return Either.Right(key.endpoint.decode(cached))
             }
-            val pending = CompletableDeferred<Either<MiruError, Any>>()
+            val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
             val running = inFlight.putIfAbsent(key, pending)
             if (running == null) {
-                return lead(key, nowMs, pending, compute)
+                return lead(key, nowMs, pending, compute).map { outcome ->
+                    outcome.value?.let { key.endpoint.cast(it) } ?: key.endpoint.decode(outcome.payload)
+                }
             }
             val shared =
                 try {
                     running.await()
-                } catch (e: CancellationException) {
-                    // The caller running it went away; take over unless this caller is going away too
+                } catch (_: CancellationException) {
                     currentCoroutineContext().ensureActive()
                     continue
                 }
             listener?.onLookup(key.endpoint, true)
-            return shared.map { key.endpoint.cast(it) }
+            return shared.map { key.endpoint.cast(it.value) }
         }
     }
+
+    /**
+     * HTTP fast path: returns pre-serialized/pre-gzipped [EncodedStatsPayload] directly on both hits and misses
+     * (encoding and compressing at most once), or [StatsHttpResponse.Direct] when the cache is disabled.
+     */
+    suspend fun <T : Any> getOrComputeEncoded(
+        key: StatsCacheKey<T>,
+        nowMs: Long,
+        compute: suspend () -> Either<MiruError, T>,
+    ): Either<MiruError, StatsHttpResponse<T>> {
+        if (!enabled) return compute().map { StatsHttpResponse.Direct(it) }
+        while (true) {
+            lookup(key, nowMs)?.let { cached ->
+                listener?.onLookup(key.endpoint, true)
+                return Either.Right(StatsHttpResponse.PreEncoded(cached))
+            }
+            val pending = CompletableDeferred<Either<MiruError, InFlightOutcome>>()
+            val running = inFlight.putIfAbsent(key, pending)
+            if (running == null) {
+                return lead(key, nowMs, pending, compute).map { StatsHttpResponse.PreEncoded(it.payload) }
+            }
+            val shared =
+                try {
+                    running.await()
+                } catch (_: CancellationException) {
+                    currentCoroutineContext().ensureActive()
+                    continue
+                }
+            listener?.onLookup(key.endpoint, true)
+            return shared.map { StatsHttpResponse.PreEncoded(it.payload) }
+        }
+    }
+
+    private class LeadResult(
+        val payload: EncodedStatsPayload,
+        val value: Any?,
+    )
 
     private suspend fun <T : Any> lead(
         key: StatsCacheKey<T>,
         nowMs: Long,
-        pending: CompletableDeferred<Either<MiruError, Any>>,
+        pending: CompletableDeferred<Either<MiruError, InFlightOutcome>>,
         compute: suspend () -> Either<MiruError, T>,
-    ): Either<MiruError, T> {
-        var outcome: Either<MiruError, T>? = null
+    ): Either<MiruError, LeadResult> {
+        var outcome: Either<MiruError, InFlightOutcome>? = null
         try {
             // A previous run may have stored it between this caller's lookup and taking the lead
             val stored = lookup(key, nowMs)
             if (stored != null) {
                 listener?.onLookup(key.endpoint, true)
-                return Either.Right(stored).also { outcome = it }
+                // Cancel pending in finally so any waiter that attached re-loops and hits the stored cache entry directly
+                return Either.Right(LeadResult(payload = stored, value = null))
             }
             listener?.onLookup(key.endpoint, false)
-            val result = compute()
-            result.onRight { value -> store(key, value, nowMs) }
-            outcome = result
-            return result
+            val computed = compute()
+            val encodedOutcome =
+                computed.map { value ->
+                    val payload = key.endpoint.encode(value)
+                    val weight = weigher?.invoke(key.endpoint, value) ?: payload.retainedBytes
+                    store(key, payload, weight, nowMs)
+                    InFlightOutcome(payload = payload, value = value)
+                }
+            outcome = encodedOutcome
+            return encodedOutcome.map { LeadResult(payload = it.payload, value = it.value) }
         } finally {
             // Stored before the slot is released, so a caller arriving now either waits here or finds the entry.
-            // When the run threw or was cancelled, the waiting callers run it themselves instead of sharing that.
+            // When the run threw, was cancelled, or hit a concurrent store, waiters re-loop cleanly.
             val finished = outcome
             if (finished != null) pending.complete(finished) else pending.cancel()
             inFlight.remove(key, pending)
         }
     }
 
-    private fun <T : Any> lookup(
-        key: StatsCacheKey<T>,
+    private fun lookup(
+        key: StatsCacheKey<*>,
         nowMs: Long,
-    ): T? =
+    ): EncodedStatsPayload? =
         synchronized(lock) {
             val entry = entries[key] ?: return null
             if (nowMs >= entry.expiresAtMs) {
@@ -257,16 +385,16 @@ class StatsResultCache(
                 currentBytes -= entry.weight
                 return null
             }
-            key.endpoint.cast(entry.value)
+            entry.payload
         }
 
     private fun store(
         key: StatsCacheKey<*>,
-        value: Any,
+        payload: EncodedStatsPayload,
+        weight: Long,
         nowMs: Long,
     ) {
         if (!enabled) return
-        val weight = weigher(key.endpoint, value)
         if (weight > maxEntryBytes || weight > maxBytes) return
         synchronized(lock) {
             // A write landed or leadership changed while this was computed, so the payload may be stale
@@ -279,7 +407,7 @@ class StatsResultCache(
                 iterator.remove()
                 currentBytes -= eldest.weight
             }
-            entries[key] = Entry(value = value, weight = weight, expiresAtMs = nowMs + ttlMs)
+            entries[key] = Entry(payload = payload, weight = weight, expiresAtMs = nowMs + ttlMs)
             currentBytes += weight
         }
     }
@@ -300,86 +428,91 @@ class StatsResultCache(
     }
 }
 
-/** Approximate heap a payload holds, estimated without allocating an intermediate JSON string. */
+/** Retained cache bytes for [value] after JSON serialization and threshold gzip compression. */
 internal fun estimatedRetainedBytes(
     endpoint: StatsCacheEndpoint<*>,
     value: Any,
-): Long = endpoint.encodedLength(value) * HEAP_BYTES_PER_JSON_CHAR
+): Long = endpoint.encode(value).retainedBytes
 
 /**
- * Zero-allocation [AbstractEncoder] that approximates JSON character length during `StatsResultCache.store`
- * without materializing a JSON string twice.
+ * Streaming [OutputStream] that buffers small payloads (< [thresholdBytes]) uncompressed and automatically
+ * switches to streaming [GZIPOutputStream] the moment a payload reaches [thresholdBytes], avoiding large
+ * intermediate uncompressed buffers in heap.
  */
-@OptIn(ExperimentalSerializationApi::class)
-private class JsonLengthCountingEncoder : AbstractEncoder() {
-    override val serializersModule: SerializersModule = EmptySerializersModule()
-    var length: Long = 0L
-        private set
+private class ThresholdGzipOutputStream(
+    private val thresholdBytes: Int,
+) : OutputStream() {
+    private val prefix = ByteArray(thresholdBytes)
+    private var prefixLen = 0
+    private var totalBytes = 0
+    private var compressedOut: ByteArrayOutputStream? = null
+    private var gzipOut: GZIPOutputStream? = null
 
-    override fun encodeElement(
-        descriptor: SerialDescriptor,
-        index: Int,
-    ): Boolean {
-        length += descriptor.getElementName(index).length + ELEMENT_OVERHEAD_CHARS
-        return true
+    override fun write(b: Int) {
+        val gz = gzipOut
+        if (gz != null) {
+            gz.write(b)
+            totalBytes++
+            return
+        }
+        if (prefixLen + 1 >= thresholdBytes) {
+            promoteToGzip()
+            val promoted = gzipOut
+            promoted?.write(b)
+        } else {
+            prefix[prefixLen++] = b.toByte()
+        }
+        totalBytes++
     }
 
-    override fun encodeNull() {
-        length += NULL_LITERAL_CHARS
-    }
-
-    override fun encodeBoolean(value: Boolean) {
-        length += if (value) TRUE_LITERAL_CHARS else FALSE_LITERAL_CHARS
-    }
-
-    override fun encodeByte(value: Byte) {
-        length += SHORT_NUMBER_CHARS
-    }
-
-    override fun encodeShort(value: Short) {
-        length += SHORT_NUMBER_CHARS
-    }
-
-    override fun encodeInt(value: Int) {
-        length += INT_NUMBER_CHARS
-    }
-
-    override fun encodeLong(value: Long) {
-        length += LONG_NUMBER_CHARS
-    }
-
-    override fun encodeFloat(value: Float) {
-        length += LONG_NUMBER_CHARS
-    }
-
-    override fun encodeDouble(value: Double) {
-        length += LONG_NUMBER_CHARS
-    }
-
-    override fun encodeChar(value: Char) {
-        length += CHAR_LITERAL_CHARS
-    }
-
-    override fun encodeString(value: String) {
-        length += value.length + STRING_QUOTES_CHARS
-    }
-
-    override fun encodeEnum(
-        enumDescriptor: SerialDescriptor,
-        index: Int,
+    override fun write(
+        b: ByteArray,
+        off: Int,
+        len: Int,
     ) {
-        length += enumDescriptor.getElementName(index).length + STRING_QUOTES_CHARS
+        if (len <= 0) return
+        val gz = gzipOut
+        if (gz != null) {
+            gz.write(b, off, len)
+            totalBytes += len
+            return
+        }
+        if (prefixLen + len >= thresholdBytes) {
+            promoteToGzip()
+            gzipOut?.write(b, off, len)
+        } else {
+            System.arraycopy(b, off, prefix, prefixLen, len)
+            prefixLen += len
+        }
+        totalBytes += len
     }
 
-    companion object {
-        private const val ELEMENT_OVERHEAD_CHARS = 4L
-        private const val NULL_LITERAL_CHARS = 4L
-        private const val TRUE_LITERAL_CHARS = 4L
-        private const val FALSE_LITERAL_CHARS = 5L
-        private const val SHORT_NUMBER_CHARS = 4L
-        private const val INT_NUMBER_CHARS = 8L
-        private const val LONG_NUMBER_CHARS = 12L
-        private const val CHAR_LITERAL_CHARS = 3L
-        private const val STRING_QUOTES_CHARS = 2L
+    private fun promoteToGzip() {
+        val baos = ByteArrayOutputStream(INITIAL_COMPRESSED_BUFFER_BYTES)
+        val gz = GZIPOutputStream(baos, GZIP_STREAM_BUFFER_BYTES)
+        if (prefixLen > 0) {
+            gz.write(prefix, 0, prefixLen)
+            prefixLen = 0
+        }
+        compressedOut = baos
+        gzipOut = gz
+    }
+
+    fun toEncodedPayload(): EncodedStatsPayload {
+        val gz = gzipOut
+        val baos = compressedOut
+        if (gz != null && baos != null) {
+            gz.close()
+            return EncodedStatsPayload(
+                gzipBytes = baos.toByteArray(),
+                rawBytes = null,
+                uncompressedSize = totalBytes,
+            )
+        }
+        return EncodedStatsPayload(
+            gzipBytes = null,
+            rawBytes = prefix.copyOf(prefixLen),
+            uncompressedSize = totalBytes,
+        )
     }
 }

@@ -5,19 +5,25 @@ import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.analytics.http.TopMediaStatDto
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.http.acceptsGzipEncoding
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.ints.shouldBeGreaterThan
+import io.kotest.matchers.ints.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.kotest.matchers.types.shouldBeSameInstanceAs
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.test.runTest
+import java.io.ByteArrayOutputStream
+import java.nio.charset.StandardCharsets
 import java.util.Collections
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -210,14 +216,83 @@ class StatsResultCacheTest :
             cache.entryCount() shouldBe 2
         }
 
-        test("estimates a payload's size from its JSON, so a larger payload weighs more") {
-            val small = estimatedRetainedBytes(StatsCacheEndpoint.Overview, overview(totalPlays = 1L))
-            val large = estimatedRetainedBytes(StatsCacheEndpoint.Overview, overview(totalPlays = 1L, titles = (1..50).map { "Title $it" }))
-            small shouldBeGreaterThan 0L
-            large shouldBeGreaterThan small * 5
+        test("pre-compresses large JSON payloads and weighs entries by retained bytes") {
+            val smallPayload = StatsCacheEndpoint.Overview.encode(overview(totalPlays = 1L))
+            smallPayload.isCompressed shouldBe false
+            smallPayload.retainedBytes shouldBeGreaterThan 0L
+
+            val largeDto =
+                overview(
+                    totalPlays = 1L,
+                    titles = (1..200).map { "Title $it — ${"abcdef0123456789".repeat(2)}-${it * 7919}" },
+                )
+            val largePayload = StatsCacheEndpoint.Overview.encode(largeDto)
+            largePayload.isCompressed shouldBe true
+            largePayload.uncompressedSize shouldBeGreaterThan PRECOMPRESS_MIN_BYTES
+            largePayload.storedSizeBytes shouldBeLessThan (largePayload.uncompressedSize / 2)
+            largePayload.retainedBytes shouldBeGreaterThan smallPayload.retainedBytes
+
+            // Round-trip uncompressed streaming matches decoded DTO
+            val out = ByteArrayOutputStream()
+            largePayload.writeUncompressedTo(out)
+            out.size() shouldBe largePayload.uncompressedSize
+            StatsCacheEndpoint.Overview.decode(largePayload) shouldBe largeDto
+
+            val smallOut = ByteArrayOutputStream()
+            smallPayload.writeUncompressedTo(smallOut)
+            smallOut.toString(StandardCharsets.UTF_8).contains("\"totalPlays\":1") shouldBe true
+
             shouldThrow<ClassCastException> {
                 estimatedRetainedBytes(StatsCacheEndpoint.Clients, overview(totalPlays = 1L))
             }
+        }
+
+        test("getOrComputeEncoded returns shared pre-encoded bytes on hits and Direct when disabled") {
+            val cache = StatsResultCache()
+            val computations = AtomicInteger()
+            val compute = suspend {
+                Either.Right(
+                    overview(
+                        totalPlays = computations.incrementAndGet().toLong(),
+                        titles = (1..50).map { "Movie $it" },
+                    ),
+                )
+            }
+
+            val first =
+                cache
+                    .getOrComputeEncoded(overviewKey(), nowMs = 0L, compute = compute)
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+            first.payload.isCompressed shouldBe true
+
+            val second =
+                cache
+                    .getOrComputeEncoded(overviewKey(), nowMs = 10L, compute = compute)
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+            second.payload shouldBeSameInstanceAs first.payload
+            computations.get() shouldBe 1
+
+            val disabled = StatsResultCache(maxBytes = 0L)
+            val direct =
+                disabled
+                    .getOrComputeEncoded(overviewKey(), nowMs = 0L, compute = compute)
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStatsResponse>>()
+            direct.value.totalPlays shouldBe 2L
+        }
+
+        test("acceptsGzipEncoding follows RFC 9110 quality values and explicit q=0 rejection") {
+            acceptsGzipEncoding(null) shouldBe false
+            acceptsGzipEncoding("") shouldBe false
+            acceptsGzipEncoding("deflate") shouldBe false
+            acceptsGzipEncoding("gzip, deflate, br") shouldBe true
+            acceptsGzipEncoding("br, x-gzip;q=0.5") shouldBe true
+            acceptsGzipEncoding("*") shouldBe true
+            acceptsGzipEncoding("gzip;q=0") shouldBe false
+            acceptsGzipEncoding("gzip;q=0, *;q=1") shouldBe false
+            acceptsGzipEncoding("gzip;q=invalid") shouldBe false
         }
 
         test("runs concurrent misses for one key once and shares the result") {

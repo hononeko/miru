@@ -134,6 +134,25 @@ object HistoryStreamProfileDimTable : Table("history_stream_profile_dim") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object HistoryMediaDimTable : Table("history_media_dim") {
+    val id = long("id").autoIncrement()
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val fingerprint = text("fingerprint").uniqueIndex()
+    val ratingKey = text("rating_key")
+    val mediaType = text("media_type")
+    val title = text("title")
+    val parentTitle = text("parent_title").nullable()
+    val grandparentTitle = text("grandparent_title").nullable()
+    val parentIndex = integer("parent_index").nullable()
+    val mediaIndex = integer("media_index").nullable()
+    val year = integer("year").nullable()
+    val thumbPath = text("thumb_path").nullable()
+    val librarySectionKey = text("library_section_key").nullable()
+    val durationMs = long("duration_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object PlaybackHistoryTable : Table("playback_history") {
     val id = text("id")
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
@@ -186,6 +205,7 @@ object PlaybackHistoryTable : Table("playback_history") {
     val location = text("location").nullable()
     val deviceDimId = integer("device_dim_id").references(HistoryDeviceDimTable.id).nullable()
     val streamProfileDimId = integer("stream_profile_dim_id").references(HistoryStreamProfileDimTable.id).nullable()
+    val mediaDimId = long("media_dim_id").references(HistoryMediaDimTable.id, onDelete = ReferenceOption.CASCADE).nullable()
     val startedAtMs = long("started_at_ms")
     val stoppedAtMs = long("stopped_at_ms")
 

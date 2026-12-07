@@ -1234,6 +1234,24 @@ class PerformanceHotPathOptimizationTest :
                         "SELECT id FROM playback_history WHERE stream_profile_dim_id IS NOT NULL AND stream_profile_dim_id IN (1) " +
                             "ORDER BY stopped_at_ms DESC LIMIT 20",
                     ) shouldContain "idx_playback_history_profile_stopped"
+
+                    explain(
+                        "SELECT id FROM playback_history WHERE media_dim_id IS NULL LIMIT 1",
+                    ) shouldContain "idx_playback_history_missing_media_dim"
+
+                    explain(
+                        "SELECT id FROM playback_history WHERE media_dim_id IS NOT NULL AND media_dim_id IN (1) " +
+                            "ORDER BY stopped_at_ms DESC LIMIT 20",
+                    ) shouldContain "idx_playback_history_media_stopped"
+
+                    explain(
+                        "SELECT id FROM history_media_dim WHERE server_id = 'srv-1' AND rating_key = 'rk-1'",
+                    ) shouldContain "idx_history_media_dim_server_rating"
+
+                    explain(
+                        "SELECT id FROM history_media_dim " +
+                            "WHERE media_type = 'episode' AND grandparent_title IS NOT NULL AND LOWER(grandparent_title) = 'show 1'",
+                    ) shouldContain "idx_history_media_dim_type_grandparent"
                 } finally {
                     handle.close()
                 }

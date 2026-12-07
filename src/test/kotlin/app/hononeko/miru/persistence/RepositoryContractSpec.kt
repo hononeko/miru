@@ -126,6 +126,7 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
+import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.model.ClientStatsGroup
@@ -242,6 +243,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         normalizedPlatformAndRollupSummaryTests { ctx }
         historyDimensionWriteAndRollbackTests { ctx }
         historyDimensionBackfillAndParityTests { ctx }
+        historyMediaDimensionWriteAndCascadeTests { ctx }
+        historyMediaDimensionSearchAndLookupParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -7970,6 +7973,175 @@ private fun FunSpecRootScope.historyDimensionBackfillAndParityTests(ctxProvider:
             freshRepo.query(HistoryFilter(platforms = setOf("PlayStation"))).shouldBeRight().totalCount shouldBe 0L
             freshRepo.query(HistoryFilter(players = setOf("NoSuchPlayer"))).shouldBeRight().totalCount shouldBe 0L
             freshRepo.query(HistoryFilter(transcodeCauses = setOf("bandwidth_limit"))).shouldBeRight().totalCount shouldBe 0L
+        }
+    }
+}
+
+private fun FunSpecRootScope.historyMediaDimensionWriteAndCascadeTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository history_media_dim dual-write and server cascade") {
+        test("deduplicates identical media rows per server and cascades cleanly on server delete and re-create") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1", machineId = "m-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2")).shouldBeRight()
+
+            val m1 =
+                sampleHistory(
+                    id = "md-1",
+                    serverId = "srv-1",
+                    userId = "u-1",
+                    ratingKey = "rk-1",
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 2_000L,
+                )
+            ctx.history.insert(m1).shouldBeRight()
+            ctx.history
+                .insertIfAbsentByImportKey(
+                    m1.copy(id = "md-2", externalImportKey = "m-imp-2", startedAtMs = 3_000L, stoppedAtMs = 4_000L),
+                ).shouldBeRight() shouldBe true
+            ctx.history
+                .insertBatchIfAbsentByImportKey(
+                    listOf(
+                        m1.copy(id = "md-3", externalImportKey = "m-imp-3", startedAtMs = 5_000L, stoppedAtMs = 6_000L),
+                        m1.copy(
+                            id = "md-4",
+                            serverId = "srv-2",
+                            userId = "u-2",
+                            externalImportKey = "m-imp-4",
+                            startedAtMs = 7_000L,
+                            stoppedAtMs = 8_000L,
+                        ),
+                    ),
+                ).shouldBeRight() shouldBe 2
+
+            val initialCounts =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("check_media_dim_counts") {
+                        val mediaRows = HistoryMediaDimTable.selectAll().count()
+                        val nullMediaDims =
+                            PlaybackHistoryTable.selectAll().where { PlaybackHistoryTable.mediaDimId.isNull() }.count()
+                        mediaRows to nullMediaDims
+                    }.shouldBeRight()
+            // 1 media dim for srv-1 + 1 distinct media dim for srv-2
+            initialCounts shouldBe (2L to 0L)
+
+            // Deleting srv-2 cascades cleanly to history_media_dim and playback_history
+            ctx.servers.delete("srv-2").shouldBeRight() shouldBe true
+            val afterDeleteCount =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("check_media_dim_after_delete") { HistoryMediaDimTable.selectAll().count() }
+                    .shouldBeRight()
+            afterDeleteCount shouldBe 1L
+
+            // Re-creating srv-2 with the same ID and inserting the same media succeeds (no stale cached FK)
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "m-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2")).shouldBeRight()
+            ctx.history
+                .insert(m1.copy(id = "md-5", serverId = "srv-2", userId = "u-2", startedAtMs = 9_000L, stoppedAtMs = 10_000L))
+                .shouldBeRight()
+        }
+    }
+}
+
+private fun sampleMediaDimParityRecords(): List<PlaybackHistoryRecord> =
+    listOf(
+        sampleHistory(id = "mp-mov", userId = "u-1", ratingKey = "rk-mov", startedAtMs = 10_000L, stoppedAtMs = 20_000L).copy(
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-mov",
+                    mediaType = "movie",
+                    title = "Dune: Part Two",
+                    year = 2024,
+                    librarySectionKey = "1",
+                    durationMs = 9_960_000L,
+                ),
+            watchedDurationSec = 3600,
+        ),
+        sampleHistory(id = "mp-ep", userId = "u-1", ratingKey = "rk-ep-1", startedAtMs = 30_000L, stoppedAtMs = 40_000L).copy(
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-ep-1",
+                    mediaType = "episode",
+                    title = "Good News About Hell",
+                    parentTitle = "Season 1",
+                    grandparentTitle = "Severance",
+                    parentIndex = 1,
+                    mediaIndex = 1,
+                    year = 2022,
+                    librarySectionKey = "2",
+                    durationMs = 3_420_000L,
+                ),
+            watchedDurationSec = 3000,
+        ),
+        sampleHistory(id = "mp-trk", userId = "u-1", ratingKey = "rk-trk-1", startedAtMs = 50_000L, stoppedAtMs = 60_000L).copy(
+            media =
+                MediaMetadataRecord(
+                    ratingKey = "rk-trk-1",
+                    mediaType = "track",
+                    title = "Time",
+                    parentTitle = "The Dark Side of the Moon",
+                    grandparentTitle = "Pink Floyd",
+                    parentIndex = 1,
+                    mediaIndex = 4,
+                    year = 1973,
+                    librarySectionKey = "3",
+                    durationMs = 413_000L,
+                ),
+            watchedDurationSec = 413,
+        ),
+    )
+
+private fun FunSpecRootScope.historyMediaDimensionSearchAndLookupParityTests(ctxProvider: () -> ContractContext) {
+    context("PlaybackHistoryRepository history_media_dim Phase B backfill and search/lookup parity") {
+        test("backfill populates media_dim_id and media search/summaries match legacy fallback identically") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+            sampleMediaDimParityRecords().forEach { ctx.history.insert(it).shouldBeRight() }
+
+            // Simulate Slice 1 -> Slice 2 upgrade where device/profile dims exist but media_dim_id is NULL
+            ctx.handle.database
+                .exposedQuery("null_out_media_dim_id") { exec("UPDATE playback_history SET media_dim_id = NULL") }
+                .shouldBeRight()
+
+            val showCrit = MediaPlayMatchCriteria.Show(showRatingKey = "rk-show-1", seriesTitle = "Severance")
+            val seasonCrit = MediaPlayMatchCriteria.Season("rk-s1", "rk-show-1", "Severance", 1, "Season 1")
+            val albumCrit = MediaPlayMatchCriteria.Album("rk-alb-1", "The Dark Side of the Moon", "rk-art-1", "Pink Floyd")
+            val artistCrit = MediaPlayMatchCriteria.Artist("rk-art-1", "Pink Floyd")
+            val exactCrit = MediaPlayMatchCriteria.ExactItem("rk-mov")
+
+            val legacySearchTitle = ctx.history.query(HistoryFilter(q = "dune")).shouldBeRight().items.map { it.id }
+            val legacySearchGp = ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id }
+            val legacySearchParent = ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id }
+            val legacyByRk = ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()
+            val legacyBySeries = ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight()
+            val legacyLatest = ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight()
+            val legacyShow = ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
+            val legacySeason = ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
+            val legacyAlbum = ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
+            val legacyArtist = ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
+            val legacyExact = ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight()
+
+            // Phase B backfill updates all 3 rows and is idempotent
+            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 3
+            ctx.history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
+
+            ctx.history.query(HistoryFilter(q = "dune")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchTitle
+            ctx.history.query(HistoryFilter(q = "severance")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchGp
+            ctx.history.query(HistoryFilter(q = "dark side")).shouldBeRight().items.map { it.id } shouldContainExactly legacySearchParent
+            ctx.history.query(HistoryFilter(q = "no-such-title-xyz")).shouldBeRight().totalCount shouldBe 0L
+            ctx.history.summarizeByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight() shouldBe legacyByRk
+            ctx.history.summarizeByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.summarizeSeriesByTitle("Severance", serverId = "srv-1").shouldBeRight() shouldBe legacyBySeries
+            ctx.history.summarizeSeriesByTitle("Missing Show", serverId = "srv-1").shouldBeRight() shouldBe MediaPlaySummary.EMPTY
+            ctx.history.findLatestByRatingKey("rk-mov", serverId = "srv-1").shouldBeRight() shouldBe legacyLatest
+            ctx.history.findLatestByRatingKey("rk-missing", serverId = "srv-1").shouldBeRight().shouldBeNull()
+            ctx.history.summarizeAndListRecent(showCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyShow
+            ctx.history.summarizeAndListRecent(seasonCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacySeason
+            ctx.history.summarizeAndListRecent(albumCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyAlbum
+            ctx.history.summarizeAndListRecent(artistCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyArtist
+            ctx.history.summarizeAndListRecent(exactCrit, serverId = "srv-1", recentLimit = 5).shouldBeRight() shouldBe legacyExact
         }
     }
 }

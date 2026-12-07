@@ -30,9 +30,10 @@ internal const val NATIVE_ERR_DIMENSIONS_EXCEEDED = -3
 internal const val NATIVE_ERR_DECODE_FAILED = -4
 internal const val NATIVE_ERR_RESIZE_FAILED = -5
 internal const val NATIVE_ERR_ENCODE_FAILED = -6
+internal const val NATIVE_ERR_INTERNAL_PANIC = -7
 
 private const val DEFAULT_MAX_CONCURRENT_TRANSCODES = 2
-private const val DEFAULT_MAX_INPUT_PIXELS = 40_000_000L
+private const val DEFAULT_MAX_INPUT_PIXELS = 16_000_000L
 private const val DEFAULT_MAX_INPUT_DIMENSION = 8_192
 private const val MIN_QUALITY = 1
 private const val MAX_QUALITY = 100
@@ -276,6 +277,7 @@ class NativeImageTranscoder internal constructor(
 
             NATIVE_ERR_RESIZE_FAILED,
             NATIVE_ERR_ENCODE_FAILED,
+            NATIVE_ERR_INTERNAL_PANIC,
             ->
                 MiruError.InternalError(message = "Native image transcoder failed (code=$errorCode)")
 

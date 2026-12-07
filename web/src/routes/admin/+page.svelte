@@ -1099,7 +1099,13 @@
 			editServerTarget = null;
 			await Promise.all([
 				serversStore.refresh(true),
-				invalidateMiruQueries('live:adminServers', 'admin:console')
+				invalidateMiruQueries(
+					'live:adminServers',
+					'admin:console',
+					'libraries:',
+					'history:',
+					'live:recent:'
+				)
 			]);
 		} catch (err) {
 			editServerError = err instanceof MiruApiError ? err.detail : 'Failed to update server settings';

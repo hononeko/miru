@@ -4,17 +4,21 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
@@ -103,12 +107,15 @@ class StatsInvalidatingUserRepository(
         invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.setAliasIfUnset(id, alias, updatedAtMs) }
 }
 
-/** Servers: removing one deletes its plays and users; the others rename or disconnect it. */
+/**
+ * Servers: every mutating write invalidates cached stats & viewer identities; explicit delegation
+ * ensures new [MediaServerRepository] write methods cannot silently bypass cache invalidation.
+ */
 class StatsInvalidatingMediaServerRepository(
     private val delegate: MediaServerRepository,
     private val invalidate: () -> Unit,
     private val onServerDeleted: suspend () -> Unit = {},
-) : MediaServerRepository by delegate {
+) : MediaServerRepository {
     override suspend fun upsert(server: MediaServerRecord): Either<MiruError.PersistenceError, MediaServerRecord> =
         invalidatingAfter(invalidate) { delegate.upsert(server) }
 
@@ -129,6 +136,54 @@ class StatsInvalidatingMediaServerRepository(
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, MediaServerRecord?> =
         invalidatingAfter(invalidate) { delegate.clearCredentials(id, updatedAtMs) }
+
+    override suspend fun updateExternalUrl(
+        id: String,
+        externalUrl: String?,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.updateExternalUrl(id, externalUrl, updatedAtMs)
+
+    override suspend fun updateSlug(
+        id: String,
+        slug: String,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.updateSlug(id, slug, updatedAtMs)
+
+    override suspend fun updateSettings(
+        id: String,
+        externalUrl: ExternalUrlUpdate,
+        slug: SlugUpdate,
+        name: NameUpdate,
+        updatedAtMs: Long,
+    ): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        if (name is NameUpdate.Set) {
+            invalidatingAfter(invalidate) { delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs) }
+        } else {
+            delegate.updateSettings(id, externalUrl, slug, name, updatedAtMs)
+        }
+
+    override suspend fun countServerData(id: String): Either<MiruError.PersistenceError, ServerDataCounts> =
+        delegate.countServerData(id)
+
+    override suspend fun countAllServerData(): Either<MiruError.PersistenceError, Map<String, ServerDataCounts>> =
+        delegate.countAllServerData()
+
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.findById(id)
+
+    override suspend fun findBySlug(slug: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.findBySlug(slug)
+
+    override suspend fun findByIdOrSlug(ref: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.findByIdOrSlug(ref)
+
+    override suspend fun findByMachineId(machineId: String): Either<MiruError.PersistenceError, MediaServerRecord?> =
+        delegate.findByMachineId(machineId)
+
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<MediaServerRecord>> =
+        delegate.findAll()
 
     override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
         invalidatingAfter(invalidate) {

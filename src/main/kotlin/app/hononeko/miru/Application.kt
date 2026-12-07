@@ -896,6 +896,7 @@ internal fun createMediaServerManagementService(
             wiring.webhookBundle.sourceRunner.onServerDisconnected(serverId)
             metricsRuntime?.service?.onServerRemoved(serverId)
             wiring.webhookBundle.targetRepository.invalidateCache()
+            wiring.sectionAccessChecker.invalidateCache()
             authService.invalidateAll()
         },
     )

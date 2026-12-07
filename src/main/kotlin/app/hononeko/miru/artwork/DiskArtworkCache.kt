@@ -11,6 +11,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.io.IOException
+import java.io.UncheckedIOException
 import java.nio.ByteBuffer
 import java.nio.channels.FileChannel
 import java.nio.charset.StandardCharsets
@@ -230,6 +231,8 @@ class DiskArtworkCache private constructor(
             }
         } catch (e: IOException) {
             recordIoError("Startup scan of artwork disk cache failed", e)
+        } catch (e: UncheckedIOException) {
+            recordIoError("Startup scan of artwork disk cache failed", e.cause ?: e)
         }
 
         // Insert oldest first so LinkedHashMap access-order preserves approximate LRU across restarts.
@@ -374,8 +377,9 @@ class DiskArtworkCache private constructor(
             require(ttlMs > 0L) { "ttlMs must be > 0" }
             require(maxEntryBytes > 0L) { "maxEntryBytes must be > 0" }
 
+            var cache: DiskArtworkCache? = null
             return try {
-                val cache =
+                val created =
                     DiskArtworkCache(
                         rootDir = rootDir.toAbsolutePath().normalize(),
                         maxBytes = maxBytes,
@@ -385,18 +389,21 @@ class DiskArtworkCache private constructor(
                         clock = clock,
                         onError = onError,
                     )
-                cache.initializeFromDisk()
+                cache = created
+                created.initializeFromDisk()
                 logger.info(
                     "Artwork disk cache initialized at {} ({} entries, {} bytes, cap={} bytes)",
-                    cache.rootDir,
-                    cache.entryCount(),
-                    cache.sizeBytes(),
+                    created.rootDir,
+                    created.entryCount(),
+                    created.sizeBytes(),
                     maxBytes,
                 )
-                cache
+                created
             } catch (e: CancellationException) {
+                cache?.close()
                 throw e
             } catch (e: Exception) {
+                cache?.close()
                 logger.warn("Artwork disk cache disabled (failed to initialize {}): {}", rootDir, e.message)
                 null
             }

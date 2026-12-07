@@ -501,7 +501,14 @@ class MediaServerRegistry(
             val claimedUrls = hashSetOf<Pair<String, String>>()
             val claimedServerIds = hashSetOf<String>()
 
-            for (declared in mediaServersConfig.servers) {
+            val allDeclaredSlugs =
+                mediaServersConfig.servers
+                    .mapNotNull { it.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty) }
+                    .toSet()
+            val orderedDeclaredServers =
+                mediaServersConfig.servers.sortedBy { it.slug.isNullOrBlank() }
+
+            for (declared in orderedDeclaredServers) {
                 val provider = providersByType[declared.serverType.lowercase(Locale.ROOT)]
                 if (provider == null) {
                     registryLogger.warn(
@@ -520,6 +527,9 @@ class MediaServerRegistry(
                     continue
                 }
 
+                val ownSlug = declared.slug?.trim()?.lowercase(Locale.ROOT)?.takeIf(String::isNotEmpty)
+                val siblingReservedSlugs = if (ownSlug != null) allDeclaredSlugs - ownSlug else allDeclaredSlugs
+
                 val options =
                     ServerRuntimeOptions(
                         pollIntervalSeconds = declared.pollIntervalSeconds ?: mediaServersConfig.pollIntervalSeconds,
@@ -537,6 +547,7 @@ class MediaServerRegistry(
                                 pollIntervalOverrideSeconds = declared.pollIntervalSeconds,
                                 websocketEnabledOverride = declared.websocketEnabled,
                             ),
+                        reservedSlugs = siblingReservedSlugs,
                     )
                 val runtime = factory.create(provider, runtimeKey, options, null, ::handleServerIdResolved)
                 registerAndStartRuntimeLocked(runtime, targetScope, awaitInitialize = awaitInitialize)

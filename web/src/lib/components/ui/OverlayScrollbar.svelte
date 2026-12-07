@@ -24,6 +24,8 @@
 	let thumbEl: HTMLDivElement | undefined = $state();
 	let maxScroll = 0;
 	let trackRange = 0;
+	let lastClientHeight = 0;
+	let lastScrollHeight = 0;
 	let dragStartY = 0;
 	let dragStartScrollTop = 0;
 	let activePointerId: number | null = null;
@@ -51,6 +53,8 @@
 	function syncMetrics(el: HTMLElement) {
 		const clientHeight = el.clientHeight;
 		const scrollHeight = el.scrollHeight;
+		lastClientHeight = clientHeight;
+		lastScrollHeight = scrollHeight;
 		const nextMax = Math.max(0, scrollHeight - clientHeight);
 		maxScroll = nextMax;
 
@@ -77,7 +81,15 @@
 	}
 
 	function syncThumbPosition(el: HTMLElement) {
-		if (!scrollable || maxScroll <= 0) return;
+		if (
+			!scrollable ||
+			maxScroll <= 0 ||
+			el.scrollHeight !== lastScrollHeight ||
+			el.clientHeight !== lastClientHeight
+		) {
+			syncMetrics(el);
+			return;
+		}
 		const clamped = Math.min(maxScroll, Math.max(0, el.scrollTop));
 		thumbTop = INSET_PX + Math.round((clamped / maxScroll) * trackRange);
 	}
@@ -199,12 +211,39 @@
 		window.addEventListener('resize', onResize, { passive: true });
 
 		let resizeObserver: ResizeObserver | null = null;
+		const observedChildren = new Set<Element>();
+		const syncObservedChildren = () => {
+			if (!resizeObserver) return;
+			const current = new Set(Array.from(el.children));
+			for (const prev of observedChildren) {
+				if (!current.has(prev)) {
+					resizeObserver.unobserve(prev);
+					observedChildren.delete(prev);
+				}
+			}
+			for (const child of current) {
+				if (!observedChildren.has(child)) {
+					resizeObserver.observe(child);
+					observedChildren.add(child);
+				}
+			}
+		};
+
 		if (typeof ResizeObserver !== 'undefined') {
 			resizeObserver = new ResizeObserver(() => {
 				if (enabled) scheduleSync(el, true);
 			});
 			resizeObserver.observe(el);
-			if (el.firstElementChild) resizeObserver.observe(el.firstElementChild);
+			syncObservedChildren();
+		}
+
+		let mutationObserver: MutationObserver | null = null;
+		if (typeof MutationObserver !== 'undefined') {
+			mutationObserver = new MutationObserver(() => {
+				syncObservedChildren();
+				if (enabled) scheduleSync(el, true);
+			});
+			mutationObserver.observe(el, { childList: true });
 		}
 
 		return () => {
@@ -217,6 +256,8 @@
 			el.removeEventListener('scroll', onScroll);
 			window.removeEventListener('resize', onResize);
 			resizeObserver?.disconnect();
+			observedChildren.clear();
+			mutationObserver?.disconnect();
 		};
 	});
 </script>

@@ -73,6 +73,7 @@ data class ServerRuntimeOptions(
     val websocketEnabled: Boolean = true,
     val defaultClientIdentifier: String? = null,
     val staticConfig: StaticServerConfig? = null,
+    val reservedSlugs: Set<String> = emptySet(),
 ) {
     companion object {
         const val DEFAULT_POLL_INTERVAL_SECONDS = 15

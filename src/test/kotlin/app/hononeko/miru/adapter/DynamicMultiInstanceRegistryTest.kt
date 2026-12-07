@@ -521,4 +521,113 @@ class DynamicMultiInstanceRegistryTest :
                 scope.cancel()
             }
         }
+
+        test("declarative explicit slug takes precedence over sibling auto-slug and falls back if already owned in DB") {
+            val nodes =
+                listOf(
+                    MockMediaNode("192.168.10.21:32400", "plex", "mach-backup", "Plex", "tok-backup"),
+                    MockMediaNode("192.168.10.22:32400", "plex", "mach-main", "Main Server", "tok-main"),
+                    MockMediaNode("192.168.10.23:32400", "plex", "mach-extra", "Extra Server", "tok-extra"),
+                )
+            val config =
+                MediaServersConfig(
+                    websocketEnabled = false,
+                    servers =
+                        listOf(
+                            // Alphabetically earlier without _SLUG, upstream name "Plex"
+                            DeclaredMediaServerConfig(
+                                key = "BACKUP",
+                                serverType = "plex",
+                                baseUrl = "http://192.168.10.21:32400",
+                                token = "tok-backup",
+                                name = "Plex",
+                            ),
+                            // Alphabetically later with explicit _SLUG="plex"
+                            DeclaredMediaServerConfig(
+                                key = "MAIN",
+                                serverType = "plex",
+                                baseUrl = "http://192.168.10.22:32400",
+                                token = "tok-main",
+                                name = "Main Server",
+                                slug = "plex",
+                            ),
+                            // Explicit _SLUG colliding with a pre-existing DB row
+                            DeclaredMediaServerConfig(
+                                key = "EXTRA",
+                                serverType = "plex",
+                                baseUrl = "http://192.168.10.23:32400",
+                                token = "tok-extra",
+                                name = "Extra Server",
+                                slug = "taken-slug",
+                            ),
+                        ),
+                )
+            createMultiInstanceHarness(nodes, config).use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-preexisting",
+                            slug = "taken-slug",
+                            name = "Preexisting",
+                            serverType = "plex",
+                            machineId = "mach-preexisting",
+                            baseUrl = "http://192.168.10.99:32400",
+                            createdAtMs = 500L,
+                            updatedAtMs = 500L,
+                        ),
+                    ).shouldBeRight()
+
+                harness.registry.bootConfiguredServers()
+                harness.registry.runtimes shouldHaveSize 3
+
+                val mainRow = harness.serverRepo.findByMachineId("mach-main").shouldBeRight().shouldNotBeNull()
+                val backupRow = harness.serverRepo.findByMachineId("mach-backup").shouldBeRight().shouldNotBeNull()
+                val extraRow = harness.serverRepo.findByMachineId("mach-extra").shouldBeRight().shouldNotBeNull()
+
+                mainRow.slug shouldBe "plex"
+                backupRow.slug shouldBe "plex-2"
+                extraRow.slug shouldBe "extra-server"
+            }
+        }
+
+        test("removing MEDIA_SERVER_<KEY>_EXTERNAL_URL clears persisted external_url on env-managed restart") {
+            val nodes =
+                listOf(
+                    MockMediaNode("192.168.10.30:32400", "plex", "mach-home", "Home Plex", "tok-home"),
+                )
+            val configWithoutExternalUrl =
+                MediaServersConfig(
+                    websocketEnabled = false,
+                    servers =
+                        listOf(
+                            DeclaredMediaServerConfig(
+                                key = "HOME",
+                                serverType = "plex",
+                                baseUrl = "http://192.168.10.30:32400",
+                                token = "tok-home",
+                                externalUrl = null,
+                            ),
+                        ),
+                )
+            createMultiInstanceHarness(nodes, configWithoutExternalUrl).use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-home",
+                            slug = "home-plex",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mach-home",
+                            baseUrl = "http://192.168.10.30:32400",
+                            externalUrl = "https://old-plex.example.com",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                harness.registry.bootConfiguredServers()
+                val refreshed = harness.serverRepo.findById("srv-home").shouldBeRight().shouldNotBeNull()
+                refreshed.externalUrl shouldBe null
+            }
+        }
     })

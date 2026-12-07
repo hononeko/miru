@@ -319,6 +319,7 @@ function patchFlatFields<T extends Record<string, unknown>>(target: T, source: T
 }
 
 function patchStreamInPlace(target: ActiveStreamDto, next: ActiveStreamDto): void {
+	if (target.sessionId !== next.sessionId) target.sessionId = next.sessionId;
 	if (target.serverName !== next.serverName) target.serverName = next.serverName;
 	if (target.serverType !== next.serverType) target.serverType = next.serverType;
 	if (target.state !== next.state) target.state = next.state;

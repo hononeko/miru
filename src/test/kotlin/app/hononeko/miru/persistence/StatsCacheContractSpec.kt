@@ -18,10 +18,13 @@ import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DisplayNameMutation
+import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
@@ -612,6 +615,14 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                             ).shouldBeRight()
                     },
                     "server disconnect" to { env.servers.clearCredentials("srv-2", 8_000L).shouldBeRight() },
+                    "server updateSettings rename" to {
+                        env.servers
+                            .updateSettings(
+                                id = "srv-2",
+                                name = NameUpdate.Set("Renamed Again"),
+                                updatedAtMs = 8_100L,
+                            ).shouldBeRight()
+                    },
                     "server removal" to { env.servers.delete("srv-2").shouldBeRight() },
                     "account insert" to { env.accounts.insert(statsAccount("acc-bob")).shouldBeRight() },
                     "account links" to {
@@ -639,6 +650,18 @@ private fun FunSpecRootScope.statsCacheWriteCoverageTests(envProvider: () -> Sta
                     "server reads" to { env.servers.findAll().shouldBeRight() },
                     "server externalUrl" to {
                         env.servers.updateExternalUrl("srv-1", "https://plex.example.com", updatedAtMs = 11_500L).shouldBeRight()
+                    },
+                    "server slug" to {
+                        env.servers.updateSlug("srv-1", "srv-1-custom", updatedAtMs = 11_600L).shouldBeRight()
+                    },
+                    "server updateSettings non-name" to {
+                        env.servers
+                            .updateSettings(
+                                id = "srv-1",
+                                externalUrl = ExternalUrlUpdate.Set("https://plex2.example.com"),
+                                slug = SlugUpdate.Set("srv-1-custom-2"),
+                                updatedAtMs = 11_700L,
+                            ).shouldBeRight()
                     },
                     "account link mode" to { env.accounts.updateMediaUserLinkMode("acc-alice", "MANUAL", 12_000L).shouldBeRight() },
                     "account password" to { env.accounts.updatePasswordHash("acc-alice", "hash-2", 13_000L).shouldBeRight() },

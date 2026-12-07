@@ -3,6 +3,7 @@ use fast_image_resize::{
 };
 use image::{DynamicImage, ImageDecoder, ImageReader, Limits};
 use std::io::Cursor;
+use std::panic::{self, AssertUnwindSafe};
 use std::slice;
 
 pub const ERR_INVALID_ARGS: i32 = -1;
@@ -11,6 +12,7 @@ pub const ERR_DIMENSIONS_EXCEEDED: i32 = -3;
 pub const ERR_DECODE_FAILED: i32 = -4;
 pub const ERR_RESIZE_FAILED: i32 = -5;
 pub const ERR_ENCODE_FAILED: i32 = -6;
+pub const ERR_INTERNAL_PANIC: i32 = -7;
 
 pub const FMT_WEBP: u8 = 1;
 pub const FMT_JPEG: u8 = 2;
@@ -111,9 +113,13 @@ fn process_image(
     let encoded = match out_format {
         FMT_WEBP => {
             let mem = if keep_alpha {
-                webp::Encoder::from_rgba(&resized_bytes, dst_w, dst_h).encode(q as f32)
+                webp::Encoder::from_rgba(&resized_bytes, dst_w, dst_h)
+                    .encode_simple(false, q as f32)
+                    .map_err(|_| ERR_ENCODE_FAILED)?
             } else {
-                webp::Encoder::from_rgb(&resized_bytes, dst_w, dst_h).encode(q as f32)
+                webp::Encoder::from_rgb(&resized_bytes, dst_w, dst_h)
+                    .encode_simple(false, q as f32)
+                    .map_err(|_| ERR_ENCODE_FAILED)?
             };
             mem.to_vec()
         }
@@ -177,44 +183,47 @@ pub unsafe extern "C" fn miru_img_resize(
     if in_ptr.is_null() || in_len == 0 || out_ptr.is_null() || out_len.is_null() {
         return ERR_INVALID_ARGS;
     }
-    let input = unsafe { slice::from_raw_parts(in_ptr, in_len) };
-    match process_image(
-        input,
-        max_width,
-        max_height,
-        max_input_pixels,
-        max_input_dim,
-        out_format,
-        quality,
-    ) {
-        Ok((bytes, w, h)) => {
-            let mut boxed = bytes.into_boxed_slice();
-            let len = boxed.len();
-            let ptr = boxed.as_mut_ptr();
-            std::mem::forget(boxed);
-            unsafe {
-                *out_ptr = ptr;
-                *out_len = len;
-                if !out_w.is_null() {
-                    *out_w = w;
+    panic::catch_unwind(AssertUnwindSafe(|| {
+        let input = unsafe { slice::from_raw_parts(in_ptr, in_len) };
+        match process_image(
+            input,
+            max_width,
+            max_height,
+            max_input_pixels,
+            max_input_dim,
+            out_format,
+            quality,
+        ) {
+            Ok((bytes, w, h)) => {
+                let mut boxed = bytes.into_boxed_slice();
+                let len = boxed.len();
+                let ptr = boxed.as_mut_ptr();
+                std::mem::forget(boxed);
+                unsafe {
+                    *out_ptr = ptr;
+                    *out_len = len;
+                    if !out_w.is_null() {
+                        *out_w = w;
+                    }
+                    if !out_h.is_null() {
+                        *out_h = h;
+                    }
                 }
-                if !out_h.is_null() {
-                    *out_h = h;
-                }
+                0
             }
-            0
+            Err(code) => code,
         }
-        Err(code) => code,
-    }
+    }))
+    .unwrap_or(ERR_INTERNAL_PANIC)
 }
 
 /// Releases a buffer returned by `miru_img_resize`.
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn miru_img_free(ptr: *mut u8, len: usize) {
     if !ptr.is_null() && len > 0 {
-        unsafe {
+        let _ = panic::catch_unwind(AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(slice::from_raw_parts_mut(ptr, len)));
-        }
+        }));
     }
 }
 

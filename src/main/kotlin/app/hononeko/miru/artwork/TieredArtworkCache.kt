@@ -2,6 +2,7 @@ package app.hononeko.miru.artwork
 
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.resolveArtworkDiskCacheDir
+import java.util.concurrent.atomic.AtomicReference
 
 private const val MILLIS_PER_SECOND = 1_000L
 
@@ -108,7 +109,7 @@ class TieredArtworkCache(
                     ttlMs = cfg.ttlSeconds * MILLIS_PER_SECOND,
                     negativeTtlMs = cfg.negativeTtlSeconds * MILLIS_PER_SECOND,
                 )
-            lateinit var tiered: TieredArtworkCache
+            val tieredRef = AtomicReference<TieredArtworkCache?>(null)
             val diskDir = resolveArtworkDiskCacheDir(appConfig)
             val l2 =
                 diskDir?.let { dir ->
@@ -116,10 +117,13 @@ class TieredArtworkCache(
                         rootDir = dir,
                         maxBytes = BoundedArtworkCache.megabytes(cfg.diskMaxMegabytes),
                         ttlMs = cfg.diskTtlSeconds * MILLIS_PER_SECOND,
-                        onError = { tiered.metricsListener?.onLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.ERROR) },
+                        onError = {
+                            tieredRef.get()?.metricsListener?.onLookup(ArtworkCacheTier.L2, ArtworkCacheLookupResult.ERROR)
+                        },
                     )
                 }
-            tiered = TieredArtworkCache(l1 = l1, l2 = l2)
+            val tiered = TieredArtworkCache(l1 = l1, l2 = l2)
+            tieredRef.set(tiered)
             return tiered
         }
     }

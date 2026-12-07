@@ -67,6 +67,7 @@
 	let anchorNowMs = 0;
 	let anchorLastWholeSec = -1;
 	let anchorDurationMs = 0;
+	let restartRaf: (() => void) | null = null;
 
 	$effect(() => {
 		const nextOffset = serverOffsetMs;
@@ -81,6 +82,7 @@
 		}
 		if (smoothProgressActive) {
 			smoothOffsetMs = nextOffset;
+			restartRaf?.();
 		}
 	});
 
@@ -141,12 +143,14 @@
 		};
 
 		applyFrame(anchorNowMs);
+		restartRaf = schedule;
 		schedule();
 		if (typeof document !== 'undefined') {
 			document.addEventListener('visibilitychange', onVisibility);
 		}
 
 		return () => {
+			restartRaf = null;
 			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
 				cancelAnimationFrame(rafId);
 			}

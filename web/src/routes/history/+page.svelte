@@ -106,6 +106,7 @@
 		items: HistoryItemDto[];
 		totalCount: number;
 		totalPages: number;
+		nextCursor?: string | null;
 	}
 
 	const SEARCH_DEBOUNCE_MS = 500;
@@ -944,6 +945,9 @@
 			sortDir === 'desc'
 	);
 
+	let cursorFilterSignature = '';
+	const cursorByPage = new Map<number, string>();
+
 	const historyLogQuery = createMiruQuery<HistoryLogSnapshot>(() => {
 		const sid = selectedServerId;
 		const isDefault = isDefaultLogQuery;
@@ -960,6 +964,12 @@
 		const curSortDir = sortDir;
 		const curPage = pageNum;
 		const curPageSize = pageSize;
+		const filterSignature = `${sid ?? ''}|${curQ}|${curUserIds.join(',')}|${curMediaTypes.join(',')}|${curDecisions.join(',')}|${curFrom ?? ''}|${curTo ?? ''}|${curCauses.join(',')}|${curPlayers.join(',')}|${curPlatforms.join(',')}|${curSortBy}|${curSortDir}|${curPageSize}`;
+		if (filterSignature !== cursorFilterSignature) {
+			cursorFilterSignature = filterSignature;
+			cursorByPage.clear();
+		}
+		const activeCursor = curSortBy === 'stopped_at' && curPage > 1 ? cursorByPage.get(curPage) : undefined;
 		const key = isDefault
 			? queryKeys.historyLog(sid)
 			: queryKeys.historyLogFiltered(
@@ -989,7 +999,7 @@
 								platform: toQueryParam(curPlatforms),
 								sortBy: curSortBy,
 								sortDir: curSortDir,
-								page: curPage,
+								...(activeCursor ? { cursor: activeCursor } : { page: curPage }),
 								pageSize: curPageSize
 							}
 						},
@@ -999,10 +1009,18 @@
 					.then((res) => ({
 						items: res.items,
 						totalCount: res.totalCount ?? res.items.length,
-						totalPages: res.totalPages ?? (res.items.length > 0 ? 1 : 0)
+						totalPages: res.totalPages ?? (res.items.length > 0 ? 1 : 0),
+						nextCursor: res.nextCursor ?? null
 					})),
 			onSuccess: (res) => {
 				jumpError = null;
+				if (curSortBy === 'stopped_at' && filterSignature === cursorFilterSignature) {
+					if (res.nextCursor) {
+						cursorByPage.set(curPage + 1, res.nextCursor);
+					} else {
+						cursorByPage.delete(curPage + 1);
+					}
+				}
 				if (res.totalPages > 0 && pageNum > res.totalPages) {
 					pageNum = res.totalPages;
 				}

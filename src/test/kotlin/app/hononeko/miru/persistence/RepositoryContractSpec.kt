@@ -32,6 +32,7 @@ import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.GuardrailRuleRecord
 import app.hononeko.miru.persistence.model.GuardrailRuleType
+import app.hononeko.miru.persistence.model.HistoryCursor
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
@@ -187,6 +188,10 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                 conn.createStatement().use { stmt ->
                     stmt.executeUpdate("DELETE FROM auth_accounts")
                     stmt.executeUpdate("DELETE FROM media_servers")
+                    stmt.executeUpdate(
+                        "UPDATE stats_rollup_state SET history_row_count = 0, history_max_stopped_at_ms = NULL, " +
+                            "history_sum_watched_sec = 0, history_sum_completion_bp = 0",
+                    )
                     stmt.executeUpdate("DELETE FROM history_device_dim")
                     stmt.executeUpdate("DELETE FROM history_stream_profile_dim")
                     stmt.executeUpdate("DELETE FROM guardrail_rules")
@@ -2382,6 +2387,198 @@ private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () ->
                 listOf("h-mov-tx", "h-trk-at")
             ctx.history.query(HistoryFilter(streamDecision = "direct_stream")).shouldBeRight().items.map { it.id } shouldContainExactly
                 listOf("h-mov-ds")
+        }
+
+        test("paginates history via keyset cursor in DESC and ASC order with tie-breaking") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+
+            val records =
+                listOf(
+                    sampleHistory(id = "h-old", userId = "u-1", ratingKey = "m-1", startedAtMs = 500L, stoppedAtMs = 1_000L),
+                    sampleHistory(id = "h-tie-c", userId = "u-1", ratingKey = "m-2", startedAtMs = 1_500L, stoppedAtMs = 5_000L),
+                    sampleHistory(id = "h-tie-a", userId = "u-1", ratingKey = "m-3", startedAtMs = 1_500L, stoppedAtMs = 5_000L),
+                    sampleHistory(id = "h-tie-b", userId = "u-1", ratingKey = "m-4", startedAtMs = 1_500L, stoppedAtMs = 5_000L),
+                    sampleHistory(id = "h-mid", userId = "u-1", ratingKey = "m-5", startedAtMs = 5_500L, stoppedAtMs = 6_000L),
+                    sampleHistory(id = "h-new", userId = "u-1", ratingKey = "m-6", startedAtMs = 8_500L, stoppedAtMs = 9_000L),
+                )
+            records.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            val descIds = mutableListOf<String>()
+            var descCursor: HistoryCursor? = null
+            var descPages = 0
+            do {
+                val page =
+                    ctx.history
+                        .query(
+                            HistoryFilter(
+                                sortBy = HistorySortField.STOPPED_AT,
+                                sortDir = HistorySortDirection.DESC,
+                                limit = 2,
+                                cursor = descCursor,
+                            ),
+                        ).shouldBeRight()
+                page.totalCount shouldBe 6L
+                descIds += page.items.map { it.id }
+                descCursor = page.nextCursor
+                descPages++
+            } while (descCursor != null)
+            descPages shouldBe 3
+            descIds shouldContainExactly listOf("h-new", "h-mid", "h-tie-a", "h-tie-b", "h-tie-c", "h-old")
+
+            val ascIds = mutableListOf<String>()
+            var ascCursor: HistoryCursor? = null
+            do {
+                val page =
+                    ctx.history
+                        .query(
+                            HistoryFilter(
+                                sortBy = HistorySortField.STOPPED_AT,
+                                sortDir = HistorySortDirection.ASC,
+                                limit = 2,
+                                cursor = ascCursor,
+                                includeTotal = false,
+                            ),
+                        ).shouldBeRight()
+                page.totalCount shouldBe 0L
+                ascIds += page.items.map { it.id }
+                ascCursor = page.nextCursor
+            } while (ascCursor != null)
+            ascIds shouldContainExactly listOf("h-old", "h-tie-a", "h-tie-b", "h-tie-c", "h-mid", "h-new")
+
+            val titlePage =
+                ctx.history
+                    .query(HistoryFilter(sortBy = HistorySortField.TITLE, limit = 2))
+                    .shouldBeRight()
+            titlePage.nextCursor.shouldBeNull()
+
+            // Codec validation & round-trip (including IDs with colons)
+            val colonCursor = HistoryCursor(stoppedAtMs = 123_456_789L, id = "srv:play:42")
+            HistoryCursor.decode(colonCursor.encode()) shouldBe colonCursor
+            HistoryCursor.decode("").shouldBeNull()
+            HistoryCursor.decode("not valid base64!!!").shouldBeNull()
+            HistoryCursor.decode("djI6MTAwOmE").shouldBeNull() // v2:100:a
+            HistoryCursor.decode("djE6bm90YW51bTph").shouldBeNull() // v1:notanum:a
+            HistoryCursor.decode("djE6MTAwOg").shouldBeNull() // v1:100:
+            HistoryCursor.decode("a".repeat(600)).shouldBeNull()
+        }
+
+        test("accelerates substring search across title, parent_title, and grandparent_title and stays synced on cascade delete") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", externalUserId = "2", username = "bob")).shouldBeRight()
+
+            val plays =
+                listOf(
+                    sampleHistory(
+                        id = "h-interstellar",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "m-1",
+                        title = "Interstellar",
+                        startedAtMs = 1_000L,
+                        stoppedAtMs = 2_000L,
+                    ),
+                    sampleHistory(
+                        id = "h-shield",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "e-1",
+                        mediaType = "episode",
+                        title = "100% \"Quoted\" _Test_",
+                        parentTitle = "Season 2",
+                        grandparentTitle = "Agents of S.H.I.E.L.D.",
+                        startedAtMs = 2_000L,
+                        stoppedAtMs = 3_000L,
+                    ),
+                    sampleHistory(
+                        id = "h-up",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "m-2",
+                        title = "Up",
+                        startedAtMs = 3_000L,
+                        stoppedAtMs = 4_000L,
+                    ),
+                    sampleHistory(
+                        id = "h-cross",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "e-2",
+                        mediaType = "episode",
+                        title = "Alpha",
+                        parentTitle = "Beta",
+                        grandparentTitle = "Gamma",
+                        startedAtMs = 4_000L,
+                        stoppedAtMs = 5_000L,
+                    ),
+                    sampleHistory(
+                        id = "h-srv2",
+                        serverId = "srv-2",
+                        userId = "u-2",
+                        ratingKey = "m-9",
+                        title = "Interstellar Bonus",
+                        startedAtMs = 5_000L,
+                        stoppedAtMs = 6_000L,
+                    ),
+                )
+            plays.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            ctx.history.query(HistoryFilter(q = "stellar")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-srv2", "h-interstellar")
+            ctx.history.query(HistoryFilter(q = "stellar", serverId = "srv-1")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-interstellar")
+            ctx.history.query(HistoryFilter(q = "s.h.i.e.l.d.")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-shield")
+            ctx.history.query(HistoryFilter(q = "100%")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-shield")
+            ctx.history.query(HistoryFilter(q = "\"quoted\"")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-shield")
+            ctx.history.query(HistoryFilter(q = "_test_")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-shield")
+            ctx.history.query(HistoryFilter(q = "season 2")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-shield")
+            // < 3 code-point query falls back cleanly to LIKE
+            ctx.history.query(HistoryFilter(q = "up")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-up")
+            // Does not falsely match across separate columns
+            ctx.history.query(HistoryFilter(q = "alpha beta")).shouldBeRight().items shouldHaveSize 0
+
+            // Rollup-backed counts match unfiltered, server-scoped, and user-scoped totals
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 5L
+            ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(userId = "u-1")).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(userIds = setOf("u-1", "u-2"))).shouldBeRight().totalCount shouldBe 5L
+            ctx.history.query(HistoryFilter(serverId = "srv-1", userIds = setOf("u-1", "u-2"))).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(userId = "u-1", userIds = setOf("u-1", "u-2"))).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(userId = "u-1", userIds = setOf("u-2"))).shouldBeRight().totalCount shouldBe 0L
+
+            // Deleting srv-2 cascades cleanly through history_media_dim -> FTS5 and updates stats_rollup_state
+            ctx.servers.delete("srv-2").shouldBeRight() shouldBe true
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(q = "stellar")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-interstellar")
+            if (ctx.handle.dialect == DatabaseDialect.SQLITE) {
+                ctx.handle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.execute("INSERT INTO history_media_dim_fts(history_media_dim_fts) VALUES ('integrity-check')")
+                    }
+                }
+            }
+
+            // Drifted stats_rollup_state falls back cleanly to exact COUNT(*)
+            ctx.handle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt.executeUpdate("UPDATE stats_rollup_state SET history_row_count = 99999, history_max_stopped_at_ms = 1")
+                }
+            }
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.query(HistoryFilter(serverId = "srv-1")).shouldBeRight().totalCount shouldBe 4L
+            ctx.history.reconcileStatsRollupsIfNeeded().shouldBeRight() shouldBe true
+            ctx.history.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 4L
         }
     }
 }

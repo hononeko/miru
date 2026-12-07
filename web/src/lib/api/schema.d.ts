@@ -2292,6 +2292,8 @@ export interface components {
             /** Format: int64 */
             totalCount?: number | null;
             totalPages?: number | null;
+            /** @description Opaque keyset cursor pointing to the last item on this page when `sortBy=stopped_at` and additional matching plays exist; pass as `cursor` to fetch the next page in O(1). */
+            nextCursor?: string | null;
         };
         HistoryFilterOptionsResponse: {
             players: string[];
@@ -8188,6 +8190,8 @@ export interface operations {
                 sortDir?: "asc" | "desc";
                 page?: number;
                 pageSize?: number;
+                /** @description Opaque keyset pagination cursor returned as `nextCursor` by a previous response for O(1) deep browsing on `sortBy=stopped_at`. Cannot be combined with `page` or non-`stopped_at` sorts. */
+                cursor?: string;
                 /** @description When false, skips computing totalCount and totalPages for lightweight recent-activity peeks. */
                 includeTotal?: boolean;
             };

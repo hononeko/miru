@@ -167,6 +167,8 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         indexColumns(handle, "idx_server_hourly_playback_rollups_server_hour") shouldContainExactly
             listOf("server_id ASC", "utc_hour ASC")
         indexColumns(handle, "idx_history_media_dim_track_key").size shouldBe 2
+        // V55 added engine-native history search indexes over existing history_media_dim rows
+        assertV55SearchIndexes(handle)
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")
@@ -179,7 +181,32 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             .shouldBeRight()
             .items
             .map { it.id } shouldContainExactly listOf("h-2", "h-1")
+        history
+            .query(HistoryFilter(q = "ovi"))
+            .shouldBeRight()
+            .items
+            .map { it.id } shouldContainExactly listOf("h-2", "h-1")
     } finally {
         handle.close()
+    }
+}
+
+private fun assertV55SearchIndexes(handle: DatabaseHandle) {
+    when (handle.dialect) {
+        DatabaseDialect.POSTGRES ->
+            indexColumns(handle, "idx_history_media_dim_search_trgm").size shouldBe 3
+        DatabaseDialect.SQLITE ->
+            handle.dataSource.connection.use { conn ->
+                conn.createStatement().use { stmt ->
+                    stmt
+                        .executeQuery(
+                            "SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'history_media_dim_fts'",
+                        ).use { rs ->
+                            rs.next() shouldBe true
+                            rs.getString(1) shouldBe "history_media_dim_fts"
+                        }
+                    stmt.execute("INSERT INTO history_media_dim_fts(history_media_dim_fts) VALUES ('integrity-check')")
+                }
+            }
     }
 }

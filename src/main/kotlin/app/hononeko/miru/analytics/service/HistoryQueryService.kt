@@ -8,6 +8,7 @@ import app.hononeko.miru.analytics.http.toHistoryItemDto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.model.HistoryCursor
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
@@ -56,6 +57,7 @@ data class HistoryQueryParams(
     val pageSize: Int = DEFAULT_PAGE_SIZE,
     val pageRaw: String? = null,
     val pageSizeRaw: String? = null,
+    val cursor: String? = null,
     val includeTotal: Boolean = true,
     val includeTotalRaw: String? = null,
 )
@@ -77,6 +79,7 @@ private data class ValidatedHistoryQuery(
     val page: Int,
     val pageSize: Int,
     val offset: Int,
+    val cursor: HistoryCursor?,
     val includeTotal: Boolean,
 )
 
@@ -130,6 +133,7 @@ class HistoryQueryService(
                             sortDir = validated.sortDir,
                             limit = validated.pageSize,
                             offset = validated.offset,
+                            cursor = validated.cursor,
                             includeTotal = validated.includeTotal,
                         )
 
@@ -164,6 +168,7 @@ class HistoryQueryService(
                         pageSize = validated.pageSize,
                         totalCount = totalCount,
                         totalPages = totalPages,
+                        nextCursor = resultPage.nextCursor?.encode(),
                     )
                 }.bind()
         }
@@ -359,8 +364,10 @@ class HistoryQueryService(
                     }
                 } ?: HistorySortDirection.DESC
 
+            val cursor = parseCursor(params, sortBy, fieldErrors)
+
             val offsetLong =
-                if ("page" !in fieldErrors && "pageSize" !in fieldErrors) {
+                if (cursor == null && "page" !in fieldErrors && "pageSize" !in fieldErrors) {
                     (page.toLong() - 1L) * pageSize.toLong()
                 } else {
                     0L
@@ -389,9 +396,10 @@ class HistoryQueryService(
                 platforms = platforms,
                 sortBy = sortBy,
                 sortDir = sortDir,
-                page = page,
+                page = if (cursor != null) 1 else page,
                 pageSize = pageSize,
                 offset = offsetLong.toInt(),
+                cursor = cursor,
                 includeTotal = includeTotal,
             )
         }
@@ -449,6 +457,29 @@ class HistoryQueryService(
                 item.trim().takeIf { it.isNotEmpty() }?.let(::add)
             }
         }
+
+    private fun parseCursor(
+        params: HistoryQueryParams,
+        sortBy: HistorySortField,
+        fieldErrors: MutableMap<String, String>,
+    ): HistoryCursor? {
+        val raw = params.cursor?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        val decoded = HistoryCursor.decode(raw)
+        if (decoded == null) {
+            fieldErrors["cursor"] = "Invalid cursor"
+            return null
+        }
+        val hasExplicitPage = !params.pageRaw.isNullOrBlank() || params.page != 1
+        if (hasExplicitPage) {
+            fieldErrors["cursor"] = "Cannot combine 'cursor' with 'page'"
+            return null
+        }
+        if ("sortBy" !in fieldErrors && sortBy != HistorySortField.STOPPED_AT) {
+            fieldErrors["cursor"] = "Cursor pagination is only supported when sortBy is stopped_at"
+            return null
+        }
+        return decoded
+    }
 
     private fun parseIncludeTotal(
         raw: String?,

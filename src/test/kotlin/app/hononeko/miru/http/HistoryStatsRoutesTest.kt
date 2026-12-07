@@ -4092,4 +4092,82 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/history supports keyset cursor pagination and rejects invalid cursor combinations") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndHistory(harness)
+
+                testApplication {
+                    setupApp(harness)
+
+                    val expectedAll =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history?pageSize=50") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                        )
+                    expectedAll.nextCursor.shouldBeNull()
+
+                    val walkedIds = mutableListOf<String>()
+                    var cursor: String? = null
+                    var pagesFetched = 0
+                    do {
+                        val url =
+                            if (cursor == null) {
+                                "/api/v1/history?pageSize=2"
+                            } else {
+                                "/api/v1/history?pageSize=2&cursor=$cursor"
+                            }
+                        val resp =
+                            MiruJson.decodeFromString<HistoryListResponse>(
+                                client.get(url) {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                            )
+                        resp.totalCount shouldBe expectedAll.totalCount
+                        walkedIds += resp.items.map { it.id }
+                        cursor = resp.nextCursor
+                        pagesFetched++
+                    } while (cursor != null)
+                    walkedIds shouldContainExactly expectedAll.items.map { it.id }
+                    pagesFetched shouldBe ((expectedAll.items.size + 1) / 2)
+
+                    // includeTotal=false still emits nextCursor for lightweight cursor browsing
+                    val noTotalPage1 =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client.get("/api/v1/history?pageSize=2&includeTotal=false") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }.bodyAsText(),
+                        )
+                    noTotalPage1.totalCount.shouldBeNull()
+                    noTotalPage1.totalPages.shouldBeNull()
+                    val firstCursor = noTotalPage1.nextCursor.shouldNotBeNull()
+
+                    // Invalid cursor -> 400 Problem Details
+                    val badCursorResp =
+                        client.get("/api/v1/history?cursor=not-a-valid-cursor!!!") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    badCursorResp.status shouldBe HttpStatusCode.BadRequest
+                    MiruJson.decodeFromString<ProblemDetails>(badCursorResp.bodyAsText()).errors?.shouldContainKey("cursor")
+
+                    // Combining cursor with page -> 400 Problem Details
+                    val combinedPageResp =
+                        client.get("/api/v1/history?cursor=$firstCursor&page=2") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    combinedPageResp.status shouldBe HttpStatusCode.BadRequest
+                    MiruJson.decodeFromString<ProblemDetails>(combinedPageResp.bodyAsText()).errors?.shouldContainKey("cursor")
+
+                    // Using cursor with non-stopped_at sort -> 400 Problem Details
+                    val wrongSortResp =
+                        client.get("/api/v1/history?cursor=$firstCursor&sortBy=title") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    wrongSortResp.status shouldBe HttpStatusCode.BadRequest
+                    MiruJson.decodeFromString<ProblemDetails>(wrongSortResp.bodyAsText()).errors?.shouldContainKey("cursor")
+                }
+            }
+        }
     })

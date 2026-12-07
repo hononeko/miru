@@ -2314,3 +2314,180 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(clientAllCalls).toHaveLength(0);
 	});
 });
+
+describe('History keyset cursor pagination', () => {
+	beforeEach(() => {
+		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	function makeHistoryRow(id: string, stoppedAtMs: number): HistoryItemDto {
+		return {
+			id,
+			serverId: 'srv-plex',
+			userId: 'u-1',
+			username: 'alice',
+			displayName: 'Alice',
+			userDeactivated: false,
+			ratingKey: `rk-${id}`,
+			mediaType: 'movie',
+			title: `Movie ${id}`,
+			durationMs: 6_000_000,
+			viewOffsetMs: 6_000_000,
+			watchedDurationSec: 6_000,
+			pausedDurationSec: 0,
+			completionPercent: 100,
+			isWatched: true,
+			streamDecision: 'direct_play',
+			hwTranscode: false,
+			startedAtMs: stoppedAtMs - 6_000_000,
+			stoppedAtMs
+		};
+	}
+
+	it('uses nextCursor on sequential Next/Prev navigation and falls back to page on direct page jumps or sort changes', async () => {
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (
+			url: string,
+			init?: { params?: { query?: Record<string, unknown> } }
+		) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const q = init?.params?.query ?? {};
+			if (q.cursor === 'cur-p2') {
+				return {
+					data: {
+						items: [makeHistoryRow('h-p2', 1_700_000_020_000)],
+						page: 1,
+						pageSize: 25,
+						totalCount: 250,
+						totalPages: 10,
+						nextCursor: 'cur-p3'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (q.cursor === 'cur-p3') {
+				return {
+					data: {
+						items: [makeHistoryRow('h-p3', 1_700_000_010_000)],
+						page: 1,
+						pageSize: 25,
+						totalCount: 250,
+						totalPages: 10,
+						nextCursor: 'cur-p4'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (q.page === 8) {
+				return {
+					data: {
+						items: [makeHistoryRow('h-p8', 1_700_000_005_000)],
+						page: 8,
+						pageSize: 25,
+						totalCount: 250,
+						totalPages: 10,
+						nextCursor: 'cur-p9'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (q.cursor === 'cur-p9') {
+				return {
+					data: {
+						items: [makeHistoryRow('h-p9', 1_700_000_004_000)],
+						page: 1,
+						pageSize: 25,
+						totalCount: 250,
+						totalPages: 10,
+						nextCursor: 'cur-p10'
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return {
+				data: {
+					items: [makeHistoryRow('h-p1', 1_700_000_030_000)],
+					page: 1,
+					pageSize: 25,
+					totalCount: 250,
+					totalPages: 10,
+					nextCursor: q.sortBy === 'title' ? null : 'cur-p2'
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		const historyQueries = () =>
+			(spy.mock.calls as unknown as Array<[string, { params: { query: Record<string, unknown> } }]>)
+				.filter(([url]) => url === '/api/v1/history')
+				.map(([, init]) => init.params.query);
+
+		render(HistoryPage);
+
+		// Page 1 uses offset page=1 and caches nextCursor=cur-p2
+		await screen.findByText('Movie h-p1');
+		expect(historyQueries().at(-1)).toMatchObject({ page: 1, sortBy: 'stopped_at', sortDir: 'desc' });
+		expect(historyQueries().at(-1)?.cursor).toBeUndefined();
+
+		// Clicking Next sends cursor='cur-p2' without page
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+		await screen.findByText('Movie h-p2');
+		expect(historyQueries().at(-1)?.cursor).toBe('cur-p2');
+		expect(historyQueries().at(-1)?.page).toBeUndefined();
+
+		// Clicking Next again sends cursor='cur-p3' without page
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+		await screen.findByText('Movie h-p3');
+		expect(historyQueries().at(-1)?.cursor).toBe('cur-p3');
+		expect(historyQueries().at(-1)?.page).toBeUndefined();
+
+		// Clicking Prev back to page 2 reuses cached cursor='cur-p2'
+		await fireEvent.click(screen.getByRole('button', { name: 'Prev' }));
+		await screen.findByText('Movie h-p2');
+		expect(historyQueries().at(-1)?.cursor).toBe('cur-p2');
+		expect(historyQueries().at(-1)?.page).toBeUndefined();
+
+		// Direct jump to unvisited page 8 falls back to page=8
+		const jumpInput = screen.getByLabelText('Go to page');
+		await fireEvent.input(jumpInput, { target: { value: '8' } });
+		await fireEvent.submit(jumpInput.closest('form')!);
+		await screen.findByText('Movie h-p8');
+		expect(historyQueries().at(-1)?.page).toBe(8);
+		expect(historyQueries().at(-1)?.cursor).toBeUndefined();
+
+		// Clicking Next from page 8 immediately resumes cursor pagination with 'cur-p9'
+		await fireEvent.click(screen.getByRole('button', { name: 'Next' }));
+		await screen.findByText('Movie h-p9');
+		expect(historyQueries().at(-1)?.cursor).toBe('cur-p9');
+		expect(historyQueries().at(-1)?.page).toBeUndefined();
+
+		// Switching sort to title clears cached cursors and resets to page=1
+		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
+		await waitFor(() =>
+			expect(historyQueries().at(-1)).toMatchObject({ sortBy: 'title', sortDir: 'asc', page: 1 })
+		);
+		expect(historyQueries().at(-1)?.cursor).toBeUndefined();
+	});
+});

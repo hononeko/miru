@@ -54,6 +54,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
                                 sortDir = qp["sortDir"],
                                 pageRaw = qp["page"],
                                 pageSizeRaw = qp["pageSize"],
+                                cursor = qp["cursor"],
                                 includeTotalRaw = qp["includeTotal"],
                             ),
                     ).bind()

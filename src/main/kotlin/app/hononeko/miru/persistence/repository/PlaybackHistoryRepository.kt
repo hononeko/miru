@@ -4,6 +4,8 @@ import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.buildStatsCondition
 import app.hononeko.miru.analytics.rollup.RollupHistoryEntry
+import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_STATE_ID
+import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
 import app.hononeko.miru.analytics.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.analytics.rollup.applyRollupMerge
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
@@ -18,6 +20,7 @@ import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.runAfterTransactionCommit
 import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.persistence.model.HistoryCursor
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
@@ -42,7 +45,9 @@ import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
+import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.StatsRollupStateTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
 import arrow.core.raise.either
@@ -63,6 +68,7 @@ import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.exists
+import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.intLiteral
@@ -78,6 +84,7 @@ import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.core.statements.UpdateBuilder
 import org.jetbrains.exposed.v1.core.sum
+import org.jetbrains.exposed.v1.core.vendors.SQLiteDialect
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.jdbc.batchInsert
@@ -727,6 +734,7 @@ class ExposedPlaybackHistoryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_query") {
+            val useSqliteFts5 = readDatabase.dialect is SQLiteDialect
             val trimmedQuery = filter.q?.trim()?.takeIf { it.isNotEmpty() }
             var mediaSearchIds: List<Long>? = null
             if (trimmedQuery != null) {
@@ -735,6 +743,7 @@ class ExposedPlaybackHistoryRepository(
                         filter = filter,
                         queryText = trimmedQuery,
                         limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
+                        useSqliteFts5 = useSqliteFts5,
                     )
                 if (matched.isEmpty()) {
                     return@exposedReadQuery HistoryPage(emptyList(), 0L, safeLimit, safeOffset)
@@ -763,7 +772,13 @@ class ExposedPlaybackHistoryRepository(
             val includeSearchPredicate = trimmedQuery != null && mediaSearchIds == null
             val includeDecisionPredicate = decisionGroups.isNotEmpty() && decisionProfileIds == null
             val rawPlan =
-                resolveDimensionPushdownPlan(filter, parsedFilters, includeSearchPredicate, includeDecisionPredicate)
+                resolveDimensionPushdownPlan(
+                    filter = filter,
+                    parsedFilters = parsedFilters,
+                    includeSearchPredicate = includeSearchPredicate,
+                    includeDecisionPredicate = includeDecisionPredicate,
+                    useSqliteFts5 = useSqliteFts5,
+                )
             var finalCondition = rawPlan.condition
             if (mediaSearchIds != null && !rawPlan.isEmptyResult) {
                 finalCondition = finalCondition and (PlaybackHistoryTable.mediaDimId inList mediaSearchIds)
@@ -807,12 +822,14 @@ class ExposedPlaybackHistoryRepository(
         parsedFilters: ParsedPostFilters,
         includeSearchPredicate: Boolean,
         includeDecisionPredicate: Boolean,
+        useSqliteFts5: Boolean,
     ): HistoryPushdownPlan {
         var condition =
             buildFilterCondition(
                 filter = filter,
                 includeSearchPredicate = includeSearchPredicate,
                 includeDecisionPredicate = includeDecisionPredicate,
+                useSqliteFts5 = useSqliteFts5,
             )
         var needsDimJoinForCount = false
         var needsCausePostFilter = false
@@ -912,34 +929,130 @@ class ExposedPlaybackHistoryRepository(
         safeOffset: Int,
         needsDimJoinForCount: Boolean,
     ): HistoryPage {
+        val supportsCursor = filter.sortBy == HistorySortField.STOPPED_AT
+        val activeCursor = filter.cursor?.takeIf { supportsCursor }
+        val effectiveOffset = if (activeCursor != null) 0 else safeOffset
+        val itemsCondition =
+            if (activeCursor != null) {
+                val cursorCondition = buildCursorCondition(activeCursor, filter.sortDir)
+                if (condition == Op.TRUE) cursorCondition else condition and cursorCondition
+            } else {
+                condition
+            }
+
+        val (items, nextCursor) =
+            if (safeLimit == 0) {
+                emptyList<PlaybackHistoryRecord>() to null
+            } else {
+                val fetchLimit = if (supportsCursor && safeLimit < Int.MAX_VALUE) safeLimit + 1 else safeLimit
+                val fetched =
+                    applyHistoryOrdering(
+                        query = playbackHistoryWithDimensions().selectAll().where { itemsCondition },
+                        sortBy = filter.sortBy,
+                        sortDir = filter.sortDir,
+                    ).limit(fetchLimit)
+                        .offset(effectiveOffset.toLong())
+                        .map { it.toPlaybackHistoryRecord() }
+                if (supportsCursor && fetched.size > safeLimit) {
+                    val pageItems = fetched.subList(0, safeLimit)
+                    val lastItem = pageItems.lastOrNull()
+                    pageItems to lastItem?.let { HistoryCursor(it.stoppedAtMs, it.id) }
+                } else {
+                    fetched to null
+                }
+            }
+
         val totalCount =
             if (filter.includeTotal) {
-                val countSource = if (needsDimJoinForCount) playbackHistoryWithDimensions() else PlaybackHistoryTable
-                countSource
-                    .select(PlaybackHistoryTable.id)
-                    .where { condition }
-                    .count()
+                val knownLatestStoppedAtMs =
+                    if (isUnfilteredFirstDescPage(condition, activeCursor, effectiveOffset, safeLimit, filter)) {
+                        KnownLatestStoppedAt.Known(items.firstOrNull()?.stoppedAtMs)
+                    } else {
+                        KnownLatestStoppedAt.Unknown
+                    }
+                tryResolveRollupHistoryCount(filter, knownLatestStoppedAtMs)
+                    ?: run {
+                        val countSource = if (needsDimJoinForCount) playbackHistoryWithDimensions() else PlaybackHistoryTable
+                        countSource
+                            .select(PlaybackHistoryTable.id)
+                            .where { condition }
+                            .count()
+                    }
             } else {
                 0L
             }
-        val items =
-            if (safeLimit == 0) {
-                emptyList()
-            } else {
-                applyHistoryOrdering(
-                    query = playbackHistoryWithDimensions().selectAll().where { condition },
-                    sortBy = filter.sortBy,
-                    sortDir = filter.sortDir,
-                ).limit(safeLimit)
-                    .offset(safeOffset.toLong())
-                    .map { it.toPlaybackHistoryRecord() }
-            }
+
         return HistoryPage(
             items = items,
             totalCount = totalCount,
             limit = safeLimit,
-            offset = safeOffset,
+            offset = effectiveOffset,
+            nextCursor = nextCursor,
         )
+    }
+
+    private fun tryResolveRollupHistoryCount(
+        filter: HistoryFilter,
+        knownLatestStoppedAt: KnownLatestStoppedAt,
+    ): Long? {
+        if (!isCountEligibleForRollups(filter)) return null
+        val state =
+            StatsRollupStateTable
+                .selectAll()
+                .where { StatsRollupStateTable.id eq STATS_ROLLUP_STATE_ID }
+                .singleOrNull()
+                ?: return null
+        if (state[StatsRollupStateTable.rollupVersion] != STATS_ROLLUP_VERSION) return null
+
+        val latestStoppedAtMs =
+            when (knownLatestStoppedAt) {
+                is KnownLatestStoppedAt.Known -> knownLatestStoppedAt.stoppedAtMs
+                KnownLatestStoppedAt.Unknown ->
+                    PlaybackHistoryTable
+                        .select(PlaybackHistoryTable.stoppedAtMs)
+                        .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
+                        .limit(1)
+                        .singleOrNull()
+                        ?.get(PlaybackHistoryTable.stoppedAtMs)
+            }
+        if (latestStoppedAtMs != state[StatsRollupStateTable.historyMaxStoppedAtMs]) return null
+
+        val effectiveUserIds = resolveEffectiveRollupCountUserIds(filter)
+        if (effectiveUserIds != null && effectiveUserIds.isEmpty()) return 0L
+        if (filter.serverId == null && effectiveUserIds == null) {
+            return state[StatsRollupStateTable.historyRowCount]
+        }
+        return sumMonthlyDecisionRollupPlays(serverId = filter.serverId, userIds = effectiveUserIds)
+    }
+
+    private fun sumMonthlyDecisionRollupPlays(
+        serverId: String?,
+        userIds: Set<String>?,
+    ): Long {
+        val playCountSum = MonthlyDecisionRollupsTable.playCount.sum()
+        if (userIds == null) {
+            return MonthlyDecisionRollupsTable
+                .select(playCountSum)
+                .where { MonthlyDecisionRollupsTable.serverId eq requireNotNull(serverId) }
+                .singleOrNull()
+                ?.get(playCountSum)
+                ?: 0L
+        }
+        var total = 0L
+        for (chunk in userIds.chunked(IMPORT_KEY_QUERY_CHUNK_SIZE)) {
+            var cond: Op<Boolean> = MonthlyDecisionRollupsTable.userId inList chunk
+            if (serverId != null) {
+                cond = cond and (MonthlyDecisionRollupsTable.serverId eq serverId)
+            }
+            total +=
+                MonthlyDecisionRollupsTable
+                    .select(playCountSum)
+                    .where { cond }
+                    .singleOrNull()
+                    ?.get(playCountSum)
+                    ?: 0L
+        }
+        return total
     }
 
     private fun queryPostFilteredHistoryPage(
@@ -949,16 +1062,34 @@ class ExposedPlaybackHistoryRepository(
         safeLimit: Int,
         safeOffset: Int,
     ): HistoryPage {
+        val supportsCursor = filter.sortBy == HistorySortField.STOPPED_AT
+        val activeCursor = filter.cursor?.takeIf { supportsCursor }
+        val effectiveOffset = if (activeCursor != null) 0 else safeOffset
+        val pushCursorIntoSql = activeCursor != null && !filter.includeTotal
+        val queryCondition =
+            if (pushCursorIntoSql) {
+                val cursorCond = buildCursorCondition(activeCursor, filter.sortDir)
+                if (plan.condition == Op.TRUE) cursorCond else plan.condition and cursorCond
+            } else {
+                plan.condition
+            }
         val ordered =
             applyHistoryOrdering(
-                query = playbackHistoryWithDimensions().selectAll().where { plan.condition },
+                query = playbackHistoryWithDimensions().selectAll().where { queryCondition },
                 sortBy = filter.sortBy,
                 sortDir = filter.sortDir,
             ).fetchSize(STATS_STREAM_FETCH_SIZE)
 
-        var totalCount = 0L
-        val pageItems = if (safeLimit > 0) ArrayList<PlaybackHistoryRecord>(safeLimit) else mutableListOf()
-        val endExclusive = safeOffset.toLong() + safeLimit.toLong()
+        val collector =
+            PostFilteredPageCollector(
+                safeLimit = safeLimit,
+                effectiveOffset = effectiveOffset,
+                supportsCursor = supportsCursor,
+                activeCursor = if (pushCursorIntoSql) null else activeCursor,
+                cursorMode = activeCursor != null,
+                sortDir = filter.sortDir,
+                includeTotal = filter.includeTotal,
+            )
         for (row in ordered) {
             val record = row.toPlaybackHistoryRecord()
             val matches =
@@ -967,21 +1098,11 @@ class ExposedPlaybackHistoryRepository(
                     checkCauses = plan.needsCausePostFilter,
                     checkPlatforms = plan.needsPlatformPostFilter,
                 )
-            if (!matches) continue
-            if (totalCount >= safeOffset.toLong() && totalCount < endExclusive) {
-                pageItems += record
-            }
-            totalCount++
-            if (!filter.includeTotal && totalCount >= endExclusive) {
+            if (matches && collector.acceptAndCheckStop(record)) {
                 break
             }
         }
-        return HistoryPage(
-            items = pageItems,
-            totalCount = if (filter.includeTotal) totalCount else 0L,
-            limit = safeLimit,
-            offset = safeOffset,
-        )
+        return collector.toHistoryPage()
     }
 
     override suspend fun forEachMediaPlay(
@@ -1843,6 +1964,7 @@ class ExposedPlaybackHistoryRepository(
         filter: HistoryFilter,
         includeSearchPredicate: Boolean,
         includeDecisionPredicate: Boolean,
+        useSqliteFts5: Boolean,
     ): Op<Boolean> {
         val predicates = mutableListOf<Op<Boolean>>()
         filter.serverId?.let { predicates += PlaybackHistoryTable.serverId eq it }
@@ -1865,11 +1987,7 @@ class ExposedPlaybackHistoryRepository(
         filter.startedBeforeMs?.let { predicates += PlaybackHistoryTable.startedAtMs less it }
         if (includeSearchPredicate) {
             filter.q?.trim()?.takeIf { it.isNotEmpty() }?.let { raw ->
-                val pattern = LikePattern("%${escapeLikePattern(raw.lowercase())}%", escapeChar = '\\')
-                predicates +=
-                    (HistoryMediaDimTable.title.lowerCase() like pattern) or
-                    (HistoryMediaDimTable.parentTitle.lowerCase() like pattern) or
-                    (HistoryMediaDimTable.grandparentTitle.lowerCase() like pattern)
+                predicates += buildMediaDimSearchCondition(queryText = raw, useSqliteFts5 = useSqliteFts5)
             }
         }
 
@@ -1951,6 +2069,158 @@ class ExposedPlaybackHistoryRepository(
         stmt[PlaybackHistoryTable.stoppedAtMs] = record.stoppedAtMs
     }
 }
+
+private fun isUnfilteredFirstDescPage(
+    condition: Op<Boolean>,
+    activeCursor: HistoryCursor?,
+    effectiveOffset: Int,
+    safeLimit: Int,
+    filter: HistoryFilter,
+): Boolean {
+    val isFirstDefaultSlice = condition == Op.TRUE && activeCursor == null && effectiveOffset == 0
+    val isDescStoppedOrder =
+        safeLimit > 0 &&
+            filter.sortBy == HistorySortField.STOPPED_AT &&
+            filter.sortDir == HistorySortDirection.DESC
+    return isFirstDefaultSlice && isDescStoppedOrder
+}
+
+internal class PostFilteredPageCollector(
+    private val safeLimit: Int,
+    private val effectiveOffset: Int,
+    private val supportsCursor: Boolean,
+    private val activeCursor: HistoryCursor?,
+    private val cursorMode: Boolean,
+    private val sortDir: HistorySortDirection,
+    private val includeTotal: Boolean,
+) {
+    private val pageItems = if (safeLimit > 0) ArrayList<PlaybackHistoryRecord>(safeLimit) else mutableListOf()
+    private val endExclusive = effectiveOffset.toLong() + safeLimit.toLong()
+    private var totalCount = 0L
+    private var hasMore = false
+
+    fun acceptAndCheckStop(record: PlaybackHistoryRecord): Boolean {
+        val pastCursor = activeCursor == null || matchesCursor(record, activeCursor, sortDir)
+        if (pastCursor && safeLimit > 0) {
+            recordVisibleItem(record)
+        }
+        totalCount++
+        return canStopEarly()
+    }
+
+    private fun recordVisibleItem(record: PlaybackHistoryRecord) {
+        if (cursorMode) {
+            if (pageItems.size < safeLimit) {
+                pageItems += record
+            } else {
+                hasMore = true
+            }
+            return
+        }
+        if (totalCount >= effectiveOffset.toLong() && totalCount < endExclusive) {
+            pageItems += record
+        } else if (supportsCursor && totalCount == endExclusive) {
+            hasMore = true
+        }
+    }
+
+    private fun canStopEarly(): Boolean {
+        if (includeTotal) return false
+        if (cursorMode) return safeLimit == 0 || hasMore
+        return hasMore || (!supportsCursor && totalCount >= endExclusive)
+    }
+
+    fun toHistoryPage(): HistoryPage {
+        val nextCursor =
+            if (supportsCursor && hasMore) {
+                pageItems.lastOrNull()?.let { HistoryCursor(it.stoppedAtMs, it.id) }
+            } else {
+                null
+            }
+        return HistoryPage(
+            items = pageItems,
+            totalCount = if (includeTotal) totalCount else 0L,
+            limit = safeLimit,
+            offset = effectiveOffset,
+            nextCursor = nextCursor,
+        )
+    }
+}
+
+private sealed interface KnownLatestStoppedAt {
+    data object Unknown : KnownLatestStoppedAt
+
+    data class Known(
+        val stoppedAtMs: Long?,
+    ) : KnownLatestStoppedAt
+}
+
+private fun isCountEligibleForRollups(filter: HistoryFilter): Boolean {
+    val hasMediaOrTimeFilters =
+        filter.mediaType != null ||
+            !filter.mediaTypes.isNullOrEmpty() ||
+            filter.librarySectionKey != null ||
+            !filter.librarySectionKeys.isNullOrEmpty() ||
+            filter.fromMs != null ||
+            filter.toMs != null ||
+            filter.startedFromMs != null ||
+            filter.startedBeforeMs != null ||
+            !filter.ratingKeys.isNullOrEmpty() ||
+            !filter.q.isNullOrBlank()
+    val hasStreamOrDeviceFilters =
+        filter.streamDecision != null ||
+            !filter.streamDecisions.isNullOrEmpty() ||
+            filter.transcodeCause != null ||
+            !filter.transcodeCauses.isNullOrEmpty() ||
+            filter.player != null ||
+            !filter.players.isNullOrEmpty() ||
+            filter.platform != null ||
+            !filter.platforms.isNullOrEmpty()
+    return !hasMediaOrTimeFilters && !hasStreamOrDeviceFilters
+}
+
+private fun resolveEffectiveRollupCountUserIds(filter: HistoryFilter): Set<String>? {
+    val single = filter.userId
+    val many = filter.userIds
+    return when {
+        single != null && many != null -> if (single in many) setOf(single) else emptySet()
+        single != null -> setOf(single)
+        else -> many
+    }
+}
+
+private fun buildCursorCondition(
+    cursor: HistoryCursor,
+    sortDir: HistorySortDirection,
+): Op<Boolean> =
+    when (sortDir) {
+        HistorySortDirection.DESC ->
+            (PlaybackHistoryTable.stoppedAtMs lessEq cursor.stoppedAtMs) and
+                (
+                    (PlaybackHistoryTable.stoppedAtMs less cursor.stoppedAtMs) or
+                        (PlaybackHistoryTable.id greater cursor.id)
+                )
+        HistorySortDirection.ASC ->
+            (PlaybackHistoryTable.stoppedAtMs greaterEq cursor.stoppedAtMs) and
+                (
+                    (PlaybackHistoryTable.stoppedAtMs greater cursor.stoppedAtMs) or
+                        (PlaybackHistoryTable.id greater cursor.id)
+                )
+    }
+
+internal fun matchesCursor(
+    record: PlaybackHistoryRecord,
+    cursor: HistoryCursor,
+    sortDir: HistorySortDirection,
+): Boolean =
+    when (sortDir) {
+        HistorySortDirection.DESC ->
+            record.stoppedAtMs < cursor.stoppedAtMs ||
+                (record.stoppedAtMs == cursor.stoppedAtMs && record.id > cursor.id)
+        HistorySortDirection.ASC ->
+            record.stoppedAtMs > cursor.stoppedAtMs ||
+                (record.stoppedAtMs == cursor.stoppedAtMs && record.id > cursor.id)
+    }
 
 private data class UserBreakdownDimAggregate(
     val serverId: String,

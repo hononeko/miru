@@ -404,6 +404,14 @@ object StatsRollupStateTable : Table("stats_rollup_state") {
     val historySumWatchedSec = long("history_sum_watched_sec").default(0L)
     val historySumCompletionBp = long("history_sum_completion_bp").default(0L)
     val reconciledAtMs = long("reconciled_at_ms").default(0L)
+    val rebuildTargetVersion = integer("rebuild_target_version").nullable()
+    val rebuildCursorStoppedAtMs = long("rebuild_cursor_stopped_at_ms").nullable()
+    val rebuildCursorId = text("rebuild_cursor_id").nullable()
+    val rebuildProcessedRows = long("rebuild_processed_rows").default(0L)
+    val rebuildMaxStoppedAtMs = long("rebuild_max_stopped_at_ms").nullable()
+    val rebuildSumWatchedSec = long("rebuild_sum_watched_sec").default(0L)
+    val rebuildSumCompletionBp = long("rebuild_sum_completion_bp").default(0L)
+    val enrichmentVersion = integer("enrichment_version").default(1)
 
     override val primaryKey = PrimaryKey(id)
 }

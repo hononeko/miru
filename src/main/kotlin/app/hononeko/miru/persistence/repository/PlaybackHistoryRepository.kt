@@ -3,13 +3,15 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.buildStatsCondition
+import app.hononeko.miru.analytics.rollup.DEFAULT_REBUILD_CHUNK_ROWS
 import app.hononeko.miru.analytics.rollup.RollupHistoryEntry
+import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_STATE_ID
 import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
 import app.hononeko.miru.analytics.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.analytics.rollup.applyRollupMerge
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
-import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
+import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsChunked
 import app.hononeko.miru.analytics.service.TranscodeCause
 import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
@@ -287,12 +289,22 @@ interface PlaybackHistoryRepository : AnalyticsQueryRepository {
 
     /**
      * Checks whether the pre-aggregated stats rollup tables match `playback_history` and rebuilds them
-     * atomically inside one transaction when drifted (e.g. first boot after V25 or rollback recovery).
+     * in bounded, crash-resumable chunks when drifted (e.g. version bump or rollback recovery).
      * Returns `true` if a rebuild occurred, `false` if already in sync.
      */
     suspend fun reconcileStatsRollupsIfNeeded(
         nowMs: Long = System.currentTimeMillis(),
-    ): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+    ): Either<MiruError.PersistenceError, Boolean> = reconcileStatsRollupsChunked(nowMs = nowMs).map { it.rebuilt }
+
+    /**
+     * Runs bounded, checkpointed rollup reconciliation and enrichment-version maintenance across short
+     * per-chunk transactions with optional inter-chunk pacing for background maintenance jobs.
+     */
+    suspend fun reconcileStatsRollupsChunked(
+        nowMs: Long = System.currentTimeMillis(),
+        chunkSize: Int = DEFAULT_REBUILD_CHUNK_ROWS,
+        interChunkDelayMs: Long = 0L,
+    ): Either<MiruError.PersistenceError, RollupReconcileSummary> = Either.Right(RollupReconcileSummary(rebuilt = false))
 }
 
 @Suppress("TooManyFunctions")
@@ -301,11 +313,13 @@ class ExposedPlaybackHistoryRepository(
     private val readDatabase: Database = database,
     private val dimensionStore: HistoryDimensionStore = HistoryDimensionStore(),
     private val analyticsQueries: AnalyticsQueryRepository = ExposedAnalyticsQueryRepository(readDatabase, dimensionStore),
+    private val checkpointWal: (suspend () -> Unit)? = null,
 ) : PlaybackHistoryRepository,
     AnalyticsQueryRepository by analyticsQueries {
     constructor(handle: DatabaseHandle) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        checkpointWal = { handle.checkpointWalPassive() },
     )
 
     private suspend fun commitDimensionUpdates(updates: PendingDimensionCacheUpdates) {
@@ -1003,6 +1017,7 @@ class ExposedPlaybackHistoryRepository(
                 .singleOrNull()
                 ?: return null
         if (state[StatsRollupStateTable.rollupVersion] != STATS_ROLLUP_VERSION) return null
+        if (state[StatsRollupStateTable.rebuildTargetVersion] != null) return null
 
         val latestStoppedAtMs =
             when (knownLatestStoppedAt) {
@@ -1278,12 +1293,18 @@ class ExposedPlaybackHistoryRepository(
             .forEach { row -> onRow(row.toMediaPlayRow()) }
     }
 
-    override suspend fun reconcileStatsRollupsIfNeeded(
+    override suspend fun reconcileStatsRollupsChunked(
         nowMs: Long,
-    ): Either<MiruError.PersistenceError, Boolean> =
-        database.exposedQuery("playback_history_reconcile_stats_rollups") {
-            reconcileStatsRollupsInTransaction(nowMs)
-        }
+        chunkSize: Int,
+        interChunkDelayMs: Long,
+    ): Either<MiruError.PersistenceError, RollupReconcileSummary> =
+        reconcileStatsRollupsChunked(
+            database = database,
+            nowMs = nowMs,
+            chunkSize = chunkSize,
+            interChunkDelayMs = interChunkDelayMs,
+            checkpointWal = checkpointWal,
+        )
 
     /** Titles as the UI lists them: episodes under their show, in season and episode order. */
     private fun displayTitleSortExpressions(): List<Expression<*>> {

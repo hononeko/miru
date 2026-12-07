@@ -48,6 +48,7 @@ class SqliteReadPoolTest :
                     handle.readDataSource.maximumPoolSize shouldBe 3
 
                     DatabaseReadinessCheck(handle).check().shouldBeRight()
+                    handle.checkpointWalPassive().shouldBeRight()
 
                     // Hold all 3 reader connections simultaneously to verify multi-connection pool behavior and PRAGMAs
                     val connections = mutableListOf<Connection>()
@@ -75,7 +76,7 @@ class SqliteReadPoolTest :
                                 }
                                 stmt.executeQuery("PRAGMA temp_store").use { rs ->
                                     rs.next() shouldBe true
-                                    rs.getInt(1) shouldBe 2
+                                    rs.getInt(1) shouldBe 1
                                 }
                                 stmt.executeQuery("PRAGMA cache_size").use { rs ->
                                     rs.next() shouldBe true

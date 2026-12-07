@@ -10,6 +10,7 @@ import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.ReleaseCheckService
@@ -20,6 +21,7 @@ import arrow.core.Either
 import arrow.core.raise.either
 
 private const val MILLIS_PER_DAY = 86_400_000L
+private const val BACKGROUND_ROLLUP_INTER_CHUNK_DELAY_MS = 10L
 internal const val STALE_MEDIA_WEBHOOK_MAX_ITEMS = 50
 
 object BuiltInScheduledJobs {
@@ -31,6 +33,7 @@ object BuiltInScheduledJobs {
     const val USER_SYNC = "user_sync"
     const val WRAPPED_PATTERNS_REFRESH = "wrapped_patterns_refresh"
     const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
+    const val STATS_ROLLUP_MAINTENANCE = "stats_rollup_maintenance"
     const val RELEASE_UPDATE_CHECK = "release_update_check"
 }
 
@@ -40,6 +43,7 @@ internal fun createBuiltInScheduledJobDefinitions(
     mediaServerRegistry: MediaServerRegistry?,
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
     libraryRepository: LibraryRepository? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
@@ -153,6 +157,21 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultCron = "15 3 * * *",
                     supportsManualRun = true,
                     action = refreshPersonalHighlights,
+                ),
+            )
+        }
+        if (runRollupMaintenance != null) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.STATS_ROLLUP_MAINTENANCE,
+                    name = "Stats Rollup Maintenance",
+                    description =
+                        "Verifies pre-aggregated playback rollup checksums, repairs drift in bounded resumable chunks, " +
+                            "and optimizes SQLite query planner statistics.",
+                    category = "maintenance",
+                    defaultCron = "30 3 * * *",
+                    supportsManualRun = true,
+                    action = runRollupMaintenance,
                 ),
             )
         }
@@ -434,6 +453,29 @@ private fun StaleMediaItemRecord.toStaleMediaWebhookItem(nowMs: Long): StaleMedi
         daysSinceLastPlayed = lastPlayedAtMs?.let { ((nowMs - it).coerceAtLeast(0L)) / MILLIS_PER_DAY },
         playCount = playCount,
     )
+
+internal suspend fun runStatsRollupMaintenance(
+    playbackHistoryRepository: PlaybackHistoryRepository,
+    optimizeQueryPlanner: suspend () -> Either<MiruError, Unit>,
+    interChunkDelayMs: Long = BACKGROUND_ROLLUP_INTER_CHUNK_DELAY_MS,
+): Either<MiruError, String> =
+    either {
+        val summary =
+            playbackHistoryRepository
+                .reconcileStatsRollupsChunked(interChunkDelayMs = interChunkDelayMs)
+                .bind()
+        optimizeQueryPlanner().bind()
+        when {
+            summary.rebuilt -> {
+                val verb = if (summary.resumed) "Resumed and rebuilt" else "Rebuilt"
+                val playsLabel = if (summary.rowsProcessed == 1L) "play" else "plays"
+                val chunksLabel = plural(summary.chunksProcessed, "chunk", "chunks")
+                "$verb stats rollups (${summary.rowsProcessed} $playsLabel in ${summary.chunksProcessed} $chunksLabel)"
+            }
+            summary.enrichmentUpdated -> "Updated rollup enrichment watermark; stats rollups in sync"
+            else -> "Stats rollups in sync"
+        }
+    }
 
 private fun plural(
     count: Int,

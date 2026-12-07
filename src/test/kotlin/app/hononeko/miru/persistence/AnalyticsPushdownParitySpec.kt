@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
+import app.hononeko.miru.persistence.model.HourlyUserPlayBucket
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -18,6 +19,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
@@ -26,6 +28,7 @@ import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -38,6 +41,8 @@ import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
 import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.WrappedPatternsService
+import app.hononeko.miru.analytics.service.accountViewerScopeKey
 import app.hononeko.miru.analytics.service.utcEpochDay
 import app.hononeko.miru.analytics.service.utcHourOfDay
 import app.hononeko.miru.createAnalyticsServices
@@ -53,6 +58,8 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import java.time.Instant
 import java.time.LocalDate
+import java.time.ZoneId
+import java.time.ZoneOffset
 import java.util.Random
 
 private const val DAY_MS = 86_400_000L
@@ -77,6 +84,14 @@ private class RawRowReference(
     ): Either<MiruError.PersistenceError, List<HourlyPlayBucket>> =
         super<PlaybackHistoryRepository>.aggregatePlaysByUtcHour(serverId, userIds, fromMs, toMs)
 
+    override suspend fun aggregatePlaysByUtcHourAndUser(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+    ): Either<MiruError.PersistenceError, List<HourlyUserPlayBucket>> =
+        super<PlaybackHistoryRepository>.aggregatePlaysByUtcHourAndUser(serverId, userIds, fromMs, toMs)
+
     override suspend fun forEachClientStatsGroup(
         serverId: String?,
         userIds: Set<String>?,
@@ -85,6 +100,32 @@ private class RawRowReference(
         onGroup: (ClientStatsGroup) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
         super<PlaybackHistoryRepository>.forEachClientStatsGroup(serverId, userIds, fromMs, toMs, onGroup)
+
+    override suspend fun forEachTranscodeCauseStatsGroup(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        excludeDirectPlay: Boolean,
+        onGroup: (TranscodeCauseStatsGroup) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        super<PlaybackHistoryRepository>.forEachTranscodeCauseStatsGroup(
+            serverId = serverId,
+            userIds = userIds,
+            fromMs = fromMs,
+            toMs = toMs,
+            excludeDirectPlay = excludeDirectPlay,
+            onGroup = onGroup,
+        )
+
+    override suspend fun summarizePersonalPriorHistoryForPatterns(
+        userIds: Set<String>,
+        beforeMs: Long,
+        timeZone: ZoneId,
+        candidateMovieKeys: Set<String>,
+        candidateShowKeys: Set<String>,
+        includePriorGenresFromCache: Boolean,
+    ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> = Either.Right(null)
 
     override suspend fun aggregateDailyPlaybackStats(
         serverId: String?,
@@ -237,6 +278,10 @@ fun analyticsPushdownParitySpec(handleProvider: () -> DatabaseHandle): TestFacto
             test("ranks Wrapped Top Movies, Hybrid 3b Top Shows, unified movie identity, and true Most Rewatched with exact parity") {
                 assertMru140RankingParity(handleProvider())
             }
+
+            test("computes identical Wrapped patterns via SQL prior-history summary vs raw PriorMediaPlayRow across timezones and genres") {
+                assertWrappedPriorHistorySqlParity(handleProvider())
+            }
         }
     }
 
@@ -334,6 +379,12 @@ private suspend fun assertDirectRollupBoundaryParity(
                 }
                 history.listActiveUserIds(serverId, userIds, fromMs, toMs).shouldBeRight() shouldBe
                     raw.listActiveUserIds(serverId, userIds, fromMs, toMs).shouldBeRight()
+                history.aggregatePlaysByUtcHour(serverId, userIds, fromMs, toMs).shouldBeRight().toSet() shouldBe
+                    raw.aggregatePlaysByUtcHour(serverId, userIds, fromMs, toMs).shouldBeRight().toSet()
+                history.aggregatePlaysByUtcHourAndUser(serverId, userIds, fromMs, toMs).shouldBeRight().toSet() shouldBe
+                    raw.aggregatePlaysByUtcHourAndUser(serverId, userIds, fromMs, toMs).shouldBeRight().toSet()
+                assertStreamTechGroupParity(history, raw, serverId, userIds, fromMs, toMs)
+                assertMusicRollupParity(history, raw, serverId, userIds, fromMs, toMs)
                 for ((incLib, incCli, incPP) in listOf(
                     Triple(false, false, false),
                     Triple(true, false, true),
@@ -496,6 +547,7 @@ private suspend fun assertSingleUserStatsRangeParity(
     daily.playsPerDay.all { it.media.isEmpty() && it.users.isNotEmpty() && it.endDate == null } shouldBe true
 }
 
+@Suppress("LongMethod")
 private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     val servers = ExposedMediaServerRepository(handle)
     val users = ExposedUserRepository(handle)
@@ -595,6 +647,9 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
         conn.createStatement().use { stmt ->
             stmt.executeUpdate("DELETE FROM stats_rollup_state")
             stmt.executeUpdate("DELETE FROM daily_playback_rollups")
+            stmt.executeUpdate("DELETE FROM hourly_playback_rollups")
+            stmt.executeUpdate("DELETE FROM server_hourly_playback_rollups")
+            stmt.executeUpdate("DELETE FROM monthly_stream_tech_rollups")
             stmt.executeUpdate("DELETE FROM monthly_decision_rollups")
             stmt.executeUpdate("DELETE FROM monthly_dimension_rollups")
             stmt.executeUpdate("DELETE FROM monthly_media_rollups")
@@ -608,6 +663,12 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
         rawRows.statsOverview.getOverviewStats(admin, "all").shouldBeRight()
     pushedDown.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight() shouldBe
         rawRows.statsOverview.getUserStats(admin, "u-a1", "365d").shouldBeRight()
+    pushedDown.statsOverview.getHeatmapStats(admin, "30d", null, "plays", null, "America/New_York").shouldBeRight() shouldBe
+        rawRows.statsOverview.getHeatmapStats(admin, "30d", null, "plays", null, "America/New_York").shouldBeRight()
+    pushedDown.statsOverview.getClientStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getClientStats(admin, "all").shouldBeRight()
+    pushedDown.statsOverview.getTranscodeCausesStats(admin, "all").shouldBeRight() shouldBe
+        rawRows.statsOverview.getTranscodeCausesStats(admin, "all").shouldBeRight()
     pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
         rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 
@@ -1535,4 +1596,320 @@ private suspend fun assertMru140RankingParity(handle: DatabaseHandle) {
     val bulkBucket = MovieImportDayBucket("srv-plex", "sec-movies", rollupUtcDay(bulkAddedMs))
     history.findBulkImportedMovieDays(setOf(normalBucket, bulkBucket)).shouldBeRight() shouldBe setOf(bulkBucket)
     history.findBulkImportedMovieDays(emptySet()).shouldBeRight() shouldBe emptySet()
+}
+
+private suspend fun assertMusicRollupParity(
+    history: PlaybackHistoryRepository,
+    raw: PlaybackHistoryRepository,
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMs: Long?,
+    toMs: Long?,
+) {
+    for (musicMetric in TopMediaSortMetric.entries) {
+        for (musicLimit in listOf(0, 5, 10)) {
+            history.aggregateTopMusicStats(serverId, userIds, fromMs, toMs, musicMetric, musicLimit).shouldBeRight() shouldBe
+                raw.aggregateTopMusicStats(serverId, userIds, fromMs, toMs, musicMetric, musicLimit).shouldBeRight()
+        }
+    }
+}
+
+private suspend fun assertStreamTechGroupParity(
+    history: PlaybackHistoryRepository,
+    raw: PlaybackHistoryRepository,
+    serverId: String?,
+    userIds: Set<String>?,
+    fromMs: Long?,
+    toMs: Long?,
+) {
+    fun collectClientTotals(groups: List<ClientStatsGroup>) =
+        groups
+            .groupingBy { it.client.copy(watchedDurationSec = 0) }
+            .fold(0L to 0L) { (p, d), g -> (p + g.playCount) to (d + g.watchDurationSec) }
+
+    val actualClients = ArrayList<ClientStatsGroup>()
+    val expectedClients = ArrayList<ClientStatsGroup>()
+    history.forEachClientStatsGroup(serverId, userIds, fromMs, toMs) { actualClients += it }.shouldBeRight()
+    raw.forEachClientStatsGroup(serverId, userIds, fromMs, toMs) { expectedClients += it }.shouldBeRight()
+    collectClientTotals(actualClients) shouldBe collectClientTotals(expectedClients)
+
+    for (excludeDirect in listOf(false, true)) {
+        val actualCauses = ArrayList<TranscodeCauseStatsGroup>()
+        val expectedCauses = ArrayList<TranscodeCauseStatsGroup>()
+        history.forEachTranscodeCauseStatsGroup(serverId, userIds, fromMs, toMs, excludeDirect) { actualCauses += it }.shouldBeRight()
+        raw.forEachTranscodeCauseStatsGroup(serverId, userIds, fromMs, toMs, excludeDirect) { expectedCauses += it }.shouldBeRight()
+        val actualMap =
+            actualCauses.groupingBy { it.row }.fold(0L to 0L) { (p, d), g -> (p + g.playCount) to (d + g.watchDurationSec) }
+        val expectedMap =
+            expectedCauses.groupingBy { it.row }.fold(0L to 0L) { (p, d), g -> (p + g.playCount) to (d + g.watchDurationSec) }
+        actualMap shouldBe expectedMap
+    }
+}
+
+private suspend fun assertWrappedPriorHistorySqlParity(handle: DatabaseHandle) {
+    val servers = ExposedMediaServerRepository(handle)
+    val users = ExposedUserRepository(handle)
+    val accounts = ExposedAuthAccountRepository(handle)
+    val library = ExposedLibraryRepository(handle)
+    val history = ExposedPlaybackHistoryRepository(handle)
+    seedServersAndUsers(servers, users, accounts, library)
+    seedPriorPatternParityData(history, library)
+
+    val userIds = setOf("u-a1", "u-b1")
+    val sqlService =
+        WrappedPatternsService(
+            analyticsQueryRepository = history,
+            libraryRepository = library,
+            clock = { Instant.parse("2026-12-31T23:00:00Z").toEpochMilli() },
+        )
+    val rawService =
+        WrappedPatternsService(
+            analyticsQueryRepository = RawRowReference(history),
+            libraryRepository = library,
+            clock = { Instant.parse("2026-12-31T23:00:00Z").toEpochMilli() },
+        )
+
+    for (zone in listOf(null, ZoneOffset.UTC, ZoneId.of("America/New_York"), ZoneId.of("Asia/Kolkata"))) {
+        val sqlPatterns =
+            sqlService
+                .getOrComputePatterns(
+                    viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                    userIds = userIds,
+                    year = 2026,
+                    timeZone = zone,
+                    forceRefresh = true,
+                ).shouldBeRight()
+        val rawPatterns =
+            rawService
+                .getOrComputePatterns(
+                    viewerScopeKey = accountViewerScopeKey("acc-alice"),
+                    userIds = userIds,
+                    year = 2026,
+                    timeZone = zone,
+                    forceRefresh = true,
+                ).shouldBeRight()
+        sqlPatterns.shouldNotBeEmpty()
+        sqlPatterns shouldBe rawPatterns
+    }
+
+    // Also verify music-track rollup parity with non-ASCII titles, missing album/thumb fallback, and tied tracks
+    for (metric in TopMediaSortMetric.entries) {
+        for (scopedUsers in listOf(null, userIds, setOf("u-a1"))) {
+            history.aggregateTopMusicStats(userIds = scopedUsers, metric = metric, limit = 10).shouldBeRight() shouldBe
+                RawRowReference(history).aggregateTopMusicStats(userIds = scopedUsers, metric = metric, limit = 10).shouldBeRight()
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private suspend fun seedPriorPatternParityData(
+    history: ExposedPlaybackHistoryRepository,
+    library: ExposedLibraryRepository,
+) {
+    val priorPlays = ArrayList<PlaybackHistoryRecord>()
+    val cacheItems = ArrayList<MediaItemCacheRecord>()
+
+    fun addMovie(
+        id: String,
+        serverId: String,
+        userId: String,
+        ratingKey: String,
+        title: String,
+        year: Int,
+        isoTime: String,
+        watchedSec: Int = 7_200,
+        genres: List<String> = emptyList(),
+    ) {
+        val stop = Instant.parse(isoTime).toEpochMilli()
+        priorPlays +=
+            PlaybackHistoryRecord(
+                id = id,
+                serverId = serverId,
+                userId = userId,
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = ratingKey,
+                        mediaType = "movie",
+                        title = title,
+                        year = year,
+                        thumbPath = "/thumb/$ratingKey",
+                        librarySectionKey = "sec-movies",
+                        durationMs = 7_200_000L,
+                    ),
+                viewOffsetMs = 7_200_000L,
+                watchedDurationSec = watchedSec,
+                pausedDurationSec = 0,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerPlatform = "tvOS", playerProduct = "Infuse"),
+                startedAtMs = stop - watchedSec * 1_000L,
+                stoppedAtMs = stop,
+            )
+        if (genres.isNotEmpty()) {
+            cacheItems +=
+                MediaItemCacheRecord(
+                    serverId = serverId,
+                    ratingKey = ratingKey,
+                    sectionKey = "sec-movies",
+                    mediaType = "movie",
+                    title = title,
+                    year = year,
+                    addedAtMs = stop - 10_000L,
+                    updatedAtMs = stop,
+                    genres = genres,
+                    metadataSyncedAtMs = stop,
+                )
+        }
+    }
+
+    // Prior years (2023..2025): Comedy-dominant movies + New Year's boundary play (Jan 1 02:00Z = Dec 31 21:00 EST)
+    for (i in 1..6) {
+        addMovie(
+            id = "p-2023-m$i",
+            serverId = "srv-a",
+            userId = "u-a1",
+            ratingKey = "rk-p23-$i",
+            title = "Comedy Classic $i",
+            year = 2010 + i,
+            isoTime = "2023-06-0${i}T20:00:00Z",
+            genres = listOf("Comedy"),
+        )
+    }
+    addMovie("p-2023-ritual", "srv-a", "u-a1", "rk-elf", "Über Elf", 2003, "2023-12-22T20:00:00Z", genres = listOf("Comedy"))
+    addMovie("p-2024-ritual", "srv-b", "u-b1", "rk-elf-b", "Über Elf", 2003, "2024-12-23T20:00:00Z", genres = listOf("Comedy"))
+    addMovie("p-2025-ritual", "srv-a", "u-a1", "rk-elf", "Über Elf", 2003, "2025-12-24T20:00:00Z", genres = listOf("Comedy"))
+    addMovie("p-2023-ltns", "srv-a", "u-a1", "rk-ltns", "Amélie", 2001, "2023-02-10T20:00:00Z", genres = listOf("Romance"))
+    // New Year UTC/local boundary play
+    addMovie(
+        id = "p-2025-ny",
+        serverId = "srv-a",
+        userId = "u-a1",
+        ratingKey = "rk-ny",
+        title = "Boundary Film",
+        year = 2020,
+        isoTime = "2025-01-01T02:00:00Z",
+        watchedSec = 10_000,
+        genres = listOf("Comedy"),
+    )
+
+    // Multi-year slow burn show + show grandparent genre cache
+    cacheItems +=
+        MediaItemCacheRecord(
+            serverId = "srv-a",
+            ratingKey = "rk-show-gp",
+            sectionKey = "sec-tv",
+            mediaType = "show",
+            title = "Étoile",
+            addedAtMs = 1_000L,
+            updatedAtMs = 2_000L,
+            genres = listOf("Comedy"),
+            metadataSyncedAtMs = 2_000L,
+        )
+    for ((idx, triple) in listOf(
+        Triple("2024-03-10T20:00:00Z", 1, 1),
+        Triple("2025-04-12T20:00:00Z", 1, 5),
+        Triple("2026-05-14T20:00:00Z", 2, 3),
+    ).withIndex()) {
+        val stop = Instant.parse(triple.first).toEpochMilli()
+        val rk = "rk-show-ep-$idx"
+        cacheItems +=
+            MediaItemCacheRecord(
+                serverId = "srv-a",
+                ratingKey = rk,
+                sectionKey = "sec-tv",
+                mediaType = "episode",
+                title = "Ep ${triple.third}",
+                grandparentTitle = "Étoile",
+                grandparentRatingKey = "rk-show-gp",
+                addedAtMs = 1_000L,
+                updatedAtMs = 2_000L,
+            )
+        priorPlays +=
+            PlaybackHistoryRecord(
+                id = "ep-slow-$idx",
+                serverId = "srv-a",
+                userId = "u-a1",
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = rk,
+                        mediaType = "episode",
+                        title = "Ep ${triple.third}",
+                        grandparentTitle = "Étoile",
+                        parentIndex = triple.second,
+                        mediaIndex = triple.third,
+                        thumbPath = "/thumb/$rk",
+                        librarySectionKey = "sec-tv",
+                        durationMs = 3_000_000L,
+                    ),
+                viewOffsetMs = 3_000_000L,
+                watchedDurationSec = 3_000,
+                pausedDurationSec = 0,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerPlatform = "tvOS", playerProduct = "Infuse"),
+                startedAtMs = stop - 3_000_000L,
+                stoppedAtMs = stop,
+            )
+    }
+
+    // 2026 plays: Sci-Fi shift + 16 movies (Discovery Rate) + Ritual + Long Time No See + music tracks (ASCII & non-ASCII)
+    addMovie("c-2026-ritual", "srv-a", "u-a1", "rk-elf", "Über Elf", 2003, "2026-12-23T20:00:00Z", genres = listOf("Comedy"))
+    addMovie("c-2026-ltns", "srv-a", "u-a1", "rk-ltns", "Amélie", 2001, "2026-08-15T20:00:00Z", genres = listOf("Romance"))
+    for (i in 1..15) {
+        addMovie(
+            id = "c-2026-sf-$i",
+            serverId = if (i % 2 == 0) "srv-b" else "srv-a",
+            userId = if (i % 2 == 0) "u-b1" else "u-a1",
+            ratingKey = "rk-sf-$i",
+            title = "Sci-Fi Odyssey $i",
+            year = 2026,
+            isoTime = "2026-07-${(10 + i).toString().padStart(2, '0')}T20:00:00Z",
+            watchedSec = 7_500,
+            genres = listOf("Sci-Fi"),
+        )
+    }
+
+    // Music tracks: non-ASCII artist/title + later play missing album/thumb to verify fallback resolution
+    val trackSpecs =
+        listOf(
+            Triple("trk-1", "2025-11-15T10:00:00Z", Triple("Björk", "Jóga", "Homogenic" to "/thumb/joga")),
+            Triple("trk-2", "2026-02-15T10:00:00Z", Triple("Björk", "Jóga", null to null)),
+            Triple("trk-3", "2026-02-16T10:00:00Z", Triple("Daft Punk", "Veridis Quo", "Discovery" to "/thumb/dq")),
+            Triple("trk-4", "2026-03-10T10:00:00Z", Triple("Daft Punk", "Veridis Quo", "Discovery" to "/thumb/dq")),
+        )
+    for ((idx, spec) in trackSpecs.withIndex()) {
+        val stop = Instant.parse(spec.second).toEpochMilli()
+        val (artist, title, albumThumb) = spec.third
+        priorPlays +=
+            PlaybackHistoryRecord(
+                id = spec.first,
+                serverId = if (idx % 2 == 0) "srv-a" else "srv-b",
+                userId = if (idx % 2 == 0) "u-a1" else "u-b1",
+                media =
+                    MediaMetadataRecord(
+                        ratingKey = "rk-${spec.first}",
+                        mediaType = "track",
+                        title = title,
+                        parentTitle = albumThumb.first,
+                        grandparentTitle = artist,
+                        thumbPath = albumThumb.second,
+                        librarySectionKey = "sec-movies",
+                        durationMs = 240_000L,
+                    ),
+                viewOffsetMs = 240_000L,
+                watchedDurationSec = 240,
+                pausedDurationSec = 0,
+                completionPercent = 100.0,
+                isWatched = true,
+                streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                player = PlayerRecord(playerPlatform = "iOS", playerProduct = "Plexamp"),
+                startedAtMs = stop - 240_000L,
+                stoppedAtMs = stop,
+            )
+    }
+
+    library.upsertMediaItems(cacheItems).shouldBeRight()
+    history.insertBatchIfAbsentByImportKey(priorPlays).shouldBeRight()
 }

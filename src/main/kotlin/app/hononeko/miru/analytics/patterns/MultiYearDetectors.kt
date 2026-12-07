@@ -1,8 +1,6 @@
 package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import java.time.Instant
 import java.util.Locale
 import kotlin.math.roundToInt
@@ -39,32 +37,17 @@ private data class LongTimeNoSeeMatch(
  */
 object LongTimeNoSeeDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.priorPlays.isEmpty()) return emptyList()
+        val prior = ctx.effectivePriorSummary
+        if (!prior.hasAnyPriorPlays || prior.titlesByKey.isEmpty()) return emptyList()
         val zone = ctx.effectiveZone
-        val latestPriorByKey = HashMap<String, Long>()
-        for (play in ctx.priorPlays) {
-            if (!play.isWatched) continue
-            val isMovie = play.mediaType.equals("movie", ignoreCase = true)
-            val isEpisode = play.mediaType.equals("episode", ignoreCase = true)
-            if (!isMovie && !isEpisode) continue
-            val key =
-                if (isMovie) {
-                    "movie:${normalizeMovieKey(play.title, play.year)}"
-                } else {
-                    "show:${normalizeShowTitle(play.grandparentTitle, play.title).lowercase()}"
-                }
-            val existing = latestPriorByKey[key]
-            if (existing == null || play.stoppedAtMs > existing) {
-                latestPriorByKey[key] = play.stoppedAtMs
-            }
-        }
-        if (latestPriorByKey.isEmpty()) return emptyList()
 
         val allCompleted = ctx.completedMovies + ctx.completedShows
         val best =
             allCompleted
                 .mapNotNull { aggregate ->
-                    val priorMs = latestPriorByKey["${aggregate.mediaType}:${aggregate.mediaKey}"] ?: return@mapNotNull null
+                    val priorMs =
+                        prior.titlesByKey["${aggregate.mediaType}:${aggregate.mediaKey}"]?.latestCompletedAtMs
+                            ?: return@mapNotNull null
                     val currentMs = aggregate.plays.firstOrNull { it.isWatched }?.stoppedAtMs ?: aggregate.plays.first().stoppedAtMs
                     val gapMs = currentMs - priorMs
                     if (gapMs < LONG_TIME_NO_SEE_MIN_MS) return@mapNotNull null
@@ -112,11 +95,6 @@ private data class EpisodePosition(
         compareValuesBy(this, other, { it.season }, { it.episode })
 }
 
-private data class PriorShowProgress(
-    val years: MutableSet<Int> = HashSet(),
-    var maxPosition: EpisodePosition? = null,
-)
-
 private data class SlowBurnMatch(
     val aggregate: CompletedTitleAggregate,
     val totalYears: Int,
@@ -129,30 +107,16 @@ private data class SlowBurnMatch(
  */
 object MultiYearSlowBurnDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.priorPlays.isEmpty() || ctx.completedShows.isEmpty()) return emptyList()
-        val zone = ctx.effectiveZone
-        val priorByShow = HashMap<String, PriorShowProgress>()
-        for (play in ctx.priorPlays) {
-            if (!play.mediaType.equals("episode", ignoreCase = true)) continue
-            val season = play.parentIndex ?: continue
-            val episode = play.mediaIndex ?: continue
-            if (season < 0 || episode < 0) continue
-            val showKey = normalizeShowTitle(play.grandparentTitle, play.title).lowercase()
-            val progress = priorByShow.getOrPut(showKey) { PriorShowProgress() }
-            progress.years += Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).year
-            val pos = EpisodePosition(season, episode)
-            val prevMax = progress.maxPosition
-            if (prevMax == null || pos > prevMax) {
-                progress.maxPosition = pos
-            }
-        }
-        if (priorByShow.isEmpty()) return emptyList()
+        val prior = ctx.effectivePriorSummary
+        if (!prior.hasAnyPriorPlays || prior.titlesByKey.isEmpty() || ctx.completedShows.isEmpty()) return emptyList()
 
         val best =
             ctx.completedShows
                 .mapNotNull { show ->
-                    val prior = priorByShow[show.mediaKey] ?: return@mapNotNull null
-                    val priorMax = prior.maxPosition ?: return@mapNotNull null
+                    val priorShow = prior.titlesByKey["show:${show.mediaKey}"] ?: return@mapNotNull null
+                    val priorMaxSeason = priorShow.maxSeason ?: return@mapNotNull null
+                    val priorMaxEpisode = priorShow.maxEpisode ?: return@mapNotNull null
+                    val priorMax = EpisodePosition(priorMaxSeason, priorMaxEpisode)
                     val currentMax =
                         show.plays
                             .mapNotNull { play ->
@@ -161,7 +125,7 @@ object MultiYearSlowBurnDetector : WrappedPatternDetector {
                                 if (s < 0 || e < 0) null else EpisodePosition(s, e)
                             }.maxOrNull() ?: return@mapNotNull null
                     if (currentMax <= priorMax) return@mapNotNull null
-                    val allYears = prior.years + ctx.year
+                    val allYears = priorShow.episodeProgressYears + ctx.year
                     if (allYears.size < SLOW_BURN_MIN_YEARS) return@mapNotNull null
                     SlowBurnMatch(
                         aggregate = show,
@@ -202,14 +166,12 @@ object MultiYearSlowBurnDetector : WrappedPatternDetector {
  */
 object DiscoveryRateDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.priorPlays.isEmpty() || ctx.completedMovies.size < DISCOVERY_MIN_MOVIES) return emptyList()
-        val priorMovieKeys =
-            ctx.priorPlays
-                .filter { it.mediaType.equals("movie", ignoreCase = true) && it.isWatched }
-                .mapTo(HashSet()) { normalizeMovieKey(it.title, it.year) }
+        val prior = ctx.effectivePriorSummary
+        if (!prior.hasAnyPriorPlays || ctx.completedMovies.size < DISCOVERY_MIN_MOVIES) return emptyList()
 
         val totalMovies = ctx.completedMovies.size
-        val rewatchedCount = ctx.completedMovies.count { it.mediaKey in priorMovieKeys }
+        val rewatchedCount =
+            ctx.completedMovies.count { prior.titlesByKey["movie:${it.mediaKey}"]?.latestCompletedAtMs != null }
         val firstTimeCount = totalMovies - rewatchedCount
         val firstTimeShare = firstTimeCount.toDouble() / totalMovies.toDouble()
         val rewatchShare = rewatchedCount.toDouble() / totalMovies.toDouble()

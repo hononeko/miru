@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.buildStatsCondition
+import app.hononeko.miru.analytics.rollup.RollupHistoryEntry
 import app.hononeko.miru.analytics.rollup.applyRollupInsertForRecords
 import app.hononeko.miru.analytics.rollup.applyRollupMerge
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
@@ -319,7 +320,15 @@ class ExposedPlaybackHistoryRepository(
                         mediaDimId = resolved.mediaDimId,
                     )
                 }
-                applyRollupInsertForRecords(listOf(record))
+                applyRollupInsertForRecords(
+                    listOf(
+                        RollupHistoryEntry(
+                            record = record,
+                            deviceDimId = resolved.deviceDimId,
+                            streamProfileDimId = resolved.streamProfileDimId,
+                        ),
+                    ),
+                )
                 record to resolved.pendingUpdates
             }.map { (inserted, pending) ->
                 commitDimensionUpdates(pending)
@@ -359,7 +368,15 @@ class ExposedPlaybackHistoryRepository(
                             )
                         }.insertedCount > 0
                 if (inserted) {
-                    applyRollupInsertForRecords(listOf(record))
+                    applyRollupInsertForRecords(
+                        listOf(
+                            RollupHistoryEntry(
+                                record = record,
+                                deviceDimId = resolved.deviceDimId,
+                                streamProfileDimId = resolved.streamProfileDimId,
+                            ),
+                        ),
+                    )
                 }
                 inserted to resolved.pendingUpdates
             }.map { (inserted, pending) ->
@@ -442,7 +459,15 @@ class ExposedPlaybackHistoryRepository(
                     )
                 }
             }
-            applyRollupInsertForRecords(toInsert)
+            applyRollupInsertForRecords(
+                resolvedBatch.records.map { item ->
+                    RollupHistoryEntry(
+                        record = item.record,
+                        deviceDimId = item.deviceDimId,
+                        streamProfileDimId = item.streamProfileDimId,
+                    )
+                },
+            )
             toInsert.size to resolvedBatch.pendingUpdates
         }.map { (insertedCount, pending) ->
             commitDimensionUpdates(pending)
@@ -560,7 +585,7 @@ class ExposedPlaybackHistoryRepository(
                     } else {
                         PlaybackHistoryTable.deviceDimId inList deviceIds
                     }
-                val candidate =
+                val candidateRow =
                     playerCond?.let { cond ->
                         playbackHistoryWithDimensions()
                             .selectAll()
@@ -574,23 +599,33 @@ class ExposedPlaybackHistoryRepository(
                             }.orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
                             .limit(1)
                             .singleOrNull()
-                            ?.toPlaybackHistoryRecord()
                     }
-
-                if (candidate != null && canMergeFinalizedCandidate(candidate, request)) {
-                    val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
-                    val resolved = dimensionStore.resolveForMerge(merged)
-                    PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
-                        populateMergeUpdate(
-                            stmt = it,
-                            record = merged,
-                            updateStartedAt = false,
-                            deviceDimId = resolved.deviceDimId,
-                            streamProfileDimId = resolved.streamProfileDimId,
+                if (candidateRow != null) {
+                    val candidate = candidateRow.toPlaybackHistoryRecord()
+                    if (canMergeFinalizedCandidate(candidate, request)) {
+                        val previousDeviceDimId = candidateRow[PlaybackHistoryTable.deviceDimId]
+                        val previousStreamProfileDimId = candidateRow[PlaybackHistoryTable.streamProfileDimId]
+                        val (merged, wasPreviouslyWatched) = mergeHistoryCandidate(candidate, request)
+                        val resolved = dimensionStore.resolveForMerge(merged)
+                        PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq merged.id }) {
+                            populateMergeUpdate(
+                                stmt = it,
+                                record = merged,
+                                updateStartedAt = false,
+                                deviceDimId = resolved.deviceDimId,
+                                streamProfileDimId = resolved.streamProfileDimId,
+                            )
+                        }
+                        applyRollupMerge(
+                            previous = candidate,
+                            previousDeviceDimId = previousDeviceDimId,
+                            previousStreamProfileDimId = previousStreamProfileDimId,
+                            merged = merged,
+                            mergedDeviceDimId = resolved.deviceDimId,
+                            mergedStreamProfileDimId = resolved.streamProfileDimId,
                         )
+                        return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched) to resolved.pendingUpdates
                     }
-                    applyRollupMerge(previous = candidate, merged = merged)
-                    return@exposedQuery SessionFinalizationOutcome.Merged(merged, wasPreviouslyWatched) to resolved.pendingUpdates
                 }
             }
 
@@ -614,7 +649,15 @@ class ExposedPlaybackHistoryRepository(
             if (insertedCount == 0) {
                 SessionFinalizationOutcome.AlreadyFinalized to resolved.pendingUpdates
             } else {
-                applyRollupInsertForRecords(listOf(historyRecord))
+                applyRollupInsertForRecords(
+                    listOf(
+                        RollupHistoryEntry(
+                            record = historyRecord,
+                            deviceDimId = resolved.deviceDimId,
+                            streamProfileDimId = resolved.streamProfileDimId,
+                        ),
+                    ),
+                )
                 SessionFinalizationOutcome.Inserted(historyRecord) to resolved.pendingUpdates
             }
         }.map { (outcome, pending) ->
@@ -625,13 +668,15 @@ class ExposedPlaybackHistoryRepository(
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
         database
             .exposedQuery("playback_history_update_merged") {
-                val previous =
+                val previousRow =
                     playbackHistoryWithDimensions()
                         .selectAll()
                         .where { PlaybackHistoryTable.id eq record.id }
                         .singleOrNull()
-                        ?.toPlaybackHistoryRecord()
                         ?: return@exposedQuery false to PendingDimensionCacheUpdates()
+                val previous = previousRow.toPlaybackHistoryRecord()
+                val previousDeviceDimId = previousRow[PlaybackHistoryTable.deviceDimId]
+                val previousStreamProfileDimId = previousRow[PlaybackHistoryTable.streamProfileDimId]
                 val resolved = dimensionStore.resolveForMerge(record)
                 val updated =
                     PlaybackHistoryTable.update({ PlaybackHistoryTable.id eq record.id }) {
@@ -644,7 +689,14 @@ class ExposedPlaybackHistoryRepository(
                         )
                     } > 0
                 if (updated) {
-                    applyRollupMerge(previous = previous, merged = record)
+                    applyRollupMerge(
+                        previous = previous,
+                        previousDeviceDimId = previousDeviceDimId,
+                        previousStreamProfileDimId = previousStreamProfileDimId,
+                        merged = record,
+                        mergedDeviceDimId = resolved.deviceDimId,
+                        mergedStreamProfileDimId = resolved.streamProfileDimId,
+                    )
                 }
                 updated to resolved.pendingUpdates
             }.map { (updated, pending) ->

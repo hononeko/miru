@@ -20,10 +20,14 @@ import app.hononeko.miru.analytics.rollup.queryActiveUserIdsRollup
 import app.hononeko.miru.analytics.rollup.queryBulkImportedMovieDays
 import app.hononeko.miru.analytics.rollup.queryDailyDimensionRollup
 import app.hononeko.miru.analytics.rollup.queryDailyPlaybackRollup
+import app.hononeko.miru.analytics.rollup.queryHourlyPlaybackRollup
+import app.hononeko.miru.analytics.rollup.queryHourlyUserPlaybackRollup
+import app.hononeko.miru.analytics.rollup.queryMonthlyStreamTechRollup
 import app.hononeko.miru.analytics.rollup.queryMostRewatched
 import app.hononeko.miru.analytics.rollup.queryPersonalMoviePlaysForHighlights
 import app.hononeko.miru.analytics.rollup.queryPersonalPlaysForPatterns
 import app.hononeko.miru.analytics.rollup.queryPersonalPriorHistoryForPatterns
+import app.hononeko.miru.analytics.rollup.queryPersonalPriorHistorySummaryForPatterns
 import app.hononeko.miru.analytics.rollup.queryTopMediaRollup
 import app.hononeko.miru.analytics.rollup.queryTopMusicTracks
 import app.hononeko.miru.analytics.rollup.rewatchedCandidateComparator
@@ -33,7 +37,6 @@ import app.hononeko.miru.analytics.rollup.topTrackCandidateComparator
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.SqlCountAll
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -52,6 +55,7 @@ import app.hononeko.miru.persistence.model.OverviewStatsRow
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.model.RewatchedMediaRollupCandidate
 import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
@@ -75,29 +79,18 @@ import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import arrow.core.Either
 import arrow.core.raise.either
-import org.jetbrains.exposed.v1.core.Expression
-import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
-import org.jetbrains.exposed.v1.core.IColumnType
 import org.jetbrains.exposed.v1.core.JoinType
-import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
-import org.jetbrains.exposed.v1.core.QueryBuilder
-import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.castTo
-import org.jetbrains.exposed.v1.core.count
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
-import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.lessEq
-import org.jetbrains.exposed.v1.core.lowerCase
-import org.jetbrains.exposed.v1.core.neq
-import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import java.time.ZoneId
 
 private const val STATS_STREAM_FETCH_SIZE = 500
 private const val MILLIS_PER_UTC_HOUR = 3_600_000L
@@ -733,6 +726,20 @@ interface AnalyticsQueryRepository {
         beforeMs: Long,
     ): Either<MiruError.PersistenceError, List<PriorMediaPlayRow>> = Either.Right(emptyList())
 
+    /**
+     * Bounded SQL-aggregated prior-history summary (`stopped_at_ms < beforeMs`) for Wrapped pattern detectors.
+     * Returns `null` when unsupported by an in-memory test double so callers fall back to [listPersonalPriorHistoryForPatterns].
+     */
+    @Suppress("LongParameterList")
+    suspend fun summarizePersonalPriorHistoryForPatterns(
+        userIds: Set<String>,
+        beforeMs: Long,
+        timeZone: ZoneId,
+        candidateMovieKeys: Set<String> = emptySet(),
+        candidateShowKeys: Set<String> = emptySet(),
+        includePriorGenresFromCache: Boolean = true,
+    ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> = Either.Right(null)
+
     /** Distinct `user_id` values with at least one play in `[fromMs, toMs]`. */
     suspend fun findActiveUserIdsInWindow(
         fromMs: Long,
@@ -901,14 +908,10 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_aggregate_by_utc_hour") {
-            val utcHour = UtcBucketIndex(PlaybackHistoryTable.stoppedAtMs, MILLIS_PER_UTC_HOUR)
-            val plays = SqlCountAll
-            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            PlaybackHistoryTable
-                .select(utcHour, plays, watchedSec)
-                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
-                .groupBy(utcHour)
-                .map { row -> HourlyPlayBucket(row[utcHour], playCount = row[plays], watchDurationSec = row[watchedSec] ?: 0L) }
+            queryHourlyPlaybackRollup(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+            )
         }
     }
 
@@ -922,21 +925,10 @@ class ExposedAnalyticsQueryRepository(
             return Either.Right(emptyList())
         }
         return readDatabase.exposedReadQuery("playback_history_aggregate_hourly_user_plays") {
-            val utcHour = UtcBucketIndex(PlaybackHistoryTable.stoppedAtMs, MILLIS_PER_UTC_HOUR)
-            val plays = SqlCountAll
-            val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            PlaybackHistoryTable
-                .select(utcHour, PlaybackHistoryTable.userId, plays, watchedSec)
-                .where { buildStatsCondition(serverId, userIds, fromMs, toMs) }
-                .groupBy(utcHour, PlaybackHistoryTable.userId)
-                .map { row ->
-                    HourlyUserPlayBucket(
-                        utcHour = row[utcHour],
-                        userId = row[PlaybackHistoryTable.userId],
-                        playCount = row[plays],
-                        watchDurationSec = row[watchedSec] ?: 0L,
-                    )
-                }
+            queryHourlyUserPlaybackRollup(
+                tx = this,
+                scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+            )
         }
     }
 
@@ -1217,6 +1209,28 @@ class ExposedAnalyticsQueryRepository(
         }
     }
 
+    override suspend fun summarizePersonalPriorHistoryForPatterns(
+        userIds: Set<String>,
+        beforeMs: Long,
+        timeZone: ZoneId,
+        candidateMovieKeys: Set<String>,
+        candidateShowKeys: Set<String>,
+        includePriorGenresFromCache: Boolean,
+    ): Either<MiruError.PersistenceError, PriorHistoryPatternSummary?> {
+        if (userIds.isEmpty()) return Either.Right(PriorHistoryPatternSummary.EMPTY)
+        return readDatabase.exposedReadQuery("playback_history_summarize_personal_prior_history_for_patterns") {
+            queryPersonalPriorHistorySummaryForPatterns(
+                tx = this,
+                userIds = userIds,
+                beforeMs = beforeMs,
+                timeZone = timeZone,
+                candidateMovieKeys = candidateMovieKeys,
+                candidateShowKeys = candidateShowKeys,
+                includePriorGenresFromCache = includePriorGenresFromCache,
+            )
+        }
+    }
+
     override suspend fun findActiveUserIdsInWindow(
         fromMs: Long,
         toMs: Long,
@@ -1243,8 +1257,11 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_group_client_stats") {
-            val baseCondition = buildStatsCondition(serverId, userIds, fromMs, toMs)
-            val aggregates = queryDimensionStatsAggregates(baseCondition)
+            val aggregates =
+                queryMonthlyStreamTechRollup(
+                    tx = this,
+                    scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                )
             if (aggregates.isNotEmpty()) {
                 val devices = dimensionStore.loadDevicesByIds(aggregates.mapTo(HashSet()) { it.deviceDimId })
                 val profiles = dimensionStore.loadStreamProfilesByIds(aggregates.mapTo(HashSet()) { it.streamProfileDimId })
@@ -1276,8 +1293,11 @@ class ExposedAnalyticsQueryRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_group_transcode_cause_stats") {
-            val baseCondition = buildStatsCondition(serverId, userIds, fromMs, toMs)
-            val aggregates = queryDimensionStatsAggregates(baseCondition)
+            val aggregates =
+                queryMonthlyStreamTechRollup(
+                    tx = this,
+                    scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
+                )
             if (aggregates.isNotEmpty()) {
                 val profiles = dimensionStore.loadStreamProfilesByIds(aggregates.mapTo(HashSet()) { it.streamProfileDimId })
                 val matchingAggregates =
@@ -1303,35 +1323,7 @@ class ExposedAnalyticsQueryRepository(
             }
         }
     }
-
-    private fun queryDimensionStatsAggregates(baseCondition: Op<Boolean>): List<DimStatsAggregate> {
-        val plays = SqlCountAll
-        val watchedSec = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-        return PlaybackHistoryTable
-            .select(
-                PlaybackHistoryTable.deviceDimId,
-                PlaybackHistoryTable.streamProfileDimId,
-                plays,
-                watchedSec,
-            ).where { baseCondition }
-            .groupBy(PlaybackHistoryTable.deviceDimId, PlaybackHistoryTable.streamProfileDimId)
-            .map { row ->
-                DimStatsAggregate(
-                    deviceDimId = row[PlaybackHistoryTable.deviceDimId],
-                    streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
-                    playCount = row[plays],
-                    watchDurationSec = row[watchedSec] ?: 0L,
-                )
-            }
-    }
 }
-
-private data class DimStatsAggregate(
-    val deviceDimId: Int,
-    val streamProfileDimId: Int,
-    val playCount: Long,
-    val watchDurationSec: Long,
-)
 
 internal fun buildStatsCondition(
     serverId: String?,
@@ -1710,24 +1702,3 @@ private fun rawWrappedShowComparator(
                     .thenBy { it.candidate.title.lowercase() }
         }
     }
-
-/**
- * `floor(epochMillis / bucketMs)` in SQL, the same on SQLite and PostgreSQL. Integer division alone rounds towards
- * zero, which puts plays before 1970 in the wrong bucket, so the remainder is first made non-negative.
- */
-private class UtcBucketIndex(
-    private val epochMillis: Expression<Long>,
-    private val bucketMs: Long,
-) : ExpressionWithColumnType<Long>() {
-    override val columnType: IColumnType<Long> = LongColumnType()
-
-    override fun toQueryBuilder(queryBuilder: QueryBuilder) {
-        queryBuilder {
-            +"(("
-            +epochMillis
-            +" - ((("
-            +epochMillis
-            +" % $bucketMs) + $bucketMs) % $bucketMs)) / $bucketMs)"
-        }
-    }
-}

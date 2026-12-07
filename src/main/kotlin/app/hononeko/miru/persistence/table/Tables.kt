@@ -299,6 +299,37 @@ object DailyPlaybackRollupsTable : Table("daily_playback_rollups") {
     override val primaryKey = PrimaryKey(utcDay, serverId, userId)
 }
 
+object HourlyPlaybackRollupsTable : Table("hourly_playback_rollups") {
+    val utcHour = long("utc_hour")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+
+    override val primaryKey = PrimaryKey(utcHour, serverId, userId)
+}
+
+object ServerHourlyPlaybackRollupsTable : Table("server_hourly_playback_rollups") {
+    val utcHour = long("utc_hour")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+
+    override val primaryKey = PrimaryKey(utcHour, serverId)
+}
+
+object MonthlyStreamTechRollupsTable : Table("monthly_stream_tech_rollups") {
+    val utcMonth = integer("utc_month")
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val userId = text("user_id").references(UsersTable.id, onDelete = ReferenceOption.CASCADE)
+    val deviceDimId = integer("device_dim_id").references(HistoryDeviceDimTable.id)
+    val streamProfileDimId = integer("stream_profile_dim_id").references(HistoryStreamProfileDimTable.id)
+    val playCount = long("play_count").default(0L)
+    val watchDurationSec = long("watch_duration_sec").default(0L)
+
+    override val primaryKey = PrimaryKey(utcMonth, serverId, userId, deviceDimId, streamProfileDimId)
+}
+
 object MonthlyDecisionRollupsTable : Table("monthly_decision_rollups") {
     val utcMonth = integer("utc_month")
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)

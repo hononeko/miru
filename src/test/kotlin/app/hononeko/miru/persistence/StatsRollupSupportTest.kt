@@ -4,6 +4,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
+import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
@@ -22,6 +23,7 @@ import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
 import app.hononeko.miru.analytics.rollup.rollupUtcMonth
 import app.hononeko.miru.analytics.rollup.rollupUtcYear
 import app.hononeko.miru.analytics.rollup.splitRangeByUtcDay
+import app.hononeko.miru.analytics.rollup.splitRangeByUtcHour
 import app.hononeko.miru.analytics.rollup.splitRangeByUtcMonth
 import app.hononeko.miru.analytics.rollup.utcMonthEndMs
 import app.hononeko.miru.analytics.rollup.utcMonthStartMs
@@ -83,6 +85,70 @@ class StatsRollupSupportTest :
             normalizeLibrarySectionKey("sec-1") shouldBe "sec-1"
             normalizeLibrarySectionKey("   ") shouldBe ""
             normalizeLibrarySectionKey(null) shouldBe ""
+        }
+
+        test("splits UTC hour ranges accurately across aligned, partial, single-hour, open-ended, and inverted bounds") {
+            val h10Start = 10L * MILLIS_PER_UTC_HOUR
+            val h10Mid = h10Start + 1_800_000L
+            val h10End = 11L * MILLIS_PER_UTC_HOUR - 1L
+            val h12Mid = 12L * MILLIS_PER_UTC_HOUR + 60_000L
+            val h12End = 13L * MILLIS_PER_UTC_HOUR - 1L
+
+            splitRangeByUtcHour(h10End, h10Start).isEmpty shouldBe true
+
+            splitRangeByUtcHour(null, null).let { split ->
+                split.isEmpty shouldBe false
+                split.isFullHoursOnly shouldBe true
+                split.partialStart.shouldBeNull()
+                split.partialEnd.shouldBeNull()
+            }
+            splitRangeByUtcHour(h10Start, null).let { split ->
+                split.isFullHoursOnly shouldBe true
+                split.fullFromHour shouldBe 10L
+                split.fullToHour.shouldBeNull()
+            }
+            splitRangeByUtcHour(h10Mid, null).let { split ->
+                split.partialStart.shouldNotBeNull().let {
+                    it.fromMs shouldBe h10Mid
+                    it.toMs shouldBe h10End
+                }
+                split.fullFromHour shouldBe 11L
+            }
+            splitRangeByUtcHour(null, h10End).let { split ->
+                split.isFullHoursOnly shouldBe true
+                split.fullToHour shouldBe 10L
+            }
+            splitRangeByUtcHour(null, h10Mid).let { split ->
+                split.fullToHour shouldBe 9L
+                split.partialEnd.shouldNotBeNull().let {
+                    it.fromMs shouldBe h10Start
+                    it.toMs shouldBe h10Mid
+                }
+            }
+            splitRangeByUtcHour(h10Start, h10End).let { split ->
+                split.isFullHoursOnly shouldBe true
+                split.fullFromHour shouldBe 10L
+                split.fullToHour shouldBe 10L
+            }
+            splitRangeByUtcHour(h10Mid, h10End).let { split ->
+                split.hasFullHours shouldBe false
+                split.partialStart.shouldNotBeNull().let {
+                    it.fromMs shouldBe h10Mid
+                    it.toMs shouldBe h10End
+                }
+            }
+            splitRangeByUtcHour(h10Mid, h12Mid).let { split ->
+                split.partialStart.shouldNotBeNull()
+                split.hasFullHours shouldBe true
+                split.fullFromHour shouldBe 11L
+                split.fullToHour shouldBe 11L
+                split.partialEnd.shouldNotBeNull()
+            }
+            splitRangeByUtcHour(h10Start, h12End).let { split ->
+                split.isFullHoursOnly shouldBe true
+                split.fullFromHour shouldBe 10L
+                split.fullToHour shouldBe 12L
+            }
         }
 
         test("splits UTC day ranges accurately across aligned, partial, single-day, open-ended, and inverted bounds") {
@@ -280,6 +346,9 @@ class StatsRollupSupportTest :
                     val expectedTables =
                         listOf(
                             "daily_playback_rollups" to 1L,
+                            "hourly_playback_rollups" to 1L,
+                            "server_hourly_playback_rollups" to 1L,
+                            "monthly_stream_tech_rollups" to 1L,
                             "monthly_decision_rollups" to 1L,
                             "monthly_dimension_rollups" to 4L,
                             "monthly_media_rollups" to 1L,

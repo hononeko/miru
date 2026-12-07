@@ -11,10 +11,13 @@ import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
+import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyMediaRollupsTable
+import app.hononeko.miru.persistence.table.MonthlyStreamTechRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.ServerHourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.ServerMonthlyMediaRollupsTable
 import app.hononeko.miru.persistence.table.StatsRollupStateTable
 import app.hononeko.miru.persistence.table.YearlyMediaRollupsTable
@@ -41,7 +44,7 @@ import java.time.ZoneOffset
 import kotlin.math.roundToLong
 import kotlin.math.sqrt
 
-internal const val STATS_ROLLUP_VERSION = 6
+internal const val STATS_ROLLUP_VERSION = 7
 internal const val STATS_ROLLUP_STATE_ID = 1
 internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
 internal const val WATCH_RATIO_BP_MAX = 10_000L
@@ -49,6 +52,7 @@ internal const val EFFECTIVE_COMPLETIONS_OFFSET_BP = 1_000L
 internal const val MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP = 8_500L
 internal const val MOVIE_KEY_YEAR_SEPARATOR = '\u001F'
 internal const val DIMENSION_PAIR_SEPARATOR = '\u001F'
+internal const val MILLIS_PER_UTC_HOUR = 3_600_000L
 internal const val MILLIS_PER_UTC_DAY = 86_400_000L
 internal const val MONTHS_PER_YEAR = 12
 internal const val ROLLUP_DIM_PLATFORM = "platform"
@@ -64,6 +68,8 @@ private const val BP_PER_PERCENT = 100L
 private const val ROLLUP_UPSERT_BATCH_SIZE = 1_024
 private const val REBUILD_STREAM_FETCH_SIZE = 5_000
 internal const val REBUILD_FLUSH_THRESHOLD = 250_000
+
+internal fun rollupUtcHour(stoppedAtMs: Long): Long = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_HOUR)
 
 internal fun rollupUtcDay(stoppedAtMs: Long): Long = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_DAY)
 
@@ -266,6 +272,18 @@ internal data class TimeRange(
     val toMs: Long,
 )
 
+internal data class HourlyRangeSplit(
+    val isEmpty: Boolean,
+    val partialStart: TimeRange?,
+    val fullFromHour: Long?,
+    val fullToHour: Long?,
+    val hasFullHours: Boolean,
+    val partialEnd: TimeRange?,
+) {
+    val isFullHoursOnly: Boolean
+        get() = hasFullHours && partialStart == null && partialEnd == null
+}
+
 internal data class DailyRangeSplit(
     val isEmpty: Boolean,
     val partialStart: TimeRange?,
@@ -288,6 +306,63 @@ internal data class MonthlyRangeSplit(
 ) {
     val isFullMonthsOnly: Boolean
         get() = hasFullMonths && partialStart == null && partialEnd == null
+}
+
+internal fun splitRangeByUtcHour(
+    fromMs: Long?,
+    toMs: Long?,
+): HourlyRangeSplit {
+    if (fromMs != null && toMs != null && fromMs > toMs) {
+        return HourlyRangeSplit(true, null, null, null, false, null)
+    }
+    if (fromMs == null && toMs == null) {
+        return HourlyRangeSplit(false, null, null, null, true, null)
+    }
+    if (fromMs != null && toMs == null) {
+        val startHour = rollupUtcHour(fromMs)
+        val isHourStart = Math.floorMod(fromMs, MILLIS_PER_UTC_HOUR) == 0L
+        return if (isHourStart) {
+            HourlyRangeSplit(false, null, startHour, null, true, null)
+        } else {
+            val startHourEndMs = (startHour + 1L) * MILLIS_PER_UTC_HOUR - 1L
+            HourlyRangeSplit(false, TimeRange(fromMs, startHourEndMs), startHour + 1L, null, true, null)
+        }
+    }
+    if (fromMs == null && toMs != null) {
+        val endHour = rollupUtcHour(toMs)
+        val isHourEnd = Math.floorMod(toMs, MILLIS_PER_UTC_HOUR) == MILLIS_PER_UTC_HOUR - 1L
+        return if (isHourEnd) {
+            HourlyRangeSplit(false, null, null, endHour, true, null)
+        } else {
+            val endHourStartMs = endHour * MILLIS_PER_UTC_HOUR
+            HourlyRangeSplit(false, null, null, endHour - 1L, true, TimeRange(endHourStartMs, toMs))
+        }
+    }
+    val startMs = checkNotNull(fromMs)
+    val endMs = checkNotNull(toMs)
+    val startHour = rollupUtcHour(startMs)
+    val endHour = rollupUtcHour(endMs)
+    val isHourStart = Math.floorMod(startMs, MILLIS_PER_UTC_HOUR) == 0L
+    val isHourEnd = Math.floorMod(endMs, MILLIS_PER_UTC_HOUR) == MILLIS_PER_UTC_HOUR - 1L
+    if (startHour == endHour) {
+        return if (isHourStart && isHourEnd) {
+            HourlyRangeSplit(false, null, startHour, endHour, true, null)
+        } else {
+            HourlyRangeSplit(false, TimeRange(startMs, endMs), null, null, false, null)
+        }
+    }
+    val partialStart = if (isHourStart) null else TimeRange(startMs, (startHour + 1L) * MILLIS_PER_UTC_HOUR - 1L)
+    val partialEnd = if (isHourEnd) null else TimeRange(endHour * MILLIS_PER_UTC_HOUR, endMs)
+    val fullFrom = if (isHourStart) startHour else startHour + 1L
+    val fullTo = if (isHourEnd) endHour else endHour - 1L
+    return HourlyRangeSplit(
+        isEmpty = false,
+        partialStart = partialStart,
+        fullFromHour = if (fullFrom <= fullTo) fullFrom else null,
+        fullToHour = if (fullFrom <= fullTo) fullTo else null,
+        hasFullHours = fullFrom <= fullTo,
+        partialEnd = partialEnd,
+    )
 }
 
 internal fun splitRangeByUtcDay(
@@ -400,6 +475,51 @@ internal fun splitRangeByUtcMonth(
         hasFullMonths = fullFrom <= fullTo,
         partialEnd = partialEnd,
     )
+}
+
+internal data class HourlyPlaybackKey(
+    val utcHour: Long,
+    val serverId: String,
+    val userId: String,
+) : Comparable<HourlyPlaybackKey> {
+    override fun compareTo(other: HourlyPlaybackKey): Int {
+        var cmp = utcHour.compareTo(other.utcHour)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        return userId.compareTo(other.userId)
+    }
+}
+
+internal data class ServerHourlyPlaybackKey(
+    val utcHour: Long,
+    val serverId: String,
+) : Comparable<ServerHourlyPlaybackKey> {
+    override fun compareTo(other: ServerHourlyPlaybackKey): Int {
+        val cmp = utcHour.compareTo(other.utcHour)
+        if (cmp != 0) return cmp
+        return serverId.compareTo(other.serverId)
+    }
+}
+
+internal data class MonthlyStreamTechKey(
+    val utcMonth: Int,
+    val serverId: String,
+    val userId: String,
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
+) : Comparable<MonthlyStreamTechKey> {
+    override fun compareTo(other: MonthlyStreamTechKey): Int {
+        var cmp = utcMonth.compareTo(other.utcMonth)
+        if (cmp != 0) return cmp
+        cmp = serverId.compareTo(other.serverId)
+        if (cmp != 0) return cmp
+        cmp = userId.compareTo(other.userId)
+        if (cmp != 0) return cmp
+        cmp = deviceDimId.compareTo(other.deviceDimId)
+        if (cmp != 0) return cmp
+        return streamProfileDimId.compareTo(other.streamProfileDimId)
+    }
 }
 
 internal data class DailyPlaybackKey(
@@ -539,6 +659,9 @@ internal class MediaRollupDelta(
 
 internal class StatsRollupDeltaBatch {
     private val dailyPlayback = HashMap<DailyPlaybackKey, CountDurationDelta>()
+    private val hourlyPlayback = HashMap<HourlyPlaybackKey, CountDurationDelta>()
+    private val serverHourlyPlayback = HashMap<ServerHourlyPlaybackKey, CountDurationDelta>()
+    private val monthlyStreamTech = HashMap<MonthlyStreamTechKey, CountDurationDelta>()
     private val monthlyDecision = HashMap<MonthlyDecisionKey, DecisionDelta>()
     private val monthlyDimension = HashMap<MonthlyDimensionKey, CountDurationDelta>()
     private val monthlyMedia = HashMap<MonthlyMediaKey, MediaRollupDelta>()
@@ -548,6 +671,9 @@ internal class StatsRollupDeltaBatch {
     val entryCount: Int
         get() =
             dailyPlayback.size +
+                hourlyPlayback.size +
+                serverHourlyPlayback.size +
+                monthlyStreamTech.size +
                 monthlyDecision.size +
                 monthlyDimension.size +
                 monthlyMedia.size +
@@ -557,6 +683,8 @@ internal class StatsRollupDeltaBatch {
     fun addRecord(
         record: PlaybackHistoryRecord,
         sign: Int = 1,
+        deviceDimId: Int? = null,
+        streamProfileDimId: Int? = null,
     ) {
         addRow(
             serverId = record.serverId,
@@ -571,14 +699,16 @@ internal class StatsRollupDeltaBatch {
             completionPercent = record.completionPercent,
             isWatched = record.isWatched,
             streamDecision = record.streamTech.streamDecision,
-            videoDecision = record.streamTech.videoDecision,
-            audioDecision = record.streamTech.audioDecision,
             hwTranscode = record.streamTech.hwTranscode,
             playerPlatform = record.player.playerPlatform,
             playerProduct = record.player.playerProduct,
             playerName = record.player.playerName,
             stoppedAtMs = record.stoppedAtMs,
             sign = sign,
+            videoDecision = record.streamTech.videoDecision,
+            audioDecision = record.streamTech.audioDecision,
+            deviceDimId = deviceDimId,
+            streamProfileDimId = streamProfileDimId,
         )
     }
 
@@ -604,8 +734,11 @@ internal class StatsRollupDeltaBatch {
         sign: Int = 1,
         videoDecision: String? = null,
         audioDecision: String? = null,
+        deviceDimId: Int? = null,
+        streamProfileDimId: Int? = null,
     ) {
         val factor = sign.toLong()
+        val utcHour = rollupUtcHour(stoppedAtMs)
         val utcDay = rollupUtcDay(stoppedAtMs)
         val date = LocalDate.ofEpochDay(utcDay)
         val utcYear = date.year
@@ -620,6 +753,21 @@ internal class StatsRollupDeltaBatch {
         val playbackDelta = dailyPlayback.getOrPut(DailyPlaybackKey(utcDay, serverId, userId)) { CountDurationDelta() }
         playbackDelta.playCount += factor
         playbackDelta.watchDurationSec += duration
+
+        val hourlyDelta = hourlyPlayback.getOrPut(HourlyPlaybackKey(utcHour, serverId, userId)) { CountDurationDelta() }
+        hourlyDelta.playCount += factor
+        hourlyDelta.watchDurationSec += duration
+
+        val serverHourlyDelta = serverHourlyPlayback.getOrPut(ServerHourlyPlaybackKey(utcHour, serverId)) { CountDurationDelta() }
+        serverHourlyDelta.playCount += factor
+        serverHourlyDelta.watchDurationSec += duration
+
+        if (deviceDimId != null && streamProfileDimId != null) {
+            val techKey = MonthlyStreamTechKey(utcMonth, serverId, userId, deviceDimId, streamProfileDimId)
+            val techDelta = monthlyStreamTech.getOrPut(techKey) { CountDurationDelta() }
+            techDelta.playCount += factor
+            techDelta.watchDurationSec += duration
+        }
 
         val decisionKey =
             MonthlyDecisionKey(
@@ -637,10 +785,17 @@ internal class StatsRollupDeltaBatch {
 
         addDimensionsForRow(utcMonth, serverId, userId, playerPlatform, playerProduct, playerName, librarySectionKey, factor, duration)
 
-        if (normalizedMediaType == "movie" || normalizedMediaType == "episode") {
+        if (normalizedMediaType == "movie" || normalizedMediaType == "episode" || normalizedMediaType == "track") {
+            val isTrack = normalizedMediaType == "track"
             val mediaKey =
-                if (normalizedMediaType == "movie") normalizeMovieKey(title, year) else normalizeShowKey(grandparentTitle, title)
-            val watchRatioBpDelta = watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
+                when (normalizedMediaType) {
+                    "movie" -> normalizeMovieKey(title, year)
+                    "episode" -> normalizeShowKey(grandparentTitle, title)
+                    else -> normalizeTrackKey(grandparentTitle, title)
+                }
+            val mediaDuration = if (isTrack) watchedDurationSec.coerceAtLeast(0).toLong() * factor else duration
+            val mediaCompletedDelta = if (isTrack) 0L else completedDelta
+            val watchRatioBpDelta = if (isTrack) 0L else watchRatioToBp(watchedDurationSec, durationMs, isWatched) * factor
             addMediaRollupDeltas(
                 utcMonth = utcMonth,
                 utcYear = utcYear,
@@ -649,8 +804,8 @@ internal class StatsRollupDeltaBatch {
                 mediaType = normalizedMediaType,
                 mediaKey = mediaKey,
                 factor = factor,
-                duration = duration,
-                completedDelta = completedDelta,
+                duration = mediaDuration,
+                completedDelta = mediaCompletedDelta,
                 watchRatioBpDelta = watchRatioBpDelta,
             )
         }
@@ -738,6 +893,9 @@ internal class StatsRollupDeltaBatch {
 
     fun clear() {
         dailyPlayback.clear()
+        hourlyPlayback.clear()
+        serverHourlyPlayback.clear()
+        monthlyStreamTech.clear()
         monthlyDecision.clear()
         monthlyDimension.clear()
         monthlyMedia.clear()
@@ -753,6 +911,9 @@ internal class StatsRollupDeltaBatch {
      */
     fun applyToDatabase(insertOnly: Boolean = false) {
         applyDailyPlaybackDeltas(insertOnly)
+        applyHourlyPlaybackDeltas(insertOnly)
+        applyServerHourlyPlaybackDeltas(insertOnly)
+        applyMonthlyStreamTechDeltas(insertOnly)
         applyMonthlyDecisionDeltas(insertOnly)
         applyMonthlyDimensionDeltas(insertOnly)
         applyMonthlyMediaDeltas(insertOnly)
@@ -824,6 +985,171 @@ internal class StatsRollupDeltaBatch {
             }
             if (delta.playCount < 0L) {
                 DailyPlaybackRollupsTable.deleteWhere { pkCond and (DailyPlaybackRollupsTable.playCount lessEq 0L) }
+            }
+        }
+    }
+
+    private fun populateHourlyPlayback(
+        stmt: UpdateBuilder<*>,
+        key: HourlyPlaybackKey,
+        delta: CountDurationDelta,
+    ) {
+        stmt[HourlyPlaybackRollupsTable.utcHour] = key.utcHour
+        stmt[HourlyPlaybackRollupsTable.serverId] = key.serverId
+        stmt[HourlyPlaybackRollupsTable.userId] = key.userId
+        stmt[HourlyPlaybackRollupsTable.playCount] = delta.playCount
+        stmt[HourlyPlaybackRollupsTable.watchDurationSec] = delta.watchDurationSec
+    }
+
+    private fun applyHourlyPlaybackDeltas(insertOnly: Boolean) {
+        val (positive, nonPositive) = partitionSorted(hourlyPlayback, CountDurationDelta::isZero) { it.playCount > 0L }
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                HourlyPlaybackRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateHourlyPlayback(this, key, delta)
+                }
+            } else {
+                HourlyPlaybackRollupsTable.batchUpsert(
+                    data = chunk,
+                    HourlyPlaybackRollupsTable.utcHour,
+                    HourlyPlaybackRollupsTable.serverId,
+                    HourlyPlaybackRollupsTable.userId,
+                    onUpdate = {
+                        it[HourlyPlaybackRollupsTable.playCount] =
+                            HourlyPlaybackRollupsTable.playCount + insertValue(HourlyPlaybackRollupsTable.playCount)
+                        it[HourlyPlaybackRollupsTable.watchDurationSec] =
+                            HourlyPlaybackRollupsTable.watchDurationSec + insertValue(HourlyPlaybackRollupsTable.watchDurationSec)
+                    },
+                    shouldReturnGeneratedValues = false,
+                ) { (key, delta) ->
+                    populateHourlyPlayback(this, key, delta)
+                }
+            }
+        }
+        for ((key, delta) in nonPositive) {
+            val pkCond =
+                (HourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
+                    (HourlyPlaybackRollupsTable.serverId eq key.serverId) and
+                    (HourlyPlaybackRollupsTable.userId eq key.userId)
+            HourlyPlaybackRollupsTable.update({ pkCond }) {
+                it[playCount] = playCount + delta.playCount
+                it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+            }
+            if (delta.playCount < 0L) {
+                HourlyPlaybackRollupsTable.deleteWhere { pkCond and (HourlyPlaybackRollupsTable.playCount lessEq 0L) }
+            }
+        }
+    }
+
+    private fun populateServerHourlyPlayback(
+        stmt: UpdateBuilder<*>,
+        key: ServerHourlyPlaybackKey,
+        delta: CountDurationDelta,
+    ) {
+        stmt[ServerHourlyPlaybackRollupsTable.utcHour] = key.utcHour
+        stmt[ServerHourlyPlaybackRollupsTable.serverId] = key.serverId
+        stmt[ServerHourlyPlaybackRollupsTable.playCount] = delta.playCount
+        stmt[ServerHourlyPlaybackRollupsTable.watchDurationSec] = delta.watchDurationSec
+    }
+
+    private fun applyServerHourlyPlaybackDeltas(insertOnly: Boolean) {
+        val (positive, nonPositive) = partitionSorted(serverHourlyPlayback, CountDurationDelta::isZero) { it.playCount > 0L }
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                ServerHourlyPlaybackRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateServerHourlyPlayback(this, key, delta)
+                }
+            } else {
+                ServerHourlyPlaybackRollupsTable.batchUpsert(
+                    data = chunk,
+                    ServerHourlyPlaybackRollupsTable.utcHour,
+                    ServerHourlyPlaybackRollupsTable.serverId,
+                    onUpdate = {
+                        it[ServerHourlyPlaybackRollupsTable.playCount] =
+                            ServerHourlyPlaybackRollupsTable.playCount + insertValue(ServerHourlyPlaybackRollupsTable.playCount)
+                        it[ServerHourlyPlaybackRollupsTable.watchDurationSec] =
+                            ServerHourlyPlaybackRollupsTable.watchDurationSec +
+                                insertValue(ServerHourlyPlaybackRollupsTable.watchDurationSec)
+                    },
+                    shouldReturnGeneratedValues = false,
+                ) { (key, delta) ->
+                    populateServerHourlyPlayback(this, key, delta)
+                }
+            }
+        }
+        for ((key, delta) in nonPositive) {
+            val pkCond =
+                (ServerHourlyPlaybackRollupsTable.utcHour eq key.utcHour) and
+                    (ServerHourlyPlaybackRollupsTable.serverId eq key.serverId)
+            ServerHourlyPlaybackRollupsTable.update({ pkCond }) {
+                it[playCount] = playCount + delta.playCount
+                it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+            }
+            if (delta.playCount < 0L) {
+                ServerHourlyPlaybackRollupsTable.deleteWhere {
+                    pkCond and (ServerHourlyPlaybackRollupsTable.playCount lessEq 0L)
+                }
+            }
+        }
+    }
+
+    private fun populateMonthlyStreamTech(
+        stmt: UpdateBuilder<*>,
+        key: MonthlyStreamTechKey,
+        delta: CountDurationDelta,
+    ) {
+        stmt[MonthlyStreamTechRollupsTable.utcMonth] = key.utcMonth
+        stmt[MonthlyStreamTechRollupsTable.serverId] = key.serverId
+        stmt[MonthlyStreamTechRollupsTable.userId] = key.userId
+        stmt[MonthlyStreamTechRollupsTable.deviceDimId] = key.deviceDimId
+        stmt[MonthlyStreamTechRollupsTable.streamProfileDimId] = key.streamProfileDimId
+        stmt[MonthlyStreamTechRollupsTable.playCount] = delta.playCount
+        stmt[MonthlyStreamTechRollupsTable.watchDurationSec] = delta.watchDurationSec
+    }
+
+    private fun applyMonthlyStreamTechDeltas(insertOnly: Boolean) {
+        val (positive, nonPositive) = partitionSorted(monthlyStreamTech, CountDurationDelta::isZero) { it.playCount > 0L }
+        for (chunk in positive.chunked(ROLLUP_UPSERT_BATCH_SIZE)) {
+            if (insertOnly) {
+                MonthlyStreamTechRollupsTable.batchInsert(data = chunk, shouldReturnGeneratedValues = false) { (key, delta) ->
+                    populateMonthlyStreamTech(this, key, delta)
+                }
+            } else {
+                MonthlyStreamTechRollupsTable.batchUpsert(
+                    data = chunk,
+                    MonthlyStreamTechRollupsTable.utcMonth,
+                    MonthlyStreamTechRollupsTable.serverId,
+                    MonthlyStreamTechRollupsTable.userId,
+                    MonthlyStreamTechRollupsTable.deviceDimId,
+                    MonthlyStreamTechRollupsTable.streamProfileDimId,
+                    onUpdate = {
+                        it[MonthlyStreamTechRollupsTable.playCount] =
+                            MonthlyStreamTechRollupsTable.playCount + insertValue(MonthlyStreamTechRollupsTable.playCount)
+                        it[MonthlyStreamTechRollupsTable.watchDurationSec] =
+                            MonthlyStreamTechRollupsTable.watchDurationSec +
+                                insertValue(MonthlyStreamTechRollupsTable.watchDurationSec)
+                    },
+                    shouldReturnGeneratedValues = false,
+                ) { (key, delta) ->
+                    populateMonthlyStreamTech(this, key, delta)
+                }
+            }
+        }
+        for ((key, delta) in nonPositive) {
+            val pkCond =
+                (MonthlyStreamTechRollupsTable.utcMonth eq key.utcMonth) and
+                    (MonthlyStreamTechRollupsTable.serverId eq key.serverId) and
+                    (MonthlyStreamTechRollupsTable.userId eq key.userId) and
+                    (MonthlyStreamTechRollupsTable.deviceDimId eq key.deviceDimId) and
+                    (MonthlyStreamTechRollupsTable.streamProfileDimId eq key.streamProfileDimId)
+            MonthlyStreamTechRollupsTable.update({ pkCond }) {
+                it[playCount] = playCount + delta.playCount
+                it[watchDurationSec] = watchDurationSec + delta.watchDurationSec
+            }
+            if (delta.playCount < 0L) {
+                MonthlyStreamTechRollupsTable.deleteWhere {
+                    pkCond and (MonthlyStreamTechRollupsTable.playCount lessEq 0L)
+                }
             }
         }
     }
@@ -1145,35 +1471,62 @@ internal class StatsRollupDeltaBatch {
     }
 }
 
-internal fun applyRollupInsertForRecords(records: List<PlaybackHistoryRecord>) {
-    if (records.isEmpty()) return
+internal data class RollupHistoryEntry(
+    val record: PlaybackHistoryRecord,
+    val deviceDimId: Int,
+    val streamProfileDimId: Int,
+)
+
+internal fun applyRollupInsertForRecords(entries: List<RollupHistoryEntry>) {
+    if (entries.isEmpty()) return
     val batch = StatsRollupDeltaBatch()
     var maxStoppedAtMs = Long.MIN_VALUE
     var sumWatchedSec = 0L
     var sumCompletionBp = 0L
-    for (record in records) {
-        batch.addRecord(record, sign = 1)
+    for (entry in entries) {
+        val record = entry.record
+        batch.addRecord(
+            record = record,
+            sign = 1,
+            deviceDimId = entry.deviceDimId,
+            streamProfileDimId = entry.streamProfileDimId,
+        )
         if (record.stoppedAtMs > maxStoppedAtMs) maxStoppedAtMs = record.stoppedAtMs
         sumWatchedSec += record.watchedDurationSec.toLong()
         sumCompletionBp += completionPercentToBp(record.completionPercent)
     }
     batch.applyToDatabase()
     updateRollupStateOnInsert(
-        insertedCount = records.size.toLong(),
+        insertedCount = entries.size.toLong(),
         batchMaxStoppedAtMs = maxStoppedAtMs,
         deltaWatchedSec = sumWatchedSec,
         deltaCompletionBp = sumCompletionBp,
     )
 }
 
+@Suppress("LongParameterList")
 internal fun applyRollupMerge(
     previous: PlaybackHistoryRecord,
+    previousDeviceDimId: Int,
+    previousStreamProfileDimId: Int,
     merged: PlaybackHistoryRecord,
+    mergedDeviceDimId: Int,
+    mergedStreamProfileDimId: Int,
 ) {
     val after = mergedRollupAfterRecord(previous, merged)
     val batch = StatsRollupDeltaBatch()
-    batch.addRecord(previous, sign = -1)
-    batch.addRecord(after, sign = 1)
+    batch.addRecord(
+        record = previous,
+        sign = -1,
+        deviceDimId = previousDeviceDimId,
+        streamProfileDimId = previousStreamProfileDimId,
+    )
+    batch.addRecord(
+        record = after,
+        sign = 1,
+        deviceDimId = mergedDeviceDimId,
+        streamProfileDimId = mergedStreamProfileDimId,
+    )
     batch.applyToDatabase()
     updateRollupStateOnMerge(previous = previous, after = after)
 }
@@ -1326,7 +1679,36 @@ private fun isStatsRollupStateInSync(): Boolean {
         return false
     }
 
+    if (!areHourlyAndStreamTechRollupsInSync(historyCount, historySumWatched)) {
+        return false
+    }
+
     return areMediaRollupTablesInSync()
+}
+
+private fun areHourlyAndStreamTechRollupsInSync(
+    historyCount: Long,
+    historySumWatched: Long,
+): Boolean {
+    val hrPlays = HourlyPlaybackRollupsTable.playCount.sum()
+    val hrWatched = HourlyPlaybackRollupsTable.watchDurationSec.sum()
+    val hrRow = HourlyPlaybackRollupsTable.select(hrPlays, hrWatched).single()
+    if ((hrRow[hrPlays] ?: 0L) != historyCount || (hrRow[hrWatched] ?: 0L) != historySumWatched) {
+        return false
+    }
+
+    val shrPlays = ServerHourlyPlaybackRollupsTable.playCount.sum()
+    val shrWatched = ServerHourlyPlaybackRollupsTable.watchDurationSec.sum()
+    val shrRow = ServerHourlyPlaybackRollupsTable.select(shrPlays, shrWatched).single()
+    if ((shrRow[shrPlays] ?: 0L) != historyCount || (shrRow[shrWatched] ?: 0L) != historySumWatched) {
+        return false
+    }
+
+    val techPlays = MonthlyStreamTechRollupsTable.playCount.sum()
+    val techWatched = MonthlyStreamTechRollupsTable.watchDurationSec.sum()
+    val techRow = MonthlyStreamTechRollupsTable.select(techPlays, techWatched).single()
+    return (techRow[techPlays] ?: 0L) == historyCount &&
+        (techRow[techWatched] ?: 0L) == historySumWatched
 }
 
 private fun areMediaRollupTablesInSync(): Boolean {
@@ -1367,6 +1749,9 @@ internal fun reconcileStatsRollupsInTransaction(
     }
 
     DailyPlaybackRollupsTable.deleteAll()
+    HourlyPlaybackRollupsTable.deleteAll()
+    ServerHourlyPlaybackRollupsTable.deleteAll()
+    MonthlyStreamTechRollupsTable.deleteAll()
     MonthlyDecisionRollupsTable.deleteAll()
     MonthlyDimensionRollupsTable.deleteAll()
     MonthlyMediaRollupsTable.deleteAll()
@@ -1385,6 +1770,8 @@ internal fun reconcileStatsRollupsInTransaction(
             .select(
                 PlaybackHistoryTable.serverId,
                 PlaybackHistoryTable.userId,
+                PlaybackHistoryTable.deviceDimId,
+                PlaybackHistoryTable.streamProfileDimId,
                 PlaybackHistoryTable.watchedDurationSec,
                 PlaybackHistoryTable.completionPercent,
                 PlaybackHistoryTable.isWatched,
@@ -1429,6 +1816,8 @@ internal fun reconcileStatsRollupsInTransaction(
             sign = 1,
             videoDecision = row[HistoryStreamProfileDimTable.videoDecision],
             audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
+            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
+            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
         )
         rebuiltCount++
         val currentMax = rebuiltMaxStopped

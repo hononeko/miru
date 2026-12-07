@@ -8,12 +8,14 @@ import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
+import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow
+import app.hononeko.miru.persistence.model.PriorTitlePatternSummary
+import java.time.Instant
 import java.time.LocalDate
 import java.time.Month
 import java.time.ZoneId
 import java.time.ZoneOffset
-import kotlin.math.ceil
 import kotlin.math.max
 import kotlin.math.min
 
@@ -23,17 +25,17 @@ const val CURRENT_DETECTOR_VERSION = 7
 internal fun isMusicMediaType(mediaType: String?): Boolean =
     mediaType?.trim()?.equals("track", ignoreCase = true) == true
 
-private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
 private const val MILLIS_PER_SECOND_LONG = 1_000L
-private const val DURATION_SANITIZER_MULTIPLIER = 1.25
+private const val SANITIZED_DURATION_MILLIS_DIVISOR = 800L
 private const val LEGACY_MISSING_DURATION_CAP_SEC = 14_400L
 
 /**
  * Caps implausibly inflated `watched_duration_sec` values caused by stalled/overnight stuck client sessions.
  *
  * - Non-positive inputs return `0L`.
- * - When `durationMs > 0L`, caps to `ceil(durationMs / 1000.0 * 1.25)` (min `1L`) so brief rewinds and scene
- *   replays are preserved while multi-hour stuck sessions are neutralized.
+ * - When `durationMs > 0L`, caps to exact integer `ceil(durationMs / 1000 * 1.25) = ((durationMs - 1) / 800) + 1`
+ *   so brief rewinds and scene replays are preserved while multi-hour stuck sessions are neutralized and SQL
+ *   aggregations match Kotlin bit-for-bit.
  * - When `durationMs <= 0L` (legacy rows missing media runtime), caps to 4 hours (`14_400L`).
  */
 internal fun sanitizedWatchedDurationSec(
@@ -44,9 +46,7 @@ internal fun sanitizedWatchedDurationSec(
     val raw = watchedDurationSec.toLong()
     val cap =
         if (durationMs > 0L) {
-            ceil(durationMs.toDouble() / MILLIS_PER_SECOND_DOUBLE * DURATION_SANITIZER_MULTIPLIER)
-                .toLong()
-                .coerceAtLeast(1L)
+            ((durationMs - 1L) / SANITIZED_DURATION_MILLIS_DIVISOR) + 1L
         } else {
             LEGACY_MISSING_DURATION_CAP_SEC
         }
@@ -212,6 +212,7 @@ data class WrappedPatternContext(
     val hemisphere: Hemisphere = inferHemisphere(timeZone),
     val plays: List<PersonalPatternPlayRow>,
     val priorPlays: List<PriorMediaPlayRow> = emptyList(),
+    val priorSummary: PriorHistoryPatternSummary? = null,
     val dailyBuckets: List<DailyUserRollupBucket> = emptyList(),
     val bulkImportedDays: Set<MovieImportDayBucket> = emptySet(),
     val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
@@ -233,8 +234,8 @@ data class WrappedPatternContext(
         orderedPlays.filterNot { isMusicMediaType(it.mediaType) }
     }
 
-    internal val watchedPriorPlays: List<PriorMediaPlayRow> by lazy {
-        priorPlays.filterNot { isMusicMediaType(it.mediaType) }
+    internal val effectivePriorSummary: PriorHistoryPatternSummary by lazy {
+        priorSummary ?: buildPriorHistorySummaryFromRows(priorPlays, effectiveZone, enrichedMetadata)
     }
 
     internal val moviePlays: List<PersonalPatternPlayRow> by lazy {
@@ -398,4 +399,153 @@ internal fun aggregateCompletedTitles(
             )
     }
     return results
+}
+
+private class MutablePriorTitleBuilder(
+    val mediaType: String,
+    val mediaKey: String,
+) {
+    var latestCompletedAtMs: Long? = null
+    val completedDates = HashSet<LocalDate>()
+    val episodeProgressYears = HashSet<Int>()
+    var maxSeason: Int? = null
+    var maxEpisode: Int? = null
+
+    fun recordCompleted(
+        stoppedAtMs: Long,
+        date: LocalDate,
+    ) {
+        val existing = latestCompletedAtMs
+        if (existing == null || stoppedAtMs > existing) {
+            latestCompletedAtMs = stoppedAtMs
+        }
+        completedDates += date
+    }
+
+    fun recordEpisodeProgress(
+        year: Int,
+        season: Int,
+        episode: Int,
+    ) {
+        episodeProgressYears += year
+        val prevS = maxSeason
+        val prevE = maxEpisode
+        val isNewer = prevS == null || prevE == null || season > prevS || (season == prevS && episode > prevE)
+        if (isNewer) {
+            maxSeason = season
+            maxEpisode = episode
+        }
+    }
+
+    fun build(): PriorTitlePatternSummary =
+        PriorTitlePatternSummary(
+            mediaType = mediaType,
+            mediaKey = mediaKey,
+            latestCompletedAtMs = latestCompletedAtMs,
+            completedDates = completedDates,
+            episodeProgressYears = episodeProgressYears,
+            maxSeason = maxSeason,
+            maxEpisode = maxEpisode,
+        )
+}
+
+internal fun buildPriorHistorySummaryFromRows(
+    priorPlays: List<PriorMediaPlayRow>,
+    zone: ZoneId,
+    enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata>,
+): PriorHistoryPatternSummary {
+    if (priorPlays.isEmpty()) return PriorHistoryPatternSummary.EMPTY
+    var completedMovies = 0
+    var completedEpisodes = 0
+    var totalWatchSec = 0L
+    val watchSecByYear = HashMap<Int, Long>()
+    val titles = HashMap<String, MutablePriorTitleBuilder>()
+    val priorGenres = LinkedHashMap<String, List<String>>()
+
+    for (play in priorPlays) {
+        val isMusic = isMusicMediaType(play.mediaType)
+        val isMovie = play.mediaType.equals("movie", ignoreCase = true)
+        val isEpisode = play.mediaType.equals("episode", ignoreCase = true)
+        val localDate = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).toLocalDate()
+
+        if (!isMusic) {
+            val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
+            totalWatchSec += sec
+            if (sec > 0L) {
+                watchSecByYear[localDate.year] = (watchSecByYear[localDate.year] ?: 0L) + sec
+            }
+            if (play.isWatched) {
+                if (isMovie) completedMovies++ else if (isEpisode) completedEpisodes++
+            }
+        }
+
+        if (isMovie || isEpisode) {
+            recordPriorPlayTitleAndGenres(
+                play = play,
+                isMovie = isMovie,
+                isEpisode = isEpisode,
+                localDate = localDate,
+                enrichedMetadata = enrichedMetadata,
+                titles = titles,
+                priorGenres = priorGenres,
+            )
+        }
+    }
+
+    return PriorHistoryPatternSummary(
+        hasAnyPriorPlays = true,
+        completedMovieCount = completedMovies,
+        completedEpisodeCount = completedEpisodes,
+        totalWatchedDurationSec = totalWatchSec,
+        watchedDurationSecByYear = watchSecByYear,
+        titlesByKey = titles.mapValues { (_, b) -> b.build() },
+        priorGenresByTitle = priorGenres,
+    )
+}
+
+@Suppress("LongParameterList")
+private fun recordPriorPlayTitleAndGenres(
+    play: PriorMediaPlayRow,
+    isMovie: Boolean,
+    isEpisode: Boolean,
+    localDate: LocalDate,
+    enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata>,
+    titles: MutableMap<String, MutablePriorTitleBuilder>,
+    priorGenres: MutableMap<String, List<String>>,
+) {
+    val mediaType = if (isMovie) "movie" else "show"
+    val mediaKey =
+        if (isMovie) normalizeMovieKey(play.title, play.year) else normalizeShowTitle(play.grandparentTitle, play.title).lowercase()
+    val fullKey = "$mediaType:$mediaKey"
+    val builder = titles.getOrPut(fullKey) { MutablePriorTitleBuilder(mediaType, mediaKey) }
+    if (play.isWatched) {
+        builder.recordCompleted(play.stoppedAtMs, localDate)
+        if (fullKey !in priorGenres && enrichedMetadata.isNotEmpty()) {
+            resolvePriorRowGenres(play, enrichedMetadata)?.let { priorGenres[fullKey] = it }
+        }
+    }
+    if (isEpisode) {
+        val season = play.parentIndex ?: return
+        val episode = play.mediaIndex ?: return
+        if (season >= 0 && episode >= 0) {
+            builder.recordEpisodeProgress(localDate.year, season, episode)
+        }
+    }
+}
+
+private fun resolvePriorRowGenres(
+    play: PriorMediaPlayRow,
+    enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata>,
+): List<String>? {
+    val serverId = play.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val meta =
+        if (play.mediaType.equals("episode", ignoreCase = true)) {
+            val gpKey = play.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+            val gpMeta = gpKey?.let { enrichedMetadata[MediaItemKey(serverId, it)] }
+            gpMeta ?: play.ratingKey?.trim()?.takeIf { it.isNotEmpty() }?.let { enrichedMetadata[MediaItemKey(serverId, it)] }
+        } else {
+            play.ratingKey?.trim()?.takeIf { it.isNotEmpty() }?.let { enrichedMetadata[MediaItemKey(serverId, it)] }
+        }
+    val cleaned = meta?.genres?.map { it.trim() }?.filter { it.isNotEmpty() }.orEmpty()
+    return cleaned.takeIf { it.isNotEmpty() }
 }

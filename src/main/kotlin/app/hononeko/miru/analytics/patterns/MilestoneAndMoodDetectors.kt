@@ -179,22 +179,12 @@ private fun formatOrdinal(n: Int): String {
 object AllTimeMilestoneDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
         if (ctx.watchedMediaPlays.isEmpty()) return emptyList()
-        var priorMovies = 0
-        var priorEpisodes = 0
-        var priorWatchSec = 0L
-        for (play in ctx.watchedPriorPlays) {
-            priorWatchSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
-            if (!play.isWatched) continue
-            when {
-                play.mediaType.equals("movie", ignoreCase = true) -> priorMovies++
-                play.mediaType.equals("episode", ignoreCase = true) -> priorEpisodes++
-            }
-        }
+        val prior = ctx.effectivePriorSummary
         val candidate =
             findBestMilestoneCrossed(
-                priorMovies = priorMovies,
-                priorEpisodes = priorEpisodes,
-                priorWatchSec = priorWatchSec,
+                priorMovies = prior.completedMovieCount,
+                priorEpisodes = prior.completedEpisodeCount,
+                priorWatchSec = prior.totalWatchedDurationSec,
                 targetOrderedPlays = ctx.watchedMediaPlays,
                 periodSuffix = "in ${ctx.year}",
             ) ?: return emptyList()
@@ -359,17 +349,9 @@ object AllTimeMilestoneDetector : WrappedPatternDetector {
  */
 object RecordYearPaceDetector : WrappedPatternDetector {
     override fun detect(ctx: WrappedPatternContext): List<WrappedPatternCandidate> {
-        if (ctx.watchedPriorPlays.isEmpty() || ctx.watchedMediaPlays.isEmpty()) return emptyList()
-        val zone = ctx.effectiveZone
-        val priorSecByYear = HashMap<Int, Long>()
-        for (play in ctx.watchedPriorPlays) {
-            val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
-            if (sec <= 0L) continue
-            val y = Instant.ofEpochMilli(play.stoppedAtMs).atZone(zone).year
-            if (y < ctx.year) {
-                priorSecByYear[y] = (priorSecByYear[y] ?: 0L) + sec
-            }
-        }
+        val prior = ctx.effectivePriorSummary
+        if (!prior.hasAnyPriorPlays || ctx.watchedMediaPlays.isEmpty()) return emptyList()
+        val priorSecByYear = prior.watchedDurationSecByYear.filter { (y, sec) -> y < ctx.year && sec > 0L }
         if (priorSecByYear.size < RECORD_YEAR_MIN_PRIOR_YEARS) return emptyList()
 
         val currentHours =

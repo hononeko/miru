@@ -470,20 +470,47 @@ private suspend fun assertServerDeleteAndDriftRecovery(handle: DatabaseHandle) {
     pushedDown.wrapped.getWrappedStats(admin, "2026").shouldBeRight() shouldBe
         rawRows.wrapped.getWrappedStats(admin, "2026").shouldBeRight()
 
-    // 2. Simulate rollback to an older Miru version that wrote directly to playback_history without updating rollups
+    // 2. Simulate drift where a play row was written directly to playback_history without updating rollups
     handle.dataSource.connection.use { conn ->
         conn.createStatement().use { stmt ->
             val boolTrue = if (handle.dialect == DatabaseDialect.POSTGRES) "TRUE" else "1"
             stmt.executeUpdate(
+                "INSERT INTO history_device_dim (fingerprint, player_name, player_product, player_platform, normalized_platform) " +
+                    "VALUES ('fp-drift-dev', 'DriftPlayer', 'Plex', 'AppleTV', 'tvOS')",
+            )
+            val devId =
+                stmt.executeQuery("SELECT id FROM history_device_dim WHERE fingerprint = 'fp-drift-dev'").use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            stmt.executeUpdate(
+                "INSERT INTO history_stream_profile_dim (fingerprint, media_type, stream_decision, hw_transcode) " +
+                    "VALUES ('fp-drift-prof', 'episode', 'transcode', $boolTrue)",
+            )
+            val profId =
+                stmt.executeQuery("SELECT id FROM history_stream_profile_dim WHERE fingerprint = 'fp-drift-prof'").use { rs ->
+                    rs.next()
+                    rs.getInt(1)
+                }
+            stmt.executeUpdate(
+                "INSERT INTO history_media_dim " +
+                    "(server_id, fingerprint, rating_key, media_type, title, grandparent_title, " +
+                    "thumb_path, library_section_key, duration_ms) " +
+                    "VALUES ('srv-a', 'fp-drift-media', 'rk-drift', 'episode', 'Ep Drift', '  Über Drift  ', " +
+                    "'/library/metadata/rk-drift/thumb', 'sec-tv', 3600000)",
+            )
+            val mediaId =
+                stmt.executeQuery("SELECT id FROM history_media_dim WHERE fingerprint = 'fp-drift-media'").use { rs ->
+                    rs.next()
+                    rs.getLong(1)
+                }
+            stmt.executeUpdate(
                 "INSERT INTO playback_history (" +
-                    "id, server_id, user_id, rating_key, media_type, title, grandparent_title, thumb_path, " +
-                    "library_section_key, duration_ms, view_offset_ms, watched_duration_sec, paused_duration_sec, " +
-                    "completion_percent, is_watched, stream_decision, hw_transcode, player_name, player_platform, " +
-                    "player_product, started_at_ms, stopped_at_ms) VALUES (" +
-                    "'rollback-drift-1', 'srv-a', 'u-a1', 'rk-drift', 'episode', 'Ep Drift', '  Über Drift  ', " +
-                    "'/library/metadata/rk-drift/thumb', 'sec-tv', 3600000, 3500000, 3500, 0, 97.22, " +
-                    "$boolTrue, 'transcode', $boolTrue, 'DriftPlayer', 'AppleTV', 'Plex', " +
-                    "${PARITY_NOW_MS - 3_600_000L}, ${PARITY_NOW_MS - 1_000L})",
+                    "id, server_id, user_id, rating_key, view_offset_ms, watched_duration_sec, paused_duration_sec, " +
+                    "completion_percent, is_watched, device_dim_id, stream_profile_dim_id, media_dim_id, " +
+                    "started_at_ms, stopped_at_ms) VALUES (" +
+                    "'rollback-drift-1', 'srv-a', 'u-a1', 'rk-drift', 3500000, 3500, 0, 97.22, $boolTrue, " +
+                    "$devId, $profId, $mediaId, ${PARITY_NOW_MS - 3_600_000L}, ${PARITY_NOW_MS - 1_000L})",
             )
         }
     }

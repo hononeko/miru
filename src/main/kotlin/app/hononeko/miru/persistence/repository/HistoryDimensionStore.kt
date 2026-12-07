@@ -16,7 +16,6 @@ import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
-import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import org.jetbrains.exposed.v1.core.LikePattern
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -25,7 +24,6 @@ import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
-import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.like
 import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.or
@@ -368,21 +366,6 @@ class HistoryDimensionStore {
             profileById[profile.id] = profile
         }
     }
-
-    internal fun hasMissingDimensionRows(): Boolean =
-        PlaybackHistoryTable
-            .select(PlaybackHistoryTable.id)
-            .where {
-                PlaybackHistoryTable.deviceDimId.isNull() or PlaybackHistoryTable.streamProfileDimId.isNull()
-            }.limit(1)
-            .any()
-
-    internal fun hasMissingMediaDimensionRows(): Boolean =
-        PlaybackHistoryTable
-            .select(PlaybackHistoryTable.id)
-            .where { PlaybackHistoryTable.mediaDimId.isNull() }
-            .limit(1)
-            .any()
 
     internal fun resolveForRecord(record: PlaybackHistoryRecord): ResolvedRecordDimensions {
         val deviceKey = HistoryDeviceDimKey.fromPlayer(record.player)

@@ -389,30 +389,33 @@ class StatsRollupSupportTest :
                                 "VALUES ('u-v2', 'srv-v2', '1', 'alice', 1000, 1000)",
                         )
                         stmt.executeUpdate(
-                            "INSERT INTO playback_history (" +
-                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
-                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
-                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
-                                "'h-v2-1', 'srv-v2', 'u-v2', 'mov-v2', 'movie', 'Dune', 6000000, 6000000, " +
-                                "5500, 100.0, 1, 'direct_play', 0, 'John''s iPhone', 'Flutter', 'Plezy', " +
-                                "1736899200000, 1736904700000)",
+                            "INSERT INTO history_device_dim " +
+                                "(id, fingerprint, player_name, player_platform, player_product, normalized_platform) VALUES " +
+                                "(1, 'fp-v2-d1', 'John''s iPhone', 'Flutter', 'Plezy', 'iOS'), " +
+                                "(2, 'fp-v2-d2', 'SHIELD Android TV', 'Android', 'Plex for Android (TV)', 'Android TV'), " +
+                                "(3, 'fp-v2-d3', 'Living Room', 'Apple TV', 'Plex for Apple TV', 'tvOS')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO history_stream_profile_dim (id, fingerprint, media_type, stream_decision, hw_transcode) " +
+                                "VALUES (1, 'fp-v2-p1', 'movie', 'direct_play', 0)",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO history_media_dim " +
+                                "(id, server_id, fingerprint, rating_key, media_type, title, duration_ms) VALUES " +
+                                "(1, 'srv-v2', 'fp-v2-m1', 'mov-v2', 'movie', 'Dune', 6000000), " +
+                                "(2, 'srv-v2', 'fp-v2-m2', 'mov-v2-2', 'movie', 'Arrival', 6000000), " +
+                                "(3, 'srv-v2', 'fp-v2-m3', 'mov-v2-3', 'movie', 'Akira', 6000000)",
                         )
                         stmt.executeUpdate(
                             "INSERT INTO playback_history (" +
-                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
-                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
-                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
-                                "'h-v2-2', 'srv-v2', 'u-v2', 'mov-v2-2', 'movie', 'Arrival', 6000000, 6000000, " +
-                                "5500, 100.0, 1, 'direct_play', 0, 'SHIELD Android TV', 'Android', 'Plex for Android (TV)', " +
-                                "1736905000000, 1736910500000)",
-                        )
-                        stmt.executeUpdate(
-                            "INSERT INTO playback_history (" +
-                                "id, server_id, user_id, rating_key, media_type, title, duration_ms, view_offset_ms, " +
-                                "watched_duration_sec, completion_percent, is_watched, stream_decision, hw_transcode, " +
-                                "player_name, player_platform, player_product, started_at_ms, stopped_at_ms) VALUES (" +
-                                "'h-v2-3', 'srv-v2', 'u-v2', 'mov-v2-3', 'movie', 'Akira', 6000000, 6000000, " +
-                                "5500, 100.0, 1, 'direct_play', 0, 'Living Room', 'Apple TV', 'Plex for Apple TV', " +
+                                "id, server_id, user_id, rating_key, view_offset_ms, watched_duration_sec, " +
+                                "completion_percent, is_watched, device_dim_id, stream_profile_dim_id, media_dim_id, " +
+                                "started_at_ms, stopped_at_ms) VALUES " +
+                                "('h-v2-1', 'srv-v2', 'u-v2', 'mov-v2', 6000000, 5500, 100.0, 1, 1, 1, 1, " +
+                                "1736899200000, 1736904700000), " +
+                                "('h-v2-2', 'srv-v2', 'u-v2', 'mov-v2-2', 6000000, 5500, 100.0, 1, 2, 1, 2, " +
+                                "1736905000000, 1736910500000), " +
+                                "('h-v2-3', 'srv-v2', 'u-v2', 'mov-v2-3', 6000000, 5500, 100.0, 1, 3, 1, 3, " +
                                 "1736911000000, 1736916500000)",
                         )
                         // Simulate stale v3 rollup state before v4 platform normalization
@@ -497,36 +500,74 @@ class StatsRollupSupportTest :
                             "INSERT INTO users (id, server_id, external_user_id, username, created_at_ms, updated_at_ms) " +
                                 "VALUES ('u-mf', 'srv-mf', '1', 'alice', 1000, 1000)",
                         )
+                        stmt.executeUpdate(
+                            "INSERT INTO history_device_dim " +
+                                "(id, fingerprint, player_name, player_platform, player_product, normalized_platform) VALUES " +
+                                "(1, 'fp-mf-d1', 'Living Room', 'tvOS', 'Infuse', 'tvOS'), " +
+                                "(2, 'fp-mf-d2', 'Living Room', 'Android', 'Plex for Android', 'Android')",
+                        )
+                        stmt.executeUpdate(
+                            "INSERT INTO history_stream_profile_dim (id, fingerprint, media_type, stream_decision, hw_transcode) VALUES " +
+                                "(1, 'fp-mf-p1', 'track', 'direct_play', 0), " +
+                                "(2, 'fp-mf-p2', 'track', 'transcode', 1), " +
+                                "(3, 'fp-mf-p3', 'track', 'transcode', 0), " +
+                                "(4, 'fp-mf-p4', 'movie', 'direct_play', 0), " +
+                                "(5, 'fp-mf-p5', 'movie', 'transcode', 1), " +
+                                "(6, 'fp-mf-p6', 'movie', 'transcode', 0), " +
+                                "(7, 'fp-mf-p7', 'episode', 'direct_play', 0), " +
+                                "(8, 'fp-mf-p8', 'episode', 'transcode', 1), " +
+                                "(9, 'fp-mf-p9', 'episode', 'transcode', 0)",
+                        )
                     }
                     conn
                         .prepareStatement(
+                            "INSERT INTO history_media_dim " +
+                                "(id, server_id, fingerprint, rating_key, media_type, title, year, library_section_key, duration_ms) " +
+                                "VALUES (?, 'srv-mf', ?, ?, ?, ?, ?, 'sec-1', 3600000)",
+                        ).use { mps ->
+                            for (i in 0 until totalPlays) {
+                                val isTrack = i < 10
+                                val isMovie = !isTrack && i % 2 == 0
+                                val mediaType = if (isTrack) "track" else if (isMovie) "movie" else "episode"
+                                val year = if (isMovie) 2000 + (i % 25) else null
+                                mps.setLong(1, i.toLong() + 1L)
+                                mps.setString(2, "fp-mf-m-$i")
+                                mps.setString(3, "rk-$i")
+                                mps.setString(4, mediaType)
+                                mps.setString(5, "Title ${i % 120}")
+                                if (year != null) mps.setInt(6, year) else mps.setNull(6, java.sql.Types.INTEGER)
+                                mps.addBatch()
+                            }
+                            mps.executeBatch()
+                        }
+                    conn
+                        .prepareStatement(
                             "INSERT INTO playback_history (" +
-                                "id, server_id, user_id, rating_key, media_type, title, year, library_section_key, " +
-                                "duration_ms, view_offset_ms, watched_duration_sec, completion_percent, is_watched, " +
-                                "stream_decision, hw_transcode, player_name, player_platform, player_product, " +
+                                "id, server_id, user_id, rating_key, view_offset_ms, watched_duration_sec, " +
+                                "completion_percent, is_watched, device_dim_id, stream_profile_dim_id, media_dim_id, " +
                                 "started_at_ms, stopped_at_ms) VALUES " +
-                                "(?, 'srv-mf', 'u-mf', ?, ?, ?, ?, 'sec-1', 3600000, 3600000, ?, 100.0, 1, ?, ?, " +
-                                "'Living Room', ?, ?, ?, ?)",
+                                "(?, 'srv-mf', 'u-mf', ?, 3600000, ?, 100.0, 1, ?, ?, ?, ?, ?)",
                         ).use { ps ->
                             for (i in 0 until totalPlays) {
                                 val stoppedAt = baseMs + i.toLong() * MILLIS_PER_UTC_DAY
                                 // First 10 rows are audio (non-movie/episode) to exercise empty media rollup batch in flush 1
                                 val isTrack = i < 10
                                 val isMovie = !isTrack && i % 2 == 0
-                                val mediaType = if (isTrack) "track" else if (isMovie) "movie" else "episode"
-                                val year = if (isMovie) 2000 + (i % 25) else null
+                                val typeBase = if (isTrack) 0 else if (isMovie) 3 else 6
+                                val decisionOffset =
+                                    when {
+                                        i % 6 == 0 -> 2
+                                        i % 3 == 0 -> 3
+                                        else -> 1
+                                    }
                                 ps.setString(1, "h-mf-$i")
                                 ps.setString(2, "rk-$i")
-                                ps.setString(3, mediaType)
-                                ps.setString(4, "Title ${i % 120}")
-                                if (year != null) ps.setInt(5, year) else ps.setNull(5, java.sql.Types.INTEGER)
-                                ps.setInt(6, 600 + (i % 300))
-                                ps.setString(7, if (i % 3 == 0) "transcode" else "direct_play")
-                                ps.setBoolean(8, i % 6 == 0)
-                                ps.setString(9, if (i % 2 == 0) "tvOS" else "Android")
-                                ps.setString(10, if (i % 2 == 0) "Infuse" else "Plex for Android")
-                                ps.setLong(11, stoppedAt - 600_000L)
-                                ps.setLong(12, stoppedAt)
+                                ps.setInt(3, 600 + (i % 300))
+                                ps.setInt(4, if (i % 2 == 0) 1 else 2)
+                                ps.setInt(5, typeBase + decisionOffset)
+                                ps.setLong(6, i.toLong() + 1L)
+                                ps.setLong(7, stoppedAt - 600_000L)
+                                ps.setLong(8, stoppedAt)
                                 ps.addBatch()
                             }
                             ps.executeBatch()

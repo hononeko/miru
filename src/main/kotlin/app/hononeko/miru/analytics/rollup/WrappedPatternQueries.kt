@@ -71,16 +71,16 @@ internal fun queryPersonalPlaysForPatterns(
     val sql =
         """
         SELECT ph.server_id,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.rating_key ELSE ph.rating_key END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.media_type ELSE ph.media_type END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.title ELSE ph.title END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.parent_title ELSE ph.parent_title END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.grandparent_title ELSE ph.grandparent_title END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.parent_index ELSE ph.parent_index END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.media_index ELSE ph.media_index END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.year ELSE ph.year END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.thumb_path ELSE ph.thumb_path END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.duration_ms ELSE ph.duration_ms END,
+               m.rating_key,
+               m.media_type,
+               m.title,
+               m.parent_title,
+               m.grandparent_title,
+               m.parent_index,
+               m.media_index,
+               m.year,
+               m.thumb_path,
+               m.duration_ms,
                ph.watched_duration_sec,
                ph.paused_duration_sec,
                ph.completion_percent,
@@ -92,15 +92,15 @@ internal fun queryPersonalPlaysForPatterns(
                mic.section_key,
                mic.file_size_bytes,
                mic.grandparent_rating_key,
-               CASE WHEN ph.stream_profile_dim_id IS NOT NULL THEN s.video_resolution ELSE ph.video_resolution END,
-               CASE WHEN ph.device_dim_id IS NOT NULL THEN d.player_platform ELSE ph.player_platform END,
-               CASE WHEN ph.device_dim_id IS NOT NULL THEN d.player_name ELSE ph.player_name END,
+               s.video_resolution,
+               d.player_platform,
+               d.player_name,
                ph.location,
-               CASE WHEN ph.device_dim_id IS NOT NULL THEN d.player_product ELSE ph.player_product END
+               d.player_product
         FROM playback_history ph
-        LEFT JOIN history_media_dim m ON m.id = ph.media_dim_id
-        LEFT JOIN history_device_dim d ON d.id = ph.device_dim_id
-        LEFT JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+        JOIN history_media_dim m ON m.id = ph.media_dim_id
+        JOIN history_device_dim d ON d.id = ph.device_dim_id
+        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
               AND mic.rating_key = ph.rating_key
@@ -171,21 +171,21 @@ internal fun queryPersonalPriorHistoryForPatterns(
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         """
-        SELECT CASE WHEN ph.media_dim_id IS NOT NULL THEN m.media_type ELSE ph.media_type END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.title ELSE ph.title END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.grandparent_title ELSE ph.grandparent_title END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.year ELSE ph.year END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.parent_index ELSE ph.parent_index END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.media_index ELSE ph.media_index END,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.duration_ms ELSE ph.duration_ms END,
+        SELECT m.media_type,
+               m.title,
+               m.grandparent_title,
+               m.year,
+               m.parent_index,
+               m.media_index,
+               m.duration_ms,
                ph.watched_duration_sec,
                ph.is_watched,
                ph.stopped_at_ms,
                ph.server_id,
-               CASE WHEN ph.media_dim_id IS NOT NULL THEN m.rating_key ELSE ph.rating_key END,
+               m.rating_key,
                mic.grandparent_rating_key
         FROM playback_history ph
-        LEFT JOIN history_media_dim m ON m.id = ph.media_dim_id
+        JOIN history_media_dim m ON m.id = ph.media_dim_id
         LEFT JOIN media_items_cache mic
                ON mic.server_id = ph.server_id
               AND mic.rating_key = ph.rating_key

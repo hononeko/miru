@@ -28,6 +28,7 @@ import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -274,7 +275,7 @@ private class ParityFixture(
             .exposedReadQuery("parity_legacy_list_by_users") {
                 val byUsers: Op<Boolean> = PlaybackHistoryTable.userId inList userIds
                 val condition = if (serverId != null) byUsers and (PlaybackHistoryTable.serverId eq serverId) else byUsers
-                PlaybackHistoryTable
+                playbackHistoryWithDimensions()
                     .selectAll()
                     .where { condition }
                     .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)

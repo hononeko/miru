@@ -102,10 +102,13 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("stopped_at_ms ASC", "server_id ASC", "user_id ASC", "rating_key ASC")
         indexColumns(handle, "idx_playback_history_user_watched_rewatch") shouldContainExactly
             listOf("user_id ASC", "stopped_at_ms ASC", "server_id ASC", "rating_key ASC")
-        indexColumns(handle, "idx_playback_history_movie_key_stopped").let { cols ->
-            cols.size shouldBe 4
-            cols.takeLast(2) shouldContainExactly listOf("stopped_at_ms DESC", "id DESC")
-        }
+        // V51 dropped legacy expression & missing-dim indexes on playback_history
+        indexColumns(handle, "idx_playback_history_type_stopped") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_server_grandparent_title") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_episode_show_stopped") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_movie_key_stopped") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_missing_dims") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_missing_media_dim") shouldContainExactly emptyList()
         indexColumns(handle, "idx_scheduled_job_runs_job_started") shouldContainExactly
             listOf("job_id ASC", "started_at_ms DESC")
         indexColumns(handle, "idx_wrapped_snapshots_year_computed") shouldContainExactly
@@ -125,8 +128,6 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("device_dim_id ASC", "stopped_at_ms DESC")
         indexColumns(handle, "idx_playback_history_profile_stopped") shouldContainExactly
             listOf("stream_profile_dim_id ASC", "stopped_at_ms DESC")
-        indexColumns(handle, "idx_playback_history_missing_dims") shouldContainExactly
-            listOf("id ASC")
         indexColumns(handle, "idx_history_media_dim_server_rating") shouldContainExactly
             listOf("server_id ASC", "rating_key ASC")
         indexColumns(handle, "idx_history_media_dim_rating_key") shouldContainExactly
@@ -143,8 +144,6 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         }
         indexColumns(handle, "idx_playback_history_media_stopped") shouldContainExactly
             listOf("media_dim_id ASC", "stopped_at_ms DESC")
-        indexColumns(handle, "idx_playback_history_missing_media_dim") shouldContainExactly
-            listOf("id ASC")
         indexColumns(handle, "idx_history_media_dim_episode_show_key").size shouldBe 1
         indexColumns(handle, "idx_history_media_dim_movie_key").size shouldBe 2
         indexColumns(handle, "idx_history_media_dim_server_section") shouldContainExactly
@@ -158,8 +157,6 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
         stale.items.map { Triple(it.item.ratingKey, it.playCount, it.lastPlayedAtMs) } shouldContainExactly
             listOf(Triple("rk-1", 2L, 3_000L))
         val history = ExposedPlaybackHistoryRepository(handle)
-        history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 2
-        history.backfillHistoryDimensionsIfNeeded().shouldBeRight() shouldBe 0
         history
             .query(HistoryFilter())
             .shouldBeRight()

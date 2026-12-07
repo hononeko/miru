@@ -1215,32 +1215,24 @@ class PerformanceHotPathOptimizationTest :
                         }
 
                     explain(
-                        "SELECT id FROM playback_history WHERE device_dim_id IS NULL OR stream_profile_dim_id IS NULL LIMIT 1",
-                    ) shouldContain "idx_playback_history_missing_dims"
-
-                    explain(
                         "SELECT device_dim_id, stream_profile_dim_id, COUNT(*), SUM(CAST(watched_duration_sec AS BIGINT)) " +
                             "FROM playback_history " +
-                            "WHERE stopped_at_ms >= 0 AND device_dim_id IS NOT NULL AND stream_profile_dim_id IS NOT NULL " +
+                            "WHERE stopped_at_ms >= 0 " +
                             "GROUP BY device_dim_id, stream_profile_dim_id",
                     ) shouldContain "COVERING INDEX idx_playback_history_stopped_dims"
 
                     explain(
-                        "SELECT id FROM playback_history WHERE device_dim_id IS NOT NULL AND device_dim_id IN (1) " +
+                        "SELECT id FROM playback_history WHERE device_dim_id IN (1) " +
                             "ORDER BY stopped_at_ms DESC LIMIT 20",
                     ) shouldContain "idx_playback_history_device_stopped"
 
                     explain(
-                        "SELECT id FROM playback_history WHERE stream_profile_dim_id IS NOT NULL AND stream_profile_dim_id IN (1) " +
+                        "SELECT id FROM playback_history WHERE stream_profile_dim_id IN (1) " +
                             "ORDER BY stopped_at_ms DESC LIMIT 20",
                     ) shouldContain "idx_playback_history_profile_stopped"
 
                     explain(
-                        "SELECT id FROM playback_history WHERE media_dim_id IS NULL LIMIT 1",
-                    ) shouldContain "idx_playback_history_missing_media_dim"
-
-                    explain(
-                        "SELECT id FROM playback_history WHERE media_dim_id IS NOT NULL AND media_dim_id IN (1) " +
+                        "SELECT id FROM playback_history WHERE media_dim_id IN (1) " +
                             "ORDER BY stopped_at_ms DESC LIMIT 20",
                     ) shouldContain "idx_playback_history_media_stopped"
 

@@ -150,6 +150,10 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("server_id ASC", "library_section_key ASC")
         indexColumns(handle, "idx_playback_history_rating_key") shouldContainExactly emptyList()
         indexColumns(handle, "idx_playback_history_primary_transcode_cause") shouldContainExactly emptyList()
+        // V52 pruned superseded rewatch and rating-key indexes on playback_history
+        indexColumns(handle, "idx_playback_history_stopped_rewatch") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_user_stopped_rewatch") shouldContainExactly emptyList()
+        indexColumns(handle, "idx_playback_history_rating_stopped_id") shouldContainExactly emptyList()
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

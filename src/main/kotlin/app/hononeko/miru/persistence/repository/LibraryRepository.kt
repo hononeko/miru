@@ -1417,11 +1417,12 @@ class ExposedLibraryRepository(
                     }
                 }
 
-            (PlaybackHistoryTable innerJoin HistoryMediaDimTable)
-                .select(PlaybackHistoryTable.serverId, HistoryMediaDimTable.librarySectionKey)
-                .where { PlaybackHistoryTable.ratingKey eq trimmedKey }
+            (HistoryMediaDimTable innerJoin PlaybackHistoryTable)
+                .select(HistoryMediaDimTable.serverId, HistoryMediaDimTable.librarySectionKey)
+                .withDistinct()
+                .where { HistoryMediaDimTable.ratingKey eq trimmedKey }
                 .forEach { row ->
-                    val serverId = row[PlaybackHistoryTable.serverId].trim()
+                    val serverId = row[HistoryMediaDimTable.serverId].trim()
                     val sectionKey = row[HistoryMediaDimTable.librarySectionKey]?.trim().orEmpty()
                     if (serverId.isNotEmpty() && sectionKey.isNotEmpty() && serverId !in liveServerIds) {
                         result += serverId to sectionKey

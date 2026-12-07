@@ -83,7 +83,9 @@ object DatabaseFactory {
 
     private const val SQLITE_LOCATION = "classpath:db/migration/sqlite"
     private const val POSTGRES_LOCATION = "classpath:db/migration/postgres"
-    private const val SQLITE_CACHE_SIZE_KIB = "-64000"
+    // Kept at 16 MiB per connection (5 pooled connections = <=80 MiB private native heap) so 512 MiB
+    // containers do not OOM under concurrent heavy queries; shared 256 MiB mmap covers read caching.
+    private const val SQLITE_CACHE_SIZE_KIB = "-16000"
     private const val SQLITE_MMAP_SIZE_BYTES = "268435456"
     private const val SQLITE_INIT_SQL = "PRAGMA foreign_keys = ON;"
     private const val SQLITE_READ_INIT_SQL = "PRAGMA query_only = ON;"

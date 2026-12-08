@@ -24,7 +24,7 @@ import app.hononeko.miru.library.LibraryStatsCollector
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
-import app.hononeko.miru.persistence.isUniqueConstraintViolation
+import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
@@ -1023,7 +1023,7 @@ class ServerInstanceRuntime(
             return primary
         }
         val err = (primary as Either.Left).value
-        if (!isUniqueConstraintViolation(err.cause)) {
+        if (!isUniqueConstraintError(err)) {
             return primary
         }
         if (explicitEnvSlug != null) {

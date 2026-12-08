@@ -792,6 +792,6 @@ private fun FunSpecRootScope.registerStreamsAndHistoryTransactionTests(handlePro
 
         val page = historyService.queryHistory(TX_ADMIN, HistoryQueryParams(serverId = serverId)).shouldBeRight()
         page.totalCount shouldBe 1L
-        historyService.getHistoryDetail(TX_ADMIN, playId).shouldBeRight().media.title shouldBe "Svc Movie"
+        historyService.getHistoryDetail(TX_ADMIN, playId).shouldBeRight().record.media.title shouldBe "Svc Movie"
     }
 }

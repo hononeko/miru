@@ -1,6 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
@@ -48,7 +48,7 @@ fun Route.streamControlRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamControlService.terminateStream(principal, sessionId, request.reason, serverId = serverId).bind()
+                        streamControlService.terminateStream(principal, sessionId, request.reason, serverId = serverId).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -59,7 +59,7 @@ fun Route.streamControlRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamControlService.listGuardrails(principal).bind()
+                        streamControlService.listGuardrails(principal).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -76,7 +76,7 @@ fun Route.streamControlRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamControlService.listAuditLog(principal, filter).bind()
+                        streamControlService.listAuditLog(principal, filter).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -87,7 +87,7 @@ fun Route.streamControlRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamControlService.updateGuardrail(principal, ruleType, request).bind()
+                        streamControlService.updateGuardrail(principal, ruleType, request.toCommand()).bind().toDto()
                     }
                 call.respondEither(result)
             }

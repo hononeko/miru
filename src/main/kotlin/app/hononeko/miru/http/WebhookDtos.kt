@@ -3,6 +3,13 @@ package app.hononeko.miru.http
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
+import app.hononeko.miru.service.CreateWebhookTargetCommand
+import app.hononeko.miru.service.TestWebhookDraftCommand
+import app.hononeko.miru.service.UpdateWebhookTargetCommand
+import app.hononeko.miru.service.WebhookDeliveriesListResult
+import app.hononeko.miru.service.WebhookDeliveryItem
+import app.hononeko.miru.service.WebhookTargetItem
+import app.hononeko.miru.service.WebhookTargetsListResult
 import app.hononeko.miru.webhook.WebhookUrlSafety
 import kotlinx.serialization.Serializable
 
@@ -153,3 +160,118 @@ data class WebhookDeliveriesResponse(
     val limit: Int,
     val offset: Int,
 )
+
+internal fun WebhookTargetItem.toDto(): WebhookTargetDto =
+    WebhookTargetDto(
+        id = id,
+        name = name,
+        url = url,
+        enabled = enabled,
+        subscribedEvents = subscribedEvents,
+        hasSigningSecret = hasSigningSecret,
+        authHeaderName = authHeaderName,
+        hasAuthHeader = hasAuthHeader,
+        cooldownSeconds = cooldownSeconds,
+        concurrentStreamThreshold = concurrentStreamThreshold,
+        bufferingSpikeThreshold = bufferingSpikeThreshold,
+        bufferingWindowSeconds = bufferingWindowSeconds,
+        transcode4kOnly = transcode4kOnly,
+        transcodeSwOnly = transcodeSwOnly,
+        bandwidthThresholdMbps = bandwidthThresholdMbps,
+        bandwidthWanOnly = bandwidthWanOnly,
+        staleMediaUnwatchedDays = staleMediaUnwatchedDays,
+        serverScope = serverScope,
+        serverIds = serverIds,
+        createdAtMs = createdAtMs,
+        updatedAtMs = updatedAtMs,
+    )
+
+internal fun WebhookTargetsListResult.toResponse(): WebhookTargetsResponse =
+    WebhookTargetsResponse(
+        targets = targets.map { it.toDto() },
+        encryptionKeyConfigured = encryptionKeyConfigured,
+    )
+
+internal fun CreateWebhookTargetRequest.toCommand(): CreateWebhookTargetCommand =
+    CreateWebhookTargetCommand(
+        name = name,
+        url = url,
+        enabled = enabled,
+        subscribedEvents = subscribedEvents,
+        signingSecret = signingSecret,
+        authHeaderName = authHeaderName,
+        authHeaderValue = authHeaderValue,
+        cooldownSeconds = cooldownSeconds,
+        concurrentStreamThreshold = concurrentStreamThreshold,
+        bufferingSpikeThreshold = bufferingSpikeThreshold,
+        bufferingWindowSeconds = bufferingWindowSeconds,
+        transcode4kOnly = transcode4kOnly,
+        transcodeSwOnly = transcodeSwOnly,
+        bandwidthThresholdMbps = bandwidthThresholdMbps,
+        bandwidthWanOnly = bandwidthWanOnly,
+        staleMediaUnwatchedDays = staleMediaUnwatchedDays,
+        serverScope = serverScope,
+        serverIds = serverIds,
+    )
+
+internal fun UpdateWebhookTargetRequest.toCommand(): UpdateWebhookTargetCommand =
+    UpdateWebhookTargetCommand(
+        name = name,
+        url = url,
+        enabled = enabled,
+        subscribedEvents = subscribedEvents,
+        signingSecret = signingSecret,
+        clearSigningSecret = clearSigningSecret,
+        authHeaderName = authHeaderName,
+        authHeaderValue = authHeaderValue,
+        clearAuthHeader = clearAuthHeader,
+        cooldownSeconds = cooldownSeconds,
+        concurrentStreamThreshold = concurrentStreamThreshold,
+        bufferingSpikeThreshold = bufferingSpikeThreshold,
+        bufferingWindowSeconds = bufferingWindowSeconds,
+        transcode4kOnly = transcode4kOnly,
+        transcodeSwOnly = transcodeSwOnly,
+        bandwidthThresholdMbps = bandwidthThresholdMbps,
+        bandwidthWanOnly = bandwidthWanOnly,
+        staleMediaUnwatchedDays = staleMediaUnwatchedDays,
+        serverScope = serverScope,
+        serverIds = serverIds,
+    )
+
+internal fun TestWebhookDraftRequest.toCommand(): TestWebhookDraftCommand =
+    TestWebhookDraftCommand(
+        targetId = targetId,
+        name = name,
+        url = url,
+        signingSecret = signingSecret,
+        clearSigningSecret = clearSigningSecret,
+        authHeaderName = authHeaderName,
+        authHeaderValue = authHeaderValue,
+        clearAuthHeader = clearAuthHeader,
+        serverScope = serverScope,
+        serverIds = serverIds,
+    )
+
+internal fun WebhookDeliveryItem.toDto(): WebhookDeliveryDto =
+    WebhookDeliveryDto(
+        id = id,
+        targetId = targetId,
+        targetName = targetName,
+        eventId = eventId,
+        eventType = eventType,
+        status = status,
+        attemptCount = attemptCount,
+        httpStatus = httpStatus,
+        durationMs = durationMs,
+        errorMessage = errorMessage,
+        createdAtMs = createdAtMs,
+        completedAtMs = completedAtMs,
+    )
+
+internal fun WebhookDeliveriesListResult.toResponse(): WebhookDeliveriesResponse =
+    WebhookDeliveriesResponse(
+        items = items.map { it.toDto() },
+        totalCount = totalCount,
+        limit = limit,
+        offset = offset,
+    )

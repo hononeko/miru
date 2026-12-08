@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.service.MediaDetailsResult
 import kotlinx.serialization.Serializable
 
 private const val MILLIS_PER_SECOND = 1_000L
@@ -290,3 +291,36 @@ internal fun MediaItemDetails.toResponse(
         seriesPlaySummary = seriesPlaySummary?.toDto(),
         recentPlays = recentPlays,
     )
+
+internal fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
+    when (this) {
+        is MediaDetailsResult.Live ->
+            details.toResponse(
+                playSummary = playSummary,
+                seriesPlaySummary = seriesPlaySummary,
+                recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
+                server = server,
+            )
+
+        is MediaDetailsResult.Archived ->
+            MediaDetailsResponse(
+                serverId = serverId,
+                serverName = server?.name?.normalizedDisplayName(),
+                serverType = server?.serverType?.lowercase(),
+                ratingKey = ratingKey,
+                mediaType = mediaType,
+                title = title,
+                year = year,
+                durationMs = durationMs,
+                librarySectionKey = librarySectionKey,
+                librarySectionTitle = librarySectionTitle,
+                parentTitle = parentTitle,
+                grandparentTitle = grandparentTitle,
+                parentIndex = parentIndex,
+                mediaIndex = mediaIndex,
+                playSummary = playSummary.toDto(),
+                seriesPlaySummary = seriesPlaySummary?.toDto(),
+                recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
+                removedFromServer = true,
+            )
+    }

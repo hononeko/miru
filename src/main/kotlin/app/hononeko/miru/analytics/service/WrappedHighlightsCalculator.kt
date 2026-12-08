@@ -1,19 +1,12 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.analytics.http.WrappedFavoriteDecadeDto
-import app.hononeko.miru.analytics.http.WrappedHighlightsDto
-import app.hononeko.miru.analytics.http.WrappedInstantWatchDto
-import app.hononeko.miru.analytics.http.WrappedLongestUnbrokenDto
-import app.hononeko.miru.analytics.http.WrappedMovieMarathonDto
-import app.hononeko.miru.analytics.http.WrappedNightOwlDto
-import app.hononeko.miru.analytics.http.WrappedStandoutPickDto
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
 import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
-import app.hononeko.miru.http.buildThumbUrl
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalMoviePlayRow
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
@@ -165,14 +158,14 @@ internal data class WrappedHighlightsResult(
     fun toDto(
         mediaAvailability: Map<Pair<String?, String>, Boolean>,
         fallbackServerId: String?,
-    ): WrappedHighlightsDto? {
+    ): WrappedHighlights? {
         if (isEmpty()) return null
-        return WrappedHighlightsDto(
+        return WrappedHighlights(
             standoutPick =
                 standoutPick?.let { pick ->
                     val effectiveServerId = pick.serverId.ifBlank { fallbackServerId }
                     val lookupKey = effectiveServerId to pick.ratingKey
-                    WrappedStandoutPickDto(
+                    WrappedStandoutPick(
                         ratingKey = pick.ratingKey,
                         title = pick.title,
                         year = pick.year,
@@ -191,7 +184,7 @@ internal data class WrappedHighlightsResult(
                 instantWatch?.let { iw ->
                     val effectiveServerId = iw.serverId.ifBlank { fallbackServerId }
                     val lookupKey = effectiveServerId to iw.ratingKey
-                    WrappedInstantWatchDto(
+                    WrappedInstantWatch(
                         ratingKey = iw.ratingKey,
                         title = iw.title,
                         year = iw.year,
@@ -207,7 +200,7 @@ internal data class WrappedHighlightsResult(
                 longestUnbroken?.let { lu ->
                     val effectiveServerId = lu.serverId.ifBlank { fallbackServerId }
                     val lookupKey = effectiveServerId to lu.ratingKey
-                    WrappedLongestUnbrokenDto(
+                    WrappedLongestUnbroken(
                         ratingKey = lu.ratingKey,
                         title = lu.title,
                         year = lu.year,
@@ -222,7 +215,7 @@ internal data class WrappedHighlightsResult(
                 },
             movieMarathon =
                 movieMarathon?.let { mm ->
-                    WrappedMovieMarathonDto(
+                    WrappedMovieMarathon(
                         movieCount = mm.movieCount,
                         windowStartMs = mm.windowStartMs,
                         windowEndMs = mm.windowEndMs,
@@ -232,7 +225,7 @@ internal data class WrappedHighlightsResult(
                 },
             favoriteDecade =
                 favoriteDecade?.let { fd ->
-                    WrappedFavoriteDecadeDto(
+                    WrappedFavoriteDecade(
                         decade = fd.decade,
                         label = fd.label,
                         movieCount = fd.movieCount,
@@ -245,7 +238,7 @@ internal data class WrappedHighlightsResult(
                 nightOwl?.let { no ->
                     val effectiveServerId = no.serverId.ifBlank { fallbackServerId }
                     val lookupKey = effectiveServerId to no.ratingKey
-                    WrappedNightOwlDto(
+                    WrappedNightOwl(
                         ratingKey = no.ratingKey,
                         title = no.title,
                         year = no.year,

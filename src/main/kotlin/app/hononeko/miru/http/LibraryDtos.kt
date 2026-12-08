@@ -1,7 +1,11 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.library.LibraryStorageRoi
 import app.hononeko.miru.library.LibrarySyncMode
 import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.library.SectionStorageRoi
+import app.hononeko.miru.library.SectionStorageRoiSummary
+import app.hononeko.miru.library.StorageRoiQualityTier
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -421,4 +425,93 @@ internal fun LibrarySyncSummary.toResponse(): LibrarySyncResponse =
         snapshotsCreated = snapshotsCreated,
         prunedItems = prunedItems,
         syncedAtMs = syncedAtMs,
+    )
+
+internal fun StorageRoiQualityTier.toResponse(): StorageRoiQualityTierResponse =
+    StorageRoiQualityTierResponse(
+        tier = tier,
+        itemCount = itemCount,
+        sizeBytes = sizeBytes,
+        sizeSharePercent = sizeSharePercent,
+        watchDurationSec = watchDurationSec,
+        watchSharePercent = watchSharePercent,
+        playCount = playCount,
+        watchHoursPerTiB = watchHoursPerTiB,
+        activeSizeBytes = activeSizeBytes,
+        archiveSizeBytes = archiveSizeBytes,
+        neverPlayedSizeBytes = neverPlayedSizeBytes,
+        dormantSizeBytes = dormantSizeBytes,
+        activePercent = activePercent,
+        archivePercent = archivePercent,
+        neverPlayedPercent = neverPlayedPercent,
+        directVideoPlayCount = directVideoPlayCount,
+        videoTranscodePlayCount = videoTranscodePlayCount,
+        downscaledPlayCount = downscaledPlayCount,
+        videoTranscodePercent = videoTranscodePercent,
+        downscaledPercent = downscaledPercent,
+    )
+
+internal fun SectionStorageRoiSummary.toResponse(): SectionStorageRoiSummaryResponse =
+    SectionStorageRoiSummaryResponse(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        sectionKey = sectionKey,
+        title = title,
+        sectionType = sectionType,
+        itemCount = itemCount,
+        totalSizeBytes = totalSizeBytes,
+        watchDurationSec = watchDurationSec,
+        playCount = playCount,
+        watchHoursPerTiB = watchHoursPerTiB,
+        activeSizeBytes = activeSizeBytes,
+        archiveSizeBytes = archiveSizeBytes,
+        neverPlayedSizeBytes = neverPlayedSizeBytes,
+        dormantSizeBytes = dormantSizeBytes,
+        activePercent = activePercent,
+        archivePercent = archivePercent,
+        neverPlayedPercent = neverPlayedPercent,
+    )
+
+internal fun LibraryStorageRoi.toResponse(): LibraryStorageRoiResponse =
+    LibraryStorageRoiResponse(
+        range = range,
+        totalSizeBytes = totalSizeBytes,
+        itemCount = itemCount,
+        watchDurationSec = watchDurationSec,
+        playCount = playCount,
+        watchHoursPerTiB = watchHoursPerTiB,
+        activeSizeBytes = activeSizeBytes,
+        archiveSizeBytes = archiveSizeBytes,
+        neverPlayedSizeBytes = neverPlayedSizeBytes,
+        dormantSizeBytes = dormantSizeBytes,
+        activePercent = activePercent,
+        archivePercent = archivePercent,
+        neverPlayedPercent = neverPlayedPercent,
+        sections = sections.map { it.toResponse() },
+        qualityTiers = qualityTiers.map { it.toResponse() },
+    )
+
+internal fun SectionStorageRoi.toResponse(): SectionStorageRoiResponse =
+    SectionStorageRoiResponse(
+        range = range,
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        sectionKey = sectionKey,
+        title = title,
+        sectionType = sectionType,
+        itemCount = itemCount,
+        totalSizeBytes = totalSizeBytes,
+        watchDurationSec = watchDurationSec,
+        playCount = playCount,
+        watchHoursPerTiB = watchHoursPerTiB,
+        activeSizeBytes = activeSizeBytes,
+        archiveSizeBytes = archiveSizeBytes,
+        neverPlayedSizeBytes = neverPlayedSizeBytes,
+        dormantSizeBytes = dormantSizeBytes,
+        activePercent = activePercent,
+        archivePercent = archivePercent,
+        neverPlayedPercent = neverPlayedPercent,
+        qualityTiers = qualityTiers.map { it.toResponse() },
     )

@@ -140,8 +140,8 @@ private fun FunSpecRootScope.historyPagingLimitTests(ctxProvider: () -> LimitCon
                 pageSize: Int,
             ) = service.queryHistory(admin, HistoryQueryParams(page = page, pageSize = pageSize)).shouldBeRight()
 
-            page(1, 1).items.map { it.id } shouldContainExactly listOf("play-2")
-            page(PLAYS, 1).items.map { it.id } shouldContainExactly listOf("play-0")
+            page(1, 1).items.map { it.record.id } shouldContainExactly listOf("play-2")
+            page(PLAYS, 1).items.map { it.record.id } shouldContainExactly listOf("play-0")
             page(PLAYS + 1, 1).items.shouldBeEmpty()
             page(1, 100).items shouldHaveSize PLAYS
             // The largest offset that is still an Int

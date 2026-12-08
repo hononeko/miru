@@ -2,6 +2,19 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.http.toDto
+import app.hononeko.miru.service.ActiveStreamItem
+import app.hononeko.miru.service.ActiveStreamsResult
+import app.hononeko.miru.service.LinkedUserProfileItem
+import app.hononeko.miru.service.StreamMediaInfo
+import app.hononeko.miru.service.StreamPlayerInfo
+import app.hononeko.miru.service.StreamTechnicalInfoView
+import app.hononeko.miru.service.StreamUserInfo
+import app.hononeko.miru.service.UserDetailResult
+import app.hononeko.miru.service.UserRecentPlayItem
+import app.hononeko.miru.service.UserSummaryItem
+import app.hononeko.miru.service.UserUsageStatItem
+import app.hononeko.miru.service.UsersListResult
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -218,3 +231,175 @@ data class UserDetailResponse(
     val decisionBreakdown: DecisionBreakdownDto,
     val libraryBreakdown: List<LibraryBreakdownDto>,
 )
+
+internal fun StreamUserInfo.toDto(): StreamUserDto =
+    StreamUserDto(
+        id = id,
+        username = username,
+        displayName = displayName,
+        avatarUrl = avatarUrl,
+    )
+
+internal fun StreamMediaInfo.toDto(): StreamMediaDto =
+    StreamMediaDto(
+        ratingKey = ratingKey,
+        mediaType = mediaType,
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = grandparentTitle,
+        parentIndex = parentIndex,
+        mediaIndex = mediaIndex,
+        year = year,
+        thumbUrl = thumbUrl,
+        librarySectionKey = librarySectionKey,
+        durationMs = durationMs,
+    )
+
+internal fun StreamPlayerInfo.toDto(): StreamPlayerDto =
+    StreamPlayerDto(
+        name = name,
+        platform = platform,
+        product = product,
+        machineId = machineId,
+        ipAddress = ipAddress,
+        location = location,
+    )
+
+internal fun StreamTechnicalInfoView.toDto(): StreamTechnicalDto =
+    StreamTechnicalDto(
+        streamDecision = streamDecision,
+        videoDecision = videoDecision,
+        audioDecision = audioDecision,
+        hwTranscode = hwTranscode,
+        videoCodec = videoCodec,
+        audioCodec = audioCodec,
+        videoResolution = videoResolution,
+        bandwidthKbps = bandwidthKbps,
+        container = container,
+        transcodeVideoCodec = transcodeVideoCodec,
+        transcodeAudioCodec = transcodeAudioCodec,
+        transcodeContainer = transcodeContainer,
+        transcodeProgress = transcodeProgress,
+        transcodeSpeed = transcodeSpeed,
+        throttled = throttled,
+    )
+
+internal fun ActiveStreamItem.toDto(): ActiveStreamDto =
+    ActiveStreamDto(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        sessionKey = sessionKey,
+        sessionId = sessionId,
+        user = user.toDto(),
+        media = media.toDto(),
+        player = player.toDto(),
+        technical = technical.toDto(),
+        state = state,
+        viewOffsetMs = viewOffsetMs,
+        progressPercent = progressPercent,
+        startedAtMs = startedAtMs,
+        lastSeenAtMs = lastSeenAtMs,
+        pausedDurationSec = pausedDurationSec,
+    )
+
+internal fun ActiveStreamsResult.toResponse(): ActiveStreamsResponse =
+    ActiveStreamsResponse(
+        streams = streams.map { it.toDto() },
+        totalCount = totalCount,
+        serverName = serverName,
+    )
+
+internal fun LinkedUserProfileItem.toDto(): LinkedUserProfileDto =
+    LinkedUserProfileDto(
+        userId = userId,
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        externalUserId = externalUserId,
+        username = username,
+        displayName = displayName,
+        isAdmin = isAdmin,
+        avatarUrl = avatarUrl,
+        lastSeenAtMs = lastSeenAtMs,
+    )
+
+internal fun UserSummaryItem.toDto(): UserSummaryDto =
+    UserSummaryDto(
+        id = id,
+        accountId = accountId,
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        externalUserId = externalUserId,
+        username = username,
+        displayName = displayName,
+        hasCustomDisplayName = hasCustomDisplayName,
+        isAdmin = isAdmin,
+        avatarUrl = avatarUrl,
+        isStreaming = isStreaming,
+        activeStreamCount = activeStreamCount,
+        lastSeenAtMs = lastSeenAtMs,
+        totalPlays = totalPlays,
+        totalWatchDurationSec = totalWatchDurationSec,
+        linkedProfiles = linkedProfiles.map { it.toDto() },
+    )
+
+internal fun UsersListResult.toResponse(): UsersListResponse =
+    UsersListResponse(users = users.map { it.toDto() })
+
+internal fun UserRecentPlayItem.toDto(): UserRecentPlayDto =
+    UserRecentPlayDto(
+        id = id,
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        ratingKey = ratingKey,
+        mediaType = mediaType,
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = grandparentTitle,
+        parentIndex = parentIndex,
+        mediaIndex = mediaIndex,
+        year = year,
+        thumbUrl = thumbUrl,
+        librarySectionKey = librarySectionKey,
+        durationMs = durationMs,
+        viewOffsetMs = viewOffsetMs,
+        watchedDurationSec = watchedDurationSec,
+        pausedDurationSec = pausedDurationSec,
+        completionPercent = completionPercent,
+        isWatched = isWatched,
+        streamDecision = streamDecision,
+        videoDecision = videoDecision,
+        audioDecision = audioDecision,
+        hwTranscode = hwTranscode,
+        videoResolution = videoResolution,
+        playerName = playerName,
+        playerPlatform = playerPlatform,
+        playerProduct = playerProduct,
+        location = location,
+        startedAtMs = startedAtMs,
+        stoppedAtMs = stoppedAtMs,
+        mediaAvailable = mediaAvailable,
+    )
+
+internal fun UserUsageStatItem.toDto(): UserUsageStatDto =
+    UserUsageStatDto(
+        name = name,
+        playCount = playCount,
+        watchDurationSec = watchDurationSec,
+    )
+
+internal fun UserDetailResult.toResponse(): UserDetailResponse =
+    UserDetailResponse(
+        user = user.toDto(),
+        activeStreams = activeStreams.map { it.toDto() },
+        totalPlays = totalPlays,
+        totalWatchDurationSec = totalWatchDurationSec,
+        recentPlays = recentPlays.map { it.toDto() },
+        topClients = topClients.map { it.toDto() },
+        topPlatforms = topPlatforms.map { it.toDto() },
+        decisionBreakdown = decisionBreakdown.toDto(),
+        libraryBreakdown = libraryBreakdown.map { it.toDto() },
+    )

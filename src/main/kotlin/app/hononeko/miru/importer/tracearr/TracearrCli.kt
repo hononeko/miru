@@ -1,11 +1,11 @@
 package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import arrow.core.Either
-import io.ktor.server.config.ApplicationConfig
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.time.Instant
@@ -42,7 +42,7 @@ object TracearrCli {
         out: PrintStream = System.out,
         err: PrintStream = System.err,
         env: Map<String, String> = System.getenv(),
-        hocon: ApplicationConfig? = defaultHoconConfig(),
+        hocon: ConfigSource? = ConfigSource.fromClasspathResource(),
         dataSourceFactory: TracearrDataSourceFactory = TracearrPublicApiClient.factory(validateSsrfDns = false),
     ): Int {
         val parsed = parseArgs(args, err) ?: return 1
@@ -413,6 +413,4 @@ object TracearrCli {
         }
     }
 
-    private fun defaultHoconConfig(): ApplicationConfig? =
-        runCatching { ApplicationConfig("application.conf") }.getOrNull()
 }

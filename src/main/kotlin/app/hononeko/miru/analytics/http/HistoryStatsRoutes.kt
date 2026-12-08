@@ -58,6 +58,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
                                 includeTotalRaw = qp["includeTotal"],
                             ),
                     ).bind()
+                    .toResponse()
             }
         call.respondEither(result)
     }
@@ -67,7 +68,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val serverId = call.request.queryParameters["serverId"]
-                historyQueryService.getFilterOptions(principal = principal, serverId = serverId).bind()
+                historyQueryService.getFilterOptions(principal = principal, serverId = serverId).bind().toResponse()
             }
         call.respondEither(result)
     }
@@ -77,7 +78,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
             either {
                 val principal = call.requireMiruPrincipal().bind()
                 val id = call.parameters["id"].orEmpty()
-                historyQueryService.getHistoryDetail(principal = principal, id = id).bind()
+                historyQueryService.getHistoryDetail(principal = principal, id = id).bind().toResponse()
             }
         call.respondEither(result)
     }
@@ -103,7 +104,7 @@ private fun Route.registerStatsRoutes(
                         granularityRaw = qp["granularity"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/stats/heatmap") {
@@ -121,7 +122,7 @@ private fun Route.registerStatsRoutes(
                         tzRaw = qp["tz"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/stats/clients") {
@@ -138,7 +139,7 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/stats/transcode-causes") {
@@ -156,7 +157,7 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/stats/highlights/current") {
@@ -168,6 +169,7 @@ private fun Route.registerStatsRoutes(
                         principal = principal,
                         tzRaw = call.request.queryParameters["tz"],
                     ).bind()
+                    .toResponse()
             }
         call.respondEither(result)
     }
@@ -188,7 +190,7 @@ private fun Route.registerStatsRoutes(
                         tzRaw = qp["tz"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/users/{id}/stats") {
@@ -208,6 +210,6 @@ private fun Route.registerStatsRoutes(
                         granularityRaw = qp["granularity"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 }

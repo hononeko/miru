@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
@@ -11,9 +12,6 @@ import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.JellyfinQuickConnectPollResponse
-import app.hononeko.miru.http.JellyfinQuickConnectStartResponse
-import app.hononeko.miru.http.JellyfinQuickConnectStatus
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.webhook.WebhookUrlSafety
@@ -37,6 +35,41 @@ private const val JELLYFIN_QC_START_SCOPE = "jellyfin-quick-connect"
 private const val DEFAULT_OWNER_ACCOUNT_ID = "default"
 private const val EXPIRED_MESSAGE = "Quick Connect code expired. Start again to generate a new code."
 private const val NOT_ADMIN_MESSAGE = "Quick Connect must be approved by a Jellyfin administrator account."
+
+enum class JellyfinQuickConnectState {
+    PENDING,
+    AUTHORIZED,
+    EXPIRED,
+    NOT_ADMIN,
+    FAILED,
+}
+
+data class JellyfinQuickConnectStartResult(
+    val attemptId: String,
+    val code: String,
+    val serverName: String,
+    val serverVersion: String? = null,
+    val expiresAtMs: Long,
+) {
+    override fun toString(): String =
+        "JellyfinQuickConnectStartResult(attemptId=$attemptId, code=***, serverName=$serverName, " +
+            "serverVersion=$serverVersion, expiresAtMs=$expiresAtMs)"
+}
+
+data class JellyfinQuickConnectPollResult(
+    val attemptId: String,
+    val status: JellyfinQuickConnectState,
+    val expiresAtMs: Long,
+    val message: String? = null,
+    val serverId: String? = null,
+    val slug: String? = null,
+    val serverName: String? = null,
+    val serverVersion: String? = null,
+    val machineId: String? = null,
+    val baseUrl: String? = null,
+    val hotReloaded: Boolean? = null,
+    val credentialSource: CredentialSource? = null,
+)
 
 /**
  * Coordinates Jellyfin Quick Connect onboarding, administrator verification, API key creation,
@@ -69,9 +102,9 @@ class JellyfinQuickConnectService(
         val deviceId: String,
         val startedAtMs: Long,
         val expiresAtMs: Long,
-        var status: JellyfinQuickConnectStatus = JellyfinQuickConnectStatus.PENDING,
+        var status: JellyfinQuickConnectState = JellyfinQuickConnectState.PENDING,
         var message: String? = null,
-        var cachedResponse: JellyfinQuickConnectPollResponse? = null,
+        var cachedResponse: JellyfinQuickConnectPollResult? = null,
         val mutex: Mutex = Mutex(),
     ) {
         override fun toString(): String =
@@ -88,7 +121,7 @@ class JellyfinQuickConnectService(
         rawExternalUrl: String? = null,
         rawSlug: String? = null,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
-    ): Either<MiruError, JellyfinQuickConnectStartResponse> =
+    ): Either<MiruError, JellyfinQuickConnectStartResult> =
         either {
             probeRateLimiter.checkAndRecord(JELLYFIN_QC_START_SCOPE, ownerAccountId).bind()
             onboarding.validateEncryptionKey().bind()
@@ -145,7 +178,7 @@ class JellyfinQuickConnectService(
                     )
             }
 
-            JellyfinQuickConnectStartResponse(
+            JellyfinQuickConnectStartResult(
                 attemptId = attemptId,
                 code = initiated.code,
                 serverName = serverInfo.serverName,
@@ -157,7 +190,7 @@ class JellyfinQuickConnectService(
     suspend fun pollQuickConnect(
         attemptId: String,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
-    ): Either<MiruError, JellyfinQuickConnectPollResponse> =
+    ): Either<MiruError, JellyfinQuickConnectPollResult> =
         either {
             val trimmedId = attemptId.trim()
             ensure(trimmedId.isNotEmpty() && trimmedId.length <= MAX_ATTEMPT_ID_LENGTH && !trimmedId.any { it.isWhitespace() }) {
@@ -176,7 +209,7 @@ class JellyfinQuickConnectService(
             attempt.mutex.withLock {
                 attempt.cachedResponse?.let { return@either it }
 
-                if (attempt.status != JellyfinQuickConnectStatus.PENDING) {
+                if (attempt.status != JellyfinQuickConnectState.PENDING) {
                     return@either terminalResponse(attempt)
                 }
 
@@ -188,9 +221,9 @@ class JellyfinQuickConnectService(
                 val secret = attempt.secret ?: return@either markExpired(attempt)
                 when (quickConnectClient.checkQuickConnect(attempt.baseUrl, secret, attempt.deviceId).bind()) {
                     JellyfinQuickConnectPollOutcome.Pending ->
-                        JellyfinQuickConnectPollResponse(
+                        JellyfinQuickConnectPollResult(
                             attemptId = attempt.attemptId,
-                            status = JellyfinQuickConnectStatus.PENDING,
+                            status = JellyfinQuickConnectState.PENDING,
                             expiresAtMs = attempt.expiresAtMs,
                         )
 
@@ -206,7 +239,7 @@ class JellyfinQuickConnectService(
     private suspend fun completeAuthorizationLocked(
         attempt: PendingAttempt,
         secret: String,
-    ): Either<MiruError, JellyfinQuickConnectPollResponse> =
+    ): Either<MiruError, JellyfinQuickConnectPollResult> =
         either {
             val validEncryptionKey = CredentialCrypto.validateKey(encryptionKey).bind()
             val authSession =
@@ -319,7 +352,7 @@ class JellyfinQuickConnectService(
         attempt: PendingAttempt,
         newApiKey: String,
         validEncryptionKey: String,
-    ): Either<MiruError, JellyfinQuickConnectPollResponse> =
+    ): Either<MiruError, JellyfinQuickConnectPollResult> =
         either {
             val existingSameServer = mediaServerRepository.findByMachineId(attempt.machineId).bind()
             val previousKeyToDelete =
@@ -386,11 +419,11 @@ class JellyfinQuickConnectService(
             }
 
             attempt.secret = null
-            attempt.status = JellyfinQuickConnectStatus.AUTHORIZED
+            attempt.status = JellyfinQuickConnectState.AUTHORIZED
             attempt.message = null
-            JellyfinQuickConnectPollResponse(
+            JellyfinQuickConnectPollResult(
                 attemptId = attempt.attemptId,
-                status = JellyfinQuickConnectStatus.AUTHORIZED,
+                status = JellyfinQuickConnectState.AUTHORIZED,
                 expiresAtMs = attempt.expiresAtMs,
                 serverId = activated.record.id,
                 slug = activated.record.slug,
@@ -403,9 +436,9 @@ class JellyfinQuickConnectService(
             ).also { attempt.cachedResponse = it }
         }
 
-    private fun markExpired(attempt: PendingAttempt): JellyfinQuickConnectPollResponse {
+    private fun markExpired(attempt: PendingAttempt): JellyfinQuickConnectPollResult {
         attempt.secret = null
-        attempt.status = JellyfinQuickConnectStatus.EXPIRED
+        attempt.status = JellyfinQuickConnectState.EXPIRED
         attempt.message = EXPIRED_MESSAGE
         return terminalResponse(attempt).also { attempt.cachedResponse = it }
     }
@@ -413,9 +446,9 @@ class JellyfinQuickConnectService(
     private fun markNotAdmin(
         attempt: PendingAttempt,
         message: String,
-    ): JellyfinQuickConnectPollResponse {
+    ): JellyfinQuickConnectPollResult {
         attempt.secret = null
-        attempt.status = JellyfinQuickConnectStatus.NOT_ADMIN
+        attempt.status = JellyfinQuickConnectState.NOT_ADMIN
         attempt.message = message
         return terminalResponse(attempt).also { attempt.cachedResponse = it }
     }
@@ -423,16 +456,16 @@ class JellyfinQuickConnectService(
     private fun markFailed(
         attempt: PendingAttempt,
         message: String,
-    ): JellyfinQuickConnectPollResponse {
+    ): JellyfinQuickConnectPollResult {
         attempt.secret = null
-        attempt.status = JellyfinQuickConnectStatus.FAILED
+        attempt.status = JellyfinQuickConnectState.FAILED
         attempt.message = message
         return terminalResponse(attempt).also { attempt.cachedResponse = it }
     }
 
-    private fun terminalResponse(attempt: PendingAttempt): JellyfinQuickConnectPollResponse =
+    private fun terminalResponse(attempt: PendingAttempt): JellyfinQuickConnectPollResult =
         attempt.cachedResponse
-            ?: JellyfinQuickConnectPollResponse(
+            ?: JellyfinQuickConnectPollResult(
                 attemptId = attempt.attemptId,
                 status = attempt.status,
                 expiresAtMs = attempt.expiresAtMs,
@@ -459,7 +492,7 @@ class JellyfinQuickConnectService(
             val attempt = iterator.next().value
             val ageExceeded = nowMs - attempt.startedAtMs > EXPIRED_ATTEMPT_RETENTION_MS
             val expiredAfterTtl =
-                attempt.status != JellyfinQuickConnectStatus.PENDING &&
+                attempt.status != JellyfinQuickConnectState.PENDING &&
                     nowMs > attempt.expiresAtMs + EXPIRED_ATTEMPT_RETENTION_MS
             if (ageExceeded || expiredAfterTtl) {
                 attempt.secret = null

@@ -1,6 +1,5 @@
 package app.hononeko.miru.service
 
-import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
@@ -9,15 +8,16 @@ import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.LibraryStorageRoiResponse
-import app.hononeko.miru.http.SectionStorageRoiResponse
-import app.hononeko.miru.http.SectionStorageRoiSummaryResponse
-import app.hononeko.miru.http.StorageRoiQualityTierResponse
-import app.hononeko.miru.http.normalizedDisplayName
+import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.library.LibraryAggregates
 import app.hononeko.miru.library.LibraryNormalizer
+import app.hononeko.miru.library.LibraryStorageRoi
 import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.library.SectionStorageRoi
+import app.hononeko.miru.library.SectionStorageRoiSummary
+import app.hononeko.miru.library.StorageRoiQualityTier
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -369,7 +369,7 @@ class LibraryQueryService(
         principal: MiruPrincipal,
         serverId: String? = null,
         rangeRaw: String? = null,
-    ): Either<MiruError, LibraryStorageRoiResponse> =
+    ): Either<MiruError, LibraryStorageRoi> =
         either {
             principal.requireAdmin().bind()
             val nowMs = clock()
@@ -393,7 +393,7 @@ class LibraryQueryService(
         principal: MiruPrincipal,
         serverId: String? = null,
         rangeRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<LibraryStorageRoiResponse>> =
+    ): Either<MiruError, StatsHttpResponse<LibraryStorageRoi>> =
         either {
             principal.requireAdmin().bind()
             val nowMs = clock()
@@ -418,7 +418,7 @@ class LibraryQueryService(
         normalizedServerId: String?,
         parsedRange: StorageRoiRange,
         nowMs: Long,
-    ): StatsCacheKey<LibraryStorageRoiResponse> =
+    ): StatsCacheKey<LibraryStorageRoi> =
         StatsCacheKey(
             generation = generation,
             endpoint = StatsCacheEndpoint.LibraryStorageRoi,
@@ -436,7 +436,7 @@ class LibraryQueryService(
         sectionId: String,
         serverId: String? = null,
         rangeRaw: String? = null,
-    ): Either<MiruError, SectionStorageRoiResponse> =
+    ): Either<MiruError, SectionStorageRoi> =
         either {
             principal.requireAdmin().bind()
             val nowMs = clock()
@@ -462,7 +462,7 @@ class LibraryQueryService(
         sectionId: String,
         serverId: String? = null,
         rangeRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<SectionStorageRoiResponse>> =
+    ): Either<MiruError, StatsHttpResponse<SectionStorageRoi>> =
         either {
             principal.requireAdmin().bind()
             val nowMs = clock()
@@ -488,7 +488,7 @@ class LibraryQueryService(
         section: LibrarySectionRecord,
         parsedRange: StorageRoiRange,
         nowMs: Long,
-    ): StatsCacheKey<SectionStorageRoiResponse> =
+    ): StatsCacheKey<SectionStorageRoi> =
         StatsCacheKey(
             generation = generation,
             endpoint = StatsCacheEndpoint.SectionStorageRoi,
@@ -514,11 +514,11 @@ class LibraryQueryService(
         principal: MiruPrincipal,
         normalizedServerId: String?,
         range: StorageRoiRange,
-    ): Either<MiruError, LibraryStorageRoiResponse> =
+    ): Either<MiruError, LibraryStorageRoi> =
         either {
             val sections = listLibraries(principal = principal, serverId = normalizedServerId).bind()
             if (sections.isEmpty()) {
-                return@either LibraryStorageRoiResponse(
+                return@either LibraryStorageRoi(
                     range = range.label,
                     totalSizeBytes = 0L,
                     itemCount = 0,
@@ -555,7 +555,7 @@ class LibraryQueryService(
     private suspend fun computeSectionStorageRoi(
         section: LibrarySectionRecord,
         range: StorageRoiRange,
-    ): Either<MiruError, SectionStorageRoiResponse> =
+    ): Either<MiruError, SectionStorageRoi> =
         either {
             val buckets =
                 libraryRepository
@@ -803,7 +803,7 @@ private fun buildLibraryStorageRoiResponse(
     sections: List<LibrarySectionRecord>,
     buckets: List<StorageRoiBucketRecord>,
     serversById: Map<String, MediaServerRecord>,
-): LibraryStorageRoiResponse {
+): LibraryStorageRoi {
     val sectionsByKey = sections.associateBy { it.serverId to it.sectionKey }
     val perSection = linkedMapOf<Pair<String, String>, StorageRoiAccumulator>()
     val perTier = linkedMapOf<String, StorageRoiAccumulator>()
@@ -825,7 +825,7 @@ private fun buildLibraryStorageRoiResponse(
             .map { section ->
                 val acc = perSection[section.serverId to section.sectionKey] ?: StorageRoiAccumulator()
                 val server = serversById[section.serverId]
-                SectionStorageRoiSummaryResponse(
+                SectionStorageRoiSummary(
                     serverId = section.serverId,
                     serverName = server?.name?.normalizedDisplayName(),
                     serverType = server?.serverType?.lowercase(),
@@ -846,14 +846,14 @@ private fun buildLibraryStorageRoiResponse(
                     neverPlayedPercent = computeNullablePercent(acc.neverPlayedSizeBytes, acc.totalSizeBytes),
                 )
             }.sortedWith(
-                compareByDescending<SectionStorageRoiSummaryResponse> { it.totalSizeBytes }
+                compareByDescending<SectionStorageRoiSummary> { it.totalSizeBytes }
                     .thenByDescending { it.watchDurationSec }
                     .thenBy { it.title.lowercase() }
                     .thenBy { it.serverId }
                     .thenBy { it.sectionKey },
             )
 
-    return LibraryStorageRoiResponse(
+    return LibraryStorageRoi(
         range = rangeLabel,
         totalSizeBytes = overall.totalSizeBytes,
         itemCount = overall.itemCount,
@@ -877,7 +877,7 @@ private fun buildSectionStorageRoiResponse(
     section: LibrarySectionRecord,
     buckets: List<StorageRoiBucketRecord>,
     server: MediaServerRecord?,
-): SectionStorageRoiResponse {
+): SectionStorageRoi {
     val total = StorageRoiAccumulator()
     val perTier = linkedMapOf<String, StorageRoiAccumulator>()
     val includeQualityTiers = isVideoSectionType(section.sectionType)
@@ -890,7 +890,7 @@ private fun buildSectionStorageRoiResponse(
         }
     }
 
-    return SectionStorageRoiResponse(
+    return SectionStorageRoi(
         range = rangeLabel,
         serverId = section.serverId,
         serverName = server?.name?.normalizedDisplayName(),
@@ -916,14 +916,14 @@ private fun buildSectionStorageRoiResponse(
 
 private fun buildQualityTierResponses(
     perTier: Map<String, StorageRoiAccumulator>,
-): List<StorageRoiQualityTierResponse> {
+): List<StorageRoiQualityTier> {
     val totalTierSizeBytes = perTier.values.sumOf { it.totalSizeBytes }
     val totalTierWatchSec = perTier.values.sumOf { it.watchDurationSec }
     return QUALITY_TIER_ORDER.mapNotNull { tier ->
         val acc = perTier[tier] ?: return@mapNotNull null
         if (acc.itemCount <= 0 && acc.totalSizeBytes <= 0L) return@mapNotNull null
         val directVideoPlays = (acc.playCount - acc.videoTranscodePlayCount).coerceAtLeast(0L)
-        StorageRoiQualityTierResponse(
+        StorageRoiQualityTier(
             tier = tier,
             itemCount = acc.itemCount,
             sizeBytes = acc.totalSizeBytes,

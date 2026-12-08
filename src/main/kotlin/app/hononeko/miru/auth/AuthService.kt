@@ -12,6 +12,7 @@ import app.hononeko.miru.http.UpdateUserPreferencesRequest
 import app.hononeko.miru.http.UserPreferencesResponse
 import app.hononeko.miru.http.toResponse
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
@@ -48,7 +49,6 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.sync.withPermit
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
-import java.sql.SQLException
 import java.time.ZoneId
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
@@ -421,7 +421,7 @@ class AuthService(
                     passwordHash = passwordHash,
                     updatedAtMs = nowMs,
                 ).mapLeft { err ->
-                    if (isUniqueConstraintViolation(err.cause)) {
+                    if (isUniqueConstraintError(err)) {
                         MiruError.Conflict("Username '$username' already exists")
                     } else {
                         err
@@ -1080,7 +1080,7 @@ class AuthService(
                                     role = parsedRole.name,
                                     updatedAtMs = clock(),
                                 ).mapLeft { err ->
-                                    if (isUniqueConstraintViolation(err.cause)) {
+                                    if (isUniqueConstraintError(err)) {
                                         MiruError.Conflict("Username '${validated.username}' already exists")
                                     } else {
                                         err
@@ -2066,28 +2066,12 @@ class AuthService(
         linkMode: String? = null,
     ): Either<MiruError, Unit> =
         accountRepository.replaceLinkedMediaUserIds(accountId, mediaUserIds, createdAtMs, linkMode).mapLeft { err ->
-            if (isUniqueConstraintViolation(err.cause)) {
+            if (isUniqueConstraintError(err)) {
                 MiruError.Conflict("One or more media users are already linked to another account")
             } else {
                 err
             }
         }
-
-    private fun isUniqueConstraintViolation(cause: Throwable?): Boolean {
-        var current: Throwable? = cause
-        while (current != null) {
-            if (current is SQLException) {
-                if (current.sqlState == POSTGRES_UNIQUE_VIOLATION_SQLSTATE) return true
-                val msg = current.message.orEmpty()
-                if (current.sqlState == SQLITE_CONSTRAINT_SQLSTATE && msg.contains("UNIQUE", ignoreCase = true)) {
-                    return true
-                }
-                if (msg.contains("UNIQUE constraint failed", ignoreCase = true)) return true
-            }
-            current = current.cause
-        }
-        return false
-    }
 
     private fun validateCredentials(
         username: String,
@@ -2483,7 +2467,5 @@ class AuthService(
         val ALLOWED_ANALYTICS_METRICS = listOf("plays", "duration")
         val ALLOWED_MOTION_PREFERENCES = listOf("system", "full", "reduced")
         private val USERNAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
-        private const val POSTGRES_UNIQUE_VIOLATION_SQLSTATE = "23505"
-        private const val SQLITE_CONSTRAINT_SQLSTATE = "23000"
     }
 }

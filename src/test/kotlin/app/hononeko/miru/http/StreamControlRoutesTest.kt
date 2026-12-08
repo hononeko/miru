@@ -48,6 +48,7 @@ import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRep
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.StreamTerminationAuditRepository
 import app.hononeko.miru.service.StreamControlService
+import app.hononeko.miru.service.UpdateGuardrailRuleCommand
 import app.hononeko.miru.service.StreamGuardrailEvaluator
 import app.hononeko.miru.webhook.RecordingWebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -669,7 +670,7 @@ class StreamControlRoutesTest :
                     .updateGuardrail(
                         adminLogin.principal,
                         "TRANSCODE_4K",
-                        UpdateGuardrailRuleRequest(mode = GuardrailMode.ENFORCE, message = "Enforced 4K limit"),
+                        UpdateGuardrailRuleCommand(mode = GuardrailMode.ENFORCE, message = "Enforced 4K limit"),
                     ).shouldBeRight()
 
                 harness.adapter.terminateResponse = { _, _ -> MiruError.UpstreamUnavailable("plex", "Plex unreachable").left() }
@@ -739,7 +740,7 @@ class StreamControlRoutesTest :
                     .updateGuardrail(
                         adminLogin.principal,
                         "TRANSCODE_4K",
-                        UpdateGuardrailRuleRequest(mode = GuardrailMode.ENFORCE, message = "4K stopped"),
+                        UpdateGuardrailRuleCommand(mode = GuardrailMode.ENFORCE, message = "4K stopped"),
                     ).shouldBeRight()
                 harness.nowMs += 5_000L
 

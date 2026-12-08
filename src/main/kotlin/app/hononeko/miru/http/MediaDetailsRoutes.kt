@@ -26,6 +26,7 @@ fun Route.mediaDetailsRoutes(mediaDetailsService: MediaDetailsService) {
                                 serverId = serverId,
                                 archivedOnly = archived,
                             ).bind()
+                            .toResponse()
                     }
                 call.respondEither(result)
             }

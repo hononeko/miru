@@ -28,7 +28,7 @@ fun Route.plexOAuthRoutes(
                     val result =
                         either {
                             val principal = call.requireMiruPrincipal().bind()
-                            plexOAuthService.startOAuth(ownerAccountId = principal.accountId).bind()
+                            plexOAuthService.startOAuth(ownerAccountId = principal.accountId).bind().toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -38,7 +38,7 @@ fun Route.plexOAuthRoutes(
                         either {
                             val principal = call.requireMiruPrincipal().bind()
                             val pinId = parsePositivePinId(call.parameters["pinId"], "pinId").bind()
-                            plexOAuthService.pollOAuth(pinId = pinId, ownerAccountId = principal.accountId).bind()
+                            plexOAuthService.pollOAuth(pinId = pinId, ownerAccountId = principal.accountId).bind().toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -48,7 +48,7 @@ fun Route.plexOAuthRoutes(
                         either {
                             val principal = call.requireMiruPrincipal().bind()
                             val pinId = parsePositivePinId(call.request.queryParameters["pinId"], "pinId").bind()
-                            plexOAuthService.discoverServers(pinId = pinId, ownerAccountId = principal.accountId).bind()
+                            plexOAuthService.discoverServers(pinId = pinId, ownerAccountId = principal.accountId).bind().toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -67,6 +67,7 @@ fun Route.plexOAuthRoutes(
                                     slug = request.slug,
                                     ownerAccountId = principal.accountId,
                                 ).bind()
+                                .toResponse()
                         }
                     call.respondEither(result)
                 }

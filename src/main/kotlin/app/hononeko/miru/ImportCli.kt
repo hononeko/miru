@@ -1,8 +1,8 @@
 package app.hononeko.miru
 
+import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.importer.TautulliCli
 import app.hononeko.miru.importer.tracearr.TracearrCli
-import io.ktor.server.config.ApplicationConfig
 import java.io.PrintStream
 
 /**
@@ -17,7 +17,7 @@ object ImportCli {
         out: PrintStream = System.out,
         err: PrintStream = System.err,
         env: Map<String, String> = System.getenv(),
-        hocon: ApplicationConfig? = defaultHoconConfig(),
+        hocon: ConfigSource? = ConfigSource.fromClasspathResource(),
     ): Int {
         if (args.isEmpty()) {
             err.println(USAGE)
@@ -39,6 +39,4 @@ object ImportCli {
         }
     }
 
-    private fun defaultHoconConfig(): ApplicationConfig? =
-        runCatching { ApplicationConfig("application.conf") }.getOrNull()
 }

@@ -10,7 +10,6 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
-import io.ktor.server.config.MapApplicationConfig
 import java.nio.file.Files
 import java.nio.file.Path
 
@@ -230,7 +229,7 @@ class AppConfigLoaderTest :
 
         test("falls back to HOCON values when environment variables are absent") {
             val hocon =
-                MapApplicationConfig(
+                ConfigSource.of(
                     "miru.server.port" to "9090",
                     "miru.mediaServers.pollIntervalSeconds" to "35",
                     "miru.mediaServers.websocketEnabled" to "false",
@@ -494,7 +493,7 @@ class AppConfigLoaderTest :
                 AppConfigLoader
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
-                        hocon = MapApplicationConfig("miru.mediaServers.plexTvBaseUrl" to "http://plex-tv.internal:8080/"),
+                        hocon = ConfigSource.of("miru.mediaServers.plexTvBaseUrl" to "http://plex-tv.internal:8080/"),
                     ).shouldBeRight()
             fromHocon.mediaServers.plexTvBaseUrl shouldBe "http://plex-tv.internal:8080"
 
@@ -548,7 +547,7 @@ class AppConfigLoaderTest :
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
                         hocon =
-                            MapApplicationConfig(
+                            ConfigSource.of(
                                 "miru.guardrails.transcode4k.mode" to "enforce",
                                 "miru.guardrails.pausedTimeout.minutes" to "15",
                                 "miru.guardrails.concurrentStreams.max" to "4",
@@ -607,7 +606,7 @@ class AppConfigLoaderTest :
             AppConfigLoader
                 .load(
                     env = mapOf("AUTH_SESSION_SECRET" to validSecret),
-                    hocon = MapApplicationConfig("miru.auth.mode" to "none", "miru.updateCheck.enabled" to "false"),
+                    hocon = ConfigSource.of("miru.auth.mode" to "none", "miru.updateCheck.enabled" to "false"),
                 ).shouldBeRight()
                 .updateCheck.enabled shouldBe false
             AppConfigLoader
@@ -640,7 +639,7 @@ class AppConfigLoaderTest :
                 .shouldBeRight()
                 .auth.cookieSecure shouldBe CookieSecureMode.AUTO
             AppConfigLoader
-                .load(env = mapOf("AUTH_SESSION_SECRET" to validSecret), hocon = MapApplicationConfig("miru.auth.cookieSecure" to "always"))
+                .load(env = mapOf("AUTH_SESSION_SECRET" to validSecret), hocon = ConfigSource.of("miru.auth.cookieSecure" to "always"))
                 .shouldBeRight()
                 .auth.cookieSecure shouldBe CookieSecureMode.ALWAYS
 
@@ -730,7 +729,7 @@ class AppConfigLoaderTest :
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
                         hocon =
-                            MapApplicationConfig(
+                            ConfigSource.of(
                                 "miru.metrics.enabled" to "true",
                                 "miru.metrics.host" to "10.0.0.5",
                                 "miru.metrics.port" to "8080",
@@ -773,7 +772,7 @@ class AppConfigLoaderTest :
                 AppConfigLoader
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
-                        hocon = MapApplicationConfig("miru.database.slowQueryMs" to "0"),
+                        hocon = ConfigSource.of("miru.database.slowQueryMs" to "0"),
                     ).shouldBeRight()
             disabledSlowQuery.database.slowQueryMs shouldBe 0L
 
@@ -808,7 +807,7 @@ class AppConfigLoaderTest :
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
                         hocon =
-                            MapApplicationConfig(
+                            ConfigSource.of(
                                 "miru.statsCache.maxMb" to "64",
                                 "miru.statsCache.ttlSeconds" to "900",
                                 "miru.statsCache.staleWhileRevalidateSeconds" to "120",
@@ -976,7 +975,7 @@ class AppConfigLoaderTest :
             fromEnv.database shouldBe DatabaseConfig.Sqlite(path = "./data/miru.db", readPoolSize = 8)
 
             val hocon =
-                MapApplicationConfig(
+                ConfigSource.of(
                     "miru.database.sqlite.path" to "/tmp/hocon.db",
                     "miru.database.sqlite.readPoolSize" to "6",
                     "miru.auth.mode" to "none",
@@ -1072,7 +1071,7 @@ class AppConfigLoaderTest :
                 )
 
             val hocon =
-                MapApplicationConfig(
+                ConfigSource.of(
                     "miru.tautulliImport.maxUploadBytes" to "536870912",
                     "miru.tautulliImport.tmpDir" to "/data/custom-staging",
                     "miru.auth.mode" to "none",
@@ -1177,7 +1176,7 @@ class AppConfigLoaderTest :
                     .load(
                         env = emptyMap(),
                         hocon =
-                            MapApplicationConfig(
+                            ConfigSource.of(
                                 "miru.database.engine" to "postgres",
                                 "miru.database.postgres.url" to "jdbc:postgresql://db.local:5432/miru",
                                 "miru.database.postgres.user" to "miru",

@@ -34,6 +34,7 @@ fun Route.jellyfinQuickConnectRoutes(
                                     rawSlug = request.slug,
                                     ownerAccountId = principal.accountId,
                                 ).bind()
+                                .toResponse()
                         }
                     call.respondEither(result)
                 }
@@ -48,6 +49,7 @@ fun Route.jellyfinQuickConnectRoutes(
                                     attemptId = attemptId,
                                     ownerAccountId = principal.accountId,
                                 ).bind()
+                                .toResponse()
                         }
                     call.respondEither(result)
                 }

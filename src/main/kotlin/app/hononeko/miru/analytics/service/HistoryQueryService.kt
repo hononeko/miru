@@ -2,11 +2,6 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.domain.TranscodeCause
-import app.hononeko.miru.analytics.http.HistoryDetailResponse
-import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
-import app.hononeko.miru.analytics.http.HistoryListResponse
-import app.hononeko.miru.analytics.http.toHistoryDetailResponse
-import app.hononeko.miru.analytics.http.toHistoryItemDto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
@@ -101,8 +96,8 @@ class HistoryQueryService(
     suspend fun queryHistory(
         principal: MiruPrincipal,
         params: HistoryQueryParams,
-    ): Either<MiruError, HistoryListResponse> {
-        val runQuery: suspend () -> Either<MiruError, HistoryListResponse> = {
+    ): Either<MiruError, HistoryListResult> {
+        val runQuery: suspend () -> Either<MiruError, HistoryListResult> = {
             queryHistoryInternal(principal, params)
         }
         return analyticsTelemetry?.measure("history", "page", runQuery) ?: runQuery()
@@ -111,7 +106,7 @@ class HistoryQueryService(
     private suspend fun queryHistoryInternal(
         principal: MiruPrincipal,
         params: HistoryQueryParams,
-    ): Either<MiruError, HistoryListResponse> =
+    ): Either<MiruError, HistoryListResult> =
         either {
             val validated = validateHistoryQuery(params).bind()
             for (requestedUserId in validated.userIds) {
@@ -171,10 +166,11 @@ class HistoryQueryService(
                             }
                         }
 
-                    HistoryListResponse(
+                    HistoryListResult(
                         items =
                             resultPage.items.map { item ->
-                                item.toHistoryItemDto(
+                                HistoryPlayEntry(
+                                    record = item,
                                     user = usersById[item.userId],
                                     server = serversById[item.serverId],
                                     mediaAvailable = mediaAvailability[item.serverId to item.media.ratingKey],
@@ -192,12 +188,12 @@ class HistoryQueryService(
     suspend fun getFilterOptions(
         principal: MiruPrincipal,
         serverId: String? = null,
-    ): Either<MiruError, HistoryFilterOptionsResponse> =
+    ): Either<MiruError, HistoryFilterOptionsResult> =
         either {
             val normalizedServerId = normalizeOptionalId(serverId)
             val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
             if (scopedUserIds != null && scopedUserIds.isEmpty()) {
-                return@either HistoryFilterOptionsResponse(players = emptyList(), platforms = emptyList())
+                return@either HistoryFilterOptionsResult(players = emptyList(), platforms = emptyList())
             }
             val dimensions =
                 analyticsQueryRepository
@@ -225,13 +221,13 @@ class HistoryQueryService(
                     .sortedWith(comparator)
                     .mapNotNull { entry -> entry.key.trim().takeIf { it.isNotEmpty() && it != "Unknown" } }
                     .distinct()
-            HistoryFilterOptionsResponse(players = players, platforms = platforms)
+            HistoryFilterOptionsResult(players = players, platforms = platforms)
         }
 
     suspend fun getHistoryDetail(
         principal: MiruPrincipal,
         id: String,
-    ): Either<MiruError, HistoryDetailResponse> =
+    ): Either<MiruError, HistoryDetailResult> =
         either {
             val trimmedId = id.trim()
             ensure(trimmedId.isNotEmpty()) {
@@ -254,7 +250,7 @@ class HistoryQueryService(
                         resolveMediaAvailability(setOf(record.serverId to record.media.ratingKey))[
                             record.serverId to record.media.ratingKey,
                         ]
-                    record.toHistoryDetailResponse(user = user, server = server, mediaAvailable = mediaAvailable)
+                    HistoryDetailResult(record = record, user = user, server = server, mediaAvailable = mediaAvailable)
                 }.bind()
         }
 

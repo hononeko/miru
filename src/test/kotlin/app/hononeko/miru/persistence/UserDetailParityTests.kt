@@ -5,15 +5,14 @@ import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.LibraryBreakdownDto
-import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.LibraryBreakdown
 import app.hononeko.miru.analytics.service.computeStatsPercent
-import app.hononeko.miru.http.UserDetailResponse
-import app.hononeko.miru.http.UserRecentPlayDto
-import app.hononeko.miru.http.UserUsageStatDto
-import app.hononeko.miru.http.buildThumbUrl
-import app.hononeko.miru.http.normalizedDisplayName
+import app.hononeko.miru.domain.buildThumbUrl
+import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.domain.normalizedDisplayName
+import app.hononeko.miru.service.UserRecentPlayItem
+import app.hononeko.miru.service.UserUsageStatItem
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -34,6 +33,8 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.toPlaybackHistoryRecord
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.http.UserDetailResponse
+import app.hononeko.miru.http.toResponse
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.ViewerIdentityResolver
 import arrow.core.Either
@@ -260,8 +261,8 @@ private class ParityFixture(
                 libraryBreakdown = legacy.libraryBreakdown,
             )
         actual shouldBe expected
-        MiruJson.encodeToString(UserDetailResponse.serializer(), actual) shouldBe
-            MiruJson.encodeToString(UserDetailResponse.serializer(), expected)
+        MiruJson.encodeToString(UserDetailResponse.serializer(), actual.toResponse()) shouldBe
+            MiruJson.encodeToString(UserDetailResponse.serializer(), expected.toResponse())
         return legacy.coverage(fullHistory)
     }
 
@@ -331,22 +332,22 @@ private class LegacyUserHistoryView(
 private fun legacyUsage(
     history: List<PlaybackHistoryRecord>,
     keySelector: (PlaybackHistoryRecord) -> String,
-): List<UserUsageStatDto> =
+): List<UserUsageStatItem> =
     history
         .groupBy { keySelector(it).ifBlank { LEGACY_UNKNOWN_LABEL } }
         .map { (name, records) ->
-            UserUsageStatDto(
+            UserUsageStatItem(
                 name = name,
                 playCount = records.size.toLong(),
                 watchDurationSec = records.sumOf { it.watchedDurationSec.toLong() },
             )
         }.sortedWith(
-            compareByDescending<UserUsageStatDto> { it.playCount }
+            compareByDescending<UserUsageStatItem> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.name },
         )
 
-private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): DecisionBreakdownDto {
+private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): DecisionBreakdown {
     var directPlay = 0L
     var directStream = 0L
     var transcode = 0L
@@ -377,7 +378,7 @@ private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): Decis
         }
     }
     val total = history.size.toLong()
-    return DecisionBreakdownDto(
+    return DecisionBreakdown(
         directPlay = directPlay,
         directStream = directStream,
         transcode = transcode,
@@ -392,24 +393,24 @@ private fun legacyDecisionBreakdown(history: List<PlaybackHistoryRecord>): Decis
     )
 }
 
-private fun legacyLibraryBreakdown(history: List<PlaybackHistoryRecord>): List<LibraryBreakdownDto> =
+private fun legacyLibraryBreakdown(history: List<PlaybackHistoryRecord>): List<LibraryBreakdown> =
     history
         .groupBy { record -> record.serverId to record.media.librarySectionKey?.takeIf { it.isNotBlank() } }
         .map { (serverAndSectionKey, records) ->
-            LibraryBreakdownDto(
+            LibraryBreakdown(
                 librarySectionKey = serverAndSectionKey.second,
                 playCount = records.size.toLong(),
                 watchDurationSec = records.sumOf { it.watchedDurationSec.toLong() },
                 percent = computeStatsPercent(records.size.toLong(), history.size.toLong()),
             )
         }.sortedWith(
-            compareByDescending<LibraryBreakdownDto> { it.playCount }
+            compareByDescending<LibraryBreakdown> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty() },
         )
 
-private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecord?): UserRecentPlayDto =
-    UserRecentPlayDto(
+private fun PlaybackHistoryRecord.toLegacyRecentPlayDto(server: MediaServerRecord?): UserRecentPlayItem =
+    UserRecentPlayItem(
         id = id,
         serverId = serverId,
         serverName = server?.name?.normalizedDisplayName(),

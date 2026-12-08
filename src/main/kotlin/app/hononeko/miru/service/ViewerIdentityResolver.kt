@@ -2,9 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.LinkedUserProfileDto
-import app.hononeko.miru.http.UserSummaryDto
-import app.hononeko.miru.http.normalizedDisplayName
+import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -121,8 +119,8 @@ internal object ViewerIdentityResolver {
     val stableProfileComparator: Comparator<UserRecord> =
         compareBy<UserRecord> { it.createdAtMs }.thenBy { it.id }
 
-    fun displayProfileComparator(serversById: Map<String, MediaServerRecord>): Comparator<LinkedUserProfileDto> =
-        compareBy<LinkedUserProfileDto> { (it.serverName ?: serversById[it.serverId]?.name ?: it.serverId).lowercase() }
+    fun displayProfileComparator(serversById: Map<String, MediaServerRecord>): Comparator<LinkedUserProfileItem> =
+        compareBy<LinkedUserProfileItem> { (it.serverName ?: serversById[it.serverId]?.name ?: it.serverId).lowercase() }
             .thenBy { it.username.lowercase() }
             .thenBy { it.userId }
 
@@ -499,7 +497,7 @@ internal object ViewerIdentityResolver {
         totalWatchDurationSec: Long,
         linkedProfileRecords: List<UserRecord> = orderedProfiles,
         accountProfile: AuthAccountProfileRecord? = null,
-    ): UserSummaryDto {
+    ): UserSummaryItem {
         val primary = orderedProfiles.first()
         val primaryDisplayName = resolveDisplayName(accountProfile?.displayName, orderedProfiles)
         val primaryServer = serversById[primary.serverId]
@@ -510,7 +508,7 @@ internal object ViewerIdentityResolver {
                 .map { profile -> profile.toLinkedProfileDto(serversById[profile.serverId]) }
                 .sortedWith(displayProfileComparator(serversById))
 
-        return UserSummaryDto(
+        return UserSummaryItem(
             id = id,
             accountId = accountId,
             serverId = primary.serverId,
@@ -594,8 +592,8 @@ internal object ViewerIdentityResolver {
             avatarUpdatedAtMs = avatarUpdatedAtMs,
         )
 
-    fun UserRecord.toLinkedProfileDto(server: MediaServerRecord?): LinkedUserProfileDto =
-        LinkedUserProfileDto(
+    fun UserRecord.toLinkedProfileDto(server: MediaServerRecord?): LinkedUserProfileItem =
+        LinkedUserProfileItem(
             userId = id,
             serverId = serverId,
             serverName = server?.name?.normalizedDisplayName(),

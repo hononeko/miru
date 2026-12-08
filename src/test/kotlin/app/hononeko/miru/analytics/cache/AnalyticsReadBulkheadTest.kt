@@ -112,7 +112,7 @@ class AnalyticsReadBulkheadTest :
                 )
 
             val response =
-                app.hononeko.miru.analytics.http.HeatmapStatsResponse(
+                app.hononeko.miru.analytics.service.HeatmapStats(
                     range = "30d",
                     totalPlays = 0L,
                     totalWatchDurationSec = 0L,

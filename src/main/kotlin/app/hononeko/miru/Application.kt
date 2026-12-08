@@ -31,6 +31,7 @@ import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.domain.error.MiruError
@@ -163,7 +164,6 @@ import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopping
 import io.ktor.server.application.install
-import io.ktor.server.config.ApplicationConfig
 import io.ktor.server.engine.EmbeddedServer
 import io.ktor.server.engine.connector
 import io.ktor.server.engine.embeddedServer
@@ -213,12 +213,8 @@ internal const val NETTY_SHUTDOWN_TIMEOUT_MS = 3_000L
 /** Default request body size limit enforced on JSON and general API endpoints (64 KiB). */
 const val DEFAULT_JSON_BODY_LIMIT_BYTES: Long = 64L * 1024L
 
-val MiruJson: Json =
-    Json {
-        ignoreUnknownKeys = true
-        encodeDefaults = true
-        explicitNulls = false
-    }
+val MiruJson: Json
+    get() = app.hononeko.miru.domain.MiruJson
 
 fun main(args: Array<String>) {
     SLF4JBridgeHandler.removeHandlersForRootLogger()
@@ -1433,7 +1429,7 @@ internal fun createMetricsRuntime(
 }
 
 private fun loadStartupConfig(): AppConfig {
-    val hoconConfig = ApplicationConfig("application.conf")
+    val hoconConfig = ConfigSource.fromClasspathResource("application.conf")
     val appConfig =
         AppConfigLoader
             .load(env = System.getenv(), hocon = hoconConfig)

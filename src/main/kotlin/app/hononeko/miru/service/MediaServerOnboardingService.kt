@@ -15,9 +15,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ConnectMediaServerRequest
-import app.hononeko.miru.http.ConnectMediaServerResponse
-import app.hononeko.miru.persistence.isUniqueConstraintViolation
+import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -200,7 +198,7 @@ class MediaServerOnboardingService(
                                 updatedAtMs = nowMs,
                             ),
                         ).mapLeft { err ->
-                            if (explicitSlug != null && isUniqueConstraintViolation(err.cause)) {
+                            if (explicitSlug != null && isUniqueConstraintError(err)) {
                                 MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
                             } else {
                                 err
@@ -212,7 +210,7 @@ class MediaServerOnboardingService(
                         mediaServerRepository
                             .updateSlug(savedRecord.id, explicitSlug, nowMs)
                             .mapLeft { err ->
-                                if (isUniqueConstraintViolation(err.cause)) {
+                                if (isUniqueConstraintError(err)) {
                                     MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
                                 } else {
                                     err
@@ -235,8 +233,8 @@ class MediaServerOnboardingService(
 
     suspend fun connectServer(
         principal: MiruPrincipal,
-        request: ConnectMediaServerRequest,
-    ): Either<MiruError, ConnectMediaServerResponse> =
+        request: ConnectMediaServerCommand,
+    ): Either<MiruError, ConnectMediaServerResult> =
         either {
             probeRateLimiter.checkAndRecord(MANUAL_CONNECT_SCOPE, principal.accountId).bind()
             val validated = validateConnectRequest(request).bind()
@@ -310,7 +308,7 @@ class MediaServerOnboardingService(
                 activated.hotReloaded,
             )
 
-            ConnectMediaServerResponse(
+            ConnectMediaServerResult(
                 serverId = activated.record.id,
                 slug = activated.record.slug,
                 serverName = activated.record.name,
@@ -323,7 +321,7 @@ class MediaServerOnboardingService(
             )
         }
 
-    private fun validateConnectRequest(request: ConnectMediaServerRequest): Either<MiruError.ValidationError, ValidatedConnectInput> =
+    private fun validateConnectRequest(request: ConnectMediaServerCommand): Either<MiruError.ValidationError, ValidatedConnectInput> =
         either {
             val errors = linkedMapOf<String, String>()
             val supportedTypes = mediaServerRegistry.supportedServerTypes()

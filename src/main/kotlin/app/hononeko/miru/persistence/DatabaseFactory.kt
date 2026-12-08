@@ -318,11 +318,7 @@ object DatabaseFactory {
             addDataSourceProperty("mmap_size", SQLITE_MMAP_SIZE_BYTES)
         }
 
-    internal fun isInMemorySqlite(path: String): Boolean {
-        val normalized = path.trim().lowercase()
-        return normalized == ":memory:" ||
-            (normalized.startsWith("file:") && (normalized.contains("mode=memory") || normalized.contains(":memory:")))
-    }
+    internal fun isInMemorySqlite(path: String): Boolean = DatabaseConfig.Sqlite.isInMemoryPath(path)
 
     private fun ensureSqliteParentDirectory(path: String) {
         val trimmed = path.trim()

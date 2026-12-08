@@ -1,6 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.service.MediaServerStatusService
@@ -53,7 +53,7 @@ internal class ServerStatusFrames(
                 },
                 ifRight = { it },
             )
-        return filterByServerId(response.servers, serverId)
+        return filterByServerId(response.servers.map { it.toDto() }, serverId)
     }
 
     suspend fun resolveVisibleServers(
@@ -81,7 +81,7 @@ internal class ServerStatusFrames(
 
     private suspend fun buildSnapshot(): ServerStatusSnapshot? =
         try {
-            val servers = mediaServerStatusService.listPublicServers().servers
+            val servers = mediaServerStatusService.listPublicServers().servers.map { it.toDto() }
             ServerStatusSnapshot(servers = servers, adminEvent = encodeEvent(servers))
         } catch (e: CancellationException) {
             throw e

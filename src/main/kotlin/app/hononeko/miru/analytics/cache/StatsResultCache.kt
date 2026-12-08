@@ -1,16 +1,16 @@
 package app.hononeko.miru.analytics.cache
 
-import app.hononeko.miru.MiruJson
-import app.hononeko.miru.analytics.http.ClientStatsResponse
-import app.hononeko.miru.analytics.http.HeatmapStatsResponse
-import app.hononeko.miru.analytics.http.OverviewStatsResponse
-import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
-import app.hononeko.miru.analytics.http.UserStatsResponse
-import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.ClientStats
+import app.hononeko.miru.analytics.service.HeatmapStats
+import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.TranscodeCausesStats
+import app.hononeko.miru.analytics.service.UserStats
+import app.hononeko.miru.analytics.service.WrappedStats
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.LibraryStorageRoiResponse
-import app.hononeko.miru.http.SectionStorageRoiResponse
+import app.hononeko.miru.library.LibraryStorageRoi as LibraryStorageRoiResult
+import app.hononeko.miru.library.SectionStorageRoi as SectionStorageRoiResult
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
@@ -147,49 +147,49 @@ sealed class StatsCacheEndpoint<T : Any>(
 
     override fun toString(): String = label
 
-    object Overview : StatsCacheEndpoint<OverviewStatsResponse>(
+    object Overview : StatsCacheEndpoint<OverviewStats>(
         "overview",
-        OverviewStatsResponse::class.java,
-        OverviewStatsResponse.serializer(),
+        OverviewStats::class.java,
+        OverviewStats.serializer(),
     )
 
-    object User : StatsCacheEndpoint<UserStatsResponse>("user", UserStatsResponse::class.java, UserStatsResponse.serializer())
+    object User : StatsCacheEndpoint<UserStats>("user", UserStats::class.java, UserStats.serializer())
 
-    object Heatmap : StatsCacheEndpoint<HeatmapStatsResponse>(
+    object Heatmap : StatsCacheEndpoint<HeatmapStats>(
         "heatmap",
-        HeatmapStatsResponse::class.java,
-        HeatmapStatsResponse.serializer(),
+        HeatmapStats::class.java,
+        HeatmapStats.serializer(),
     )
 
-    object Clients : StatsCacheEndpoint<ClientStatsResponse>(
+    object Clients : StatsCacheEndpoint<ClientStats>(
         "clients",
-        ClientStatsResponse::class.java,
-        ClientStatsResponse.serializer(),
+        ClientStats::class.java,
+        ClientStats.serializer(),
     )
 
-    object TranscodeCauses : StatsCacheEndpoint<TranscodeCausesStatsResponse>(
+    object TranscodeCauses : StatsCacheEndpoint<TranscodeCausesStats>(
         "transcode_causes",
-        TranscodeCausesStatsResponse::class.java,
-        TranscodeCausesStatsResponse.serializer(),
+        TranscodeCausesStats::class.java,
+        TranscodeCausesStats.serializer(),
     )
 
-    object Wrapped : StatsCacheEndpoint<WrappedStatsResponse>(
+    object Wrapped : StatsCacheEndpoint<WrappedStats>(
         "wrapped",
-        WrappedStatsResponse::class.java,
-        WrappedStatsResponse.serializer(),
+        WrappedStats::class.java,
+        WrappedStats.serializer(),
     )
 
-    object LibraryStorageRoi : StatsCacheEndpoint<LibraryStorageRoiResponse>(
+    object LibraryStorageRoi : StatsCacheEndpoint<LibraryStorageRoiResult>(
         "library_storage_roi",
-        LibraryStorageRoiResponse::class.java,
-        LibraryStorageRoiResponse.serializer(),
+        LibraryStorageRoiResult::class.java,
+        LibraryStorageRoiResult.serializer(),
         isLibraryBacked = true,
     )
 
-    object SectionStorageRoi : StatsCacheEndpoint<SectionStorageRoiResponse>(
+    object SectionStorageRoi : StatsCacheEndpoint<SectionStorageRoiResult>(
         "section_storage_roi",
-        SectionStorageRoiResponse::class.java,
-        SectionStorageRoiResponse.serializer(),
+        SectionStorageRoiResult::class.java,
+        SectionStorageRoiResult.serializer(),
         isLibraryBacked = true,
     )
 }

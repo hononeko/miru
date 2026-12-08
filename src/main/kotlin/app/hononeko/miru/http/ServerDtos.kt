@@ -1,6 +1,15 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.service.AdminServerStatus
+import app.hononeko.miru.service.AdminServersListResult
+import app.hononeko.miru.service.ConnectMediaServerCommand
+import app.hononeko.miru.service.ConnectMediaServerResult
+import app.hononeko.miru.service.DisconnectServerResult
+import app.hononeko.miru.service.MediaServerSummary
+import app.hononeko.miru.service.MediaServersListResult
+import app.hononeko.miru.service.RemoveServerResult
+import app.hononeko.miru.service.ServerDataSummary
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -116,3 +125,104 @@ data class RemoveServerResponse(
     val deletedUsers: Long,
     val deletedLibraries: Long,
 )
+
+internal fun MediaServerSummary.toDto(): MediaServerSummaryDto =
+    MediaServerSummaryDto(
+        id = id,
+        slug = slug,
+        name = name,
+        serverType = serverType,
+        configured = configured,
+        reachable = reachable,
+        websocketEnabled = websocketEnabled,
+        websocketState = websocketState,
+        externalUrl = externalUrl,
+    )
+
+internal fun MediaServersListResult.toResponse(): MediaServersResponse =
+    MediaServersResponse(servers = servers.map { it.toDto() })
+
+internal fun ServerDataSummary.toDto(): ServerDataSummaryDto =
+    ServerDataSummaryDto(
+        plays = plays,
+        users = users,
+        libraries = libraries,
+    )
+
+internal fun AdminServerStatus.toDto(): AdminServerStatusDto =
+    AdminServerStatusDto(
+        id = id,
+        slug = slug,
+        name = name,
+        serverType = serverType,
+        configured = configured,
+        credentialSource = credentialSource,
+        envManaged = envManaged,
+        envKey = envKey,
+        machineId = machineId,
+        baseUrl = baseUrl,
+        externalUrl = externalUrl,
+        pollIntervalSeconds = pollIntervalSeconds,
+        reachable = reachable,
+        websocketEnabled = websocketEnabled,
+        websocketState = websocketState,
+        statusMessage = statusMessage,
+        lastCheckedAtMs = lastCheckedAtMs,
+        canDisconnect = canDisconnect,
+        canRemove = canRemove,
+        dataSummary = dataSummary?.toDto(),
+        tautulliBasePath = tautulliBasePath,
+    )
+
+internal fun AdminServersListResult.toResponse(): AdminServersResponse =
+    AdminServersResponse(
+        servers = servers.map { it.toDto() },
+        maxServers = maxServers,
+        activeCount = activeCount,
+        encryptionKeyConfigured = encryptionKeyConfigured,
+    )
+
+internal fun ConnectMediaServerRequest.toCommand(): ConnectMediaServerCommand =
+    ConnectMediaServerCommand(
+        serverType = serverType,
+        baseUrl = baseUrl,
+        token = token,
+        externalUrl = externalUrl,
+        slug = slug,
+        name = name,
+    )
+
+internal fun ConnectMediaServerResult.toResponse(): ConnectMediaServerResponse =
+    ConnectMediaServerResponse(
+        serverId = serverId,
+        slug = slug,
+        serverName = serverName,
+        serverType = serverType,
+        machineId = machineId,
+        baseUrl = baseUrl,
+        externalUrl = externalUrl,
+        hotReloaded = hotReloaded,
+        reachable = reachable,
+    )
+
+internal fun DisconnectServerResult.toResponse(): DisconnectServerResponse =
+    DisconnectServerResponse(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        disconnected = disconnected,
+        closedSessions = closedSessions,
+        credentialRevoked = credentialRevoked,
+        revocationNotice = revocationNotice,
+    )
+
+internal fun RemoveServerResult.toResponse(): RemoveServerResponse =
+    RemoveServerResponse(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        removed = removed,
+        deletedPlays = deletedPlays,
+        deletedUsers = deletedUsers,
+        deletedLibraries = deletedLibraries,
+    )

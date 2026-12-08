@@ -6,7 +6,6 @@ import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
@@ -94,7 +93,7 @@ class WrappedStatsService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, WrappedStatsResponse> =
+    ): Either<MiruError, WrappedStats> =
         scopeSupport.cachedStats(
             endpoint = "wrapped",
             range = "year",
@@ -111,7 +110,7 @@ class WrappedStatsService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<WrappedStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<WrappedStats>> =
         scopeSupport.cachedStatsEncoded(
             endpoint = "wrapped",
             range = "year",
@@ -129,7 +128,7 @@ class WrappedStatsService(
         serverId: String?,
         tzRaw: String?,
         generation: Long,
-    ): Either<MiruError, StatsCacheKey<WrappedStatsResponse>> =
+    ): Either<MiruError, StatsCacheKey<WrappedStats>> =
         either {
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
@@ -170,7 +169,7 @@ class WrappedStatsService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, WrappedStatsResponse> =
+    ): Either<MiruError, WrappedStats> =
         either {
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
@@ -310,7 +309,7 @@ class WrappedStatsService(
                     ?.takeIf { it.isNotEmpty() }
 
             val includeViewerCounts = scopedUserIds == null && principal.isAdmin()
-            WrappedStatsResponse(
+            WrappedStats(
                 year = year,
                 userId = resolvedViewer?.canonicalId,
                 accountId = resolvedViewer?.accountId,

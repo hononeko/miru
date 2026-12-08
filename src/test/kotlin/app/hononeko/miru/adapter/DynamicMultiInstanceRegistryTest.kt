@@ -15,7 +15,7 @@ import app.hononeko.miru.config.DeclaredMediaServerConfig
 import app.hononeko.miru.config.MediaServersConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ConnectMediaServerRequest
+import app.hononeko.miru.service.ConnectMediaServerCommand
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
@@ -268,7 +268,7 @@ class DynamicMultiInstanceRegistryTest :
                     harness.onboardingService
                         .connectServer(
                             TEST_ADMIN,
-                            ConnectMediaServerRequest(
+                            ConnectMediaServerCommand(
                                 serverType = "plex",
                                 baseUrl = "http://192.168.10.12:32400",
                                 token = "tok-plex-2",
@@ -282,7 +282,7 @@ class DynamicMultiInstanceRegistryTest :
                     harness.onboardingService
                         .connectServer(
                             TEST_ADMIN,
-                            ConnectMediaServerRequest(
+                            ConnectMediaServerCommand(
                                 serverType = "jellyfin",
                                 baseUrl = "http://192.168.10.22:8096",
                                 token = "tok-jf-2",
@@ -350,7 +350,7 @@ class DynamicMultiInstanceRegistryTest :
                     harness.onboardingService
                         .connectServer(
                             TEST_ADMIN,
-                            ConnectMediaServerRequest(
+                            ConnectMediaServerCommand(
                                 serverType = "plex",
                                 baseUrl = "http://192.168.10.11:32400",
                                 token = "tok-plex-1",
@@ -410,7 +410,7 @@ class DynamicMultiInstanceRegistryTest :
                 harness.onboardingService
                     .connectServer(
                         TEST_ADMIN,
-                        ConnectMediaServerRequest("plex", "http://192.168.10.12:32400", "tok-2"),
+                        ConnectMediaServerCommand("plex", "http://192.168.10.12:32400", "tok-2"),
                     ).shouldBeRight()
                 harness.registry.runtimes shouldHaveSize 2
 
@@ -419,7 +419,7 @@ class DynamicMultiInstanceRegistryTest :
                     harness.onboardingService
                         .connectServer(
                             TEST_ADMIN,
-                            ConnectMediaServerRequest("plex", "http://192.168.10.13:32400", "tok-3"),
+                            ConnectMediaServerCommand("plex", "http://192.168.10.13:32400", "tok-3"),
                         ).shouldBeLeft()
                         .shouldBeInstanceOf<MiruError.Conflict>()
                 capErr.message shouldContain "MIRU_MAX_MEDIA_SERVERS"
@@ -429,7 +429,7 @@ class DynamicMultiInstanceRegistryTest :
                     harness.onboardingService
                         .connectServer(
                             TEST_ADMIN,
-                            ConnectMediaServerRequest("plex", "http://192.168.10.12:32400", "tok-2"),
+                            ConnectMediaServerCommand("plex", "http://192.168.10.12:32400", "tok-2"),
                         ).shouldBeRight()
                 reconnected.machineId shouldBe "mach-plex-2"
                 harness.registry.runtimes shouldHaveSize 2

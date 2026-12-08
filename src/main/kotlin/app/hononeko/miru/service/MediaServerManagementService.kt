@@ -7,10 +7,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.AdminServerStatusDto
-import app.hononeko.miru.http.DisconnectServerResponse
-import app.hononeko.miru.http.RemoveServerResponse
-import app.hononeko.miru.persistence.isUniqueConstraintViolation
+import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
@@ -46,7 +43,7 @@ class MediaServerManagementService(
     suspend fun disconnectServer(
         principal: MiruPrincipal,
         serverId: String,
-    ): Either<MiruError, DisconnectServerResponse> =
+    ): Either<MiruError, DisconnectServerResult> =
         either {
             val trimmedId = validateServerId(serverId).bind()
             val record =
@@ -102,7 +99,7 @@ class MediaServerManagementService(
                 revocation.revoked,
             )
 
-            DisconnectServerResponse(
+            DisconnectServerResult(
                 serverId = record.id,
                 serverName = record.name,
                 serverType = record.serverType.lowercase(),
@@ -116,7 +113,7 @@ class MediaServerManagementService(
     suspend fun removeServer(
         principal: MiruPrincipal,
         serverId: String,
-    ): Either<MiruError, RemoveServerResponse> =
+    ): Either<MiruError, RemoveServerResult> =
         either {
             val trimmedId = validateServerId(serverId).bind()
             val record =
@@ -156,7 +153,7 @@ class MediaServerManagementService(
                 counts.libraries,
             )
 
-            RemoveServerResponse(
+            RemoveServerResult(
                 serverId = record.id,
                 serverName = record.name,
                 serverType = record.serverType.lowercase(),
@@ -171,7 +168,7 @@ class MediaServerManagementService(
         principal: MiruPrincipal,
         serverId: String,
         externalUrl: String?,
-    ): Either<MiruError, AdminServerStatusDto> =
+    ): Either<MiruError, AdminServerStatus> =
         updateServer(
             principal = principal,
             serverId = serverId,
@@ -185,7 +182,7 @@ class MediaServerManagementService(
         externalUrl: ExternalUrlUpdate = ExternalUrlUpdate.Unchanged,
         slug: SlugUpdate = SlugUpdate.Unchanged,
         name: NameUpdate = NameUpdate.Unchanged,
-    ): Either<MiruError, AdminServerStatusDto> =
+    ): Either<MiruError, AdminServerStatus> =
         either {
             val trimmedId = validateServerId(serverId).bind()
             val validatedExternalUrl =
@@ -240,7 +237,7 @@ class MediaServerManagementService(
                         name = validatedName,
                         updatedAtMs = clock(),
                     ).mapLeft { err ->
-                        if (validatedSlug is SlugUpdate.Set && isUniqueConstraintViolation(err.cause)) {
+                        if (validatedSlug is SlugUpdate.Set && isUniqueConstraintError(err)) {
                             MiruError.Conflict("Slug '${validatedSlug.value}' is already in use by another media server")
                         } else {
                             err

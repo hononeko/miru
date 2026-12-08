@@ -1,6 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.session.SessionEvent
@@ -80,7 +80,7 @@ private suspend fun buildSessionEventFrame(
                 logger.warn("Failed to map SSE session event '{}': {}", event.key, error.message)
                 return null
             },
-            ifRight = { it },
+            ifRight = { it.toDto() },
         )
     val sseEvent =
         when (event) {

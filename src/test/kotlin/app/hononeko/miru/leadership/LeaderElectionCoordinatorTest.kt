@@ -30,9 +30,9 @@ import app.hononeko.miru.ensureSseShutdownJob
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.OverviewStats
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
@@ -634,7 +634,7 @@ class LeaderElectionCoordinatorTest :
                     nowMs = now,
                 ) {
                     Either.Right(
-                        OverviewStatsResponse(
+                        OverviewStats(
                             range = "all",
                             fromMs = null,
                             totalPlays = 1,
@@ -644,7 +644,7 @@ class LeaderElectionCoordinatorTest :
                             topMovies = emptyList(),
                             topShows = emptyList(),
                             decisionBreakdown =
-                                DecisionBreakdownDto(
+                                DecisionBreakdown(
                                     directPlay = 1,
                                     directStream = 0,
                                     transcode = 0,

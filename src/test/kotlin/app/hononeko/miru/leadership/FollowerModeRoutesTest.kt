@@ -25,9 +25,9 @@ import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.OverviewStats
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createTautulliImporterService
@@ -238,10 +238,10 @@ class FollowerModeRoutesTest :
                         metric = AnalyticsMetric.PLAYS,
                         utcDay = 1L,
                     )
-                val computeStats: suspend () -> arrow.core.Either<app.hononeko.miru.domain.error.MiruError, OverviewStatsResponse> = {
+                val computeStats: suspend () -> arrow.core.Either<app.hononeko.miru.domain.error.MiruError, OverviewStats> = {
                     val count = computations.incrementAndGet()
                     arrow.core.Either.Right(
-                        OverviewStatsResponse(
+                        OverviewStats(
                             range = "7d",
                             fromMs = null,
                             totalPlays = count.toLong(),
@@ -251,7 +251,7 @@ class FollowerModeRoutesTest :
                             topMovies = emptyList(),
                             topShows = emptyList(),
                             decisionBreakdown =
-                                DecisionBreakdownDto(
+                                DecisionBreakdown(
                                     directPlay = count.toLong(),
                                     directStream = 0L,
                                     transcode = 0L,

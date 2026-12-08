@@ -1,14 +1,14 @@
 package app.hononeko.miru.analytics.cache
 
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.HeatmapStatsResponse
-import app.hononeko.miru.analytics.http.OverviewStatsResponse
-import app.hononeko.miru.analytics.http.TopMediaStatDto
-import app.hononeko.miru.analytics.http.WrappedStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.HeatmapStats
+import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.TopMediaStat
+import app.hononeko.miru.analytics.service.WrappedStats
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.LibraryStorageRoiResponse
-import app.hononeko.miru.http.SectionStorageRoiResponse
+import app.hononeko.miru.library.LibraryStorageRoi
+import app.hononeko.miru.library.SectionStorageRoi
 import app.hononeko.miru.http.acceptsGzipEncoding
 import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -44,7 +44,7 @@ import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
 
 private val EMPTY_DECISIONS =
-    DecisionBreakdownDto(
+    DecisionBreakdown(
         directPlay = 0L,
         directStream = 0L,
         transcode = 0L,
@@ -59,14 +59,14 @@ private val EMPTY_DECISIONS =
 private fun overview(
     totalPlays: Long,
     titles: List<String> = emptyList(),
-): OverviewStatsResponse =
-    OverviewStatsResponse(
+): OverviewStats =
+    OverviewStats(
         range = "all",
         totalPlays = totalPlays,
         totalWatchDurationSec = 0L,
         activeUsers = 0,
         playsPerDay = emptyList(),
-        topMovies = titles.map { TopMediaStatDto(ratingKey = it, title = it, playCount = 1L, watchDurationSec = 1L) },
+        topMovies = titles.map { TopMediaStat(ratingKey = it, title = it, playCount = 1L, watchDurationSec = 1L) },
         topShows = emptyList(),
         decisionBreakdown = EMPTY_DECISIONS,
     )
@@ -78,7 +78,7 @@ private fun overviewKey(
     period: String = "all",
     utcDay: Long? = null,
     viewerId: String? = null,
-): StatsCacheKey<OverviewStatsResponse> =
+): StatsCacheKey<OverviewStats> =
     StatsCacheKey(
         generation = generation,
         endpoint = StatsCacheEndpoint.Overview,
@@ -90,8 +90,8 @@ private fun overviewKey(
         utcDay = utcDay,
     )
 
-private fun libraryRoi(playCount: Long): LibraryStorageRoiResponse =
-    LibraryStorageRoiResponse(
+private fun libraryRoi(playCount: Long): LibraryStorageRoi =
+    LibraryStorageRoi(
         range = "90d",
         totalSizeBytes = 1_000L,
         itemCount = 1,
@@ -108,8 +108,8 @@ private fun libraryRoi(playCount: Long): LibraryStorageRoiResponse =
 private fun sectionRoi(
     serverId: String,
     playCount: Long,
-): SectionStorageRoiResponse =
-    SectionStorageRoiResponse(
+): SectionStorageRoi =
+    SectionStorageRoi(
         range = "all",
         serverId = serverId,
         sectionKey = "sec-1",
@@ -130,7 +130,7 @@ private fun libraryRoiKey(
     generation: Long = 0L,
     serverId: String? = null,
     period: String = "90d",
-): StatsCacheKey<LibraryStorageRoiResponse> =
+): StatsCacheKey<LibraryStorageRoi> =
     StatsCacheKey(
         generation = generation,
         endpoint = StatsCacheEndpoint.LibraryStorageRoi,
@@ -145,7 +145,7 @@ private fun libraryRoiKey(
 private fun sectionRoiKey(
     generation: Long = 0L,
     serverId: String,
-): StatsCacheKey<SectionStorageRoiResponse> =
+): StatsCacheKey<SectionStorageRoi> =
     StatsCacheKey(
         generation = generation,
         endpoint = StatsCacheEndpoint.SectionStorageRoi,
@@ -158,8 +158,8 @@ private fun sectionRoiKey(
         variant = "sec-1",
     )
 
-private fun wrappedPayload(totalPlays: Long): WrappedStatsResponse =
-    WrappedStatsResponse(
+private fun wrappedPayload(totalPlays: Long): WrappedStats =
+    WrappedStats(
         year = 2026,
         totalPlays = totalPlays,
         totalWatchDurationSec = 0L,
@@ -182,7 +182,7 @@ private fun wrappedKey(
     generation: Long = 0L,
     serverId: String? = null,
     scopedUserIds: Set<String>? = null,
-): StatsCacheKey<WrappedStatsResponse> =
+): StatsCacheKey<WrappedStats> =
     StatsCacheKey(
         generation = generation,
         endpoint = StatsCacheEndpoint.Wrapped,
@@ -198,7 +198,7 @@ private fun heatmapKey(
     generation: Long = 0L,
     serverId: String? = null,
     scopedUserIds: Set<String>? = null,
-): StatsCacheKey<HeatmapStatsResponse> =
+): StatsCacheKey<HeatmapStats> =
     StatsCacheKey(
         generation = generation,
         endpoint = StatsCacheEndpoint.Heatmap,
@@ -336,7 +336,7 @@ class StatsResultCacheTest :
                 StatsResultCache(
                     maxBytes = 100L,
                     maxEntryBytes = 60L,
-                    weigher = { _, value -> (value as OverviewStatsResponse).totalPlays },
+                    weigher = { _, value -> (value as OverviewStats).totalPlays },
                 )
             val sized = { weight: Long -> suspend { Either.Right(overview(totalPlays = weight)) } }
 
@@ -400,14 +400,14 @@ class StatsResultCacheTest :
                 cache
                     .getOrComputeEncoded(overviewKey(), nowMs = 0L, compute = compute)
                     .shouldBeRight()
-                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
             first.payload.isCompressed shouldBe true
 
             val second =
                 cache
                     .getOrComputeEncoded(overviewKey(), nowMs = 10L, compute = compute)
                     .shouldBeRight()
-                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+                    .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
             second.payload shouldBeSameInstanceAs first.payload
             computations.get() shouldBe 1
 
@@ -416,7 +416,7 @@ class StatsResultCacheTest :
                 disabled
                     .getOrComputeEncoded(overviewKey(), nowMs = 0L, compute = compute)
                     .shouldBeRight()
-                    .shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStatsResponse>>()
+                    .shouldBeInstanceOf<StatsHttpResponse.Direct<OverviewStats>>()
             direct.value.totalPlays shouldBe 2L
         }
 
@@ -715,7 +715,7 @@ class StatsResultCacheTest :
                             computes.incrementAndGet()
                             Either.Right(overview(totalPlays = 10L, titles = (1..40).map { "Movie $it" }))
                         }.shouldBeRight()
-                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
                 initial.payload.isCompressed.shouldBeTrue()
                 computes.get() shouldBe 1
 
@@ -733,14 +733,14 @@ class StatsResultCacheTest :
                             allowRefreshFinish.await()
                             Either.Right(overview(totalPlays = 11L, titles = (1..40).map { "Movie $it" }))
                         }.shouldBeRight()
-                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
                 val stale2 =
                     cache
                         .getOrComputeEncoded(key.copy(generation = cache.currentGeneration()), nowMs = now.get()) {
                             computes.incrementAndGet()
                             Either.Right(overview(totalPlays = 999L))
                         }.shouldBeRight()
-                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStatsResponse>>()
+                        .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<OverviewStats>>()
 
                 stale1.payload shouldBeSameInstanceAs initial.payload
                 stale2.payload shouldBeSameInstanceAs initial.payload

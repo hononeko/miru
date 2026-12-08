@@ -7,11 +7,6 @@ import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.AdminServerStatusDto
-import app.hononeko.miru.http.AdminServersResponse
-import app.hononeko.miru.http.MediaServerSummaryDto
-import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.http.ServerDataSummaryDto
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.ServerDataCounts
@@ -30,29 +25,29 @@ class MediaServerStatusService(
     private val encryptionKey: String? = null,
     private val tautulliCompatEnabled: Boolean = false,
 ) {
-    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersResponse> {
+    suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersListResult> {
         if (principal.isAdmin()) {
             return Either.Right(listPublicServers())
         }
         if (principal.linkedMediaUserIds.isEmpty()) {
-            return Either.Right(MediaServersResponse(servers = emptyList()))
+            return Either.Right(MediaServersListResult(servers = emptyList()))
         }
-        val repo = userRepository ?: return Either.Right(MediaServersResponse(servers = emptyList()))
+        val repo = userRepository ?: return Either.Right(MediaServersListResult(servers = emptyList()))
         return either {
             val linkedUsers = repo.findByIds(principal.linkedMediaUserIds).bind()
             val allowedServerIds = linkedUsers.map { it.serverId }.toSet()
             if (allowedServerIds.isEmpty()) {
-                MediaServersResponse(servers = emptyList())
+                MediaServersListResult(servers = emptyList())
             } else {
                 listPublicServers(allowedServerIds = allowedServerIds)
             }
         }
     }
 
-    suspend fun listPublicServers(allowedServerIds: Set<String>? = null): MediaServersResponse {
+    suspend fun listPublicServers(allowedServerIds: Set<String>? = null): MediaServersListResult {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val matchedIds = linkedSetOf<String>()
-        val summaries = mutableListOf<MediaServerSummaryDto>()
+        val summaries = mutableListOf<MediaServerSummary>()
 
         for (runtime in mediaServerRegistry.runtimes) {
             val matchedRecord =
@@ -77,7 +72,7 @@ class MediaServerStatusService(
                     false
                 }
             summaries +=
-                MediaServerSummaryDto(
+                MediaServerSummary(
                     id = resolvedId ?: runtime.runtimeKey,
                     slug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug(),
                     name = matchedRecord?.name ?: runtime.configuredEnvName() ?: runtime.displayName,
@@ -93,7 +88,7 @@ class MediaServerStatusService(
         for (record in dbServers) {
             if (record.id !in matchedIds && (allowedServerIds == null || record.id in allowedServerIds)) {
                 summaries +=
-                    MediaServerSummaryDto(
+                    MediaServerSummary(
                         id = record.id,
                         slug = record.slug.takeIf { it.isNotBlank() },
                         name = record.name,
@@ -107,14 +102,14 @@ class MediaServerStatusService(
             }
         }
 
-        return MediaServersResponse(servers = summaries)
+        return MediaServersListResult(servers = summaries)
     }
 
-    suspend fun listAdminServers(): AdminServersResponse {
+    suspend fun listAdminServers(): AdminServersListResult {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val dataCounts = mediaServerRepository.countAllServerData().getOrNull().orEmpty()
         val matchedIds = linkedSetOf<String>()
-        val items = mutableListOf<AdminServerStatusDto>()
+        val items = mutableListOf<AdminServerStatus>()
 
         for (runtime in mediaServerRegistry.runtimes) {
             val matchedRecord =
@@ -134,7 +129,7 @@ class MediaServerStatusService(
         }
 
         val activeCount = mediaServerRegistry.activeServerCount(dbServers)
-        return AdminServersResponse(
+        return AdminServersListResult(
             servers = items,
             maxServers = mediaServerRegistry.maxServers,
             activeCount = activeCount,
@@ -142,7 +137,7 @@ class MediaServerStatusService(
         )
     }
 
-    suspend fun adminServerStatus(serverId: String): AdminServerStatusDto? {
+    suspend fun adminServerStatus(serverId: String): AdminServerStatus? {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val record = dbServers.firstOrNull { it.id == serverId } ?: return null
         val counts = mediaServerRepository.countServerData(serverId).getOrNull() ?: ServerDataCounts()
@@ -165,7 +160,7 @@ class MediaServerStatusService(
         matchedRecord: MediaServerRecord?,
         resolvedId: String?,
         dataCounts: Map<String, ServerDataCounts>,
-    ): AdminServerStatusDto {
+    ): AdminServerStatus {
         val configured = runtime.isConfigured()
         val credentialSource = resolveCredentialSource(runtime, matchedRecord)
         val baseUrl = runtime.currentBaseUrl() ?: matchedRecord?.baseUrl
@@ -191,7 +186,7 @@ class MediaServerStatusService(
         val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
 
         val resolvedSlug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug()
-        return AdminServerStatusDto(
+        return AdminServerStatus(
             id = resolvedId,
             slug = resolvedSlug,
             name = serverName,
@@ -243,13 +238,13 @@ class MediaServerStatusService(
     private fun buildUnmatchedAdminStatus(
         record: MediaServerRecord,
         dataCounts: Map<String, ServerDataCounts>,
-    ): AdminServerStatusDto {
+    ): AdminServerStatus {
         val rawEnvKey = mediaServerRegistry.envKeyForRecord(record)
         val envManaged = rawEnvKey != null
         val envKey = rawEnvKey?.takeUnless { it == "ENV" }
         val hasStoredToken = !record.encryptedToken.isNullOrBlank()
         val resolvedSlug = record.slug.takeIf { it.isNotBlank() }
-        return AdminServerStatusDto(
+        return AdminServerStatus(
             id = record.id,
             slug = resolvedSlug,
             name = record.name,
@@ -289,8 +284,8 @@ class MediaServerStatusService(
         return "/tautulli/$ref"
     }
 
-    private fun ServerDataCounts.toSummaryDto(): ServerDataSummaryDto =
-        ServerDataSummaryDto(plays = plays, users = users, libraries = libraries)
+    private fun ServerDataCounts.toSummaryDto(): ServerDataSummary =
+        ServerDataSummary(plays = plays, users = users, libraries = libraries)
 
     private fun resolveCredentialSource(
         runtime: ManagedMediaServerRuntime,

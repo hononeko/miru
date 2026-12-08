@@ -2,26 +2,15 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.LibraryBreakdownDto
+import app.hononeko.miru.analytics.service.DecisionBreakdown
+import app.hononeko.miru.analytics.service.LibraryBreakdown
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ActiveStreamDto
-import app.hononeko.miru.http.ActiveStreamsResponse
-import app.hononeko.miru.http.StreamMediaDto
-import app.hononeko.miru.http.StreamPlayerDto
-import app.hononeko.miru.http.StreamTechnicalDto
-import app.hononeko.miru.http.StreamUserDto
-import app.hononeko.miru.http.UserDetailResponse
-import app.hononeko.miru.http.UserRecentPlayDto
-import app.hononeko.miru.http.UserSummaryDto
-import app.hononeko.miru.http.UserUsageStatDto
-import app.hononeko.miru.http.UsersListResponse
-import app.hononeko.miru.http.buildThumbUrl
-import app.hononeko.miru.http.normalizedDisplayName
+import app.hononeko.miru.domain.buildThumbUrl
+import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
@@ -85,11 +74,11 @@ class StreamsAndUsersService(
     suspend fun listActiveStreams(
         principal: MiruPrincipal,
         serverId: String? = null,
-    ): Either<MiruError, ActiveStreamsResponse> =
+    ): Either<MiruError, ActiveStreamsResult> =
         either {
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
-                return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = null)
+                return@either ActiveStreamsResult(streams = emptyList(), totalCount = 0, serverName = null)
             }
 
             val dbSnapshot =
@@ -177,7 +166,7 @@ class StreamsAndUsersService(
                 }
 
             if (dbSnapshot.sessions.isEmpty()) {
-                return@either ActiveStreamsResponse(streams = emptyList(), totalCount = 0, serverName = serverName)
+                return@either ActiveStreamsResult(streams = emptyList(), totalCount = 0, serverName = serverName)
             }
 
             val liveTechByKey = liveTechnicalProvider()
@@ -190,13 +179,13 @@ class StreamsAndUsersService(
                         server = serversById[session.serverId],
                     )
                 }
-            ActiveStreamsResponse(streams = streams, totalCount = streams.size, serverName = serverName)
+            ActiveStreamsResult(streams = streams, totalCount = streams.size, serverName = serverName)
         }
 
     suspend fun toActiveStreamDto(
         session: ActiveSessionRecord,
         liveTechOverride: StreamTechnicalInfo? = null,
-    ): Either<MiruError, ActiveStreamDto> =
+    ): Either<MiruError, ActiveStreamItem> =
         either {
             val identity =
                 identityCache?.get(session.userId)
@@ -217,7 +206,7 @@ class StreamsAndUsersService(
         identity: ResolvedMediaUserIdentity?,
         liveTech: StreamTechnicalInfo?,
         server: MediaServerRecord? = null,
-    ): ActiveStreamDto {
+    ): ActiveStreamItem {
         val user = identity?.user
         val durationMs = session.media.durationMs
         val progressPercent =
@@ -227,21 +216,21 @@ class StreamsAndUsersService(
                 0.0
             }
 
-        return ActiveStreamDto(
+        return ActiveStreamItem(
             serverId = session.serverId,
             serverName = server?.name?.normalizedDisplayName(),
             serverType = server?.serverType?.lowercase(),
             sessionKey = session.sessionKey,
             sessionId = session.sessionId,
             user =
-                StreamUserDto(
+                StreamUserInfo(
                     id = session.userId,
                     username = user?.username,
                     displayName = identity?.displayName ?: user?.shownName,
                     avatarUrl = identity?.avatarUrl,
                 ),
             media =
-                StreamMediaDto(
+                StreamMediaInfo(
                     ratingKey = session.media.ratingKey,
                     mediaType = session.media.mediaType,
                     title = session.media.title,
@@ -255,7 +244,7 @@ class StreamsAndUsersService(
                     durationMs = durationMs,
                 ),
             player =
-                StreamPlayerDto(
+                StreamPlayerInfo(
                     name = session.player.playerName,
                     platform =
                         PlayerPlatformNormalizer.resolvePlatform(
@@ -269,7 +258,7 @@ class StreamsAndUsersService(
                     location = session.player.location,
                 ),
             technical =
-                StreamTechnicalDto(
+                StreamTechnicalInfoView(
                     streamDecision = session.streamTech.streamDecision,
                     videoDecision = session.streamTech.videoDecision,
                     audioDecision = session.streamTech.audioDecision,
@@ -300,7 +289,7 @@ class StreamsAndUsersService(
         serverId: String? = null,
         merged: Boolean = true,
         includeStats: Boolean = true,
-    ): Either<MiruError, UsersListResponse> =
+    ): Either<MiruError, UsersListResult> =
         either {
             principal.requireAdmin().bind()
 
@@ -317,7 +306,7 @@ class StreamsAndUsersService(
                         }.filter { user -> !user.isDeactivated || user.id in linksByMediaUser }
 
                     if (users.isEmpty()) {
-                        return@withReadTransaction UsersListResponse(users = emptyList())
+                        return@withReadTransaction UsersListResult(users = emptyList())
                     }
 
                     val serversById = loadServersById()
@@ -366,7 +355,7 @@ class StreamsAndUsersService(
                                         accountProfile = accountId?.let { accountProfilesById[it] },
                                     )
                                 }.sortedWith(
-                                    compareBy<UserSummaryDto> { (it.displayName ?: it.username).lowercase() }
+                                    compareBy<UserSummaryItem> { (it.displayName ?: it.username).lowercase() }
                                         .thenBy { it.id },
                                 )
                         } else {
@@ -386,7 +375,7 @@ class StreamsAndUsersService(
                                 )
                             }
                         }
-                    UsersListResponse(users = items)
+                    UsersListResult(users = items)
                 }.bind()
         }
 
@@ -394,7 +383,7 @@ class StreamsAndUsersService(
         principal: MiruPrincipal,
         userId: String,
         serverId: String? = null,
-    ): Either<MiruError, UserDetailResponse> =
+    ): Either<MiruError, UserDetailResult> =
         either {
             val trimmedUserId = userId.trim()
             ensure(trimmedUserId.isNotEmpty()) {
@@ -489,7 +478,7 @@ class StreamsAndUsersService(
             val totalPlays = dbSnapshot.breakdown.sumOf { it.playCount }
             val totalWatchDurationSec = dbSnapshot.breakdown.sumOf { it.watchDurationSec }
 
-            UserDetailResponse(
+            UserDetailResult(
                 user =
                     ViewerIdentityResolver.buildUserSummaryDto(
                         id = resolved.canonicalId,
@@ -529,7 +518,7 @@ class StreamsAndUsersService(
         principal: MiruPrincipal,
         userId: String,
         displayName: String?,
-    ): Either<MiruError, UserDetailResponse> =
+    ): Either<MiruError, UserDetailResult> =
         either {
             principal.requireAdmin().bind()
             val trimmedId = userId.trim()
@@ -586,8 +575,8 @@ class StreamsAndUsersService(
     private fun PlaybackHistoryRecord.toRecentPlayDto(
         server: MediaServerRecord? = null,
         mediaAvailable: Boolean? = null,
-    ): UserRecentPlayDto =
-        UserRecentPlayDto(
+    ): UserRecentPlayItem =
+        UserRecentPlayItem(
             id = id,
             serverId = serverId,
             serverName = server?.name?.normalizedDisplayName(),
@@ -633,17 +622,17 @@ class StreamsAndUsersService(
     private fun aggregateUsage(
         breakdown: List<UserPlaybackBreakdownRow>,
         keySelector: (UserPlaybackBreakdownRow) -> String,
-    ): List<UserUsageStatDto> =
+    ): List<UserUsageStatItem> =
         breakdown
             .groupBy { keySelector(it).ifBlank { UNKNOWN_LABEL } }
             .map { (name, rows) ->
-                UserUsageStatDto(
+                UserUsageStatItem(
                     name = name,
                     playCount = rows.sumOf { it.playCount },
                     watchDurationSec = rows.sumOf { it.watchDurationSec },
                 )
             }.sortedWith(
-                compareByDescending<UserUsageStatDto> { it.playCount }
+                compareByDescending<UserUsageStatItem> { it.playCount }
                     .thenByDescending { it.watchDurationSec }
                     .thenBy { it.name },
             ).take(TOP_STATS_LIMIT)
@@ -651,7 +640,7 @@ class StreamsAndUsersService(
     private fun computeDecisionBreakdown(
         breakdown: List<UserPlaybackBreakdownRow>,
         total: Long,
-    ): DecisionBreakdownDto {
+    ): DecisionBreakdown {
         var directPlay = 0L
         var directStream = 0L
         var transcode = 0L
@@ -681,7 +670,7 @@ class StreamsAndUsersService(
                 EffectiveStreamDecision.UNKNOWN -> Unit
             }
         }
-        return DecisionBreakdownDto(
+        return DecisionBreakdown(
             directPlay = directPlay,
             directStream = directStream,
             transcode = transcode,
@@ -712,7 +701,7 @@ class StreamsAndUsersService(
         breakdown: List<UserPlaybackBreakdownRow>,
         total: Long,
         sectionTitlesByServerAndKey: Map<Pair<String, String>, String> = emptyMap(),
-    ): List<LibraryBreakdownDto> =
+    ): List<LibraryBreakdown> =
         breakdown
             .groupBy { row -> row.serverId to row.librarySectionKey?.takeIf { it.isNotBlank() } }
             .map { (serverAndSectionKey, rows) ->
@@ -730,7 +719,7 @@ class StreamsAndUsersService(
                     } else {
                         null
                     }
-                LibraryBreakdownDto(
+                LibraryBreakdown(
                     librarySectionKey = sectionKey,
                     librarySectionTitle = resolvedTitle,
                     playCount = playCount,
@@ -738,7 +727,7 @@ class StreamsAndUsersService(
                     percent = computeStatsPercent(playCount, total),
                 )
             }.sortedWith(
-                compareByDescending<LibraryBreakdownDto> { it.playCount }
+                compareByDescending<LibraryBreakdown> { it.playCount }
                     .thenByDescending { it.watchDurationSec }
                     .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty() },
             )

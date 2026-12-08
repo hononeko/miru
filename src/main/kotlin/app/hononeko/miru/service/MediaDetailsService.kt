@@ -6,13 +6,9 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.MediaDetailsResponse
-import app.hononeko.miru.http.normalizedDisplayName
-import app.hononeko.miru.http.toDto
-import app.hononeko.miru.http.toMediaRecentPlayDto
-import app.hononeko.miru.http.toResponse
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlaySummary
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.UserRecord
@@ -25,6 +21,57 @@ import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+
+data class MediaRecentPlayEntry(
+    val record: PlaybackHistoryRecord,
+    val user: UserRecord?,
+)
+
+sealed interface MediaDetailsResult {
+    val serverId: String?
+    val ratingKey: String
+    val mediaType: String
+    val title: String
+    val playSummary: MediaPlaySummary
+    val seriesPlaySummary: MediaPlaySummary?
+    val recentPlays: List<MediaRecentPlayEntry>
+    val removedFromServer: Boolean
+
+    data class Live(
+        val details: MediaItemDetails,
+        override val playSummary: MediaPlaySummary,
+        override val seriesPlaySummary: MediaPlaySummary? = null,
+        override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
+        val server: MediaServerRecord? = null,
+    ) : MediaDetailsResult {
+        override val serverId: String? get() = server?.id
+        override val ratingKey: String get() = details.ratingKey
+        override val mediaType: String get() = details.mediaType.name.lowercase()
+        override val title: String get() = details.title
+        override val removedFromServer: Boolean get() = false
+    }
+
+    data class Archived(
+        override val serverId: String,
+        val server: MediaServerRecord? = null,
+        override val ratingKey: String,
+        override val mediaType: String,
+        override val title: String,
+        val year: Int? = null,
+        val durationMs: Long? = null,
+        val librarySectionKey: String? = null,
+        val librarySectionTitle: String? = null,
+        val parentTitle: String? = null,
+        val grandparentTitle: String? = null,
+        val parentIndex: Int? = null,
+        val mediaIndex: Int? = null,
+        override val playSummary: MediaPlaySummary,
+        override val seriesPlaySummary: MediaPlaySummary? = null,
+        override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
+    ) : MediaDetailsResult {
+        override val removedFromServer: Boolean get() = true
+    }
+}
 
 /**
  * Application service serving rich media item details (including series and season context)
@@ -66,7 +113,7 @@ class MediaDetailsService(
         ratingKey: String,
         serverId: String? = null,
         archivedOnly: Boolean = false,
-    ): Either<MiruError, MediaDetailsResponse> =
+    ): Either<MiruError, MediaDetailsResult> =
         either {
             ensure(RATING_KEY_REGEX.matches(ratingKey)) {
                 MiruError.ValidationError(
@@ -160,7 +207,7 @@ class MediaDetailsService(
             val effectivePlaySummary = playResult.summary.withShownLastWatcher(recentPlayUsers)
             val recentPlays =
                 playResult.recentPlays.map { record ->
-                    record.toMediaRecentPlayDto(user = recentPlayUsers[record.userId])
+                    MediaRecentPlayEntry(record = record, user = recentPlayUsers[record.userId])
                 }
 
             val seriesPlaySummary =
@@ -182,7 +229,8 @@ class MediaDetailsService(
                 }
 
             val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
-            details.toResponse(
+            MediaDetailsResult.Live(
+                details = details,
                 playSummary = effectivePlaySummary,
                 seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays,
@@ -199,7 +247,7 @@ class MediaDetailsService(
         principal: MiruPrincipal,
         ratingKey: String,
         requestedServerId: String?,
-    ): Either<MiruError, MediaDetailsResponse?> =
+    ): Either<MiruError, MediaDetailsResult?> =
         either {
             val allowedUserIds = principal.scopedMediaUserIds()
             val latest =
@@ -234,7 +282,7 @@ class MediaDetailsService(
         resolvedServerId: String?,
         details: MediaItemDetails,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResponse?> =
+    ): Either<MiruError, MediaDetailsResult?> =
         either {
             val allowedUserIds = principal.scopedMediaUserIds()
             if (details.mediaType == MediaType.CLIP || details.mediaType == MediaType.UNKNOWN) {
@@ -307,7 +355,7 @@ class MediaDetailsService(
         ratingKey: String,
         requestedServerId: String?,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResponse> =
+    ): Either<MiruError, MediaDetailsResult> =
         either {
             val allowedUserIds = principal.scopedMediaUserIds()
             val latest =
@@ -340,7 +388,7 @@ class MediaDetailsService(
         latest: PlaybackHistoryRecord,
         allowedUserIds: Set<String>?,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResponse> =
+    ): Either<MiruError, MediaDetailsResult> =
         either {
             val matchCriteria = buildArchivedMatchCriteria(latest = latest, fallbackRatingKey = ratingKey)
             val playResult =
@@ -356,7 +404,7 @@ class MediaDetailsService(
             val playSummary = playResult.summary.withShownLastWatcher(recentPlayUsers)
             val recentPlays =
                 playResult.recentPlays.map { record ->
-                    record.toMediaRecentPlayDto(user = recentPlayUsers[record.userId])
+                    MediaRecentPlayEntry(record = record, user = recentPlayUsers[record.userId])
                 }
 
             val seriesPlaySummary =
@@ -388,10 +436,9 @@ class MediaDetailsService(
                     null
                 }
 
-            MediaDetailsResponse(
+            MediaDetailsResult.Archived(
                 serverId = latest.serverId,
-                serverName = serverRecord?.name?.normalizedDisplayName(),
-                serverType = serverRecord?.serverType?.lowercase(),
+                server = serverRecord,
                 ratingKey = latest.media.ratingKey.ifBlank { ratingKey },
                 mediaType = latest.media.mediaType.lowercase(),
                 title = latest.media.title,
@@ -403,10 +450,9 @@ class MediaDetailsService(
                 grandparentTitle = latest.media.grandparentTitle,
                 parentIndex = latest.media.parentIndex,
                 mediaIndex = latest.media.mediaIndex,
-                playSummary = playSummary.toDto(),
-                seriesPlaySummary = seriesPlaySummary?.toDto(),
+                playSummary = playSummary,
+                seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays,
-                removedFromServer = true,
             )
         }
 
@@ -416,7 +462,7 @@ class MediaDetailsService(
         requestedServerId: String?,
         archivedOnly: Boolean,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResponse?> =
+    ): Either<MiruError, MediaDetailsResult?> =
         either {
             if (archivedOnly) {
                 return@either buildArchivedFallback(
@@ -444,7 +490,7 @@ class MediaDetailsService(
         ratingKey: String,
         requestedServerId: String?,
         preloadedAccess: ResolvedLibraryAccess?,
-    ): Either<MiruError, MediaDetailsResponse> =
+    ): Either<MiruError, MediaDetailsResult> =
         either {
             if (error is MiruError.NotFound && error.resource != MEDIA_SERVER_RESOURCE) {
                 return@either buildArchivedFallback(

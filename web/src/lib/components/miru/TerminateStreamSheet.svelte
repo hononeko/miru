@@ -202,14 +202,14 @@
 			<div class="flex flex-col gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">Quick-fill Presets</span>
 				<div class="flex flex-wrap gap-1.5">
-					{#each availablePresets as preset}
+					{#each availablePresets as preset (preset.label)}
 						{@const activePreset = reason === preset.text}
 						<button
 							type="button"
 							aria-pressed={activePreset}
-							onclick={() => (reason = preset.text)}
+							onclick={() => (reason = activePreset ? '' : preset.text)}
 							class={cn(
-								'cursor-pointer rounded-lg border px-2.5 py-1.5 font-heading text-xs transition-colors',
+								'inline-flex min-h-8 cursor-pointer items-center rounded-lg border px-2.5 py-1.5 font-heading text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								activePreset
 									? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 									: 'border-border-strong bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
@@ -232,10 +232,11 @@
 					rows={3}
 					maxlength={500}
 					bind:value={reason}
+					aria-describedby="terminate-default-hint"
 					placeholder="Optional message shown in the viewer's client (leave blank for default)"
-					class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="resize-y rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
-				<span class="text-xs text-pretty text-fg-muted">
+				<span id="terminate-default-hint" class="text-xs text-pretty text-fg-muted">
 					Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.
 				</span>
 			</label>

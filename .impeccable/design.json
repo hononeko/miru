@@ -1,6 +1,6 @@
 {
   "schemaVersion": 2,
-  "generatedAt": "2026-11-30T15:32:30+00:00",
+  "generatedAt": "2026-12-08T16:39:00+00:00",
   "title": "Design System: Miru",
   "extensions": {
     "colorMeta": {
@@ -454,6 +454,66 @@
           "#ffd2fe"
         ]
       },
+      "success": {
+        "role": "status",
+        "displayName": "Success",
+        "canonical": "#166534",
+        "tonalRamp": [
+          "#001200",
+          "#002f0b",
+          "#005124",
+          "#297442",
+          "#519865",
+          "#7dbc8d",
+          "#a9ddb5",
+          "#d3fadb"
+        ]
+      },
+      "success-dusk": {
+        "role": "status",
+        "displayName": "Success (dark)",
+        "canonical": "#4ade80",
+        "tonalRamp": [
+          "#001500",
+          "#003400",
+          "#005800",
+          "#007e24",
+          "#00a24b",
+          "#4dc677",
+          "#89e6a3",
+          "#bdffce"
+        ]
+      },
+      "success-wash": {
+        "role": "status",
+        "displayName": "Success Wash",
+        "canonical": "#f0fdf4",
+        "tonalRamp": [
+          "#080d09",
+          "#1f2621",
+          "#3b453f",
+          "#5b665f",
+          "#7e8982",
+          "#a3aea7",
+          "#c7d0ca",
+          "#eaf0ec"
+        ]
+      },
+      "success-wash-dusk": {
+        "role": "status",
+        "displayName": "Success Wash (dark)",
+        "canonical": "#0c2617",
+        "tonalRamp": [
+          "#030e07",
+          "#15291d",
+          "#304939",
+          "#4f6b59",
+          "#728e7c",
+          "#99b2a1",
+          "#bfd4c5",
+          "#e3f3e8"
+        ]
+      },
       "warning-amber": {
         "role": "status",
         "displayName": "Warning Amber",
@@ -725,7 +785,7 @@
     "rules": [
       {
         "name": "The Status Is Sacred Rule",
-        "body": "The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. No decorative use, no chart series in green or teal.",
+        "body": "The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. Use the separate `success` semantic token (`--success` / `--success-soft`) for operational health, connectivity, and confirmation states (`Connected`, `Enabled`, `Delivered`, `Active`, `Live`, save notices, checkmarks), and never reuse `direct-play` outside stream delivery.",
         "section": "colors"
       },
       {

@@ -115,10 +115,10 @@
 				{/if}
 			</div>
 
-			<p class="font-mono leading-none tabular-nums">
-				<span class="text-2xl font-bold tracking-tight text-fg-primary sm:text-[1.625rem]">
+			<p class="leading-none">
+				<span class="font-mono text-2xl font-bold tracking-tight text-fg-primary tabular-nums sm:text-[1.625rem]">
 					{totalCount}
-				</span>{' '}<span class="text-xs font-medium text-fg-muted">
+				</span>{' '}<span class="font-sans text-xs font-medium text-fg-muted">
 					{totalCount === 0 ? 'idle' : 'active'}
 				</span>
 			</p>
@@ -259,7 +259,7 @@
 				{/each}
 			</div>
 
-			<div class="flex flex-wrap items-center gap-x-4 gap-y-1 text-xs">
+			<div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
 				{#each activeBreakdown as row (row.label)}
 					<span class="inline-flex items-center gap-1.5">
 						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', row.barClass)}></span>

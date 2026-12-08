@@ -16,6 +16,7 @@
 		HistoryItemDto,
 		TerminateStreamResponse
 	} from '$api/types';
+	import { buttonVariants } from '$components/ui/Button.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -356,17 +357,17 @@
 		{#if authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0}
 			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
 				<div class="flex items-center gap-2.5">
-					<Server class="h-4 w-4 shrink-0 text-cyan-hi" />
+					<Server class="h-4 w-4 shrink-0 text-cyan-hi" aria-hidden="true" />
 					<div>
 						<p class="font-heading font-semibold text-fg-primary">Connect your Media Server</p>
-						<p class="text-fg-secondary">Sign in with Plex PIN OAuth or Jellyfin Quick Connect in Admin to start tracking live streams.</p>
+						<p class="text-fg-secondary">Connect Plex, Jellyfin, or Silo in Admin to start tracking live streams.</p>
 					</div>
 				</div>
 				<a
 					href="/admin"
-					class="btn-sheen inline-flex items-center gap-1.5 rounded-lg bg-primary px-3 py-1.5 font-heading text-xs font-semibold text-primary-fg transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-primary/90 hover:-translate-y-px hover:shadow-[0_4px_14px_-3px_color-mix(in_srgb,var(--primary)_45%,transparent)] active:translate-y-0 active:scale-[0.98] motion-reduce:hover:translate-y-0 motion-reduce:active:scale-100"
+					class={buttonVariants({ variant: 'primary', size: 'sm' })}
 				>
-					<Link2 class="h-3.5 w-3.5" />
+					<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
 					Connect in Admin
 				</a>
 			</div>
@@ -384,7 +385,7 @@
 		<!-- Active Streams Section -->
 		<section use:smoothResize class="flex flex-col gap-3">
 			<div class="flex items-center justify-between gap-2">
-				<h2 class="font-heading text-base font-semibold text-fg-primary">
+				<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
 					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
 				</h2>
 			</div>
@@ -453,7 +454,7 @@
 						type="button"
 						onclick={() => terminations.dismiss(notice.key)}
 						aria-label="Dismiss termination notice"
-						class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors motion-reduce:transition-none hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+						class="-mt-0.5 -mr-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3.5 w-3.5" />
 					</button>
@@ -517,6 +518,7 @@
 			items={recentPlays}
 			loading={hasLoadedRecent ? refreshingRecent : loadingRecent}
 			error={recentError}
+			onRetry={() => void recentPlaysQuery.refetch()}
 			{analyticsHref}
 			showUser={authStore.isAdmin}
 			arrivedIds={recentArrivals}

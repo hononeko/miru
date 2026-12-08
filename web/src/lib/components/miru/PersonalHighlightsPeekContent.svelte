@@ -59,8 +59,8 @@
 	data-window-key={effectiveWindowKey}
 	class={cn('flex flex-col gap-3', className)}
 >
-	<div class="flex flex-wrap items-center justify-between gap-2">
-		<div class="flex min-w-0 items-center gap-2">
+	<div class="flex items-center justify-between gap-1.5 sm:gap-2">
+		<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
 			{#if highlights.theme}
 				<WrappedPatternIcon
 					theme={highlights.theme}
@@ -71,16 +71,16 @@
 			{/if}
 			<h2
 				id="dashboard-highlights-heading"
-				class="flex flex-wrap items-center gap-2 font-heading text-base font-semibold text-fg-primary"
+				class="min-w-0 truncate font-heading text-base font-semibold text-fg-primary"
 			>
-				<span>{sectionTitle}</span>
+				{sectionTitle}
 			</h2>
 		</div>
 
-		<div class="flex shrink-0 items-center gap-1.5">
+		<div class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
 			<a
 				href="/profile"
-				class="inline-flex min-h-[36px] shrink-0 items-center gap-1 rounded-lg px-2.5 py-1.5 font-heading text-xs font-semibold text-fg-secondary transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none [-webkit-tap-highlight-color:transparent]"
+				class="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-1.5 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:px-2 [-webkit-tap-highlight-color:transparent]"
 			>
 				<span>View in Profile</span>
 				<span aria-hidden="true">→</span>
@@ -90,7 +90,7 @@
 				onclick={ondismiss}
 				aria-label="Dismiss highlights"
 				title="Hide for this period (restore anytime in Profile)"
-				class="-mr-1.5 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+				class="-mr-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mr-1.5 sm:h-9 sm:w-9 [-webkit-tap-highlight-color:transparent]"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>

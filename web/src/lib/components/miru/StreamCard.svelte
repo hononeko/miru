@@ -29,6 +29,7 @@
 
 	let { stream, class: className = '', onTerminate, terminating = false, stale = false }: Props = $props();
 
+	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(stream.media));
 	const isTrack = $derived(stream.media.mediaType.trim().toLowerCase() === 'track');
 	const decision = $derived(
@@ -205,6 +206,7 @@
 </script>
 
 <article
+	aria-labelledby={titleId}
 	data-stale={stale ? 'true' : undefined}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 ease-[var(--ease-out-quart)] dark:shadow-none',
@@ -249,9 +251,10 @@
 					<button
 						type="button"
 						onclick={openMedia}
-						class="group block max-w-full cursor-pointer text-left"
+						class="group block max-w-full cursor-pointer rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						<h3
+							id={titleId}
 							class="line-clamp-2 font-heading text-sm font-semibold break-words text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline sm:text-base"
 						>
 							{titles.primary}
@@ -291,7 +294,7 @@
 			<div class="flex flex-wrap items-center justify-between gap-2">
 				<a
 					href={`/users/${encodeURIComponent(stream.user.id)}`}
-					class="flex min-w-0 items-center gap-2 hover:underline"
+					class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
 					<ProxiedImage
 						src={stream.user.avatarUrl}
@@ -303,12 +306,19 @@
 						eager
 						class="h-6 w-6 text-xs"
 					/>
-					<span class="truncate font-heading text-xs font-semibold text-fg-primary">
-						{displayUser}
+					<span class="min-w-0">
+						<span class="flex min-w-0 items-center gap-1.5">
+							<span class="truncate font-heading text-xs font-semibold text-fg-primary">
+								{displayUser}
+							</span>
+							{#if playerLabel}
+								<span class="hidden truncate text-xs text-fg-secondary sm:inline">· {playerLabel}</span>
+							{/if}
+						</span>
+						{#if playerLabel}
+							<span class="block truncate text-xs text-fg-muted sm:hidden">{playerLabel}</span>
+						{/if}
 					</span>
-					{#if playerLabel}
-						<span class="hidden truncate text-xs text-fg-secondary sm:inline">· {playerLabel}</span>
-					{/if}
 				</a>
 
 				<div class="flex items-center gap-1.5">
@@ -372,7 +382,14 @@
 
 	<!-- Progress + Transcode Buffer Bar -->
 	<div class="flex flex-col gap-1.5">
-		<div class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle">
+		<div
+			role="progressbar"
+			aria-label={`Playback progress for ${titles.primary}`}
+			aria-valuemin={0}
+			aria-valuemax={100}
+			aria-valuenow={Math.round(displayedProgressPct)}
+			class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+		>
 			{#if bufferPct !== null}
 				<div
 					data-buffer-bar

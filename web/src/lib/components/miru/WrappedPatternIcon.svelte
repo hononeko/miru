@@ -74,6 +74,7 @@
 		device_screen_hopper: 'monitor',
 		away_from_home: 'compass',
 		timely_summer_on_the_road: 'compass',
+		timely_festive_away_from_home: 'compass',
 		evergreen_mood_phase: 'trending_up',
 		evergreen_watch_pace: 'trending_up',
 		evergreen_genre_shift: 'trending_up',

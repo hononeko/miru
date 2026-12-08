@@ -259,3 +259,98 @@ private fun seedPreMediaGraphV56Data(
         }
     }
 }
+
+/**
+ * Migrates an empty database to `V59`, seeds cached episodes (one lacking show-level genres/studio
+ * and one already enriched) plus a movie, then upgrades through `V60` and verifies only unenriched
+ * episodes have `metadata_synced_at_ms` reset to `NULL`.
+ */
+internal suspend fun assertEpisodeMetadataResetUpgradeFromV59(config: DatabaseConfig) {
+    val target =
+        when (config) {
+            is DatabaseConfig.Sqlite ->
+                MediaGraphUpgradeTarget(
+                    url = "jdbc:sqlite:${config.path}",
+                    user = null,
+                    password = null,
+                    migrationLocation = "classpath:db/migration/sqlite",
+                    isPostgres = false,
+                )
+
+            is DatabaseConfig.Postgres ->
+                MediaGraphUpgradeTarget(
+                    url = config.url,
+                    user = config.user,
+                    password = config.password,
+                    migrationLocation = "classpath:db/migration/postgres",
+                    isPostgres = true,
+                )
+        }
+
+    val flywayConfig =
+        Flyway
+            .configure()
+            .dataSource(target.url, target.user, target.password)
+            .locations(target.migrationLocation)
+            .javaMigrations(BackfillHistoryDimensionsMigration(), BackfillMediaGraphMigration())
+            .target("59")
+    if (target.isPostgres) {
+        flywayConfig
+            .getConfigurationExtension(PostgreSQLConfigurationExtension::class.java)
+            ?.isTransactionalLock = false
+    }
+    flywayConfig.load().migrate()
+
+    val conn =
+        if (target.user != null) {
+            DriverManager.getConnection(target.url, target.user, target.password)
+        } else {
+            DriverManager.getConnection(target.url)
+        }
+    conn.use { jdbc ->
+        jdbc.createStatement().use { stmt ->
+            stmt.executeUpdate(
+                "INSERT INTO media_servers " +
+                    "(id, slug, name, server_type, machine_id, base_url, created_at_ms, updated_at_ms) " +
+                    "VALUES ('srv-v60', 'srv-v60', 'Plex', 'plex', 'm-v60', 'http://plex:32400', 1000, 1000)",
+            )
+            // Pre-V60 episode with metadata_synced_at_ms set but genres_json & studio both NULL -> must reset
+            stmt.executeUpdate(
+                "INSERT INTO media_items_cache " +
+                    "(server_id, rating_key, section_key, media_type, title, grandparent_title, " +
+                    "grandparent_rating_key, added_at_ms, updated_at_ms, genres_json, studio, " +
+                    "metadata_synced_at_ms) " +
+                    "VALUES ('srv-v60', 'ep-unenriched', '2', 'episode', 'Pilot', 'Severance', " +
+                    "'show-1', 1000, 1000, NULL, NULL, 2000)",
+            )
+            // Episode that already has genres_json -> must keep metadata_synced_at_ms
+            stmt.executeUpdate(
+                "INSERT INTO media_items_cache " +
+                    "(server_id, rating_key, section_key, media_type, title, grandparent_title, " +
+                    "grandparent_rating_key, added_at_ms, updated_at_ms, genres_json, studio, " +
+                    "metadata_synced_at_ms) " +
+                    "VALUES ('srv-v60', 'ep-enriched', '2', 'episode', 'Half Loop', 'Severance', " +
+                    "'show-1', 1000, 1000, '[\"Drama\"]', NULL, 2000)",
+            )
+            // Movie with no genres/studio -> must NOT be reset by episode-only V60
+            stmt.executeUpdate(
+                "INSERT INTO media_items_cache " +
+                    "(server_id, rating_key, section_key, media_type, title, added_at_ms, updated_at_ms, " +
+                    "genres_json, studio, metadata_synced_at_ms) " +
+                    "VALUES ('srv-v60', 'mov-1', '1', 'movie', 'Dune', 1000, 1000, NULL, NULL, 2000)",
+            )
+        }
+    }
+
+    val handle = DatabaseFactory.createAndMigrate(config).shouldBeRight()
+    try {
+        val library = ExposedLibraryRepository(handle)
+        library.countItemsNeedingMetadataEnrichment("srv-v60").shouldBeRight() shouldBe 1L
+        val items = library.findRecentlyAdded("srv-v60", limit = 10).shouldBeRight().associateBy { it.ratingKey }
+        items.getValue("ep-unenriched").metadataSyncedAtMs shouldBe null
+        items.getValue("ep-enriched").metadataSyncedAtMs shouldBe 2000L
+        items.getValue("mov-1").metadataSyncedAtMs shouldBe 2000L
+    } finally {
+        handle.close()
+    }
+}

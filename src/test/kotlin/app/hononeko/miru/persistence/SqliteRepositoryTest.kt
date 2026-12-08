@@ -164,6 +164,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V60 resets metadata_synced_at_ms only for unenriched episodes when upgrading from V59") {
+            val dir = Files.createTempDirectory("miru-sqlite-episode-meta-upgrade-")
+            try {
+                assertEpisodeMetadataResetUpgradeFromV59(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

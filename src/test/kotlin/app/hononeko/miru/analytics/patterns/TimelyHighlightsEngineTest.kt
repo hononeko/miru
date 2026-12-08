@@ -156,8 +156,10 @@ class TimelyHighlightsEngineTest :
                     timelyPlay("rk-f1", "Elf", "2023-12-20T20:00:00Z", year = 2003, watchedSec = 18_000, durationMs = 18_000_000L),
                     timelyPlay("rk-f1", "Elf", "2024-12-18T20:00:00Z", year = 2003, watchedSec = 18_000, durationMs = 18_000_000L),
                     timelyPlay("rk-f2", "Home Alone", "2025-12-24T21:00:00Z", year = 1990, watchedSec = 18_000, durationMs = 18_000_000L),
+                    // At least 3 active non-December months in 2025 so December Cozy Surge compares against real active months
                     timelyPlay("rk-f3", "Spring Film", "2025-04-10T20:00:00Z", year = 2020, watchedSec = 3_600),
-                    timelyPlay("rk-f4", "Summer Film", "2024-07-10T20:00:00Z", year = 2020, watchedSec = 3_600),
+                    timelyPlay("rk-f4", "Summer Film", "2025-07-10T20:00:00Z", year = 2020, watchedSec = 3_600),
+                    timelyPlay("rk-f5", "Autumn Film", "2025-10-10T20:00:00Z", year = 2020, watchedSec = 3_600),
                 )
 
             val result =
@@ -876,5 +878,152 @@ class TimelyHighlightsEngineTest :
                     dedupeKeyOf = { it.resolvedDedupeKey() },
                 )
             bothDunes.map { it.id } shouldBe listOf("c1", "c2")
+        }
+
+        test("Festive tweaks guard partial-year lift, expand ritual & binge, prefer Christmas movies, and prioritize Dec cozy picks") {
+            val utc = ZoneId.of("Europe/London")
+
+            // 1. Partial-year guard: only 2 non-Dec months in 2025 must NOT trigger December Cozy Surge
+            val partialYearPlays =
+                listOf(
+                    timelyPlay("py-1", "Nov Movie", "2025-11-10T20:00:00Z", watchedSec = 7_200),
+                    timelyPlay("py-2", "Oct Movie", "2025-10-10T20:00:00Z", watchedSec = 7_200),
+                    timelyPlay("py-3", "Dec Movie", "2025-12-10T20:00:00Z", watchedSec = 21_600, durationMs = 21_600_000L),
+                )
+            val partialPool = engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = partialYearPlays))
+            partialPool.seasonalCandidates.none { it.kind == "timely_festive_december_lift" } shouldBe true
+
+            // 2. Early-Dec ritual (Dec 1-9) incl. current year, movie-preferring Christmas, and current-Dec binge
+            val richPlays =
+                listOf(
+                    // Early-December ritual across 2025 + 2026
+                    timelyPlay("rit-1", "Klaus", "2025-12-03T20:00:00Z", year = 2019, watchedSec = 5_800),
+                    timelyPlay("rit-1", "Klaus", "2026-12-04T20:00:00Z", year = 2019, watchedSec = 5_800),
+                    // Christmas 2025: watched movie earlier + short sitcom episode later -> movie must win
+                    timelyPlay("xmas-mov", "Home Alone", "2025-12-25T15:00:00Z", year = 1990, watchedSec = 6_200, durationMs = 6_200_000L),
+                    timelyPlay(
+                        "xmas-ep",
+                        "Holiday Special",
+                        "2025-12-25T22:00:00Z",
+                        mediaType = "episode",
+                        grandparentTitle = "The Office",
+                        watchedSec = 1_300,
+                        durationMs = 1_300_000L,
+                    ),
+                    // Current-December binge on Dec 6, 2026 (>= 3 plays, >= 4h)
+                    timelyPlay("cb-1", "Paddington", "2026-12-06T12:00:00Z", year = 2014, watchedSec = 5_400),
+                    timelyPlay("cb-2", "Paddington 2", "2026-12-06T15:00:00Z", year = 2017, watchedSec = 5_400),
+                    timelyPlay("cb-3", "Toy Story", "2026-12-06T18:00:00Z", year = 1995, watchedSec = 5_400),
+                )
+            val cozyMeta =
+                mapOf(
+                    MediaItemKey("srv-1", "rit-1") to EnrichedMediaMetadata(genres = listOf("Animation", "Family")),
+                    MediaItemKey("srv-1", "cb-1") to EnrichedMediaMetadata(genres = listOf("Family", "Comedy")),
+                    MediaItemKey("srv-1", "cb-2") to EnrichedMediaMetadata(genres = listOf("Family", "Comedy")),
+                    MediaItemKey("srv-1", "cb-3") to EnrichedMediaMetadata(genres = listOf("Animation")),
+                )
+            val richPool =
+                engine.evaluatePools(
+                    TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = richPlays, enrichedMetadata = cozyMeta),
+                )
+
+            val ritual = richPool.seasonalCandidates.first { it.kind == "timely_festive_ritual" }
+            ritual.headline shouldBe "Every December: Klaus"
+            ritual.subtitle shouldContain "2025, 2026"
+
+            val xmas = richPool.seasonalCandidates.first { it.kind == "timely_festive_christmas" }
+            xmas.headline shouldBe "Christmas Day Watch: Home Alone"
+
+            val binge = richPool.seasonalCandidates.first { it.kind == "timely_festive_dec_binge" }
+            binge.subtitle shouldContain "Dec 6, 2026"
+
+            val cozy = richPool.seasonalCandidates.first { it.kind == "timely_festive_cozy_genre" }
+            cozy.subtitle shouldContain "Across Decembers"
+            // Klaus was watched twice so it leads the sample titles (most-watched/most-recent, not oldest)
+            cozy.subtitle shouldContain "Klaus"
+
+            // 3. No arbitrary non-cozy studio fallback ("timely_festive_studio" removed)
+            val grittyPlays =
+                (1..4).map { i ->
+                    timelyPlay("grit-$i", "Thriller $i", "2026-06-0${i}T20:00:00Z")
+                }
+            val grittyMeta =
+                (1..4).associate { i ->
+                    MediaItemKey("srv-1", "grit-$i") to EnrichedMediaMetadata(genres = listOf("Thriller"), studio = "A24")
+                }
+            val grittyPool =
+                engine.evaluatePools(
+                    TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = grittyPlays, enrichedMetadata = grittyMeta),
+                )
+            grittyPool.seasonalCandidates.shouldBeEmpty()
+            grittyPool.window shouldBe CalendarHighlightWindow.EVERGREEN
+        }
+
+        test("Festive window emits Holiday Cozy Week record (Dec 23-Jan 1) and LAN/WAN-guarded Holiday Travel Streaming") {
+            val utc = ZoneId.of("Europe/London")
+            val plays =
+                listOf(
+                    // Prior Holiday Cozy Week 2025 (Dec 23 - Jan 1): 4 plays totaling 10h, including WAN holiday travel
+                    timelyPlay(
+                        "hcw-1",
+                        "LOTR Fellowship",
+                        "2025-12-23T18:00:00Z",
+                        startedAtIso = "2025-12-23T15:00:00Z",
+                        watchedSec = 10_800,
+                        durationMs = 10_800_000L,
+                        location = "wan",
+                    ),
+                    timelyPlay(
+                        "hcw-2",
+                        "LOTR Two Towers",
+                        "2025-12-26T18:00:00Z",
+                        startedAtIso = "2025-12-26T15:00:00Z",
+                        watchedSec = 10_800,
+                        durationMs = 10_800_000L,
+                        location = "lan",
+                    ),
+                    timelyPlay(
+                        "hcw-3",
+                        "LOTR Return",
+                        "2025-12-29T18:00:00Z",
+                        startedAtIso = "2025-12-29T15:00:00Z",
+                        watchedSec = 10_800,
+                        durationMs = 10_800_000L,
+                        location = "lan",
+                    ),
+                    timelyPlay(
+                        "hcw-4",
+                        "New Year Film",
+                        "2026-01-01T16:00:00Z",
+                        startedAtIso = "2026-01-01T14:00:00Z",
+                        watchedSec = 7_200,
+                        durationMs = 7_200_000L,
+                        location = "lan",
+                    ),
+                    // Balanced LAN baseline so hasBalancedLanWanTelemetry returns true
+                    timelyPlay("lan-1", "Home Film 1", "2026-05-01T20:00:00Z", location = "lan"),
+                    timelyPlay("lan-2", "Home Film 2", "2026-06-01T20:00:00Z", location = "lan"),
+                    timelyPlay("lan-3", "Home Film 3", "2026-07-01T20:00:00Z", location = "lan"),
+                )
+
+            val pool = engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = plays))
+            pool.window shouldBe CalendarHighlightWindow.FESTIVE
+
+            val cozyWeek = pool.seasonalCandidates.first { it.kind == "timely_festive_cozy_week" }
+            cozyWeek.headline shouldBe "Holiday Cozy Week (2025)"
+            cozyWeek.subtitle shouldContain "11.0h across 4 plays between Dec 23 and Jan 1"
+            cozyWeek.eyebrow shouldBe "Festive Season"
+            cozyWeek.theme shouldBe SeasonTheme.FESTIVE
+
+            val travel = pool.seasonalCandidates.first { it.kind == "timely_festive_away_from_home" }
+            travel.headline shouldBe "Holiday Travel Streaming"
+            travel.eyebrow shouldBe "On the Road"
+            travel.metricLabel shouldBe "3h remote"
+            travel.theme shouldBe SeasonTheme.FESTIVE
+
+            // Remote-only viewer (zero LAN plays) must NOT trigger Holiday Travel Streaming
+            val wanOnlyPlays = plays.map { it.copy(location = "wan") }
+            val wanOnlyPool = engine.evaluatePools(TimelyHighlightsContext(LocalDate.of(2026, 12, 8), utc, allPlays = wanOnlyPlays))
+            wanOnlyPool.seasonalCandidates.none { it.kind == "timely_festive_away_from_home" } shouldBe true
         }
     })

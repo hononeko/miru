@@ -518,8 +518,17 @@ class LibraryStatsCollectorTest :
                                         LibraryItemsPage(totalSize = movieItems.size, offset = start, items = slice).right()
                                     }
                                     "2" -> {
-                                        itemType shouldBe LibraryItemType.EPISODE
-                                        LibraryItemsPage(totalSize = episodeItems.size, offset = start, items = episodeItems).right()
+                                        when (itemType) {
+                                            LibraryItemType.SHOW ->
+                                                LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
+                                            LibraryItemType.EPISODE ->
+                                                LibraryItemsPage(
+                                                    totalSize = episodeItems.size,
+                                                    offset = start,
+                                                    items = episodeItems,
+                                                ).right()
+                                            else -> error("Unexpected itemType $itemType for TV section")
+                                        }
                                     }
                                     "3" -> {
                                         itemType shouldBe LibraryItemType.TRACK
@@ -549,12 +558,13 @@ class LibraryStatsCollectorTest :
                     summary.snapshotsCreated shouldBe 3
                     summary.prunedItems shouldBe 0
 
-                    // Movies paginated 0, 2, 4; TV used EPISODE; Music used TRACK
+                    // Movies paginated 0, 2, 4; TV fetched SHOW metadata then EPISODE leaves; Music used TRACK
                     adapter.itemsCalls shouldContainExactly
                         listOf(
                             Triple("1", 0, null),
                             Triple("1", 2, null),
                             Triple("1", 4, null),
+                            Triple("2", 0, LibraryItemType.SHOW),
                             Triple("2", 0, LibraryItemType.EPISODE),
                             Triple("3", 0, LibraryItemType.TRACK),
                         )
@@ -803,12 +813,16 @@ class LibraryStatsCollectorTest :
                             ),
                         ).shouldBeRight()
                     collector.syncInitial().shouldBeRight().mode shouldBe LibrarySyncMode.DEEP
-                    adapter.itemsCalls shouldHaveSize 1
+                    adapter.itemsCalls shouldContainExactly
+                        listOf(
+                            Triple("2", 0, LibraryItemType.SHOW),
+                            Triple("2", 0, LibraryItemType.EPISODE),
+                        )
                     harness.libraryRepository.findGrandparentKeys(harness.serverId, setOf("201")).shouldBeRight() shouldBe
                         mapOf("201" to "200")
 
                     collector.syncInitial().shouldBeRight().mode shouldBe LibrarySyncMode.FAST
-                    adapter.itemsCalls shouldHaveSize 1
+                    adapter.itemsCalls shouldHaveSize 2
                 }
             }
         }
@@ -1351,6 +1365,153 @@ class LibraryStatsCollectorTest :
                     adapter.itemsCalls.clear()
                     collector.enrichMetadataIfNeeded().shouldBeRight() shouldBe null
                     adapter.itemsCalls.shouldBeEmpty()
+                }
+            }
+        }
+
+        test("syncDeep propagates show genres, studio, and cast onto cached episodes and invokes onDeepSyncCompleted") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val show =
+                        LibraryItemInfo(
+                            ratingKey = "show-100",
+                            sectionKey = "2",
+                            mediaType = MediaType.SHOW,
+                            title = "Ted Lasso",
+                            year = 2020,
+                            genres = listOf("Comedy", "Drama"),
+                            cast = listOf("Jason Sudeikis", "Hannah Waddingham"),
+                            studio = "Apple TV+",
+                        )
+                    val ep1 =
+                        LibraryItemInfo(
+                            ratingKey = "ep-101",
+                            sectionKey = "2",
+                            mediaType = MediaType.EPISODE,
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Ted Lasso",
+                            grandparentRatingKey = "show-100",
+                            durationMs = 1_800_000L,
+                            fileSizeBytes = 1_500_000_000L,
+                            addedAtEpochSeconds = 1_700_000_000L,
+                            directors = listOf("Tom Marshall"),
+                        )
+                    val ep2 =
+                        LibraryItemInfo(
+                            ratingKey = "ep-102",
+                            sectionKey = "2",
+                            mediaType = MediaType.EPISODE,
+                            title = "Biscuits",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Ted Lasso",
+                            grandparentRatingKey = "show-100",
+                            durationMs = 1_800_000L,
+                            fileSizeBytes = 1_500_000_000L,
+                            addedAtEpochSeconds = 1_700_001_000L,
+                        )
+                    var deepSyncCallbacks = 0
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
+                            countHandler = { _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW -> 1.right()
+                                    LibraryItemType.SEASON -> 1.right()
+                                    LibraryItemType.EPISODE -> 1.right()
+                                    else -> 0.right()
+                                }
+                            },
+                            itemsHandler = { _, start, _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW ->
+                                        LibraryItemsPage(totalSize = 1, offset = start, items = listOf(show)).right()
+                                    LibraryItemType.EPISODE ->
+                                        LibraryItemsPage(totalSize = 1, offset = start, items = listOf(ep1)).right()
+                                    else -> error("Unexpected itemType $itemType")
+                                }
+                            },
+                            recentItemsHandler = { _, start, _, _ ->
+                                LibraryItemsPage(totalSize = 1, offset = start, items = listOf(ep2)).right()
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            onDeepSyncCompleted = { deepSyncCallbacks++ },
+                        )
+
+                    val summary = collector.syncDeep().shouldBeRight()
+                    summary.totalItemsSynced shouldBe 1
+                    deepSyncCallbacks shouldBe 1
+
+                    val cachedEp1 = harness.libraryRepository.findRecentlyAdded(harness.serverId, "2", limit = 10).shouldBeRight().single()
+                    cachedEp1.ratingKey shouldBe "ep-101"
+                    cachedEp1.genres shouldContainExactly listOf("Comedy", "Drama")
+                    cachedEp1.studio shouldBe "Apple TV+"
+                    cachedEp1.cast shouldContainExactly listOf("Jason Sudeikis", "Hannah Waddingham")
+                    // Episode-level director is preserved
+                    cachedEp1.directors shouldContainExactly listOf("Tom Marshall")
+                    cachedEp1.metadataSyncedAtMs.shouldNotBeNull()
+
+                    // Incremental timeline sync for a newly-added episode inherits sibling show metadata from cache
+                    harness.clockMs.addAndGet(5_000L)
+                    collector.syncTimelineIncremental("2").shouldBeRight()
+                    val cachedItems = harness.libraryRepository.findRecentlyAdded(harness.serverId, "2", limit = 10).shouldBeRight()
+                    val cachedEp2 = cachedItems.first { it.ratingKey == "ep-102" }
+                    cachedEp2.genres shouldContainExactly listOf("Comedy", "Drama")
+                    cachedEp2.studio shouldBe "Apple TV+"
+                    cachedEp2.cast shouldContainExactly listOf("Jason Sudeikis", "Hannah Waddingham")
+                    cachedEp2.metadataSyncedAtMs.shouldNotBeNull()
+                }
+            }
+        }
+
+        test("syncDeep continues episode sync gracefully when parent SHOW metadata fetch fails") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val ep1 =
+                        LibraryItemInfo(
+                            ratingKey = "ep-201",
+                            sectionKey = "2",
+                            mediaType = MediaType.EPISODE,
+                            title = "Pilot",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "show-200",
+                            addedAtEpochSeconds = 1_700_000_000L,
+                        )
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { _, start, _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW ->
+                                        MiruError.UpstreamUnavailable("plex", "temporary error").left()
+                                    LibraryItemType.EPISODE ->
+                                        LibraryItemsPage(totalSize = 1, offset = start, items = listOf(ep1)).right()
+                                    else -> error("Unexpected itemType $itemType")
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                        )
+
+                    val summary = collector.syncDeep().shouldBeRight()
+                    summary.totalItemsSynced shouldBe 1
+                    val cached = harness.libraryRepository.findRecentlyAdded(harness.serverId, "2", limit = 10).shouldBeRight().single()
+                    cached.ratingKey shouldBe "ep-201"
+                    cached.genres.shouldBeEmpty()
                 }
             }
         }

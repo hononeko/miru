@@ -122,6 +122,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V60 resets metadata_synced_at_ms only for unenriched episodes when upgrading from V59") {
+            assertEpisodeMetadataResetUpgradeFromV59(
+                SharedPostgresContainer.createDatabaseConfig("miru_episode_meta_upgrade", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory

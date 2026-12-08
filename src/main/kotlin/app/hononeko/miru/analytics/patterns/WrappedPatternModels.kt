@@ -20,7 +20,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /** Increment whenever detector logic or payload semantics change to auto-invalidate persisted snapshots. */
-const val CURRENT_DETECTOR_VERSION = 7
+const val CURRENT_DETECTOR_VERSION = 8
 
 internal fun isMusicMediaType(mediaType: String?): Boolean =
     mediaType?.trim()?.equals("track", ignoreCase = true) == true

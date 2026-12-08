@@ -400,6 +400,8 @@ describe('wrappedHighlights helpers', () => {
 	it('resolves eyebrows, poster proxy URLs, personal highlights scope keys, and per-window dismiss storage', () => {
 		expect(formatPatternEyebrow('Milestone', 'all_time_milestone')).toBe('Milestone');
 		expect(formatPatternEyebrow(null, 'director_obsession')).toBe('Director Spotlight');
+		expect(formatPatternEyebrow(null, 'timely_festive_cozy_week')).toBe('Festive Season');
+		expect(formatPatternEyebrow(null, 'timely_festive_away_from_home')).toBe('On the Road');
 		expect(formatPatternEyebrow('  ', 'timely_custom_event')).toBe('custom event');
 		expect(formatPatternEyebrow(null, null)).toBe('Highlight');
 

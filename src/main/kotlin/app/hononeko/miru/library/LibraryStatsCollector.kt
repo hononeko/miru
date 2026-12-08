@@ -12,6 +12,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -42,6 +43,7 @@ import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
 import app.hononeko.miru.logging.kv
+import org.slf4j.Logger
 import org.slf4j.LoggerFactory
 import java.util.UUID
 import kotlin.time.Duration
@@ -68,6 +70,7 @@ class LibraryStatsCollector(
     private val compactionInterval: Duration = DEFAULT_COMPACTION_INTERVAL,
     private val enablePeriodicLoop: Boolean = true,
     private val onLibrarySynced: (suspend () -> Unit)? = null,
+    private val onDeepSyncCompleted: (suspend () -> Unit)? = null,
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -385,6 +388,7 @@ class LibraryStatsCollector(
             if (firstError != null) {
                 if (syncedSections > 0) {
                     onLibrarySynced?.invoke()
+                    onDeepSyncCompleted?.invoke()
                     _syncEvents.tryEmit(summary)
                 }
                 emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections, failedSections, firstError, nowMs)
@@ -396,6 +400,9 @@ class LibraryStatsCollector(
                 compactOldSnapshotsIfDue()
             }
             onLibrarySynced?.invoke()
+            if (syncedSections > 0) {
+                onDeepSyncCompleted?.invoke()
+            }
             _syncEvents.tryEmit(summary)
             emitSyncCompleted(serverId, summary)
             summary
@@ -529,20 +536,16 @@ class LibraryStatsCollector(
                 if (items.isEmpty()) break
 
                 val itemTimestampMs = clock()
-                val uniquePageItems = ArrayList<Pair<LibraryItemInfo, MediaItemCacheRecord>>(items.size)
-                for (item in items) {
-                    if (item.ratingKey.isBlank() || !seenKeys.add(item.ratingKey)) {
-                        continue
-                    }
-                    val cacheRecord =
-                        item.toCacheRecord(
-                            serverId = serverId,
-                            sectionKey = section.sectionKey,
-                            nowMs = itemTimestampMs,
-                            markMetadataSynced = item.hasEnrichedMetadata(),
-                        )
-                    uniquePageItems += item to cacheRecord
-                }
+                val inheritedShowMetadata = loadInheritedShowMetadata(libraryRepository, serverId, section.type, items)
+                val uniquePageItems =
+                    buildIncrementalPageItems(
+                        serverId = serverId,
+                        section = section,
+                        items = items,
+                        seenKeys = seenKeys,
+                        inheritedShowMetadata = inheritedShowMetadata,
+                        nowMs = itemTimestampMs,
+                    )
 
                 var allCachedAndOlderThanLookback = uniquePageItems.isNotEmpty()
                 if (uniquePageItems.isNotEmpty()) {
@@ -663,6 +666,12 @@ class LibraryStatsCollector(
         either {
             val counts = fetchSectionCounts(section).bind()
             val leafItemType = leafLibraryItemType(section.type)
+            val showMetadataByKey =
+                if (section.type == LibrarySectionType.SHOW) {
+                    fetchSectionShowMetadata(adapter, section.sectionKey, pageSize, logger)
+                } else {
+                    emptyMap()
+                }
             val existingCachedKeys = libraryRepository.findCachedRatingKeys(serverId, section.sectionKey).getOrNull().orEmpty()
             val trackNewlyAdded = existingCachedKeys.isNotEmpty()
             val newlyAddedItems = mutableListOf<LibraryItemInfo>()
@@ -707,8 +716,15 @@ class LibraryStatsCollector(
                         byVideoCodec = byVideoCodec,
                         byAudioCodec = byAudioCodec,
                     )
+                    val enrichedItem =
+                        if (showMetadataByKey.isNotEmpty()) {
+                            val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+                            item.mergeShowMetadata(gpKey?.let { showMetadataByKey[it] })
+                        } else {
+                            item
+                        }
                     pageItems +=
-                        item.toCacheRecord(
+                        enrichedItem.toCacheRecord(
                             serverId = serverId,
                             sectionKey = section.sectionKey,
                             nowMs = itemTimestampMs,
@@ -864,46 +880,6 @@ class LibraryStatsCollector(
             }
         }
     }
-
-    private fun LibraryItemInfo.hasEnrichedMetadata(): Boolean =
-        genres.isNotEmpty() || directors.isNotEmpty() || cast.isNotEmpty() || !studio.isNullOrBlank()
-
-    private fun LibraryItemInfo.toCacheRecord(
-        serverId: String,
-        sectionKey: String,
-        nowMs: Long,
-        markMetadataSynced: Boolean,
-    ): MediaItemCacheRecord =
-        MediaItemCacheRecord(
-            serverId = serverId,
-            ratingKey = ratingKey,
-            sectionKey = sectionKey,
-            mediaType = mediaType.name.lowercase(),
-            title = title,
-            parentTitle = parentTitle,
-            grandparentTitle = grandparentTitle,
-            year = year,
-            thumbPath = thumbPath,
-            durationMs = durationMs,
-            tech =
-                MediaItemTechRecord(
-                    fileSizeBytes = fileSizeBytes,
-                    videoResolution = videoResolution,
-                    videoCodec = videoCodec,
-                    audioCodec = audioCodec,
-                ),
-            addedAtMs = addedAtEpochSeconds?.let { it * MILLIS_PER_SECOND } ?: nowMs,
-            updatedAtMs = nowMs,
-            grandparentRatingKey = grandparentRatingKey,
-            genres = genres,
-            directors = directors,
-            cast = cast,
-            studio = studio,
-            metadataSyncedAtMs = if (markMetadataSynced) nowMs else null,
-            providerGuid = providerGuid,
-            externalGuids = externalGuids,
-            grandparentProviderGuid = grandparentProviderGuid,
-        )
 
     private suspend fun run() {
         supervisorScope {
@@ -1189,9 +1165,172 @@ class LibraryStatsCollector(
         private const val MAX_ADDED_ITEM_TITLES = 25
 
         private const val SYNC_EVENT_BUFFER_CAPACITY = 16
-        private const val MILLIS_PER_SECOND = 1_000L
         private const val BASE_TIMELINE_FAILURE_BACKOFF_MS = 30_000L
         private const val MAX_TIMELINE_FAILURE_BACKOFF_MS = 300_000L
         private const val MAX_TIMELINE_BACKOFF_SHIFT = 4
     }
+}
+
+private const val CACHE_MILLIS_PER_SECOND = 1_000L
+
+private data class ShowEnrichedMetadata(
+    val genres: List<String>,
+    val directors: List<String>,
+    val cast: List<String>,
+    val studio: String?,
+)
+
+private fun LibraryItemInfo.hasEnrichedFields(): Boolean =
+    genres.isNotEmpty() || directors.isNotEmpty() || cast.isNotEmpty() || !studio.isNullOrBlank()
+
+private fun LibraryItemInfo.mergeShowMetadata(showMeta: ShowEnrichedMetadata?): LibraryItemInfo {
+    if (showMeta == null) return this
+    return copy(
+        genres = genres.ifEmpty { showMeta.genres },
+        directors = directors.ifEmpty { showMeta.directors },
+        cast = cast.ifEmpty { showMeta.cast },
+        studio = studio?.trim()?.takeIf { it.isNotEmpty() } ?: showMeta.studio,
+    )
+}
+
+private fun LibraryItemInfo.toCacheRecord(
+    serverId: String,
+    sectionKey: String,
+    nowMs: Long,
+    markMetadataSynced: Boolean,
+): MediaItemCacheRecord =
+    MediaItemCacheRecord(
+        serverId = serverId,
+        ratingKey = ratingKey,
+        sectionKey = sectionKey,
+        mediaType = mediaType.name.lowercase(),
+        title = title,
+        parentTitle = parentTitle,
+        grandparentTitle = grandparentTitle,
+        year = year,
+        thumbPath = thumbPath,
+        durationMs = durationMs,
+        tech =
+            MediaItemTechRecord(
+                fileSizeBytes = fileSizeBytes,
+                videoResolution = videoResolution,
+                videoCodec = videoCodec,
+                audioCodec = audioCodec,
+            ),
+        addedAtMs = addedAtEpochSeconds?.let { it * CACHE_MILLIS_PER_SECOND } ?: nowMs,
+        updatedAtMs = nowMs,
+        grandparentRatingKey = grandparentRatingKey,
+        genres = genres,
+        directors = directors,
+        cast = cast,
+        studio = studio,
+        metadataSyncedAtMs = if (markMetadataSynced) nowMs else null,
+        providerGuid = providerGuid,
+        externalGuids = externalGuids,
+        grandparentProviderGuid = grandparentProviderGuid,
+    )
+
+private suspend fun fetchSectionShowMetadata(
+    adapter: MediaServerAdapter,
+    sectionKey: String,
+    pageSize: Int,
+    logger: Logger,
+): Map<String, ShowEnrichedMetadata> {
+    val result = LinkedHashMap<String, ShowEnrichedMetadata>()
+    var start = 0
+    while (true) {
+        val page =
+            adapter
+                .fetchLibraryItems(
+                    sectionKey = sectionKey,
+                    start = start,
+                    size = pageSize,
+                    itemType = LibraryItemType.SHOW,
+                ).fold(
+                    ifLeft = { error ->
+                        logger.warn(
+                            "Show metadata fetch failed for section {} ({}); continuing episode sync without inherited show metadata",
+                            kv("sectionKey", sectionKey),
+                            error.message,
+                        )
+                        return result
+                    },
+                    ifRight = { it },
+                )
+        val items = page.items
+        if (items.isEmpty()) break
+        for (item in items) {
+            val key = item.ratingKey.trim()
+            if (key.isEmpty() || !item.hasEnrichedFields()) continue
+            result[key] =
+                ShowEnrichedMetadata(
+                    genres = item.genres,
+                    directors = item.directors,
+                    cast = item.cast,
+                    studio = item.studio?.trim()?.takeIf { it.isNotEmpty() },
+                )
+        }
+        val nextStart = start + items.size
+        if (nextStart >= page.totalSize) break
+        start = nextStart
+    }
+    return result
+}
+
+private suspend fun loadInheritedShowMetadata(
+    libraryRepository: LibraryRepository,
+    serverId: String,
+    sectionType: LibrarySectionType,
+    items: List<LibraryItemInfo>,
+): Map<Pair<String, String>, MediaItemEnrichedMetadataRecord> {
+    if (sectionType != LibrarySectionType.SHOW) return emptyMap()
+    val missingShowKeys =
+        items
+            .mapNotNull { item ->
+                if (item.genres.isNotEmpty() && !item.studio.isNullOrBlank()) return@mapNotNull null
+                item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }?.let { serverId to it }
+            }.toSet()
+    if (missingShowKeys.isEmpty()) return emptyMap()
+    return libraryRepository.findShowEnrichedMetadata(missingShowKeys).getOrNull().orEmpty()
+}
+
+@Suppress("LongParameterList")
+private fun buildIncrementalPageItems(
+    serverId: String,
+    section: LibrarySectionInfo,
+    items: List<LibraryItemInfo>,
+    seenKeys: MutableSet<String>,
+    inheritedShowMetadata: Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>,
+    nowMs: Long,
+): List<Pair<LibraryItemInfo, MediaItemCacheRecord>> {
+    val uniquePageItems = ArrayList<Pair<LibraryItemInfo, MediaItemCacheRecord>>(items.size)
+    for (item in items) {
+        if (item.ratingKey.isBlank() || !seenKeys.add(item.ratingKey)) continue
+        val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
+        val showMeta =
+            gpKey?.let { inheritedShowMetadata[serverId to it] }?.let { rec ->
+                ShowEnrichedMetadata(
+                    genres = rec.genres,
+                    directors = rec.directors,
+                    cast = rec.cast,
+                    studio = rec.studio,
+                )
+            }
+        val enrichedItem = item.mergeShowMetadata(showMeta)
+        val markSynced =
+            if (section.type == LibrarySectionType.SHOW) {
+                enrichedItem.genres.isNotEmpty() || !enrichedItem.studio.isNullOrBlank()
+            } else {
+                enrichedItem.hasEnrichedFields()
+            }
+        val cacheRecord =
+            enrichedItem.toCacheRecord(
+                serverId = serverId,
+                sectionKey = section.sectionKey,
+                nowMs = nowMs,
+                markMetadataSynced = markSynced,
+            )
+        uniquePageItems += enrichedItem to cacheRecord
+    }
+    return uniquePageItems
 }

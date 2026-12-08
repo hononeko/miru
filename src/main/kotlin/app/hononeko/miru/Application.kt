@@ -475,6 +475,14 @@ internal fun createServerRuntime(
             transactionRunner = transactionRunner,
             refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
             refreshPersonalHighlights = { personalHighlightsService.refreshCurrentSnapshots() },
+            onDeepLibrarySynced = {
+                personalHighlightsSnapshotRepository.deleteAll().onLeft { error ->
+                    logger.warn("Failed to invalidate personal highlights snapshots after deep library sync: {}", error.message)
+                }
+                wrappedSnapshotRepository.deleteAll().onLeft { error ->
+                    logger.warn("Failed to invalidate wrapped snapshots after deep library sync: {}", error.message)
+                }
+            },
             statsCache = statsCache,
             libraryRepository = libraryRepository,
             identityCache = identityCache,
@@ -713,6 +721,7 @@ internal fun createCoreServiceWiring(
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
     refreshWrappedPatterns: (suspend () -> Either<MiruError, String>)? = null,
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
+    onDeepLibrarySynced: (suspend () -> Unit)? = null,
     statsCache: StatsResultCache? = null,
     libraryRepository: LibraryRepository =
         ExposedLibraryRepository(databaseHandle).let { repo ->
@@ -872,6 +881,7 @@ internal fun createCoreServiceWiring(
             },
             releaseCheckService = releaseCheckService,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
+            onDeepLibrarySynced = onDeepLibrarySynced,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1322,6 +1332,7 @@ internal fun createSyncServices(
     runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
     onLibrarySynced: (suspend () -> Unit)? = null,
+    onDeepLibrarySynced: (suspend () -> Unit)? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1339,6 +1350,7 @@ internal fun createSyncServices(
                 webhookEmitter = webhookEmitter,
                 enablePeriodicLoop = enablePeriodicLoops,
                 onLibrarySynced = onLibrarySynced,
+                onDeepSyncCompleted = onDeepLibrarySynced,
             )
         val userSync =
             MediaUserSyncService(

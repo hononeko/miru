@@ -4,8 +4,6 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.PersonalHighlightsResponse
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
 import app.hononeko.miru.analytics.patterns.CalendarHighlightWindow
-import app.hononeko.miru.analytics.patterns.EnrichedMediaMetadata
-import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.TimelyHighlightsContext
 import app.hononeko.miru.analytics.patterns.TimelyHighlightsEngine
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
@@ -22,7 +20,6 @@ import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotReposit
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -193,8 +190,12 @@ class PersonalHighlightsService(
                 val timeZone = storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
                 val effectiveZone = timeZone ?: ZoneOffset.UTC
                 val today = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
+                val scopeKey = accountViewerScopeKey(accountId)
+                // Clear any browser-supplied ?tz= snapshots for this account so Auto-timezone viewers
+                // don't keep serving stale cached snapshots after a nightly or manual refresh.
+                snapshotRepository?.deleteByViewerScopeKey(scopeKey)?.bind()
                 getOrComputePayload(
-                    viewerScopeKey = accountViewerScopeKey(accountId),
+                    viewerScopeKey = scopeKey,
                     userIds = linkedIds,
                     timeZone = timeZone,
                     today = today,
@@ -244,7 +245,7 @@ class PersonalHighlightsService(
                     emptySet()
                 }
 
-            val enrichedMetadata = loadEnrichedMetadata(allPlays).bind()
+            val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, allPlays).bind()
 
             val evaluated =
                 engine.evaluatePools(
@@ -287,35 +288,6 @@ class PersonalHighlightsService(
 
             payload to nowMs
         }
-
-    private suspend fun loadEnrichedMetadata(
-        plays: List<PersonalPatternPlayRow>,
-    ): Either<MiruError.PersistenceError, Map<MediaItemKey, EnrichedMediaMetadata>> {
-        val repo = libraryRepository ?: return Either.Right(emptyMap())
-        if (plays.isEmpty()) return Either.Right(emptyMap())
-        val keys = LinkedHashSet<Pair<String, String>>()
-        for (play in plays) {
-            if (play.serverId.isNotBlank() && play.ratingKey.isNotBlank()) {
-                keys += play.serverId to play.ratingKey
-            }
-            val gpKey = play.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-            if (play.serverId.isNotBlank() && gpKey != null) {
-                keys += play.serverId to gpKey
-            }
-        }
-        if (keys.isEmpty()) return Either.Right(emptyMap())
-        return repo.findEnrichedMetadata(keys).map { raw ->
-            raw.entries.associate { (key, value) ->
-                MediaItemKey(serverId = key.first, ratingKey = key.second) to
-                    EnrichedMediaMetadata(
-                        genres = value.genres,
-                        directors = value.directors,
-                        cast = value.cast,
-                        studio = value.studio,
-                    )
-            }
-        }
-    }
 
     private suspend fun resolveTimeZone(
         principal: MiruPrincipal,

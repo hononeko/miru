@@ -440,6 +440,7 @@
           "type": "string",
           "enum": ["sqlite", "postgres", "postgresql"]
         },
+        "slowQueryMs": { "type": "integer", "minimum": 0, "maximum": 60000 },
         "sqlite": {
           "type": "object",
           "properties": {

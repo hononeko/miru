@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
@@ -59,6 +60,7 @@ class WrappedStatsService(
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+    analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val wrappedPatternsService: WrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = analyticsQueryRepository,
@@ -81,6 +83,7 @@ class WrappedStatsService(
             libraryRepository = libraryRepository,
             clock = clock,
             readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
         )
 
     @Suppress("LongParameterList")
@@ -92,7 +95,11 @@ class WrappedStatsService(
         serverId: String? = null,
         tzRaw: String? = null,
     ): Either<MiruError, WrappedStatsResponse> =
-        scopeSupport.cachedStats(compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) }) { generation ->
+        scopeSupport.cachedStats(
+            endpoint = "wrapped",
+            range = "year",
+            compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) },
+        ) { generation ->
             resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()
         }
 
@@ -106,6 +113,8 @@ class WrappedStatsService(
         tzRaw: String? = null,
     ): Either<MiruError, StatsHttpResponse<WrappedStatsResponse>> =
         scopeSupport.cachedStatsEncoded(
+            endpoint = "wrapped",
+            range = "year",
             compute = { computeWrappedStats(principal, yearRaw, userId, metricRaw, serverId, tzRaw) },
         ) { generation ->
             resolveWrappedCacheKey(principal, yearRaw, userId, metricRaw, serverId, tzRaw, generation).bind()

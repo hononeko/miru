@@ -367,6 +367,9 @@ class ServerInstanceRuntime(
             clock = clock,
             idGenerator = idGenerator,
             transactionRunner = transactionRunner,
+            onReconcileCompleted = { trigger, durationNanos ->
+                databaseHandle.telemetry.recordSessionReconcile(trigger.name.lowercase(), durationNanos)
+            },
         )
 
     /**

@@ -34,7 +34,7 @@ main() (Application.kt)
 | Error mapper | `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt` | Maps `MiruError` -> HTTP status + RFC 7807 `application/problem+json` (`https://miru.hononeko.app/errors/*`), sets `Retry-After` on 429/503, logs path only (never query) |
 | Readiness probes | `src/main/kotlin/app/hononeko/miru/health/ReadinessCheck.kt` | `ReadinessCheck` fun interface + `ReadinessService` (evaluates named checks concurrently for `/readyz`; DB check in `persistence/DatabaseReadinessCheck.kt`, passing probes logged at debug) |
 | JSON logging | `src/main/kotlin/app/hononeko/miru/logging/MiruJsonLogEncoder.kt` | Zero-dependency Logback NDJSON encoder + `kv(key, value)` helper for top-level JSON log fields. Wired in `src/main/resources/logback.xml` |
-| Prometheus metrics | `src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt` | Bounded-cardinality Micrometer `PrometheusMeterRegistry` gauges/counters (`miru_active_streams`, bandwidth, library items/size, WS status). Served via `http/MetricsRoutes.kt` |
+| Prometheus metrics | `src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt` | Bounded-cardinality Micrometer `PrometheusMeterRegistry` gauges/counters/histograms (`miru_active_streams`, bandwidth, library items/size, WS status, artwork cache, split core-write/reconcile/DB-contention/rollup latency & drift, analytics-read latency, and stats cache utilization/SWR/eviction/invalidation metrics). Served via `http/MetricsRoutes.kt` |
 | Grafana dashboard | `docs/grafana/miru-dashboard.json` | Canonical dashboard JSON; mirrored verbatim in `charts/miru/files/miru-dashboard.json` |
 
 ## Background Lifecycle Contract

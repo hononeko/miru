@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
 import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
@@ -85,6 +86,7 @@ private data class ValidatedHistoryQuery(
     val includeTotal: Boolean,
 )
 
+@Suppress("LongParameterList")
 class HistoryQueryService(
     private val historyReadRepository: HistoryReadRepository,
     private val analyticsQueryRepository: AnalyticsQueryRepository,
@@ -94,8 +96,19 @@ class HistoryQueryService(
     private val libraryRepository: LibraryRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val identityCache: MediaUserIdentityCache? = null,
+    private val analyticsTelemetry: AnalyticsQueryTelemetry? = null,
 ) {
     suspend fun queryHistory(
+        principal: MiruPrincipal,
+        params: HistoryQueryParams,
+    ): Either<MiruError, HistoryListResponse> {
+        val runQuery: suspend () -> Either<MiruError, HistoryListResponse> = {
+            queryHistoryInternal(principal, params)
+        }
+        return analyticsTelemetry?.measure("history", "page", runQuery) ?: runQuery()
+    }
+
+    private suspend fun queryHistoryInternal(
         principal: MiruPrincipal,
         params: HistoryQueryParams,
     ): Either<MiruError, HistoryListResponse> =

@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.rollup
 import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.SqliteWriteGateRegistry
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.withBackgroundWritePriority
@@ -83,52 +84,72 @@ internal suspend fun reconcileStatsRollupsChunked(
     chunkSize: Int = DEFAULT_REBUILD_CHUNK_ROWS,
     interChunkDelayMs: Long = 0L,
     checkpointWal: (suspend () -> Unit)? = null,
-): Either<MiruError.PersistenceError, RollupReconcileSummary> =
-    withBackgroundWritePriority {
-        either {
-            val safeChunkSize = chunkSize.coerceAtLeast(1)
-            var attempt = 0
-            while (attempt < MAX_REBUILD_ATTEMPTS) {
-                attempt++
-                val startAction =
-                    database
-                        .exposedQuery("playback_history_reconcile_begin") {
-                            beginOrResumeRollupRebuildInTransaction(nowMs)
-                        }.bind()
-                when (startAction) {
-                    is RebuildStartAction.AlreadyInSync ->
-                        return@either RollupReconcileSummary(
-                            rebuilt = false,
-                            enrichmentUpdated = startAction.enrichmentUpdated,
-                        )
-                    RebuildStartAction.StartedFresh,
-                    RebuildStartAction.Resumed,
-                    -> {
-                        val outcome =
-                            runRebuildChunks(
-                                database = database,
-                                nowMs = nowMs,
-                                chunkSize = safeChunkSize,
-                                interChunkDelayMs = interChunkDelayMs,
-                                resumed = startAction == RebuildStartAction.Resumed,
-                                checkpointWal = checkpointWal,
-                            ).bind()
-                        if (outcome != null) {
-                            return@either outcome
+): Either<MiruError.PersistenceError, RollupReconcileSummary> {
+    val startNanos = System.nanoTime()
+    val telemetry = DatabaseTelemetryRegistry.forDatabase(database)
+    val outcome: Either<MiruError.PersistenceError, RollupReconcileSummary> =
+        withBackgroundWritePriority {
+            either {
+                val safeChunkSize = chunkSize.coerceAtLeast(1)
+                var attempt = 0
+                while (attempt < MAX_REBUILD_ATTEMPTS) {
+                    attempt++
+                    val startAction =
+                        database
+                            .exposedQuery("playback_history_reconcile_begin") {
+                                beginOrResumeRollupRebuildInTransaction(nowMs)
+                            }.bind()
+                    when (startAction) {
+                        is RebuildStartAction.AlreadyInSync -> {
+                            telemetry?.recordRollupDriftPending(false)
+                            return@either RollupReconcileSummary(
+                                rebuilt = false,
+                                enrichmentUpdated = startAction.enrichmentUpdated,
+                            )
+                        }
+                        RebuildStartAction.StartedFresh,
+                        RebuildStartAction.Resumed,
+                        -> {
+                            telemetry?.recordRollupDriftPending(true)
+                            val chunkSummary =
+                                runRebuildChunks(
+                                    database = database,
+                                    nowMs = nowMs,
+                                    chunkSize = safeChunkSize,
+                                    interChunkDelayMs = interChunkDelayMs,
+                                    resumed = startAction == RebuildStartAction.Resumed,
+                                    checkpointWal = checkpointWal,
+                                ).bind()
+                            if (chunkSummary != null) {
+                                telemetry?.recordRollupDriftPending(false)
+                                return@either chunkSummary
+                            }
                         }
                     }
                 }
+                // Final deterministic fallback if concurrent mutations interrupted chunked retries
+                val rebuilt =
+                    database
+                        .exposedQuery("playback_history_reconcile_fallback") {
+                            reconcileStatsRollupsInTransaction(nowMs)
+                        }.bind()
+                checkpointWal?.invoke()
+                telemetry?.recordRollupDriftPending(false)
+                RollupReconcileSummary(rebuilt = rebuilt)
             }
-            // Final deterministic fallback if concurrent mutations interrupted chunked retries
-            val rebuilt =
-                database
-                    .exposedQuery("playback_history_reconcile_fallback") {
-                        reconcileStatsRollupsInTransaction(nowMs)
-                    }.bind()
-            checkpointWal?.invoke()
-            RollupReconcileSummary(rebuilt = rebuilt)
         }
-    }
+    val elapsedNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
+    outcome.fold(
+        ifLeft = {
+            telemetry?.recordRollupDriftPending(true)
+            telemetry?.recordRollupMaintenance(elapsedNanos, rebuilt = false)
+        },
+        ifRight = { summary ->
+            telemetry?.recordRollupMaintenance(elapsedNanos, rebuilt = summary.rebuilt)
+        },
+    )
+    return outcome
+}
 
 @Suppress("LongParameterList")
 private suspend fun runRebuildChunks(

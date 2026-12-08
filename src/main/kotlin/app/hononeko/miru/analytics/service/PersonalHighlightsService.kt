@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.http.PersonalHighlightsResponse
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
@@ -60,8 +61,19 @@ class PersonalHighlightsService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val readBulkhead: AnalyticsReadBulkhead? = null,
+    private val analyticsTelemetry: AnalyticsQueryTelemetry? = null,
 ) {
     suspend fun getCurrentHighlights(
+        principal: MiruPrincipal,
+        tzRaw: String? = null,
+    ): Either<MiruError, PersonalHighlightsResponse> {
+        val runQuery: suspend () -> Either<MiruError, PersonalHighlightsResponse> = {
+            getCurrentHighlightsInternal(principal, tzRaw)
+        }
+        return analyticsTelemetry?.measure("highlights", "current", runQuery) ?: runQuery()
+    }
+
+    private suspend fun getCurrentHighlightsInternal(
         principal: MiruPrincipal,
         tzRaw: String? = null,
     ): Either<MiruError, PersonalHighlightsResponse> =

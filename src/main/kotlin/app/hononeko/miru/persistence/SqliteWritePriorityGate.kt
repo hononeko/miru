@@ -39,7 +39,9 @@ suspend fun <T> withBackgroundWritePriority(block: suspend () -> T): T =
  * batch holds the writer, the high-priority write is admitted next before any subsequent queued
  * background chunk.
  */
-class SqliteWritePriorityGate {
+class SqliteWritePriorityGate(
+    @Volatile var onWaitRecorded: ((WritePriority, Long) -> Unit)? = null,
+) {
     private val lock = Any()
     private var writerActive = false
     private val highWaiters = ArrayDeque<CompletableDeferred<Unit>>()
@@ -57,7 +59,10 @@ class SqliteWritePriorityGate {
         priority: WritePriority = WritePriority.HIGH,
         block: suspend () -> T,
     ): T {
+        val waitStartNanos = System.nanoTime()
         acquire(priority)
+        val waitNanos = (System.nanoTime() - waitStartNanos).coerceAtLeast(0L)
+        onWaitRecorded?.invoke(priority, waitNanos)
         return try {
             block()
         } finally {

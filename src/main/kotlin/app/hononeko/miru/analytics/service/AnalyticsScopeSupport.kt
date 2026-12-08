@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -395,6 +396,7 @@ internal class AnalyticsScopeSupport(
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
     private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+    private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
 ) {
     /**
      * Resolves the caller's effective IANA [ZoneId]: explicit `?tz=` takes precedence, otherwise falls back
@@ -423,14 +425,18 @@ internal class AnalyticsScopeSupport(
      * falls through to [compute], which reports it, and errors are never cached.
      */
     suspend fun <T : Any> cachedStats(
+        endpoint: String = "other",
+        range: String? = null,
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
     ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats", compute)
+        val cache = statsCache?.takeIf { it.enabled } ?: return measure(endpoint, range) { runGuarded(endpoint, compute) }
         // Read before any lookup, so a payload built from rows a later write changes is filed under a stale key
         val generation = cache.currentGeneration()
-        val key = either { resolveKey(generation) }.getOrNull() ?: return runGuarded("stats", compute)
-        return cache.getOrCompute(key, nowMs = clock(), compute = compute)
+        val key = either { resolveKey(generation) }.getOrNull() ?: return measure(endpoint, range) { runGuarded(endpoint, compute) }
+        return measure(key.endpoint.label, key.period) {
+            cache.getOrCompute(key, nowMs = clock(), compute = compute)
+        }
     }
 
     /**
@@ -438,40 +444,64 @@ internal class AnalyticsScopeSupport(
      * viewer scope, or parsed range) straight into [compute] on a cache miss so DB lookups are not repeated.
      */
     suspend fun <C, T : Any> cachedStatsWithContext(
+        endpoint: String = "other",
+        range: String? = null,
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats") { compute(null) }
+        val cache = statsCache?.takeIf { it.enabled } ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) } }
         val generation = cache.currentGeneration()
-        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return runGuarded("stats") { compute(null) }
-        return cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
+        val resolved =
+            either { resolveKeyAndContext(generation) }.getOrNull()
+                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) } }
+        return measure(resolved.first.endpoint.label, resolved.first.period) {
+            cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
+        }
     }
 
     /** Pre-encoded HTTP fast-path variant of [cachedStats]. */
     suspend fun <T : Any> cachedStatsEncoded(
+        endpoint: String = "other",
+        range: String? = null,
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats", compute).map { StatsHttpResponse.Direct(it) }
+        val cache =
+            statsCache?.takeIf { it.enabled }
+                ?: return measure(endpoint, range) { runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) } }
         val generation = cache.currentGeneration()
-        val key = either { resolveKey(generation) }.getOrNull() ?: return runGuarded("stats", compute).map { StatsHttpResponse.Direct(it) }
-        return cache.getOrComputeEncoded(key, nowMs = clock(), compute = compute)
+        val key =
+            either { resolveKey(generation) }.getOrNull()
+                ?: return measure(endpoint, range) { runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) } }
+        return measure(key.endpoint.label, key.period) {
+            cache.getOrComputeEncoded(key, nowMs = clock(), compute = compute)
+        }
     }
 
     /** Pre-encoded HTTP fast-path variant of [cachedStatsWithContext]. */
     suspend fun <C, T : Any> cachedStatsEncodedWithContext(
+        endpoint: String = "other",
+        range: String? = null,
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
         val cache =
             statsCache?.takeIf { it.enabled }
-                ?: return runGuarded("stats") { compute(null) }.map { StatsHttpResponse.Direct(it) }
+                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) }.map { StatsHttpResponse.Direct(it) } }
         val generation = cache.currentGeneration()
         val resolved =
             either { resolveKeyAndContext(generation) }.getOrNull()
-                ?: return runGuarded("stats") { compute(null) }.map { StatsHttpResponse.Direct(it) }
-        return cache.getOrComputeEncoded(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
+                ?: return measure(endpoint, range) { runGuarded(endpoint) { compute(null) }.map { StatsHttpResponse.Direct(it) } }
+        return measure(resolved.first.endpoint.label, resolved.first.period) {
+            cache.getOrComputeEncoded(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
+        }
     }
+
+    private suspend fun <T> measure(
+        endpoint: String,
+        range: String?,
+        block: suspend () -> T,
+    ): T = analyticsTelemetry?.measure(endpoint, range, block) ?: block()
 
     private suspend fun <T : Any> runGuarded(
         operation: String,

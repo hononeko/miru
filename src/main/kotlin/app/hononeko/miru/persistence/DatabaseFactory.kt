@@ -28,11 +28,23 @@ class DatabaseHandle(
     val readDataSource: HikariDataSource = dataSource,
     val readDatabase: Database = database,
     val writeGate: SqliteWritePriorityGate? = if (dialect == DatabaseDialect.SQLITE) SqliteWritePriorityGate() else null,
+    val slowQueryThresholdMs: Long = DatabaseConfig.DEFAULT_SLOW_QUERY_MS,
 ) : AutoCloseable {
+    val telemetry: DatabaseTelemetry = DatabaseTelemetry(slowQueryThresholdMs = slowQueryThresholdMs)
+
     init {
         if (writeGate != null) {
+            writeGate.onWaitRecorded = { priority, waitNanos -> telemetry.recordWriteWait(priority, waitNanos) }
             SqliteWriteGateRegistry.register(database, writeGate)
         }
+        DatabaseTelemetryRegistry.register(database, telemetry)
+        if (readDatabase !== database) {
+            DatabaseTelemetryRegistry.register(readDatabase, telemetry)
+        }
+    }
+
+    fun attachTelemetryListener(listener: DatabaseTelemetryListener?) {
+        telemetry.attachListener(listener)
     }
 
     /**
@@ -94,6 +106,10 @@ class DatabaseHandle(
 
     override fun close() {
         SqliteWriteGateRegistry.unregister(database)
+        DatabaseTelemetryRegistry.unregister(database)
+        if (readDatabase !== database) {
+            DatabaseTelemetryRegistry.unregister(readDatabase)
+        }
         var firstError: Throwable? = null
         if (readDataSource !== dataSource) {
             try {
@@ -204,6 +220,7 @@ object DatabaseFactory {
                     dialect = dialect,
                     readDataSource = resolvedReadDataSource,
                     readDatabase = resolvedReadDatabase,
+                    slowQueryThresholdMs = config.slowQueryMs,
                 ),
             )
         } catch (ex: Exception) {

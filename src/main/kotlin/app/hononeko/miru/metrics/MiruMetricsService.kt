@@ -7,24 +7,36 @@ import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
 import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
+import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
+import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibrarySyncSummary
+import app.hononeko.miru.persistence.CoreWriteOperation
+import app.hononeko.miru.persistence.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.domain.classifyStreamDecision
+import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import io.micrometer.core.instrument.Counter
 import io.micrometer.core.instrument.Gauge
 import io.micrometer.core.instrument.MultiGauge
 import io.micrometer.core.instrument.Tags
+import io.micrometer.core.instrument.Timer
 import io.micrometer.prometheusmetrics.PrometheusConfig
 import io.micrometer.prometheusmetrics.PrometheusMeterRegistry
+import java.time.Duration
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -63,6 +75,8 @@ class MiruMetricsService(
     private val websocketReconnectEvents: Flow<ServerWebsocketReconnectEvent>? = null,
     private val currentWebsocketStatesProvider: (suspend () -> List<ServerWebsocketStateEvent>)? = null,
     private val artworkCacheStatsProvider: ((ArtworkCacheTier) -> ArtworkCacheTierStats)? = null,
+    private val statsCacheBytesProvider: (() -> Long)? = null,
+    private val statsCacheEntriesProvider: (() -> Int)? = null,
     private val scope: CoroutineScope? = null,
 ) : RealtimeLifecycle,
     AutoCloseable {
@@ -97,6 +111,13 @@ class MiruMetricsService(
     private val trackedSessions = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
     private val serverNameCache = linkedMapOf<String, String>()
     private val trackedWebsocketStates = linkedMapOf<String, ServerWebsocketStateEvent>()
+    private val statsCacheGaugesRegistered = AtomicBoolean(false)
+    private val rollupDriftPending = AtomicInteger(0)
+    private val busyRetriesCounter: Counter =
+        Counter
+            .builder(METRIC_DB_BUSY_RETRIES_TOTAL)
+            .description("Total SQLite busy/lock retry attempts on write transactions")
+            .register(registry)
     private var collectorJob: Job? = null
     private var lastWebsocketConnected: Boolean = websocketConnected.value
     private val useMultiServerWebsocket: Boolean =
@@ -147,7 +168,70 @@ class MiruMetricsService(
                     .register(registry)
             }
         }
+        Gauge
+            .builder(METRIC_ROLLUP_DRIFT_PENDING) { rollupDriftPending.get().toDouble() }
+            .description("Whether playback stats rollup reconciliation drift is pending (1=pending, 0=in sync)")
+            .register(registry)
+        if (statsCacheBytesProvider != null && statsCacheEntriesProvider != null) {
+            registerStatsCacheGauges(statsCacheBytesProvider, statsCacheEntriesProvider)
+        }
     }
+
+    /** Registers live stats cache bytes/entries gauges once (safe to call from runtime wiring). */
+    fun registerStatsCacheGauges(
+        bytesProvider: () -> Long,
+        entriesProvider: () -> Int,
+    ) {
+        if (!statsCacheGaugesRegistered.compareAndSet(false, true)) return
+        Gauge
+            .builder(METRIC_STATS_CACHE_BYTES) { bytesProvider().toDouble() }
+            .description("Current retained byte size of cached pre-serialized stats payloads")
+            .register(registry)
+        Gauge
+            .builder(METRIC_STATS_CACHE_ENTRIES) { entriesProvider().toDouble() }
+            .description("Current number of entries stored in StatsResultCache")
+            .register(registry)
+    }
+
+    /** Returns a [DatabaseTelemetryListener] wired directly to this registry's core write & rollup metrics. */
+    fun databaseTelemetryListener(): DatabaseTelemetryListener =
+        object : DatabaseTelemetryListener {
+            override fun onCoreWrite(
+                operation: CoreWriteOperation,
+                durationNanos: Long,
+            ) {
+                recordCoreWriteDuration(operation.label, durationNanos)
+            }
+
+            override fun onWriteWait(
+                priority: WritePriority,
+                durationNanos: Long,
+            ) {
+                recordDbWriteWaitDuration(priority.name.lowercase(), durationNanos)
+            }
+
+            override fun onBusyRetry() {
+                recordDbBusyRetry()
+            }
+
+            override fun onRollupMaintenance(
+                durationNanos: Long,
+                rebuilt: Boolean,
+            ) {
+                recordRollupMaintenanceDuration(durationNanos, rebuilt)
+            }
+
+            override fun onRollupDriftState(pending: Boolean) {
+                setRollupDriftPending(pending)
+            }
+
+            override fun onSessionReconcile(
+                trigger: String,
+                durationNanos: Long,
+            ) {
+                recordSessionReconcileDuration(trigger, durationNanos)
+            }
+        }
 
     fun scrape(): String = synchronized(gaugePublishLock) { registry.scrape() }
 
@@ -433,7 +517,130 @@ class MiruMetricsService(
                     .builder(METRIC_STATS_CACHE_MISSES_TOTAL)
                     .description("Stats requests that scanned playback history because no cached result was available")
             }
-        builder.tag(TAG_ENDPOINT, endpoint).register(registry).increment()
+        builder.tag(TAG_ENDPOINT, normalizeStatsEndpoint(endpoint)).register(registry).increment()
+    }
+
+    /** Counts a stale-while-revalidate (SWR) hit for a coarse stats [endpoint]. */
+    fun recordStatsCacheStaleHit(endpoint: String) {
+        Counter
+            .builder(METRIC_STATS_CACHE_STALE_HITS_TOTAL)
+            .description("Coarse stats requests served stale within SWR grace while triggering background refresh")
+            .tag(TAG_ENDPOINT, normalizeStatsEndpoint(endpoint))
+            .register(registry)
+            .increment()
+    }
+
+    /** Counts a stats cache eviction by bounded [reason] (`capacity`, `expired`). */
+    fun recordStatsCacheEviction(reason: StatsCacheEvictionReason) {
+        Counter
+            .builder(METRIC_STATS_CACHE_EVICTIONS_TOTAL)
+            .description("Total StatsResultCache evictions by reason (capacity, expired)")
+            .tag(TAG_REASON, reason.label)
+            .register(registry)
+            .increment()
+    }
+
+    /** Counts a stats cache invalidation by bounded [scope] (`all`, `playback`, `library`, `user`). */
+    fun recordStatsCacheInvalidation(scope: StatsCacheInvalidationScope) {
+        Counter
+            .builder(METRIC_STATS_CACHE_INVALIDATIONS_TOTAL)
+            .description("Total StatsResultCache invalidations by scope (all, playback, library, user)")
+            .tag(TAG_SCOPE, scope.label)
+            .register(registry)
+            .increment()
+    }
+
+    @Suppress("SpreadOperator")
+    private fun latencyTimerBuilder(
+        name: String,
+        description: String,
+    ): Timer.Builder =
+        Timer
+            .builder(name)
+            .description(description)
+            .serviceLevelObjectives(*LATENCY_SLOS)
+
+    /** Records core database write duration for a strictly bounded [operation] label. */
+    fun recordCoreWriteDuration(
+        operation: String,
+        durationNanos: Long,
+    ) {
+        if (durationNanos < 0L) return
+        latencyTimerBuilder(
+            METRIC_CORE_WRITE_DURATION_SECONDS,
+            "Core database write transaction duration in seconds by bounded operation",
+        ).tag(TAG_OPERATION, normalizeCoreWriteOperation(operation))
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
+    }
+
+    /** Records SQLite writer gate / lock wait duration in seconds by bounded [priority] (`high`, `background`). */
+    fun recordDbWriteWaitDuration(
+        priority: String,
+        durationNanos: Long,
+    ) {
+        if (durationNanos < 0L) return
+        latencyTimerBuilder(
+            METRIC_DB_WRITE_WAIT_DURATION_SECONDS,
+            "Time spent waiting to acquire the database write gate in seconds",
+        ).tag(TAG_PRIORITY, normalizeWritePriority(priority))
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
+    }
+
+    /** Increments the SQLite busy/lock retry counter. */
+    fun recordDbBusyRetry() {
+        busyRetriesCounter.increment()
+    }
+
+    /** Records per-server session reconciliation cycle duration by bounded [trigger] label. */
+    fun recordSessionReconcileDuration(
+        trigger: String,
+        durationNanos: Long,
+    ) {
+        if (durationNanos < 0L) return
+        latencyTimerBuilder(
+            METRIC_SESSION_RECONCILE_DURATION_SECONDS,
+            "Active session reconciliation cycle duration in seconds by trigger",
+        ).tag(TAG_TRIGGER, normalizeReconcileTrigger(trigger))
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
+    }
+
+    /** Records analytics read query duration by strictly bounded [endpoint] and [range] labels. */
+    fun recordAnalyticsQueryDuration(
+        endpoint: String,
+        range: String?,
+        durationNanos: Long,
+    ) {
+        if (durationNanos < 0L) return
+        val normalizedEndpoint = AnalyticsQueryTelemetry.normalizeEndpoint(endpoint)
+        val normalizedRange = AnalyticsQueryTelemetry.normalizeRange(normalizedEndpoint, range)
+        latencyTimerBuilder(
+            METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
+            "Analytics read query duration in seconds by endpoint and range",
+        ).tags(TAG_ENDPOINT, normalizedEndpoint, TAG_RANGE, normalizedRange)
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
+    }
+
+    /** Updates the rollup drift pending gauge (`true` -> 1, `false` -> 0). */
+    fun setRollupDriftPending(pending: Boolean) {
+        rollupDriftPending.set(if (pending) 1 else 0)
+    }
+
+    /** Records playback stats rollup maintenance duration by whether a rebuild occurred. */
+    fun recordRollupMaintenanceDuration(
+        durationNanos: Long,
+        rebuilt: Boolean,
+    ) {
+        if (durationNanos < 0L) return
+        latencyTimerBuilder(
+            METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
+            "Duration of playback stats rollup reconciliation/maintenance runs in seconds",
+        ).tag(TAG_REBUILT, rebuilt.toString())
+            .register(registry)
+            .record(durationNanos, TimeUnit.NANOSECONDS)
     }
 
     /** Counts an artwork cache lookup outcome for a fixed cache [tier] and [result]. */
@@ -692,6 +899,18 @@ class MiruMetricsService(
         const val METRIC_WEBSOCKET_RECONNECTS_TOTAL = "miru_websocket_reconnects_total"
         const val METRIC_STATS_CACHE_HITS_TOTAL = "miru_stats_cache_hits_total"
         const val METRIC_STATS_CACHE_MISSES_TOTAL = "miru_stats_cache_misses_total"
+        const val METRIC_STATS_CACHE_STALE_HITS_TOTAL = "miru_stats_cache_stale_hits_total"
+        const val METRIC_STATS_CACHE_BYTES = "miru_stats_cache_bytes"
+        const val METRIC_STATS_CACHE_ENTRIES = "miru_stats_cache_entries"
+        const val METRIC_STATS_CACHE_EVICTIONS_TOTAL = "miru_stats_cache_evictions_total"
+        const val METRIC_STATS_CACHE_INVALIDATIONS_TOTAL = "miru_stats_cache_invalidations_total"
+        const val METRIC_CORE_WRITE_DURATION_SECONDS = "miru_core_write_duration_seconds"
+        const val METRIC_DB_WRITE_WAIT_DURATION_SECONDS = "miru_db_write_wait_duration_seconds"
+        const val METRIC_DB_BUSY_RETRIES_TOTAL = "miru_db_busy_retries_total"
+        const val METRIC_SESSION_RECONCILE_DURATION_SECONDS = "miru_session_reconcile_duration_seconds"
+        const val METRIC_ANALYTICS_QUERY_DURATION_SECONDS = "miru_analytics_query_duration_seconds"
+        const val METRIC_ROLLUP_DRIFT_PENDING = "miru_rollup_drift_pending"
+        const val METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS = "miru_rollup_maintenance_duration_seconds"
         const val METRIC_ARTWORK_CACHE_REQUESTS_TOTAL = "miru_artwork_cache_requests_total"
         const val METRIC_ARTWORK_CACHE_BYTES = "miru_artwork_cache_bytes"
         const val METRIC_ARTWORK_CACHE_ENTRIES = "miru_artwork_cache_entries"
@@ -703,8 +922,66 @@ class MiruMetricsService(
         const val TAG_HW_TRANSCODE = "hw_transcode"
         const val TAG_LIBRARY = "library"
         const val TAG_ENDPOINT = "endpoint"
+        const val TAG_RANGE = "range"
+        const val TAG_OPERATION = "operation"
+        const val TAG_PRIORITY = "priority"
+        const val TAG_TRIGGER = "trigger"
+        const val TAG_REASON = "reason"
+        const val TAG_SCOPE = "scope"
+        const val TAG_REBUILT = "rebuilt"
         const val TAG_TIER = "tier"
         const val TAG_RESULT = "result"
+
+        private val LATENCY_SLOS: Array<Duration> =
+            arrayOf(
+                Duration.ofMillis(1),
+                Duration.ofMillis(5),
+                Duration.ofMillis(10),
+                Duration.ofMillis(25),
+                Duration.ofMillis(50),
+                Duration.ofMillis(100),
+                Duration.ofMillis(250),
+                Duration.ofMillis(500),
+                Duration.ofSeconds(1),
+                Duration.ofMillis(2_500),
+                Duration.ofSeconds(5),
+                Duration.ofSeconds(10),
+            )
+
+        private val VALID_CORE_WRITE_OPERATIONS = CoreWriteOperation.entries.map { it.label }.toSet()
+        private val VALID_WRITE_PRIORITIES = WritePriority.entries.map { it.name.lowercase() }.toSet()
+        private val VALID_RECONCILE_TRIGGERS = ReconcileTrigger.entries.map { it.name.lowercase() }.toSet()
+        private val VALID_STATS_ENDPOINTS =
+            setOf(
+                "overview",
+                "user",
+                "heatmap",
+                "clients",
+                "transcode_causes",
+                "wrapped",
+                "library_storage_roi",
+                "section_storage_roi",
+            )
+
+        internal fun normalizeCoreWriteOperation(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_CORE_WRITE_OPERATIONS) candidate else OTHER_VALUE
+        }
+
+        internal fun normalizeWritePriority(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_WRITE_PRIORITIES) candidate else WritePriority.HIGH.name.lowercase()
+        }
+
+        internal fun normalizeReconcileTrigger(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_RECONCILE_TRIGGERS) candidate else OTHER_VALUE
+        }
+
+        internal fun normalizeStatsEndpoint(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_STATS_ENDPOINTS) candidate else OTHER_VALUE
+        }
 
         private const val DEFAULT_SERVER_LABEL = "plex"
         private const val UNKNOWN_VALUE = "unknown"

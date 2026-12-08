@@ -73,6 +73,7 @@ class SessionStateEngine(
     private val userLastSeenThrottleMs: Long = DEFAULT_USER_LAST_SEEN_THROTTLE_MS,
     private val activeSessionPersistThrottleMs: Long = DEFAULT_ACTIVE_SESSION_PERSIST_THROTTLE_MS,
     private val fastPathRevalidateIntervalMs: Long = DEFAULT_FAST_PATH_REVALIDATE_INTERVAL_MS,
+    private val onReconcileCompleted: ((ReconcileTrigger, Long) -> Unit)? = null,
 ) : ActiveSessionsSink {
     init {
         require(missedPollsThreshold >= 1) { "missedPollsThreshold must be >= 1" }
@@ -289,8 +290,10 @@ class SessionStateEngine(
         trigger: ReconcileTrigger,
         stopped: Set<StoppedPlayback> = emptySet(),
     ): Either<MiruError, List<SessionEvent>> {
+        val startNanos = System.nanoTime()
         val result =
-            mutex.withLock {
+            try {
+                mutex.withLock {
                 either {
                     // Resolve serverId before opening the DB transaction so upstream health checks never hold a tx open.
                     val serverId = serverIdProvider().bind()
@@ -369,6 +372,9 @@ class SessionStateEngine(
                     )
                     events
                 }
+            }
+            } finally {
+                onReconcileCompleted?.invoke(trigger, (System.nanoTime() - startNanos).coerceAtLeast(0L))
             }
 
         result.onRight { events ->

@@ -129,6 +129,14 @@ describe('Multi-server UI components', () => {
 		expect(jfBadge.className).toContain('bg-elevated');
 		expect(jfBadge.className).not.toContain('bg-cyan-soft');
 		expect(jfRender.container.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
+		cleanup();
+
+		const siloRender = render(ServerBadge, {
+			props: { serverId: 'srv-silo', serverType: 'silo', serverName: 'Home Silo' }
+		});
+		const siloBadge = screen.getByText('SILO · Home Silo').closest('[data-badge="tag"]')!;
+		expect(siloBadge.className).toContain('bg-elevated');
+		expect(siloRender.container.querySelector('[data-server-glyph="silo"]')).toBeTruthy();
 	});
 
 	it('renders ServerBadge and ServerFilterBar when multiple servers are configured and emits filter selection', async () => {

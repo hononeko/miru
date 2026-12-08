@@ -107,6 +107,18 @@ class MediaServerExternalUrlTest :
             ) shouldBe "https://app.plex.tv/desktop/#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
         }
 
+        test("buildMediaItemUrl builds Silo item URLs with optional path prefix") {
+            MediaServerExternalUrl.buildMediaItemUrl(
+                server = server(serverType = "silo", machineId = "silo-mach-1", externalUrl = "https://silo.example.com/"),
+                ratingKey = "movie-tmdb-438631",
+            ) shouldBe "https://silo.example.com/item/movie-tmdb-438631"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                server = server(serverType = "SILO", machineId = "silo-mach-1", externalUrl = "https://media.example.com/silo"),
+                ratingKey = "movie:heat 1995",
+            ) shouldBe "https://media.example.com/silo/item/movie%3Aheat%201995"
+        }
+
         test("buildMediaItemUrl returns null when server, externalUrl, ratingKey, plex machineId, or serverType is missing/unsupported") {
             MediaServerExternalUrl.buildMediaItemUrl(null, "12345").shouldBeNull()
             MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = null), "12345").shouldBeNull()

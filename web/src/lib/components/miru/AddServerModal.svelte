@@ -32,7 +32,7 @@
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
 	import { cn } from '$lib/utils';
 
-	export type ServerProviderType = 'plex' | 'jellyfin';
+	export type ServerProviderType = 'plex' | 'jellyfin' | 'silo';
 	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual';
 
 	export type AddServerMode =
@@ -222,7 +222,7 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return isReconnecting ? 'Reconnect Jellyfin Server' : 'Connect Jellyfin Server';
 		}
-		const label = selectedProvider === 'plex' ? 'Plex' : 'Jellyfin';
+		const label = selectedProvider === 'plex' ? 'Plex' : selectedProvider === 'jellyfin' ? 'Jellyfin' : 'Silo';
 		return isReconnecting ? `Reconnect ${label} Manually` : `Connect ${label} Manually`;
 	});
 
@@ -236,9 +236,13 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return 'Pair your Jellyfin server with Quick Connect — requires a Jellyfin administrator account';
 		}
-		return selectedProvider === 'plex'
-			? 'Connect directly using your Plex server URL and X-Plex-Token'
-			: 'Connect directly using your Jellyfin server URL and an administrator API key';
+		if (selectedProvider === 'plex') {
+			return 'Connect directly using your Plex server URL and X-Plex-Token';
+		}
+		if (selectedProvider === 'silo') {
+			return 'Connect directly using your Silo server URL and an administrator or monitoring API key';
+		}
+		return 'Connect directly using your Jellyfin server URL and an administrator API key';
 	});
 
 	const activeBannerError = $derived.by(() => {
@@ -355,16 +359,20 @@
 		resetManualState(nextMode.kind === 'reconnect' ? nextMode.server : null);
 
 		if (nextMode.kind === 'reconnect') {
+			const rawType = nextMode.server.serverType.toLowerCase();
 			const provider: ServerProviderType =
-				nextMode.server.serverType.toLowerCase() === 'jellyfin' ? 'jellyfin' : 'plex';
+				rawType === 'jellyfin' ? 'jellyfin' : rawType === 'silo' ? 'silo' : 'plex';
 			selectedProvider = provider;
 			if (provider === 'plex') {
 				selectedMethod = 'oauth';
 				activeFlow = 'plex-oauth';
 				void startPlexOAuth();
-			} else {
+			} else if (provider === 'jellyfin') {
 				selectedMethod = 'quick-connect';
 				activeFlow = 'jellyfin-qc';
+			} else {
+				selectedMethod = 'manual';
+				activeFlow = 'manual';
 			}
 			return;
 		}
@@ -372,7 +380,8 @@
 		const initialProvider = nextMode.initialProvider ?? 'plex';
 		selectedProvider = initialProvider;
 		selectedMethod =
-			nextMode.initialMethod ?? (initialProvider === 'plex' ? 'oauth' : 'quick-connect');
+			nextMode.initialMethod ??
+			(initialProvider === 'plex' ? 'oauth' : initialProvider === 'jellyfin' ? 'quick-connect' : 'manual');
 
 		if (nextMode.initialMethod === 'oauth') {
 			activeFlow = 'plex-oauth';
@@ -404,7 +413,9 @@
 
 	function selectProvider(provider: ServerProviderType) {
 		selectedProvider = provider;
-		if (provider === 'plex' && selectedMethod === 'quick-connect') {
+		if (provider === 'silo') {
+			selectedMethod = 'manual';
+		} else if (provider === 'plex' && selectedMethod === 'quick-connect') {
 			selectedMethod = 'oauth';
 		} else if (provider === 'jellyfin' && selectedMethod === 'oauth') {
 			selectedMethod = 'quick-connect';
@@ -412,7 +423,7 @@
 	}
 
 	function proceedFromChoice() {
-		if (selectedMethod === 'manual') {
+		if (selectedMethod === 'manual' || selectedProvider === 'silo') {
 			resetManualState(null);
 			activeFlow = 'manual';
 			return;
@@ -878,7 +889,7 @@
 		<div class="flex flex-col gap-5">
 			<div class="flex flex-col gap-2">
 				<span class="font-heading text-xs font-semibold text-fg-primary">1. Media Server Type</span>
-				<div role="radiogroup" aria-label="Media server type" class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+				<div role="radiogroup" aria-label="Media server type" class="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
 					<button
 						type="button"
 						role="radio"
@@ -936,6 +947,36 @@
 							</span>
 						</span>
 					</button>
+
+					<button
+						type="button"
+						role="radio"
+						aria-checked={selectedProvider === 'silo'}
+						onclick={() => selectProvider('silo')}
+						class={cn(
+							'flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							selectedProvider === 'silo'
+								? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
+								: 'border-border bg-elevated/50 hover:border-border-strong'
+						)}
+					>
+						<svg
+							viewBox="0 0 16 16"
+							aria-hidden="true"
+							class="mt-0.5 h-4 w-4 shrink-0 text-fg-primary"
+						>
+							<path
+								d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
+								fill="currentColor"
+							/>
+						</svg>
+						<span class="min-w-0">
+							<span class="block font-heading text-sm font-semibold text-fg-primary">Silo</span>
+							<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
+								Silo server via native API v2 key with live WebSocket updates.
+							</span>
+						</span>
+					</button>
 				</div>
 			</div>
 
@@ -968,7 +1009,7 @@
 								</span>
 							</span>
 						</button>
-					{:else}
+					{:else if selectedProvider === 'jellyfin'}
 						<button
 							type="button"
 							role="radio"
@@ -1011,13 +1052,22 @@
 						<span class="flex min-w-0 items-start gap-2.5">
 							<KeyRound class="mt-0.5 h-4 w-4 shrink-0 text-fg-secondary" />
 							<span class="min-w-0">
-								<span class="block font-heading text-xs font-semibold text-fg-primary">
-									{selectedProvider === 'plex' ? 'Manual Token Connect' : 'Manual API Key Connect'}
+								<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
+									{selectedProvider === 'plex'
+										? 'Manual Token Connect'
+										: selectedProvider === 'silo'
+											? 'API Key Connect'
+											: 'Manual API Key Connect'}
+									{#if selectedProvider === 'silo'}
+										<Tag tone="cyan">Recommended</Tag>
+									{/if}
 								</span>
 								<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
 									{selectedProvider === 'plex'
 										? 'Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.'
-										: 'Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.'}
+										: selectedProvider === 'silo'
+											? 'Enter your Silo server URL and an admin API key (unscoped or admin:monitor:read + admin:sessions:control).'
+											: 'Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.'}
 								</span>
 							</span>
 						</span>
@@ -1474,7 +1524,11 @@
 			<div class="flex flex-col gap-4">
 				<label class="flex flex-col gap-1">
 					<span class="font-heading text-xs font-semibold text-fg-primary">
-						{selectedProvider === 'plex' ? 'Plex Server URL' : 'Jellyfin Server URL'}
+						{selectedProvider === 'plex'
+							? 'Plex Server URL'
+							: selectedProvider === 'silo'
+								? 'Silo Server URL'
+								: 'Jellyfin Server URL'}
 					</span>
 					<input
 						id="manual-server-url-input"
@@ -1482,7 +1536,9 @@
 						required
 						placeholder={selectedProvider === 'plex'
 							? 'http://192.168.1.50:32400'
-							: 'http://192.168.1.50:8096'}
+							: selectedProvider === 'silo'
+								? 'http://192.168.1.50:8080'
+								: 'http://192.168.1.50:8096'}
 						bind:value={manualUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
@@ -1493,7 +1549,11 @@
 
 				<div class="flex flex-col gap-1">
 					<label for="manual-server-token-input" class="font-heading text-xs font-semibold text-fg-primary">
-						{selectedProvider === 'plex' ? 'Plex Token (X-Plex-Token)' : 'Jellyfin API Key'}
+						{selectedProvider === 'plex'
+							? 'Plex Token (X-Plex-Token)'
+							: selectedProvider === 'silo'
+								? 'Silo API Key'
+								: 'Jellyfin API Key'}
 					</label>
 					<div class="relative">
 						<input
@@ -1503,7 +1563,9 @@
 							autocomplete="off"
 							placeholder={selectedProvider === 'plex'
 								? 'Paste X-Plex-Token'
-								: 'Paste Jellyfin administrator API key'}
+								: selectedProvider === 'silo'
+									? 'Paste Silo API key (sa_…)'
+									: 'Paste Jellyfin administrator API key'}
 							bind:value={manualTokenInput}
 							class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
@@ -1521,7 +1583,13 @@
 						</button>
 					</div>
 					<span class="text-xs text-fg-muted text-pretty">
-						Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
+						{#if selectedProvider === 'silo'}
+							Create under Silo Admin → API Keys (unscoped admin key, or scoped with
+							<code class="font-mono">admin:monitor:read</code> and optionally
+							<code class="font-mono">admin:sessions:control</code>). Encrypted with AES-256-GCM at rest.
+						{:else}
+							Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
+						{/if}
 					</span>
 				</div>
 
@@ -1533,7 +1601,11 @@
 						<input
 							id="manual-server-slug-input"
 							type="text"
-							placeholder={selectedProvider === 'plex' ? 'e.g. plex-4k' : 'e.g. jellyfin-studio'}
+							placeholder={selectedProvider === 'plex'
+								? 'e.g. plex-4k'
+								: selectedProvider === 'silo'
+									? 'e.g. silo-home'
+									: 'e.g. jellyfin-studio'}
 							bind:value={manualSlugInput}
 							aria-invalid={manualSlugError ? 'true' : undefined}
 							class={cn(
@@ -1574,7 +1646,9 @@
 						type="url"
 						placeholder={selectedProvider === 'plex'
 							? 'https://plex.example.com'
-							: 'https://jellyfin.example.com'}
+							: selectedProvider === 'silo'
+								? 'https://silo.example.com'
+								: 'https://jellyfin.example.com'}
 						bind:value={manualExternalUrlInput}
 						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>

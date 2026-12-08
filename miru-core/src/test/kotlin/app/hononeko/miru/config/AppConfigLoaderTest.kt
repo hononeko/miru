@@ -871,6 +871,9 @@ class AppConfigLoaderTest :
                         "MEDIA_SERVER_STUDIO_POLL_INTERVAL_SECONDS" to "25",
                         "MEDIA_SERVER_STUDIO_WEBSOCKET_ENABLED" to "false",
                         "MEDIA_SERVER_STUDIO_CLIENT_IDENTIFIER" to "miru-jf-prod",
+                        "MEDIA_SERVER_VAULT_TYPE" to "SILO",
+                        "MEDIA_SERVER_VAULT_URL" to "http://silo.local:8080/",
+                        "MEDIA_SERVER_VAULT_TOKEN" to "sa_secret_silo_vault_key",
                     ),
                 )
 
@@ -879,7 +882,7 @@ class AppConfigLoaderTest :
             loaded.mediaServers.requestTimeoutSeconds shouldBe 45
             loaded.mediaServers.websocketEnabled shouldBe false
             loaded.mediaServers.maxServers shouldBe 5
-            loaded.mediaServers.servers.map { it.key } shouldBe listOf("HOME", "PLEX_4K", "STUDIO")
+            loaded.mediaServers.servers.map { it.key } shouldBe listOf("HOME", "PLEX_4K", "STUDIO", "VAULT")
 
             val home = loaded.mediaServers.servers.first { it.key == "HOME" }
             home.serverType shouldBe "plex"
@@ -900,9 +903,15 @@ class AppConfigLoaderTest :
             studio.websocketEnabled shouldBe false
             studio.clientIdentifier shouldBe "miru-jf-prod"
 
+            val vault = loaded.mediaServers.servers.first { it.key == "VAULT" }
+            vault.serverType shouldBe "silo"
+            vault.baseUrl shouldBe "http://silo.local:8080"
+            vault.token shouldBe "sa_secret_silo_vault_key"
+
             val rendered = loaded.toString()
             rendered shouldNotContain "secret-plex-home-token"
             rendered shouldNotContain "secret-plex-4k-token"
+            rendered shouldNotContain "sa_secret_silo_vault_key"
             rendered shouldNotContain "secret-jf-studio-key"
 
             // Rejects unknown suffix, invalid key, bad field values, duplicate slug/URL, and maxServers overflow

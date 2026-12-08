@@ -1,0 +1,661 @@
+package app.hononeko.miru.adapter.silo
+
+import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaTechnicalSpecs
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.PlaybackState
+import app.hononeko.miru.adapter.SeasonDetailsInfo
+import app.hononeko.miru.adapter.SeriesOverviewInfo
+import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.StreamMedia
+import app.hononeko.miru.adapter.StreamPlayer
+import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.StreamUser
+import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.TranscodeCauseClassifier
+import arrow.core.Either
+import java.time.Instant
+import java.util.Locale
+
+private const val MILLIS_PER_SECOND = 1_000L
+private const val HEIGHT_8K_THRESHOLD = 4_320
+private const val HEIGHT_4K_THRESHOLD = 2_160
+private const val HEIGHT_1080P_THRESHOLD = 1_080
+private const val HEIGHT_720P_THRESHOLD = 720
+private const val DATE_PREFIX_LENGTH = 10
+private const val YEAR_PREFIX_LENGTH = 4
+
+private val SOFTWARE_HW_ACCEL_VALUES = setOf("none", "software", "cpu", "off", "false")
+private val DISABLED_TONE_MAP_VALUES = setOf("none", "off", "disabled", "false")
+
+private val ADAPTATION_REASON_MAP =
+    mapOf(
+        "video_codec_unsupported" to "VideoCodecNotSupported",
+        "video_capability_unconfirmed" to "VideoCodecNotSupported",
+        "dynamic_range_unsupported" to "VideoRangeNotSupported",
+        "resolution_limit" to "VideoResolutionNotSupported",
+        "bandwidth_limit" to "VideoBitrateNotSupported",
+        "buffering" to "VideoBitrateNotSupported",
+        "audio_codec_unsupported" to "AudioCodecNotSupported",
+        "audio_channels_unsupported" to "AudioChannelsNotSupported",
+        "container_unsupported" to "ContainerNotSupported",
+        "subtitle_burn_in" to "SubtitleCodecNotSupported",
+        "subtitle_conversion" to "SubtitleCodecNotSupported",
+    )
+
+@Suppress("TooManyFunctions")
+object SiloMapper {
+    fun mapServerIdentity(
+        identity: SiloServerIdentityDto,
+        info: SiloSystemInfoDto,
+        branding: SiloBrandingDto?,
+    ): ServerIdentity {
+        val machineId = identity.serverId.trim().takeIf { it.isNotEmpty() } ?: "unknown"
+        val friendlyName =
+            branding?.serverName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Silo"
+        val version = info.serverVersion.trim().takeIf { it.isNotEmpty() } ?: "unknown"
+        return ServerIdentity(
+            machineIdentifier = machineId,
+            friendlyName = friendlyName,
+            version = version,
+            platform = null,
+        )
+    }
+
+    fun mapSessions(sessions: List<SiloAdminSessionDto>): List<ActiveStreamSnapshot> =
+        sessions.mapNotNull(::mapSession)
+
+    fun mapSession(dto: SiloAdminSessionDto): ActiveStreamSnapshot? {
+        val sessionId = dto.sessionId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val ratingKey =
+            dto.mediaItemId?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.mediaFileId.trim().takeIf { it.isNotEmpty() }
+                ?: return null
+        val mediaType = mapMediaType(dto.mediaType)
+        val location = mapStreamLocation(dto.streamLocation)
+        val isLocal = location == StreamLocation.LAN
+
+        return ActiveStreamSnapshot(
+            sessionId = sessionId,
+            sessionKey = sessionId,
+            state = if (dto.isPaused) PlaybackState.PAUSED else PlaybackState.PLAYING,
+            viewOffsetMs = (dto.positionSeconds * MILLIS_PER_SECOND).toLong().coerceAtLeast(0L),
+            media = mapStreamMedia(dto, ratingKey, mediaType),
+            user = mapStreamUser(dto),
+            player = mapStreamPlayer(dto, sessionId, location, isLocal),
+            technical = mapStreamTechnicalInfo(dto),
+        )
+    }
+
+    fun mapUsersAndProfiles(
+        users: List<SiloAdminUserDto>,
+        profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
+    ): List<MediaUser> =
+        buildList {
+            for (user in users) {
+                if (!user.enabled) continue
+                val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
+                val accountUsername = user.username.trim().ifEmpty { accountId }
+                val isAdminAccount = user.role.equals("admin", ignoreCase = true)
+                val email = user.email?.trim()?.takeIf { it.isNotEmpty() }
+                val profiles = profilesByUserId[accountId].orEmpty().filter { it.id.isNotBlank() }
+
+                if (profiles.isEmpty()) {
+                    add(
+                        MediaUser(
+                            externalId = accountId,
+                            username = accountUsername,
+                            displayName = accountUsername,
+                            email = email,
+                            thumbUrl = null,
+                            isAdmin = isAdminAccount,
+                        ),
+                    )
+                } else {
+                    val primaryId =
+                        profiles.firstOrNull { it.isPrimary }?.id
+                            ?: profiles.first().id
+                    for (profile in profiles) {
+                        val profileId = profile.id.trim()
+                        val isPrimary = profileId == primaryId
+                        val profileName = profile.name.trim().ifEmpty { accountUsername }
+                        val resolvedUsername =
+                            if (profiles.size == 1 || isPrimary) {
+                                accountUsername
+                            } else {
+                                "$accountUsername:$profileName"
+                            }
+                        add(
+                            MediaUser(
+                                externalId = profileId,
+                                username = resolvedUsername,
+                                displayName = profileName,
+                                email = if (isPrimary) email else null,
+                                thumbUrl = sanitizeRelativePath(profile.avatarUrl),
+                                isAdmin = isAdminAccount && isPrimary,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+    fun mapUserLibraryAccess(
+        users: List<SiloAdminUserDto>,
+        profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
+    ): List<MediaUserLibraryAccess> =
+        buildList {
+            for (user in users) {
+                if (!user.enabled) continue
+                val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
+                val isAdminAccount = user.role.equals("admin", ignoreCase = true)
+                val explicitLibs = user.libraryIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
+                val allLibraries = isAdminAccount || explicitLibs == null
+                val sectionKeys = if (allLibraries) emptySet() else explicitLibs
+
+                val profiles = profilesByUserId[accountId].orEmpty().filter { it.id.isNotBlank() }
+                if (profiles.isEmpty()) {
+                    add(
+                        MediaUserLibraryAccess(
+                            externalUserId = accountId,
+                            allLibraries = allLibraries,
+                            sectionKeys = sectionKeys,
+                        ),
+                    )
+                } else {
+                    for (profile in profiles) {
+                        add(
+                            MediaUserLibraryAccess(
+                                externalUserId = profile.id.trim(),
+                                allLibraries = allLibraries,
+                                sectionKeys = sectionKeys,
+                            ),
+                        )
+                    }
+                }
+            }
+        }
+
+    fun mapLibrarySections(libraries: List<SiloLibraryDto>): List<LibrarySectionInfo> =
+        libraries.mapNotNull { lib ->
+            if (!lib.enabled) return@mapNotNull null
+            val key = lib.id.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = lib.name.trim().ifEmpty { key }
+            LibrarySectionInfo(
+                sectionKey = key,
+                title = title,
+                type = mapLibrarySectionType(lib.type),
+                count = null,
+            )
+        }
+
+    fun mapLibrarySectionsFromInsights(insights: SiloLibraryInsightsDto): List<LibrarySectionInfo> =
+        insights.libraries.mapNotNull { lib ->
+            val key = lib.libraryId.trim().takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+            val title = lib.name.trim().ifEmpty { key }
+            LibrarySectionInfo(
+                sectionKey = key,
+                title = title,
+                type = inferSectionTypeFromName(title),
+                count = lib.titles.coerceAtLeast(0),
+            )
+        }
+
+    fun mapLibraryItem(
+        sectionKey: String,
+        dto: SiloAdminCatalogItemDto,
+    ): LibraryItemInfo? {
+        val ratingKey = dto.contentId.trim().takeIf { it.isNotEmpty() } ?: return null
+        val mediaType = mapMediaType(dto.type)
+        val primaryVersion = dto.versions?.firstOrNull { it.libraryId == sectionKey } ?: dto.versions?.firstOrNull()
+        val totalFileSize =
+            dto.versions
+                ?.filter { it.libraryId == sectionKey || sectionKey.isBlank() }
+                ?.takeIf { it.isNotEmpty() }
+                ?.sumOf { it.fileSize.coerceAtLeast(0L) }
+                ?: dto.versions?.sumOf { it.fileSize.coerceAtLeast(0L) }
+        val externalGuids = extractExternalGuids(dto)
+        val directors = extractDirectors(dto.crew)
+        val cast =
+            dto.cast
+                ?.sortedBy { it.order ?: Int.MAX_VALUE }
+                ?.mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }
+                ?.distinct()
+                .orEmpty()
+        val studio =
+            dto.studios?.firstOrNull { it.isNotBlank() }?.trim()
+                ?: dto.networks?.firstOrNull { it.isNotBlank() }?.trim()
+
+        return LibraryItemInfo(
+            ratingKey = ratingKey,
+            sectionKey = sectionKey,
+            mediaType = mediaType,
+            title = dto.title.trim().ifEmpty { ratingKey },
+            parentTitle = if (mediaType == MediaType.EPISODE) dto.seasonNumber?.let { "Season $it" } else null,
+            grandparentTitle = dto.seriesTitle?.trim()?.takeIf { it.isNotEmpty() },
+            year = dto.year ?: parseYearPrefix(dto.releaseDate ?: dto.firstAirDate ?: dto.airDate),
+            thumbPath = sanitizeRelativePath(dto.posterUrl),
+            durationMs = null,
+            fileSizeBytes = totalFileSize?.takeIf { it > 0L },
+            videoResolution = normalizeResolution(primaryVersion?.resolution, height = null),
+            videoCodec = primaryVersion?.codecVideo?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            audioCodec = primaryVersion?.codecAudio?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            addedAtEpochSeconds = parseEpochSeconds(dto.addedAt),
+            grandparentRatingKey = dto.seriesId?.trim()?.takeIf { it.isNotEmpty() },
+            genres = dto.genres?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }?.distinct().orEmpty(),
+            directors = directors,
+            cast = cast,
+            studio = studio,
+            providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
+            externalGuids = externalGuids,
+            grandparentProviderGuid = null,
+        )
+    }
+
+    fun mapMediaItemDetails(
+        item: SiloAdminCatalogItemDto,
+        parentSeries: SiloAdminCatalogItemDto? = null,
+        librarySectionTitle: String? = null,
+    ): MediaItemDetails {
+        val ratingKey = item.contentId.trim()
+        val mediaType = mapMediaType(item.type)
+        val librarySectionId = item.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
+        val effectiveStudio = resolveEffectiveStudio(item, parentSeries)
+        val genres = resolveGenres(item, parentSeries)
+        val directors = extractDirectors(item.crew).ifEmpty { extractDirectors(parentSeries?.crew) }
+        val thumbPath = sanitizeRelativePath(item.posterUrl) ?: sanitizeRelativePath(parentSeries?.posterUrl)
+        val seriesInfo = buildSeriesOverview(item, parentSeries, mediaType, effectiveStudio, genres, thumbPath)
+        val seasonInfo = buildSeasonDetails(item, mediaType, ratingKey, thumbPath)
+        val technical = item.versions?.firstOrNull()?.let(::buildTechnicalSpecs)
+
+        return MediaItemDetails(
+            ratingKey = ratingKey,
+            mediaType = mediaType,
+            title = item.title.trim().ifEmpty { ratingKey },
+            year = item.year ?: parseYearPrefix(item.releaseDate ?: item.firstAirDate ?: item.airDate),
+            originallyAvailableAt =
+                (item.releaseDate ?: item.firstAirDate ?: item.airDate)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+                    ?.take(DATE_PREFIX_LENGTH),
+            durationMs = null,
+            contentRating =
+                item.contentRating?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: parentSeries?.contentRating?.trim()?.takeIf { it.isNotEmpty() },
+            studio = effectiveStudio,
+            summary = null,
+            genres = genres,
+            directors = directors,
+            librarySectionId = librarySectionId,
+            librarySectionTitle = librarySectionTitle,
+            addedAtEpochSeconds = parseEpochSeconds(item.addedAt),
+            parentRatingKey = seasonInfo?.ratingKey,
+            grandparentRatingKey = item.seriesId?.trim()?.takeIf { it.isNotEmpty() },
+            parentTitle = seasonInfo?.title,
+            grandparentTitle =
+                parentSeries?.title?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: item.seriesTitle?.trim()?.takeIf { it.isNotEmpty() },
+            parentIndex = item.seasonNumber,
+            index = item.episodeNumber,
+            childCount = null,
+            leafCount = null,
+            viewedLeafCount = null,
+            thumbPath = thumbPath,
+            artPath = null,
+            technical = technical,
+            series = seriesInfo,
+            season = seasonInfo,
+        )
+    }
+
+    private fun resolveEffectiveStudio(
+        item: SiloAdminCatalogItemDto,
+        parentSeries: SiloAdminCatalogItemDto?,
+    ): String? =
+        firstNonBlank(item.studios)
+            ?: firstNonBlank(item.networks)
+            ?: firstNonBlank(parentSeries?.studios)
+            ?: firstNonBlank(parentSeries?.networks)
+
+    private fun resolveGenres(
+        item: SiloAdminCatalogItemDto,
+        parentSeries: SiloAdminCatalogItemDto?,
+    ): List<String> =
+        cleanDistinct(item.genres).ifEmpty { cleanDistinct(parentSeries?.genres) }
+
+    @Suppress("LongParameterList")
+    private fun buildSeriesOverview(
+        item: SiloAdminCatalogItemDto,
+        parentSeries: SiloAdminCatalogItemDto?,
+        mediaType: MediaType,
+        studio: String?,
+        genres: List<String>,
+        thumbPath: String?,
+    ): SeriesOverviewInfo? =
+        when (mediaType) {
+            MediaType.SHOW ->
+                SeriesOverviewInfo(
+                    ratingKey = item.contentId.trim(),
+                    title = item.title.trim().ifEmpty { item.contentId.trim() },
+                    year = item.year ?: parseYearPrefix(item.firstAirDate ?: item.releaseDate),
+                    studio = studio,
+                    contentRating = item.contentRating?.trim()?.takeIf { it.isNotEmpty() },
+                    summary = null,
+                    genres = genres,
+                    seasonCount = null,
+                    episodeCount = null,
+                    hasThumb = thumbPath != null,
+                )
+
+            MediaType.EPISODE -> {
+                val seriesId = parentSeries?.contentId?.trim()?.takeIf { it.isNotEmpty() } ?: item.seriesId?.trim()
+                val seriesTitle =
+                    parentSeries?.title?.trim()?.takeIf { it.isNotEmpty() }
+                        ?: item.seriesTitle?.trim()?.takeIf { it.isNotEmpty() }
+                if (seriesId != null && seriesTitle != null) {
+                    SeriesOverviewInfo(
+                        ratingKey = seriesId,
+                        title = seriesTitle,
+                        year = parentSeries?.year ?: parseYearPrefix(parentSeries?.firstAirDate ?: parentSeries?.releaseDate),
+                        studio = studio,
+                        contentRating = parentSeries?.contentRating?.trim()?.takeIf { it.isNotEmpty() },
+                        summary = null,
+                        genres = genres,
+                        seasonCount = null,
+                        episodeCount = null,
+                        hasThumb = sanitizeRelativePath(parentSeries?.posterUrl) != null || thumbPath != null,
+                    )
+                } else {
+                    null
+                }
+            }
+
+            else -> null
+        }
+
+    private fun buildSeasonDetails(
+        item: SiloAdminCatalogItemDto,
+        mediaType: MediaType,
+        ratingKey: String,
+        thumbPath: String?,
+    ): SeasonDetailsInfo? {
+        val seasonNumber = item.seasonNumber ?: return null
+        if (mediaType != MediaType.EPISODE) return null
+        return SeasonDetailsInfo(
+            ratingKey = "${item.seriesId ?: ratingKey}:season:$seasonNumber",
+            title = "Season $seasonNumber",
+            seasonIndex = seasonNumber,
+            year = item.year ?: parseYearPrefix(item.airDate),
+            summary = null,
+            episodeCount = null,
+            currentEpisodeIndex = item.episodeNumber,
+            hasThumb = thumbPath != null,
+        )
+    }
+
+    private fun buildTechnicalSpecs(version: SiloCatalogVersionDto): MediaTechnicalSpecs =
+        MediaTechnicalSpecs(
+            videoResolution = normalizeResolution(version.resolution, height = null),
+            videoCodec = version.codecVideo?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            videoProfile = null,
+            audioCodec = version.codecAudio?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            audioChannels = version.audioChannels?.takeIf { it > 0 },
+            container = version.container?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            bitrateKbps = version.bitrateKbps?.takeIf { it > 0 },
+            fileSizeBytes = version.fileSize.takeIf { it > 0L },
+            subtitleLanguages = emptyList(),
+            isHdr = isHdrDynamicRange(version.dynamicRange),
+        )
+
+    private fun firstNonBlank(values: List<String>?): String? =
+        values?.firstOrNull { it.isNotBlank() }?.trim()
+
+    private fun cleanDistinct(values: List<String>?): List<String> =
+        values?.mapNotNull { it.trim().takeIf(String::isNotEmpty) }?.distinct().orEmpty()
+
+    fun mapMediaType(raw: String?): MediaType =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "movie" -> MediaType.MOVIE
+            "episode" -> MediaType.EPISODE
+            "season" -> MediaType.SEASON
+            "series", "show" -> MediaType.SHOW
+            "artist" -> MediaType.ARTIST
+            "album" -> MediaType.ALBUM
+            "track", "audiobook", "podcast", "audio" -> MediaType.TRACK
+            "clip", "extra", "trailer" -> MediaType.CLIP
+            "live_tv", "livetv", "channel" -> MediaType.LIVE_TV
+            else -> MediaType.UNKNOWN
+        }
+
+    fun mapLibrarySectionType(raw: String?): LibrarySectionType =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "movies", "movie" -> LibrarySectionType.MOVIE
+            "series", "shows", "show", "tv", "tvshows" -> LibrarySectionType.SHOW
+            "music", "artist", "audiobooks", "podcasts" -> LibrarySectionType.ARTIST
+            "photos", "photo" -> LibrarySectionType.PHOTO
+            else -> LibrarySectionType.OTHER
+        }
+
+    internal fun normalizeResolution(
+        rawResolution: String?,
+        height: Int?,
+    ): String? {
+        val cleaned = rawResolution?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() }
+        if (cleaned != null) {
+            return when {
+                cleaned == "4k" || cleaned == "2160p" || cleaned == "2160" || cleaned == "uhd" -> "4k"
+                cleaned == "8k" || cleaned == "4320p" || cleaned == "4320" -> "8k"
+                cleaned.endsWith("p") -> cleaned.removeSuffix("p")
+                cleaned.endsWith("i") -> cleaned.removeSuffix("i")
+                else -> cleaned
+            }
+        }
+        val h = height?.takeIf { it > 0 } ?: return null
+        return when {
+            h >= HEIGHT_8K_THRESHOLD -> "8k"
+            h >= HEIGHT_4K_THRESHOLD -> "4k"
+            h >= HEIGHT_1080P_THRESHOLD -> "1080"
+            h >= HEIGHT_720P_THRESHOLD -> "720"
+            else -> h.toString()
+        }
+    }
+
+    private fun mapStreamMedia(
+        dto: SiloAdminSessionDto,
+        ratingKey: String,
+        mediaType: MediaType,
+    ): StreamMedia =
+        StreamMedia(
+            ratingKey = ratingKey,
+            mediaType = mediaType,
+            title = dto.mediaTitle.trim().ifEmpty { ratingKey },
+            parentTitle = if (mediaType == MediaType.EPISODE) dto.seasonNumber?.let { "Season $it" } else null,
+            grandparentTitle = dto.seriesTitle?.trim()?.takeIf { it.isNotEmpty() },
+            parentIndex = dto.seasonNumber,
+            index = dto.episodeNumber,
+            year = null,
+            durationMs = dto.fileDuration?.takeIf { it > 0L }?.times(MILLIS_PER_SECOND),
+            thumbPath = sanitizeRelativePath(dto.posterUrl),
+            grandparentThumbPath = null,
+            artPath = null,
+            librarySectionId = null,
+        )
+
+    private fun mapStreamUser(dto: SiloAdminSessionDto): StreamUser {
+        val externalId =
+            dto.profileId.trim().takeIf { it.isNotEmpty() }
+                ?: dto.userId.trim().takeIf { it.isNotEmpty() }
+                ?: "unknown"
+        val displayName =
+            dto.profileName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.username.trim().takeIf { it.isNotEmpty() }
+                ?: externalId
+        return StreamUser(
+            externalId = externalId,
+            username = displayName,
+            thumbUrl = null,
+        )
+    }
+
+    private fun mapStreamPlayer(
+        dto: SiloAdminSessionDto,
+        sessionId: String,
+        location: StreamLocation,
+        isLocal: Boolean,
+    ): StreamPlayer {
+        val product =
+            dto.clientLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.clientName?.trim()?.takeIf { it.isNotEmpty() }
+                ?: "Silo"
+        val device =
+            dto.clientLabelFull?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.clientLabel?.trim()?.takeIf { it.isNotEmpty() }
+                ?: dto.clientName?.trim()?.takeIf { it.isNotEmpty() }
+        val platform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = dto.devicePlatform,
+                product = product,
+                device = device,
+                title = dto.clientLabel ?: dto.clientName,
+            ) ?: dto.devicePlatform?.trim()?.takeIf { it.isNotEmpty() }
+
+        return StreamPlayer(
+            machineIdentifier = dto.deviceId?.trim()?.takeIf { it.isNotEmpty() } ?: product.ifEmpty { sessionId },
+            product = product,
+            platform = platform,
+            device = device,
+            title = dto.clientLabel?.trim()?.takeIf { it.isNotEmpty() } ?: dto.clientName?.trim()?.takeIf { it.isNotEmpty() },
+            address = dto.clientIp?.trim()?.takeIf { it.isNotEmpty() },
+            location = location,
+            isLocal = isLocal,
+        )
+    }
+
+    private fun mapStreamTechnicalInfo(dto: SiloAdminSessionDto): StreamTechnicalInfo {
+        val overallDecision = mapStreamDecision(dto.effectivePlayMethod ?: dto.playMethod)
+        val videoDecision = mapStreamDecisionOrNull(dto.videoDecision)
+        val audioDecision =
+            mapStreamDecisionOrNull(dto.audioDecision)
+                ?: if (dto.transcodeAudio) StreamDecision.TRANSCODE else null
+        val hwAccel = dto.transcodeHwAccel?.trim()?.lowercase(Locale.ROOT)
+        val isHwTranscode = !hwAccel.isNullOrEmpty() && hwAccel !in SOFTWARE_HW_ACCEL_VALUES
+        val toneMap = dto.toneMapMode?.trim()?.lowercase(Locale.ROOT)
+        val hdrToneMapped = !toneMap.isNullOrEmpty() && toneMap !in DISABLED_TONE_MAP_VALUES
+        val subtitleDecision =
+            when (dto.subtitle?.delivery?.trim()?.lowercase(Locale.ROOT)) {
+                "burn_in" -> "burn"
+                "embedded" -> "copy"
+                "hls_rendition", "sidecar" -> "transcode"
+                else -> null
+            }
+        val subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(dto.subtitle?.codec)
+        val mappedReasons =
+            dto.adaptationReasons
+                .orEmpty()
+                .mapNotNull { raw ->
+                    val cleaned = raw.trim().lowercase(Locale.ROOT).takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                    ADAPTATION_REASON_MAP[cleaned] ?: raw.trim()
+                }.distinct()
+
+        return StreamTechnicalInfo(
+            decision = overallDecision,
+            videoDecision = videoDecision,
+            audioDecision = audioDecision,
+            isHwTranscode = isHwTranscode,
+            videoCodec = dto.sourceVideoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            transcodeVideoCodec = dto.targetVideoCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            audioCodec = dto.sourceAudioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            transcodeAudioCodec = dto.targetAudioCodec?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            container = dto.sourceContainer?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            transcodeContainer = dto.outputContainer?.trim()?.lowercase(Locale.ROOT)?.takeIf { it.isNotEmpty() },
+            subtitleDecision = subtitleDecision,
+            subtitleCodec = subtitleCodec,
+            videoResolution = normalizeResolution(dto.sourceVideoResolution, dto.sourceVideoHeight),
+            transcodeVideoResolution = normalizeResolution(dto.targetResolution, height = null),
+            audioChannels = dto.sourceAudioChannels?.takeIf { it > 0 },
+            transcodeAudioChannels = dto.targetAudioChannels?.takeIf { it > 0 },
+            hdrToneMapped = hdrToneMapped,
+            serverTranscodeReasons = mappedReasons,
+            bitrateKbps =
+                dto.streamBitrateKbps?.takeIf { it > 0 }
+                    ?: dto.targetBitrateKbps?.takeIf { it > 0 }
+                    ?: dto.sourceBitrateKbps?.takeIf { it > 0 },
+            transcodeProgress = null,
+            transcodeSpeed = null,
+        )
+    }
+
+    private fun mapStreamDecision(raw: String?): StreamDecision =
+        mapStreamDecisionOrNull(raw) ?: StreamDecision.DIRECT_PLAY
+
+    private fun mapStreamDecisionOrNull(raw: String?): StreamDecision? =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "direct", "direct_play", "directplay" -> StreamDecision.DIRECT_PLAY
+            "remux", "direct_stream", "directstream", "copy" -> StreamDecision.DIRECT_STREAM
+            "transcode" -> StreamDecision.TRANSCODE
+            else -> null
+        }
+
+    private fun mapStreamLocation(raw: String?): StreamLocation =
+        when (raw?.trim()?.lowercase(Locale.ROOT)) {
+            "lan", "local" -> StreamLocation.LAN
+            else -> StreamLocation.WAN
+        }
+
+    private fun extractExternalGuids(dto: SiloAdminCatalogItemDto): List<String> {
+        val raw =
+            buildList {
+                dto.tmdbId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("tmdb://$it") }
+                dto.tvdbId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("tvdb://$it") }
+                dto.imdbId?.trim()?.takeIf { it.isNotEmpty() }?.let { add("imdb://$it") }
+            }
+        return MediaProviderGuid.normalizeAll(raw)
+    }
+
+    private fun extractDirectors(crew: List<SiloCatalogCrewCreditDto>?): List<String> =
+        crew
+            .orEmpty()
+            .filter { it.job?.trim().equals("director", ignoreCase = true) }
+            .mapNotNull { it.name.trim().takeIf(String::isNotEmpty) }
+            .distinct()
+
+    private fun isHdrDynamicRange(raw: String?): Boolean {
+        val cleaned = raw?.trim()?.lowercase(Locale.ROOT) ?: return false
+        return cleaned.isNotEmpty() && cleaned != "sdr"
+    }
+
+    private fun inferSectionTypeFromName(name: String): LibrarySectionType {
+        val lower = name.lowercase(Locale.ROOT)
+        return when {
+            "movie" in lower || "film" in lower -> LibrarySectionType.MOVIE
+            "show" in lower || "series" in lower || "tv" in lower || "anime" in lower -> LibrarySectionType.SHOW
+            "music" in lower || "audio" in lower || "podcast" in lower -> LibrarySectionType.ARTIST
+            "photo" in lower -> LibrarySectionType.PHOTO
+            else -> LibrarySectionType.OTHER
+        }
+    }
+
+    private fun sanitizeRelativePath(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        if (!trimmed.startsWith("/") || trimmed.startsWith("//")) return null
+        return trimmed
+    }
+
+    private fun parseEpochSeconds(raw: String?): Long? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+        return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
+    }
+
+    private fun parseYearPrefix(raw: String?): Int? =
+        raw?.trim()?.take(YEAR_PREFIX_LENGTH)?.toIntOrNull()?.takeIf { it > 0 }
+}

@@ -66,9 +66,15 @@ object MediaServerExternalUrl {
         return when (server?.serverType?.lowercase()) {
             "jellyfin" -> buildJellyfinItemUrl(normalizedExternalUrl, server.machineId, trimmedRatingKey)
             "plex" -> buildPlexItemUrl(normalizedExternalUrl, server.machineId, trimmedRatingKey)
+            "silo" -> buildSiloItemUrl(normalizedExternalUrl, trimmedRatingKey)
             else -> null
         }
     }
+
+    private fun buildSiloItemUrl(
+        externalUrl: String,
+        ratingKey: String,
+    ): String = "$externalUrl/item/${encodeComponent(ratingKey)}"
 
     private fun buildJellyfinItemUrl(
         externalUrl: String,

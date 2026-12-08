@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.http.ensureWebSocketOriginAllowed
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.logging.kv
+import arrow.core.Either
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.plugins.HttpTimeout
@@ -46,6 +47,9 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.URLEncoder
@@ -134,6 +138,27 @@ internal fun redactSiloSecrets(
     return text
 }
 
+private const val MAX_PROBLEM_DETAIL_LENGTH = 300
+
+internal fun extractRedactedProblemDetail(
+    body: String,
+    secret: String? = null,
+): String? {
+    val detail =
+        Either
+            .catch {
+                MiruJson
+                    .parseToJsonElement(body)
+                    .jsonObject["detail"]
+                    ?.jsonPrimitive
+                    ?.contentOrNull
+            }.getOrNull()
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: return null
+    return redactSiloSecrets(detail, secret).take(MAX_PROBLEM_DETAIL_LENGTH)
+}
+
 /** Close outcome returned by a single Silo WebSocket session. */
 data class SiloWsSessionClose(
     val code: Short? = null,
@@ -184,7 +209,10 @@ class KtorSiloNotificationConnector(
         httpClient.webSocket(
             urlString = wsUrl,
             request = {
-                header(HttpHeaders.SecWebSocketProtocol, "$protocol, $EVENTS_WS_TICKET_PREFIX$ticketToken")
+                // Append each subprotocol as a separate header value so Ktor's JavaHttpWebSocket
+                // forwards them as distinct arguments to WebSocket.Builder.subprotocols(...).
+                header(HttpHeaders.SecWebSocketProtocol, protocol)
+                header(HttpHeaders.SecWebSocketProtocol, "$EVENTS_WS_TICKET_PREFIX$ticketToken")
             },
         ) {
             val sendText: suspend (String) -> Unit = { payload ->
@@ -224,9 +252,13 @@ class KtorSiloNotificationConnector(
                 header(HttpHeaders.Authorization, "Bearer ${config.apiKey}")
             }
         if (response.status == HttpStatusCode.Unauthorized || response.status == HttpStatusCode.Forbidden) {
+            val detail = Either.catch { response.bodyAsText() }.getOrNull()?.let {
+                extractRedactedProblemDetail(it, config.apiKey)
+            }
+            val suffix = detail?.let { ": $it" }.orEmpty()
             throw SiloWsAuthRejectedException(
                 statusCode = response.status.value,
-                message = "Silo rejected WebSocket ticket request (HTTP ${response.status.value})",
+                message = "Silo rejected WebSocket ticket request (HTTP ${response.status.value})$suffix",
             )
         }
         if (!response.status.isSuccess()) {
@@ -360,6 +392,8 @@ class SiloNotificationListener(
 
             val reason =
                 when {
+                    failure is SiloWsAuthRejectedException ->
+                        redactSiloSecrets(failure.message, secretToRedact)
                     authFailure -> "auth rejected by Silo (check server API key and admin:monitor:read scope)"
                     closeCode == CLOSE_CODE_LIFETIME_ENDED -> "Silo socket lifetime ended; rotating ticket"
                     accessChangedFrame || closeCode == CLOSE_CODE_ACCESS_CHANGED -> "Silo access changed; rotating ticket"

@@ -1203,9 +1203,9 @@
 									{#if selectedProvider === 'plex'}
 										Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.
 									{:else if selectedProvider === 'silo'}
-										Enter your Silo server URL and an admin API key (unscoped or
+										Enter your Silo server URL and a scoped admin API key (
 										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
-										+
+										+ optional
 										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
 									{:else}
 										Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.
@@ -1741,9 +1741,13 @@
 					</div>
 					<span class="text-xs text-fg-muted text-pretty">
 						{#if selectedProvider === 'silo'}
-							Create under Silo Admin → API Keys (unscoped admin key, or scoped with
-							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code> and optionally
-							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>). Encrypted with AES-256-GCM at rest.
+							Create under Silo Admin → Sign-in &amp; Security → API Keys on an admin user with
+							<strong>Selected scopes</strong>:
+							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code>
+							(and optionally
+							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>
+							for stream termination). Full-access unscoped keys are rejected by Silo&apos;s realtime WebSocket.
+							Encrypted with AES-256-GCM at rest.
 						{:else}
 							Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
 						{/if}

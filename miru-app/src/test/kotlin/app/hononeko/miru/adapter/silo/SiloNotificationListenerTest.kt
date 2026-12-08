@@ -5,10 +5,13 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
+import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -16,7 +19,20 @@ import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import io.ktor.server.application.install
+import io.ktor.server.engine.embeddedServer
+import io.ktor.server.netty.Netty
+import io.ktor.server.response.respondText
+import io.ktor.server.routing.post
+import io.ktor.server.routing.routing
+import io.ktor.server.websocket.webSocket
+import io.ktor.websocket.CloseReason
+import io.ktor.websocket.Frame
+import io.ktor.websocket.close
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -28,6 +44,7 @@ import kotlinx.coroutines.withTimeout
 import java.util.concurrent.atomic.AtomicInteger
 import kotlin.time.Duration.Companion.milliseconds
 import kotlin.time.Duration.Companion.seconds
+import io.ktor.server.websocket.WebSockets as ServerWebSockets
 
 class SiloNotificationListenerTest :
     FunSpec({
@@ -336,6 +353,147 @@ class SiloNotificationListenerTest :
                 revocation.notice.orEmpty() shouldContain "Admin -> API Keys"
                 revocation.notice.orEmpty() shouldNotContain "sa_provider_secret"
             } finally {
+                scope.cancel()
+            }
+        }
+
+        test("KtorSiloNotificationConnector upgrades with real Java engine using separate subprotocol values") {
+            val capturedProtocols = CompletableDeferred<List<String>>()
+            val server =
+                embeddedServer(Netty, host = "127.0.0.1", port = 0) {
+                    install(ServerWebSockets)
+                    routing {
+                        post("/api/v2/events/ws-ticket") {
+                            call.request.headers[HttpHeaders.Authorization] shouldBe "Bearer sa_live_test_key"
+                            call.respondText(
+                                text =
+                                    """{"ticket":"tok_live_123","expires_in":30,""" +
+                                        """"max_connection_seconds":14400,"protocol":"silo.events.v2"}""",
+                                contentType = ContentType.Application.Json,
+                            )
+                        }
+                        webSocket("/api/v2/events/ws", protocol = "silo.events.v2") {
+                            val offered =
+                                call.request.headers
+                                    .getAll(HttpHeaders.SecWebSocketProtocol)
+                                    .orEmpty()
+                                    .flatMap { it.split(',') }
+                                    .map { it.trim() }
+                                    .filter { it.isNotEmpty() }
+                            capturedProtocols.complete(offered)
+                            send(Frame.Text("""{"type":"hello","schema_version":1,"required_action":"none"}"""))
+                            send(
+                                Frame.Text(
+                                    """{"type":"event","channel":"sessions","event":"session.started",""" +
+                                        """"data":{"session_id":"s-live","state":"playing",""" +
+                                        """"session":{"session_id":"s-live","media_item_id":"movie-1","position_seconds":3}}}""",
+                                ),
+                            )
+                            close(CloseReason(CloseReason.Codes.NORMAL, "done"))
+                        }
+                    }
+                }.start(wait = false)
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val port = server.engine.resolvedConnectors().single().port
+            val baseUrl = "http://127.0.0.1:$port"
+            val wsClient =
+                createSiloWebSocketClient(
+                    allowedOrigins = siloAllowedRestOrigins(baseUrl) + webSocketAllowedOrigins(baseUrl),
+                )
+            try {
+                val connector =
+                    KtorSiloNotificationConnector(
+                        httpClient = wsClient,
+                        config = SiloConfig(baseUrl = baseUrl, apiKey = "sa_live_test_key"),
+                    )
+                val listener =
+                    SiloNotificationListener(
+                        connector = connector,
+                        scope = scope,
+                        backoff = BackoffPolicy(initial = 5.seconds, max = 30.seconds),
+                        secretToRedact = "sa_live_test_key",
+                    )
+                val firstEvent = CompletableDeferred<MediaServerEvent>()
+                val collector =
+                    scope.launch {
+                        firstEvent.complete(listener.events.first())
+                    }
+
+                listener.start()
+                withTimeout(5.seconds) {
+                    capturedProtocols.await() shouldContainExactly
+                        listOf("silo.events.v2", "silo.ticket.tok_live_123")
+                    val event = firstEvent.await().shouldBeInstanceOf<MediaServerEvent.PlayingEvent>()
+                    event.sessionKey shouldBe "s-live"
+                    event.ratingKey shouldBe "movie-1"
+                    event.viewOffsetMs shouldBe 3_000L
+                }
+
+                listener.stop()
+                collector.cancel()
+            } finally {
+                wsClient.close()
+                scope.cancel()
+                server.stop(100, 500)
+            }
+        }
+
+        test("KtorSiloNotificationConnector surfaces redacted Silo problem detail on 403 and backs off") {
+            val baseUrl = "http://silo.local:8080"
+            val secret = "sa_scoped_secret_99"
+            val mockEngine =
+                MockEngine { _ ->
+                    respond(
+                        content =
+                            """{"type":"https://siloserver.org/docs/api/v2/problems/permission_denied",""" +
+                                """"title":"Permission denied","status":403,""" +
+                                """"detail":"Only an API key with admin:monitor:read may open the """ +
+                                """realtime socket (rejected $secret)."}""",
+                        status = HttpStatusCode.Forbidden,
+                        headers = headersOf(HttpHeaders.ContentType, "application/problem+json"),
+                    )
+                }
+            val wsClient =
+                createSiloWebSocketClient(
+                    engine = mockEngine,
+                    allowedOrigins = siloAllowedRestOrigins(baseUrl) + webSocketAllowedOrigins(baseUrl),
+                )
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val connector =
+                    KtorSiloNotificationConnector(
+                        httpClient = wsClient,
+                        config = SiloConfig(baseUrl = baseUrl, apiKey = secret),
+                    )
+                val ex =
+                    shouldThrow<SiloWsAuthRejectedException> {
+                        connector.connect(onConnected = {}, onFrame = { _, _ -> })
+                    }
+                ex.statusCode shouldBe 403
+                ex.message shouldContain "HTTP 403"
+                ex.message shouldContain "admin:monitor:read"
+                ex.message shouldNotContain secret
+
+                extractRedactedProblemDetail("not-json", secret) shouldBe null
+                extractRedactedProblemDetail("""{"detail":"   "}""", secret) shouldBe null
+
+                val listener =
+                    SiloNotificationListener(
+                        connector = connector,
+                        scope = scope,
+                        backoff = BackoffPolicy(initial = 100.milliseconds, max = 45.seconds),
+                        secretToRedact = secret,
+                    )
+                listener.start()
+                withTimeout(2.seconds) {
+                    listener.connectionState.first { it is ConnectionState.Backoff }
+                }
+                val backoff = listener.connectionState.value.shouldBeInstanceOf<ConnectionState.Backoff>()
+                backoff.delay shouldBe 45.seconds
+                listener.stop()
+            } finally {
+                wsClient.close()
                 scope.cancel()
             }
         }

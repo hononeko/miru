@@ -67,9 +67,9 @@ body:
     attributes:
       label: Authentication mode
       options:
-        - local
-        - oidc
-        - none
+        - Local (AUTH_MODE=local)
+        - OIDC (AUTH_MODE=oidc)
+        - Disabled (AUTH_MODE=none)
         - Unknown / N/A
     validations:
       required: false

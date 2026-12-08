@@ -1,6 +1,6 @@
 # Miru (見る)
 
-Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
+Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and dual **SQLite / PostgreSQL** persistence — bundling an installable **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into a **79.5 MiB** shell-less Distroless container.
 

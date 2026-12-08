@@ -1,5 +1,6 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.service.AnalyticsServices
@@ -20,6 +21,7 @@ private const val MILLIS_PER_SECOND = 1_000L
  */
 internal class AnalyticsRuntime(
     val statsCache: StatsResultCache,
+    val readBulkhead: AnalyticsReadBulkhead,
     val wrappedPatternsService: WrappedPatternsService,
     val personalHighlightsService: PersonalHighlightsService,
     val services: AnalyticsServices,
@@ -47,14 +49,22 @@ internal class AnalyticsRuntime(
     }
 }
 
+internal fun createAnalyticsReadBulkhead(appConfig: AppConfig): AnalyticsReadBulkhead =
+    AnalyticsReadBulkhead(
+        maxConcurrent = appConfig.analytics.maxConcurrentReads,
+        acquireTimeoutMs = appConfig.analytics.readAcquireTimeoutMs,
+    )
+
 internal fun createAnalyticsStatsCache(
     appConfig: AppConfig,
     isCacheActive: () -> Boolean = { true },
+    readBulkhead: AnalyticsReadBulkhead = createAnalyticsReadBulkhead(appConfig),
 ): StatsResultCache =
     StatsResultCache(
         maxBytes = StatsResultCache.megabytes(appConfig.statsCache.maxMegabytes),
         ttlMs = appConfig.statsCache.ttlSeconds * MILLIS_PER_SECOND,
         isCacheActive = isCacheActive,
+        readBulkhead = readBulkhead,
     )
 
 internal fun createAnalyticsRuntime(
@@ -62,6 +72,7 @@ internal fun createAnalyticsRuntime(
     persistenceRuntime: PersistenceRuntime,
     statsCache: StatsResultCache,
 ): AnalyticsRuntime {
+    val readBulkhead = statsCache.readBulkhead ?: createAnalyticsReadBulkhead(appConfig)
     val wrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = persistenceRuntime.analyticsQueryRepository,
@@ -70,6 +81,7 @@ internal fun createAnalyticsRuntime(
             userPreferencesRepository = persistenceRuntime.userPreferencesRepository,
             libraryRepository = persistenceRuntime.libraryRepository,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            readBulkhead = readBulkhead,
         )
     val personalHighlightsService =
         PersonalHighlightsService(
@@ -79,6 +91,7 @@ internal fun createAnalyticsRuntime(
             userPreferencesRepository = persistenceRuntime.userPreferencesRepository,
             libraryRepository = persistenceRuntime.libraryRepository,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
+            readBulkhead = readBulkhead,
         )
     val services =
         createAnalyticsServices(
@@ -97,9 +110,11 @@ internal fun createAnalyticsRuntime(
             personalHighlightsSnapshotRepository = persistenceRuntime.personalHighlightsSnapshotRepository,
             personalHighlightsService = personalHighlightsService,
             identityCache = persistenceRuntime.identityCache,
+            readBulkhead = readBulkhead,
         )
     return AnalyticsRuntime(
         statsCache = statsCache,
+        readBulkhead = readBulkhead,
         wrappedPatternsService = wrappedPatternsService,
         personalHighlightsService = personalHighlightsService,
         services = services,

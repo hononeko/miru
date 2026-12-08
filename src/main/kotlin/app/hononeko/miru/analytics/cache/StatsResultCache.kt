@@ -222,6 +222,7 @@ class StatsResultCache(
     private val maxEntryBytes: Long = maxBytes / MAX_ENTRY_SHARE_DIVISOR,
     private val weigher: ((StatsCacheEndpoint<*>, Any) -> Long)? = null,
     private val isCacheActive: () -> Boolean = { true },
+    val readBulkhead: AnalyticsReadBulkhead? = null,
 ) {
     init {
         require(maxBytes >= 0) { "maxBytes must be >= 0" }
@@ -277,7 +278,7 @@ class StatsResultCache(
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T> {
-        if (!enabled) return compute()
+        if (!enabled) return runGuarded(key.endpoint.label, compute)
         while (true) {
             lookup(key, nowMs)?.let { cached ->
                 listener?.onLookup(key.endpoint, true)
@@ -311,7 +312,7 @@ class StatsResultCache(
         nowMs: Long,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        if (!enabled) return compute().map { StatsHttpResponse.Direct(it) }
+        if (!enabled) return runGuarded(key.endpoint.label, compute).map { StatsHttpResponse.Direct(it) }
         while (true) {
             lookup(key, nowMs)?.let { cached ->
                 listener?.onLookup(key.endpoint, true)
@@ -355,7 +356,7 @@ class StatsResultCache(
                 return Either.Right(LeadResult(payload = stored, value = null))
             }
             listener?.onLookup(key.endpoint, false)
-            val computed = compute()
+            val computed = runGuarded(key.endpoint.label, compute)
             val encodedOutcome =
                 computed.map { value ->
                     val payload = key.endpoint.encode(value)
@@ -373,6 +374,11 @@ class StatsResultCache(
             inFlight.remove(key, pending)
         }
     }
+
+    private suspend fun <T : Any> runGuarded(
+        operation: String,
+        compute: suspend () -> Either<MiruError, T>,
+    ): Either<MiruError, T> = readBulkhead?.withPermit(operation, compute) ?: compute()
 
     private fun lookup(
         key: StatsCacheKey<*>,

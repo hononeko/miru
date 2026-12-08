@@ -283,6 +283,48 @@ tests:
         isNull:
           path: spec.template.spec.containers[0].lifecycle
 
+  - it: renders PostgreSQL read-pool, statement timeout, and analytics read bulkhead settings into ConfigMap
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://pg-primary:5432/miru
+          readUrl: jdbc:postgresql://pg-replica:5432/miru
+          user: miru
+          password: pg-password
+          maxPoolSize: 8
+          readMaxPoolSize: 12
+          statementTimeoutMs: 20000
+          readStatementTimeoutMs: 45000
+      analytics:
+        maxConcurrentReads: 6
+        readAcquireTimeoutMs: 2500
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DATABASE_READ_URL
+          value: "jdbc:postgresql://pg-replica:5432/miru"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DATABASE_READ_MAX_POOL_SIZE
+          value: "12"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DATABASE_STATEMENT_TIMEOUT_MS
+          value: "20000"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DATABASE_READ_STATEMENT_TIMEOUT_MS
+          value: "45000"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ANALYTICS_MAX_CONCURRENT_READS
+          value: "6"
+      - template: templates/configmap.yaml
+        equal:
+          path: data.ANALYTICS_READ_ACQUIRE_TIMEOUT_MS
+          value: "2500"
+
   - it: renders declarative mediaServers ConfigMap and Secret entries across multiple servers
     set:
       mediaServers:

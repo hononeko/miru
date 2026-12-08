@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -61,6 +62,7 @@ class StatsOverviewService(
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     userPreferencesRepository: UserPreferencesRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
 ) {
     private val scopeSupport =
         AnalyticsScopeSupport(
@@ -70,6 +72,7 @@ class StatsOverviewService(
             libraryRepository = libraryRepository,
             userPreferencesRepository = userPreferencesRepository,
             clock = clock,
+            readBulkhead = readBulkhead,
         )
 
     @Suppress("LongParameterList")

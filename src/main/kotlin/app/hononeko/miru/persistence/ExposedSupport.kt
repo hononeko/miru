@@ -19,9 +19,44 @@ import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.transactions.transaction
 import java.sql.SQLException
+import java.util.Collections
+import java.util.WeakHashMap
 import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
+
+/**
+ * Weak-key registry mapping SQLite write [Database] instances to their [SqliteWritePriorityGate]
+ * so top-level write transactions automatically honor [DbWritePriorityContext] without threading
+ * the gate through every repository constructor.
+ */
+internal object SqliteWriteGateRegistry {
+    private val gates = Collections.synchronizedMap(WeakHashMap<Database, SqliteWritePriorityGate>())
+
+    fun register(
+        database: Database,
+        gate: SqliteWritePriorityGate,
+    ) {
+        gates[database] = gate
+    }
+
+    fun unregister(database: Database) {
+        gates.remove(database)
+    }
+
+    fun forDatabase(database: Database): SqliteWritePriorityGate? = gates[database]
+}
+
+private suspend fun <T> withWriteGateIfApplicable(
+    database: Database,
+    isReadOnly: Boolean,
+    block: suspend () -> T,
+): T {
+    if (isReadOnly) return block()
+    val gate = SqliteWriteGateRegistry.forDatabase(database) ?: return block()
+    val priority = coroutineContext[DbWritePriorityContext]?.priority ?: WritePriority.HIGH
+    return gate.withPermit(priority) { block() }
+}
 
 /**
  * Lightweight coroutine-scoped transaction boundary.
@@ -173,71 +208,73 @@ class ExposedTransactionRunner(
         var shouldRunHooks = false
 
         try {
-            return withContext(Dispatchers.IO) {
-                val tx =
-                    openTransaction(targetDb = targetDb, isReadOnly = isReadOnly, operation = operation).fold(
-                        ifLeft = { return@withContext Either.Left(it) },
-                        ifRight = { it },
-                    )
+            return withWriteGateIfApplicable(database = targetDb, isReadOnly = isReadOnly) {
+                withContext(Dispatchers.IO) {
+                    val tx =
+                        openTransaction(targetDb = targetDb, isReadOnly = isReadOnly, operation = operation).fold(
+                            ifLeft = { return@withContext Either.Left(it) },
+                            ifRight = { it },
+                        )
 
-                val activeCtx =
-                    ActiveDbTransactionContext(
-                        transaction = tx,
-                        writeDatabase = writeDatabase,
-                        readDatabase = readDatabase,
-                        isReadOnly = isReadOnly,
-                    )
+                    val activeCtx =
+                        ActiveDbTransactionContext(
+                            transaction = tx,
+                            writeDatabase = writeDatabase,
+                            readDatabase = readDatabase,
+                            isReadOnly = isReadOnly,
+                        )
 
-                try {
-                    withContext(activeCtx + TransactionContextElement(tx)) {
-                        when (val outcome = either { block() }) {
-                            is Either.Right -> {
-                                if (!isReadOnly && activeCtx.rollbackOnly) {
-                                    tx.rollback()
-                                    Either.Left(
-                                        MiruError.PersistenceError(
-                                            operation = operation,
-                                            message = "Transaction marked rollback-only after database error",
-                                        ),
-                                    )
-                                } else {
-                                    try {
-                                        tx.commit()
-                                        shouldRunHooks = true
-                                        outcome
-                                    } catch (ex: Throwable) {
-                                        // Commit outcome may be uncertain; conservatively run invalidation hooks.
-                                        shouldRunHooks = true
-                                        throw ex
+                    try {
+                        withContext(activeCtx + TransactionContextElement(tx)) {
+                            when (val outcome = either { block() }) {
+                                is Either.Right -> {
+                                    if (!isReadOnly && activeCtx.rollbackOnly) {
+                                        tx.rollback()
+                                        Either.Left(
+                                            MiruError.PersistenceError(
+                                                operation = operation,
+                                                message = "Transaction marked rollback-only after database error",
+                                            ),
+                                        )
+                                    } else {
+                                        try {
+                                            tx.commit()
+                                            shouldRunHooks = true
+                                            outcome
+                                        } catch (ex: Throwable) {
+                                            // Commit outcome may be uncertain; conservatively run invalidation hooks.
+                                            shouldRunHooks = true
+                                            throw ex
+                                        }
                                     }
                                 }
-                            }
 
-                            is Either.Left -> {
-                                tx.rollback()
-                                outcome
+                                is Either.Left -> {
+                                    tx.rollback()
+                                    outcome
+                                }
                             }
                         }
+                    } catch (ex: CancellationException) {
+                        runCatching { tx.rollback() }
+                        throw ex
+                    } catch (ex: ExposedSQLException) {
+                        runCatching { tx.rollback() }
+                        persistenceError(operation, ex)
+                    } catch (ex: SQLException) {
+                        runCatching { tx.rollback() }
+                        persistenceError(operation, ex)
+                    } catch (ex: IllegalStateException) {
+                        runCatching { tx.rollback() }
+                        persistenceError(operation, ex)
+                    } catch (ex: Throwable) {
+                        runCatching { tx.rollback() }
+                        throw ex
+                    } finally {
+                        postCommitHooks = activeCtx.drainPostCommitHooks()
+                        runCatching { tx.closeExecutedStatements() }
+                        runCatching { tx.close() }
                     }
-                } catch (ex: CancellationException) {
-                    runCatching { tx.rollback() }
-                    throw ex
-                } catch (ex: ExposedSQLException) {
-                    runCatching { tx.rollback() }
-                    persistenceError(operation, ex)
-                } catch (ex: SQLException) {
-                    runCatching { tx.rollback() }
-                    persistenceError(operation, ex)
-                } catch (ex: IllegalStateException) {
-                    runCatching { tx.rollback() }
-                    persistenceError(operation, ex)
-                } catch (ex: Throwable) {
-                    runCatching { tx.rollback() }
-                    throw ex
-                } finally {
-                    postCommitHooks = activeCtx.drainPostCommitHooks()
-                    runCatching { tx.closeExecutedStatements() }
-                    runCatching { tx.close() }
                 }
             }
         } finally {
@@ -300,7 +337,7 @@ suspend fun <T> Database.exposedReadQuery(
     if (active != null && (this === active.readDatabase || this === active.writeDatabase)) {
         return runInActiveTransaction(active = active, operation = operation, block = block)
     }
-    return runStandaloneTransaction(database = this, operation = operation, block = block)
+    return runStandaloneTransaction(database = this, isReadOnly = true, operation = operation, block = block)
 }
 
 suspend fun <T> Database.exposedQuery(
@@ -319,7 +356,7 @@ suspend fun <T> Database.exposedQuery(
         }
         return runInActiveTransaction(active = active, operation = operation, block = block)
     }
-    return runStandaloneTransaction(database = this, operation = operation, block = block)
+    return runStandaloneTransaction(database = this, isReadOnly = false, operation = operation, block = block)
 }
 
 private suspend fun <T> runInActiveTransaction(
@@ -346,20 +383,23 @@ private suspend fun <T> runInActiveTransaction(
 
 private suspend fun <T> runStandaloneTransaction(
     database: Database,
+    isReadOnly: Boolean,
     operation: String,
     block: JdbcTransaction.() -> T,
 ): Either<MiruError.PersistenceError, T> =
-    withContext(Dispatchers.IO) {
-        try {
-            Either.Right(transaction(db = database) { block() })
-        } catch (ex: CancellationException) {
-            throw ex
-        } catch (ex: ExposedSQLException) {
-            persistenceError(operation, ex)
-        } catch (ex: SQLException) {
-            persistenceError(operation, ex)
-        } catch (ex: IllegalStateException) {
-            persistenceError(operation, ex)
+    withWriteGateIfApplicable(database = database, isReadOnly = isReadOnly) {
+        withContext(Dispatchers.IO) {
+            try {
+                Either.Right(transaction(db = database) { block() })
+            } catch (ex: CancellationException) {
+                throw ex
+            } catch (ex: ExposedSQLException) {
+                persistenceError(operation, ex)
+            } catch (ex: SQLException) {
+                persistenceError(operation, ex)
+            } catch (ex: IllegalStateException) {
+                persistenceError(operation, ex)
+            }
         }
     }
 

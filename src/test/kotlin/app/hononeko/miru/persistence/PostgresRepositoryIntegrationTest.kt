@@ -21,8 +21,10 @@ import io.kotest.matchers.collections.shouldNotBeEmpty
 import io.kotest.matchers.doubles.shouldBeLessThan
 import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContainIgnoringCase
 import io.kotest.matchers.string.shouldNotContain
-import io.kotest.matchers.types.shouldBeSameInstanceAs
+import io.kotest.matchers.types.shouldNotBeSameInstanceAs
+import org.jetbrains.exposed.v1.jdbc.insert
 import org.postgresql.PGConnection
 import java.nio.charset.StandardCharsets
 import java.time.Instant
@@ -71,12 +73,83 @@ class PostgresRepositoryIntegrationTest :
             handle?.close()
         }
 
-        test("passes DatabaseReadinessCheck, shares single pool handle, and redacts passwords on connection errors") {
+        test("passes DatabaseReadinessCheck, separates write and read pools with read-only & statement_timeout, and redacts passwords") {
             val db = requireHandle()
             db.dialect shouldBe DatabaseDialect.POSTGRES
-            db.readDataSource shouldBeSameInstanceAs db.dataSource
-            db.readDatabase shouldBeSameInstanceAs db.database
+            db.readDataSource shouldNotBeSameInstanceAs db.dataSource
+            db.readDatabase shouldNotBeSameInstanceAs db.database
+            db.dataSource.poolName shouldBe "miru-postgres"
+            db.readDataSource.poolName shouldBe "miru-postgres-reader"
             DatabaseReadinessCheck(db).check().shouldBeRight()
+
+            val writeReadOnly =
+                db.database
+                    .exposedQuery("check_pg_writer_settings") {
+                        exec("SHOW default_transaction_read_only") { rs ->
+                            rs.next()
+                            rs.getString(1)
+                        }
+                    }.shouldBeRight()
+            writeReadOnly shouldBe "off"
+
+            val readerReadOnly =
+                db.readDatabase
+                    .exposedReadQuery("check_pg_reader_settings") {
+                        exec("SHOW default_transaction_read_only") { rs ->
+                            rs.next()
+                            rs.getString(1)
+                        }
+                    }.shouldBeRight()
+            readerReadOnly shouldBe "on"
+
+            // Accidental writes on readDatabase must fail loudly on PostgreSQL too
+            val readOnlyWriteErr =
+                db.readDatabase
+                    .exposedQuery("pg_accidental_write_on_reader") {
+                        app.hononeko.miru.persistence.table.MediaServersTable.insert {
+                            it[id] = "srv-pg-ro-fail"
+                            it[name] = "ShouldFail"
+                            it[serverType] = "PLEX"
+                            it[machineId] = "mach-pg-ro-fail"
+                            it[baseUrl] = "http://ro.local:32400"
+                            it[createdAtMs] = 1_000L
+                            it[updatedAtMs] = 1_000L
+                        }
+                    }.shouldBeLeft()
+            readOnlyWriteErr.message shouldContainIgnoringCase "read-only"
+
+            // Explicit readUrl, readMaxPoolSize, and per-pool statement_timeout are honored
+            val customConfig =
+                SharedPostgresContainer
+                    .createDatabaseConfig("miru_read_pool_custom", maxPoolSize = 2)
+                    .copy(
+                        readUrl = SharedPostgresContainer.createDatabaseConfig("miru_read_pool_custom").url,
+                        readMaxPoolSize = 3,
+                        statementTimeoutMs = 15_000,
+                        readStatementTimeoutMs = 45_000,
+                    )
+            DatabaseFactory.createAndMigrate(customConfig).shouldBeRight().use { customHandle ->
+                customHandle.dataSource.maximumPoolSize shouldBe 2
+                customHandle.readDataSource.maximumPoolSize shouldBe 3
+                val writeTimeout =
+                    customHandle.database
+                        .exposedQuery("check_pg_write_timeout") {
+                            exec("SHOW statement_timeout") { rs ->
+                                rs.next()
+                                rs.getString(1)
+                            }
+                        }.shouldBeRight()
+                val readTimeout =
+                    customHandle.readDatabase
+                        .exposedReadQuery("check_pg_read_timeout") {
+                            exec("SHOW statement_timeout") { rs ->
+                                rs.next()
+                                rs.getString(1)
+                            }
+                        }.shouldBeRight()
+                writeTimeout shouldBe "15s"
+                readTimeout shouldBe "45s"
+            }
 
             val secretPassword = "super-secret-pg-password-999"
             val failed =

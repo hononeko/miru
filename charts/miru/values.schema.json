@@ -450,9 +450,13 @@
           "type": "object",
           "properties": {
             "url": { "type": "string" },
+            "readUrl": { "type": "string" },
             "user": { "type": "string" },
             "password": { "type": ["string", "null"] },
-            "maxPoolSize": { "type": "integer", "minimum": 1 }
+            "maxPoolSize": { "type": "integer", "minimum": 1 },
+            "readMaxPoolSize": { "type": "integer", "minimum": 1 },
+            "statementTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 },
+            "readStatementTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 600000 }
           }
         }
       }
@@ -518,6 +522,13 @@
       "properties": {
         "maxUploadBytes": { "type": "integer", "minimum": 1048576, "maximum": 4294967296 },
         "tmpDir": { "type": "string" }
+      }
+    },
+    "analytics": {
+      "type": "object",
+      "properties": {
+        "maxConcurrentReads": { "type": "integer", "minimum": 1, "maximum": 64 },
+        "readAcquireTimeoutMs": { "type": "integer", "minimum": 0, "maximum": 60000 }
       }
     },
     "artworkCache": {

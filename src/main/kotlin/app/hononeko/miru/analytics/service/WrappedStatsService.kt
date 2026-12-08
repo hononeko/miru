@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -57,6 +58,7 @@ class WrappedStatsService(
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
+    readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     private val wrappedPatternsService: WrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = analyticsQueryRepository,
@@ -66,6 +68,7 @@ class WrappedStatsService(
             libraryRepository = libraryRepository,
             clock = clock,
             watchedThresholdPercent = watchedThresholdPercent,
+            readBulkhead = readBulkhead,
         ),
 ) {
     suspend fun refreshCurrentYearPatternSnapshots(): Either<MiruError, String> =
@@ -77,6 +80,7 @@ class WrappedStatsService(
             statsCache = statsCache,
             libraryRepository = libraryRepository,
             clock = clock,
+            readBulkhead = readBulkhead,
         )
 
     @Suppress("LongParameterList")

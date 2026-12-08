@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
@@ -393,6 +394,7 @@ internal class AnalyticsScopeSupport(
     private val libraryRepository: LibraryRepository? = null,
     private val userPreferencesRepository: UserPreferencesRepository? = null,
     private val clock: () -> Long = System::currentTimeMillis,
+    private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
 ) {
     /**
      * Resolves the caller's effective IANA [ZoneId]: explicit `?tz=` takes precedence, otherwise falls back
@@ -424,10 +426,10 @@ internal class AnalyticsScopeSupport(
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
     ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return compute()
+        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats", compute)
         // Read before any lookup, so a payload built from rows a later write changes is filed under a stale key
         val generation = cache.currentGeneration()
-        val key = either { resolveKey(generation) }.getOrNull() ?: return compute()
+        val key = either { resolveKey(generation) }.getOrNull() ?: return runGuarded("stats", compute)
         return cache.getOrCompute(key, nowMs = clock(), compute = compute)
     }
 
@@ -439,9 +441,9 @@ internal class AnalyticsScopeSupport(
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, T> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return compute(null)
+        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats") { compute(null) }
         val generation = cache.currentGeneration()
-        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return compute(null)
+        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return runGuarded("stats") { compute(null) }
         return cache.getOrCompute(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
     }
 
@@ -450,9 +452,9 @@ internal class AnalyticsScopeSupport(
         compute: suspend () -> Either<MiruError, T>,
         resolveKey: suspend Raise<MiruError>.(generation: Long) -> StatsCacheKey<T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return compute().map { StatsHttpResponse.Direct(it) }
+        val cache = statsCache?.takeIf { it.enabled } ?: return runGuarded("stats", compute).map { StatsHttpResponse.Direct(it) }
         val generation = cache.currentGeneration()
-        val key = either { resolveKey(generation) }.getOrNull() ?: return compute().map { StatsHttpResponse.Direct(it) }
+        val key = either { resolveKey(generation) }.getOrNull() ?: return runGuarded("stats", compute).map { StatsHttpResponse.Direct(it) }
         return cache.getOrComputeEncoded(key, nowMs = clock(), compute = compute)
     }
 
@@ -461,11 +463,20 @@ internal class AnalyticsScopeSupport(
         resolveKeyAndContext: suspend Raise<MiruError>.(generation: Long) -> Pair<StatsCacheKey<T>, C>,
         compute: suspend (C?) -> Either<MiruError, T>,
     ): Either<MiruError, StatsHttpResponse<T>> {
-        val cache = statsCache?.takeIf { it.enabled } ?: return compute(null).map { StatsHttpResponse.Direct(it) }
+        val cache =
+            statsCache?.takeIf { it.enabled }
+                ?: return runGuarded("stats") { compute(null) }.map { StatsHttpResponse.Direct(it) }
         val generation = cache.currentGeneration()
-        val resolved = either { resolveKeyAndContext(generation) }.getOrNull() ?: return compute(null).map { StatsHttpResponse.Direct(it) }
+        val resolved =
+            either { resolveKeyAndContext(generation) }.getOrNull()
+                ?: return runGuarded("stats") { compute(null) }.map { StatsHttpResponse.Direct(it) }
         return cache.getOrComputeEncoded(resolved.first, nowMs = clock(), compute = { compute(resolved.second) })
     }
+
+    private suspend fun <T : Any> runGuarded(
+        operation: String,
+        compute: suspend () -> Either<MiruError, T>,
+    ): Either<MiruError, T> = readBulkhead?.withPermit(operation, compute) ?: compute()
 
     suspend fun resolveScopedStatsUserIds(
         principal: MiruPrincipal,

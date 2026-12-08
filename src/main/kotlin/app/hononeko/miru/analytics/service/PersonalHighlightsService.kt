@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.http.PersonalHighlightsResponse
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
 import app.hononeko.miru.analytics.patterns.CalendarHighlightWindow
@@ -58,6 +59,7 @@ class PersonalHighlightsService(
     private val engine: TimelyHighlightsEngine = TimelyHighlightsEngine(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    private val readBulkhead: AnalyticsReadBulkhead? = null,
 ) {
     suspend fun getCurrentHighlights(
         principal: MiruPrincipal,
@@ -216,7 +218,7 @@ class PersonalHighlightsService(
         today: LocalDate,
         nowMs: Long,
         forceRefresh: Boolean,
-    ): Either<MiruError.PersistenceError, Pair<PersonalHighlightsSnapshotPayload, Long>> =
+    ): Either<MiruError, Pair<PersonalHighlightsSnapshotPayload, Long>> =
         either {
             val hemisphere = inferHemisphere(timeZone)
             val activeWindow = resolveCalendarHighlightWindow(today, hemisphere)
@@ -236,57 +238,62 @@ class PersonalHighlightsService(
                 }
             }
 
-            val allPlays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, 0L, nowMs).bind()
-            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(allPlays)
-            val bulkDays =
-                if (candidateBuckets.isNotEmpty()) {
-                    analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
-                } else {
-                    emptySet()
+            val computeUncached: suspend () -> Either<MiruError, Pair<PersonalHighlightsSnapshotPayload, Long>> = {
+                either {
+                    val allPlays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, 0L, nowMs).bind()
+                    val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(allPlays)
+                    val bulkDays =
+                        if (candidateBuckets.isNotEmpty()) {
+                            analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
+                        } else {
+                            emptySet()
+                        }
+
+                    val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, allPlays).bind()
+
+                    val evaluated =
+                        engine.evaluatePools(
+                            TimelyHighlightsContext(
+                                today = today,
+                                timeZone = timeZone,
+                                hemisphere = hemisphere,
+                                allPlays = allPlays,
+                                bulkImportedDays = bulkDays,
+                                watchedThresholdPercent = watchedThresholdPercent,
+                                enrichedMetadata = enrichedMetadata,
+                            ),
+                        )
+
+                    val payload =
+                        PersonalHighlightsSnapshotPayload(
+                            window = evaluated.window.key,
+                            title = evaluated.window.title,
+                            theme = evaluated.window.theme?.code,
+                            seasonalCandidates = evaluated.seasonalCandidates.map { it.toStored() },
+                            evergreenCandidates = evaluated.evergreenCandidates.map { it.toStored() },
+                        )
+
+                    if (snapshotRepository != null) {
+                        val payloadJson = MiruJson.encodeToString(payload)
+                        snapshotRepository
+                            .upsert(
+                                PersonalHighlightsSnapshotRecord(
+                                    viewerScopeKey = viewerScopeKey,
+                                    windowKey = windowKey,
+                                    timeZoneId = tzKey,
+                                    detectorVersion = CURRENT_HIGHLIGHTS_DETECTOR_VERSION,
+                                    payloadJson = payloadJson,
+                                    computedAtMs = nowMs,
+                                    sourcePlayCount = allPlays.size.toLong(),
+                                    sourceMaxStoppedAtMs = allPlays.maxOfOrNull { it.stoppedAtMs },
+                                ),
+                            ).bind()
+                    }
+
+                    payload to nowMs
                 }
-
-            val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, allPlays).bind()
-
-            val evaluated =
-                engine.evaluatePools(
-                    TimelyHighlightsContext(
-                        today = today,
-                        timeZone = timeZone,
-                        hemisphere = hemisphere,
-                        allPlays = allPlays,
-                        bulkImportedDays = bulkDays,
-                        watchedThresholdPercent = watchedThresholdPercent,
-                        enrichedMetadata = enrichedMetadata,
-                    ),
-                )
-
-            val payload =
-                PersonalHighlightsSnapshotPayload(
-                    window = evaluated.window.key,
-                    title = evaluated.window.title,
-                    theme = evaluated.window.theme?.code,
-                    seasonalCandidates = evaluated.seasonalCandidates.map { it.toStored() },
-                    evergreenCandidates = evaluated.evergreenCandidates.map { it.toStored() },
-                )
-
-            if (snapshotRepository != null) {
-                val payloadJson = MiruJson.encodeToString(payload)
-                snapshotRepository
-                    .upsert(
-                        PersonalHighlightsSnapshotRecord(
-                            viewerScopeKey = viewerScopeKey,
-                            windowKey = windowKey,
-                            timeZoneId = tzKey,
-                            detectorVersion = CURRENT_HIGHLIGHTS_DETECTOR_VERSION,
-                            payloadJson = payloadJson,
-                            computedAtMs = nowMs,
-                            sourcePlayCount = allPlays.size.toLong(),
-                            sourceMaxStoppedAtMs = allPlays.maxOfOrNull { it.stoppedAtMs },
-                        ),
-                    ).bind()
             }
-
-            payload to nowMs
+            (readBulkhead?.withPermit("highlights", computeUncached) ?: computeUncached()).bind()
         }
 
     private suspend fun resolveTimeZone(

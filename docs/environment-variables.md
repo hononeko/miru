@@ -28,9 +28,13 @@ For examples, see [`docker-compose.yml`](docker-compose.yml), the [Helm chart](.
 | `SQLITE_PATH` | `./data/miru.db`; `/data/miru.db` in the container image | Path of the SQLite database file. Must not be blank when `DB_ENGINE=sqlite`. |
 | `SQLITE_READ_POOL_SIZE` | `4` | Maximum number of pooled read-only SQLite WAL connections for file-backed databases, at least 1. Ignored for `:memory:` databases, which share the single connection. |
 | `DATABASE_URL` | *(none)* | JDBC URL, starting with `jdbc:postgresql://`, for example `jdbc:postgresql://postgres:5432/miru`. **Required** when `DB_ENGINE=postgres`. |
+| `DATABASE_READ_URL` | *(defaults to `DATABASE_URL`)* | Optional PostgreSQL read-replica JDBC URL (`jdbc:postgresql://...`) used exclusively by the dedicated read-only pool (`readDatabase`). Leave unset to point the read pool at `DATABASE_URL`. |
 | `DATABASE_USER` | *(none)* | PostgreSQL user. **Required** when `DB_ENGINE=postgres`. |
 | `DATABASE_PASSWORD` 🔒 | *(none)* | PostgreSQL password. **Required** when `DB_ENGINE=postgres`. |
-| `DATABASE_MAX_POOL_SIZE` | `10` | Maximum number of pooled PostgreSQL connections, at least 1. |
+| `DATABASE_MAX_POOL_SIZE` | `10` | Maximum number of pooled PostgreSQL write connections, at least 1. |
+| `DATABASE_READ_MAX_POOL_SIZE` | `10` | Maximum number of pooled read-only PostgreSQL connections (`default_transaction_read_only = on`), at least 1. |
+| `DATABASE_STATEMENT_TIMEOUT_MS` | `30000` | Per-statement timeout, in milliseconds, enforced on PostgreSQL write-pool connections (`0` to `600000`; `0` disables). |
+| `DATABASE_READ_STATEMENT_TIMEOUT_MS` | `60000` | Per-statement timeout, in milliseconds, enforced on PostgreSQL read-pool connections (`0` to `600000`; `0` disables). |
 
 Miru applies its database migrations on startup for both engines.
 
@@ -104,6 +108,8 @@ Miru keeps the results of stats requests (overview, user, heatmap, clients and w
 | --- | --- | --- |
 | `STATS_CACHE_MAX_MB` | `16` | Memory, in MiB, for cached stats results, estimated from their size. From 0 to 1024; `0` turns the cache off. A single result larger than a quarter of this is not cached. |
 | `STATS_CACHE_TTL_SECONDS` | `300` | The longest, in seconds, that a cached stats result is kept, from 1 to 86400. It bounds how far rolling ranges such as the last 7 days lag behind the clock, and how soon changes made outside the running server show, such as the `import` command run against its database. |
+| `ANALYTICS_MAX_CONCURRENT_READS` | `4` | Maximum number of concurrent uncached analytics computations (`overview`, `clients`, `transcode-causes`, `heatmap`, `wrapped`, `highlights`, `storage-roi`), from 1 to 64. Cache hits and coalesced requests do not consume permits. |
+| `ANALYTICS_READ_ACQUIRE_TIMEOUT_MS` | `5000` | Maximum time, in milliseconds, an uncached analytics request waits for a concurrency bulkhead permit before shedding with HTTP `503 Service Unavailable` and `Retry-After` (`0` to `60000`). |
 
 ## Artwork cache
 

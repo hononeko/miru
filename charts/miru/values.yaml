@@ -268,10 +268,18 @@ database:
   postgres:
     # -- JDBC URL, e.g. jdbc:postgresql://postgres.database.svc:5432/miru. Written to the ConfigMap, so keep the password out of it.
     url: ""
+    # -- Optional read-replica JDBC URL for the dedicated read-only pool (defaults to url). Keep the password out of it.
+    readUrl: ""
     user: ""
     # -- PostgreSQL password. Prefer existingSecret; otherwise pass via --set or an external values file.
     # password: ""
     maxPoolSize: 10
+    # -- Maximum connections in the dedicated read-only PostgreSQL pool.
+    readMaxPoolSize: 10
+    # -- Per-statement timeout in milliseconds for PostgreSQL write connections (0..600000; 0 disables).
+    statementTimeoutMs: 30000
+    # -- Per-statement timeout in milliseconds for PostgreSQL read connections (0..600000; 0 disables).
+    readStatementTimeoutMs: 60000
 
 # -- Security keys.
 security:
@@ -328,6 +336,13 @@ tautulliImport:
   maxUploadBytes: 1073741824
   # -- Optional staging directory for chunked uploads (defaults to /data/.miru-import-tmp on SQLite, or /tmp/miru-import-tmp on PostgreSQL).
   tmpDir: ""
+
+# -- Analytics read concurrency bulkhead (bounds concurrent uncached stats/wrapped/highlights/storage-roi scans).
+analytics:
+  # -- Maximum concurrent uncached analytics computations (1..64).
+  maxConcurrentReads: 4
+  # -- Maximum wait in milliseconds for a concurrency permit before returning 503 + Retry-After (0..60000).
+  readAcquireTimeoutMs: 5000
 
 # -- Multi-layer artwork thumbnail cache (L1 in-memory LRU + L2 bounded on-disk LRU).
 artworkCache:

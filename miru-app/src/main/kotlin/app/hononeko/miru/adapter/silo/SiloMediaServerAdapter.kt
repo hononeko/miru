@@ -49,6 +49,7 @@ import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.serialization.SerializationException
@@ -58,12 +59,20 @@ import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicLong
 
 private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
 private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
 private const val SILO_MAX_PAGE_LIMIT = 200
 private const val MAX_CURSOR_PAGES = 500
 private const val MAX_CURSOR_CACHE_ENTRIES = 64
+private const val EPISODE_COUNT_CACHE_TTL_MS = 60_000L
+private const val MAX_RATE_LIMIT_RETRIES = 6
+private const val MAX_RATE_LIMIT_BACKOFF_SHIFT = 4
+private const val RATE_LIMIT_BASE_DELAY_MS = 500L
+private const val RATE_LIMIT_MAX_DELAY_MS = 15_000L
+private const val RATE_LIMIT_MIN_DELAY_MS = 100L
+private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_SESSION_ID_LENGTH = 256
 private const val MAX_TERMINATE_REASON_LENGTH = 500
 private const val ASCII_SPACE = 0x20
@@ -141,6 +150,8 @@ class SiloMediaServerAdapter(
     private val config: SiloConfig,
     private val httpClient: HttpClient = createSiloHttpClient(),
     private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
+    private val clockMs: () -> Long = System::currentTimeMillis,
+    private val sleepMs: suspend (Long) -> Unit = { delay(it) },
 ) : MediaServerAdapter {
     override val serverType: String = PROVIDER_NAME
 
@@ -160,8 +171,15 @@ class SiloMediaServerAdapter(
         val cursor: String,
     )
 
+    private data class EpisodeCountSnapshot(
+        val episodeCount: Int,
+        val cachedAtMs: Long,
+    )
+
     private val catalogCursors = ConcurrentHashMap<CursorCacheKey, CursorCheckpoint>()
     private val sectionTitleById = ConcurrentHashMap<String, String>()
+    private val episodeCountCache = ConcurrentHashMap<String, EpisodeCountSnapshot>()
+    private val rateLimitUntilMs = AtomicLong(0L)
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         either {
@@ -284,14 +302,26 @@ class SiloMediaServerAdapter(
 
                 LibraryItemType.SEASON -> {
                     val seasons = linkedSetOf<Pair<String, Int>>()
+                    var totalEpisodes = 0
                     forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
+                        totalEpisodes += items.size
                         for (item in items) {
                             val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
                             val seasonNum = item.seasonNumber ?: continue
                             seasons += seriesId to seasonNum
                         }
                     }.bind()
+                    putEpisodeCountSnapshot(sectionKey, totalEpisodes)
                     return@either seasons.size
+                }
+
+                LibraryItemType.EPISODE -> {
+                    consumeFreshEpisodeCount(sectionKey)?.let { return@either it }
+                    var count = 0
+                    forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
+                        count += items.size
+                    }.bind()
+                    return@either count
                 }
 
                 else -> {
@@ -351,12 +381,12 @@ class SiloMediaServerAdapter(
                 val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
                 val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
                 val hasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != checkpoint?.cursor
-                if (hasMore) {
-                    putCursorCheckpoint(cacheKey, CursorCheckpoint(nextOffset = start + page.items.size, cursor = nextCursor))
+                if (hasMore && mapped.isNotEmpty()) {
+                    putCursorCheckpoint(cacheKey, CursorCheckpoint(nextOffset = start + mapped.size, cursor = nextCursor))
                 } else {
                     catalogCursors.remove(cacheKey)
                 }
-                val reportedTotal = if (hasMore) start + page.items.size + 1 else start + page.items.size
+                val reportedTotal = if (hasMore && mapped.isNotEmpty()) start + mapped.size + 1 else start + mapped.size
                 return@either LibraryItemsPage(
                     totalSize = reportedTotal,
                     offset = start,
@@ -740,7 +770,7 @@ class SiloMediaServerAdapter(
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
-        crossinline configure: HttpRequestBuilder.() -> Unit = {},
+        noinline configure: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, T> =
         either {
             val response =
@@ -772,33 +802,95 @@ class SiloMediaServerAdapter(
                 }.bind()
         }
 
-    private suspend inline fun executeRequest(
+    private suspend fun executeRequest(
         method: HttpMethod,
         url: String,
         operation: String,
         notFoundResource: String,
         notFoundId: String? = null,
-        crossinline configure: HttpRequestBuilder.() -> Unit = {},
+        configure: HttpRequestBuilder.() -> Unit = {},
     ): Either<MiruError, HttpResponse> {
-        val response =
-            Either
-                .catch {
-                    validateHttpOriginBeforeCredentials(url, allowedOrigins)
-                    httpClient.request(url) {
-                        this.method = method
-                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
-                        header(HttpHeaders.Authorization, authHeaderValue)
-                        configure()
-                    }
-                }.fold(
-                    ifLeft = { e -> return mapCaughtException(e, operation, notFoundResource, notFoundId).left() },
-                    ifRight = { it },
-                )
+        var attempt = 0
+        while (true) {
+            awaitRateLimitCooldown()
+            val response =
+                Either
+                    .catch {
+                        validateHttpOriginBeforeCredentials(url, allowedOrigins)
+                        httpClient.request(url) {
+                            this.method = method
+                            header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                            header(HttpHeaders.Authorization, authHeaderValue)
+                            configure()
+                        }
+                    }.fold(
+                        ifLeft = { e -> return mapCaughtException(e, operation, notFoundResource, notFoundId).left() },
+                        ifRight = { it },
+                    )
 
-        if (!response.status.isSuccess()) {
-            return mapSiloErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
+            if (response.status == HttpStatusCode.TooManyRequests && attempt < MAX_RATE_LIMIT_RETRIES) {
+                val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], attempt)
+                Either.catch { response.bodyAsText() }
+                recordRateLimitCooldown(delayMs)
+                attempt++
+                logger.debug(
+                    "Silo rate-limited {} (HTTP 429); retrying attempt {}/{} after {}ms",
+                    operation,
+                    attempt,
+                    MAX_RATE_LIMIT_RETRIES,
+                    delayMs,
+                )
+                sleepMs(delayMs)
+                continue
+            }
+
+            if (!response.status.isSuccess()) {
+                return mapSiloErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
+            }
+            return response.right()
         }
-        return response.right()
+    }
+
+    private suspend fun awaitRateLimitCooldown() {
+        val remainingMs = rateLimitUntilMs.get() - clockMs()
+        if (remainingMs > 0L) {
+            sleepMs(remainingMs.coerceAtMost(RATE_LIMIT_MAX_DELAY_MS))
+        }
+    }
+
+    private fun recordRateLimitCooldown(delayMs: Long) {
+        val target = clockMs() + delayMs
+        rateLimitUntilMs.accumulateAndGet(target) { current, proposed -> maxOf(current, proposed) }
+    }
+
+    private fun computeRateLimitDelayMs(
+        retryAfterHeader: String?,
+        attempt: Int,
+    ): Long {
+        val parsedSeconds = retryAfterHeader?.trim()?.toLongOrNull()
+        val rawDelayMs =
+            if (parsedSeconds != null && parsedSeconds > 0L) {
+                parsedSeconds * MILLIS_PER_SECOND
+            } else {
+                RATE_LIMIT_BASE_DELAY_MS shl attempt.coerceAtMost(MAX_RATE_LIMIT_BACKOFF_SHIFT)
+            }
+        return rawDelayMs.coerceIn(RATE_LIMIT_MIN_DELAY_MS, RATE_LIMIT_MAX_DELAY_MS)
+    }
+
+    private fun putEpisodeCountSnapshot(
+        sectionKey: String,
+        episodeCount: Int,
+    ) {
+        if (episodeCountCache.size >= MAX_CURSOR_CACHE_ENTRIES) {
+            episodeCountCache.clear()
+        }
+        episodeCountCache[sectionKey] = EpisodeCountSnapshot(episodeCount = episodeCount, cachedAtMs = clockMs())
+    }
+
+    private fun consumeFreshEpisodeCount(sectionKey: String): Int? {
+        val snapshot = episodeCountCache.remove(sectionKey) ?: return null
+        val ageMs = clockMs() - snapshot.cachedAtMs
+        return snapshot.episodeCount.takeIf { ageMs in 0..EPISODE_COUNT_CACHE_TTL_MS }
     }
 
     private fun mapCaughtException(

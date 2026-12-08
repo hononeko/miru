@@ -10,20 +10,22 @@ HTTP routes: `http-api-and-services.md`.
 main() (Application.kt)
   ├── args[0] == "import" -> ImportCli.run() (ImportCli.kt -> TautulliCli / TracearrCli)
   └── runServer()
-        ├── loadStartupConfig()      -> AppConfigLoader.load(env, application.conf)
-        ├── initDatabase()           -> DatabaseFactory.createAndMigrate()
-        ├── initAuthService()        -> AuthService + optional admin bootstrap
-        ├── initOidcServices()       -> OidcClient + OidcAuthService (if enabled)
-        ├── createCoreServiceWiring()-> runtimes, MediaServerRegistry, services, SyncServices
-        ├── createMetricsRuntime()   -> MiruMetricsService + optional dedicated Netty server
-        └── embeddedServer(Netty)    -> registerLifecycleHandlers() + miruModule()
+        ├── loadStartupConfig()         -> AppConfigLoader.load(env, application.conf)
+        ├── initDatabase()              -> DatabaseFactory.createAndMigrate()
+        ├── createPersistenceRuntime()  -> PersistenceRuntime (DB, TX runner, CQRS write/read repos, caches)
+        ├── createAuthRuntime()         -> AuthRuntime (AuthService, OIDC, rate limiter, SessionCleanupService)
+        ├── createAnalyticsRuntime()    -> AnalyticsRuntime (StatsResultCache, History/Stats/Wrapped/Highlights)
+        ├── createCoreRuntime()         -> CoreRuntime (MediaServerRegistry, guardrails, webhooks, artwork, metrics)
+        ├── createImportRuntime()       -> ImportRuntime (CanonicalHistoryImportPort, Tautulli & Tracearr jobs)
+        └── embeddedServer(Netty)       -> registerLifecycleHandlers(bundles) + miruModule()
 ```
 
 ## Components
 
 | Area | Path | Responsibility & Contracts |
 |---|---|---|
-| Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt`, `src/main/kotlin/app/hononeko/miru/ImportCli.kt`, `src/main/kotlin/app/hononeko/miru/ShutdownCoordinator.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, `registerLifecycleHandlers`, `cleanupOnStartupFailure`, bounded parallel `stopAllWithBudget` + `ensureSseShutdownJob`, `LazyCloseableHttpClient`, `SharedMediaServerHttpEngine` lifecycle, `resolveAppVersion()`; `ServiceFactories.kt` builds identity-aware history/tautulli/importer services & `AdminImportRuntime`; `ImportCli.kt` routes `miru import <tautulli\|tracearr>` |
+| Entrypoint & DI | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt`, `src/main/kotlin/app/hononeko/miru/ImportCli.kt`, `src/main/kotlin/app/hononeko/miru/ShutdownCoordinator.kt` | `MiruJson` (`ignoreUnknownKeys`, `encodeDefaults`, `explicitNulls = false`), `miruModule(...)`, bundle-driven `registerLifecycleHandlers` & `cleanupOnStartupFailure`, bounded parallel `stopAllWithBudget` + `ensureSseShutdownJob`, `LazyCloseableHttpClient`, `SharedMediaServerHttpEngine` lifecycle, `resolveAppVersion()`; `ServiceFactories.kt` delegates to `runtime/` bundles; `ImportCli.kt` routes `miru import <tautulli\|tracearr>` |
+| Runtime bundles | `src/main/kotlin/app/hononeko/miru/runtime` | `RuntimeLifecycle.kt` (`RuntimeBundle`, `CacheInvalidatable`, `LeaderManagedLifecycle`), `PersistenceRuntime.kt`, `AuthRuntime.kt`, `AnalyticsRuntime.kt`, `CoreRuntime.kt`, `ImportRuntime.kt` — per-domain runtime composition bundles with uniform cache invalidation, leader-gated start/stop, scope drain, and ordered resource teardown |
 | Config loader | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `src/main/kotlin/app/hononeko/miru/config/MediaServersConfig.kt` | Typed `AppConfig` + `AppConfigLoader` (`Either<MiruError.ValidationError, AppConfig>`) + `MediaServersConfig` (`MEDIA_SERVER_<KEY>_*` keyed multi-server parser & removed 1.x env var guards) + `TautulliImportConfig` / `resolveTautulliImportStagingDir` + `ArtworkCacheConfig` / `resolveArtworkDiskCacheDir` (non-`tmpfs` auto-resolution). Precedence: env var > HOCON (`application.conf`) > default. Secrets redacted in `toString()` |
 | Config defaults | `src/main/resources/application.conf` | HOCON fallback tree (`miru.*`) for server, database, mediaServers, security, session, statsCache, artworkCache, tautulliCompat, updateCheck, tautulliImport, leaderElection, metrics, guardrails, auth |
 | Leader election | `src/main/kotlin/app/hononeko/miru/leadership` | `LeadershipState`/`LeaderLock`, `PostgresAdvisoryLeaderLock` (dedicated JDBC connection), `LeaderElectionCoordinator` (serialized acquire/step-down; stops workers before releasing lock) |
@@ -42,7 +44,7 @@ scopes (with HTTP clients + DB closed on `ApplicationStopped` or in `cleanupOnSt
 
 - **Always-on (`ApplicationStarted`/`ApplicationStopping`):** HTTP server, `/healthz`/`/readyz`, and `MiruMetricsService`.
 - **Leader-gated** (started on `ApplicationStarted` when `LEADER_ELECTION_ENABLED=false`, or managed by `LeaderElectionCoordinator` acquire/loss callbacks on PostgreSQL when `true`): `MediaServerRegistry` (merges `sessionEvents` + `reconcileHealth`, runs `ServerInstanceRuntime` instances owning each server's `LibraryStatsCollector` + `MediaUserSyncService` + post-reload sync), `StreamGuardrailRunner`, `WebhookSourceRunner`, `WebhookRail`, `WebhookDispatcher`, `SessionCleanupService`, `ScheduledJobService`, and `TautulliImportJobManager`.
-- **Leadership transitions:** `Application.kt` resets/cancels SSE streams and runs `invalidateAllCaches()` across `AuthService`, `StatsResultCache`, `CachingMediaServerRepository`, `CachingWebhookTargetRepository`, and `LiveActiveSessionRepository`, stopping leader workers before releasing the PostgreSQL advisory lock.
+- **Leadership transitions:** `Application.kt` resets/cancels SSE streams and iterates uniformly over `RuntimeBundle` hooks (`invalidateRuntimeCaches`, `startLeaderManagedLifecycles`, `buildLeaderManagedShutdownTasks`), stopping leader workers before releasing the PostgreSQL advisory lock.
 
 ## Metrics Listener Contract
 
@@ -60,4 +62,4 @@ scopes (with HTTP clients + DB closed on `ApplicationStopped` or in `cleanupOnSt
 | Add or rename an env var / config option | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `src/main/kotlin/app/hononeko/miru/config/MediaServersConfig.kt`, `src/main/resources/application.conf`, `docs/environment-variables.md`, `.env.example`, `charts/miru/values.yaml` (+ `configmap.yaml`/`secret.yaml`/`values.schema.json`) |
 | Add a new `MiruError` variant | `src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt`, `src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt`, `src/test/kotlin/app/hononeko/miru/http/ErrorMappingTest.kt` |
 | Add a Prometheus metric or dashboard panel | `src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt`, `docs/grafana/miru-dashboard.json`, `charts/miru/files/miru-dashboard.json` |
-| Wire a new service or background worker | `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` |
+| Wire a new service or background worker | `src/main/kotlin/app/hononeko/miru/runtime` (`PersistenceRuntime`, `AuthRuntime`, `AnalyticsRuntime`, `CoreRuntime`, `ImportRuntime`), `src/main/kotlin/app/hononeko/miru/Application.kt`, `src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` |

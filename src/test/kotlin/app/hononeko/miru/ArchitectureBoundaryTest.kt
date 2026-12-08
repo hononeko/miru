@@ -350,6 +350,23 @@ class ArchitectureBoundaryTest :
             )
         }
 
+        test("domain and subsystem packages never import runtime composition bundles") {
+            val nonCompositionFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.domain") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.adapter") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.session") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.library") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.persistence") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.service") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.auth") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.webhook")
+            val forbidden = listOf("$ROOT_PKG.runtime")
+            assertNoForbiddenImports("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
+            assertNoForbiddenFqns("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
+        }
+
         test("service.. and analytics.service.. HTTP DTO imports are strictly confined to the temporary MRU-237 Phase 2 allowlist") {
             // Temporary Phase 1 allowlist: these services currently return wire DTOs from http/*Dtos.kt
             // or analytics/http/*Dtos.kt and will be decoupled before extracting :miru-api in MRU-237.

@@ -5,6 +5,12 @@ import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.leadership.LeaderElectionCoordinator
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.runtime.RuntimeBundle
+import app.hononeko.miru.runtime.buildAllShutdownTasks
+import app.hononeko.miru.runtime.buildAlwaysOnShutdownTasks
+import app.hononeko.miru.runtime.closeRuntimeResources
+import app.hononeko.miru.runtime.runRuntimeScopeShutdownHooks
+import app.hononeko.miru.runtime.startAlwaysOnRuntimeHooks
 import io.ktor.server.application.Application
 import io.ktor.server.application.ApplicationStarted
 import io.ktor.server.application.ApplicationStopPreparing
@@ -68,7 +74,7 @@ private class SseShutdownController {
 private val SseShutdownControllerKey = AttributeKey<SseShutdownController>("MiruSseShutdownJob")
 private val LifecycleShutdownStateKey = AttributeKey<LifecycleShutdownState>("MiruLifecycleShutdownState")
 
-internal data class NamedShutdownTask(
+data class NamedShutdownTask(
     val name: String,
     val stop: suspend () -> Unit,
 )
@@ -286,6 +292,104 @@ internal fun logShutdownSummary(
 
 private const val METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
+
+/**
+ * Registers Ktor lifecycle handlers iterating uniformly over [bundles] so startup, graceful
+ * shutdown, and resource teardown cannot drift as runtime bundles evolve.
+ */
+internal fun Application.registerLifecycleHandlers(
+    bundles: List<RuntimeBundle>,
+    leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+) {
+    ensureSseShutdownJob()
+    val shutdownState = lifecycleShutdownState()
+    shutdownState.hasUnifiedHandler.set(true)
+    if (leaderElectionCoordinator != null) {
+        shutdownState.deferRealtimeStartToLeader.set(true)
+    }
+    val bundleRealtimes = bundles.flatMap { it.leaderLifecycles }.mapNotNull { it.realtime }
+    bundleRealtimes.forEach(shutdownState::registerRealtime)
+
+    monitor.subscribe(ApplicationStarted) {
+        if (leaderElectionCoordinator != null) {
+            logger.info("Leader election enabled; starting always-on runtime hooks and leader election coordinator")
+            startAlwaysOnRuntimeHooks(bundles)
+            leaderElectionCoordinator.start()
+        } else {
+            logger.info("Starting runtime bundle lifecycles ({})", bundles.joinToString(", ") { bundle -> bundle.name })
+            bundles.forEach { bundle ->
+                bundle.leaderLifecycles.forEach { lifecycle ->
+                    val realtime = lifecycle.realtime
+                    if (realtime == null || shutdownState.markStartedIfNew(realtime)) {
+                        lifecycle.start()
+                    }
+                }
+            }
+            shutdownState.registeredRealtimes().forEach { extraRealtime ->
+                if (shutdownState.markStartedIfNew(extraRealtime)) {
+                    extraRealtime.start()
+                }
+            }
+            startAlwaysOnRuntimeHooks(bundles)
+        }
+    }
+    monitor.subscribe(ApplicationStopping) {
+        cancelSseStreams()
+        if (leaderElectionCoordinator != null) {
+            logger.info("Stopping leader election coordinator and remaining always-on runtime services")
+            runBlocking { leaderElectionCoordinator.stop() }
+            val alwaysOnTasks = buildAlwaysOnShutdownTasks(bundles)
+            val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, alwaysOnTasks) }
+            logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
+        } else {
+            logger.info("Stopping runtime bundle lifecycles ({})", bundles.joinToString(", ") { bundle -> bundle.name })
+            val tasks = buildBundleShutdownTasksWithExtraRealtimes(bundles, shutdownState)
+            val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+            logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
+        }
+        runRuntimeScopeShutdownHooks(bundles)
+    }
+    monitor.subscribe(ApplicationStopped) {
+        logger.info("Closing runtime bundle resources ({})", bundles.joinToString(", ") { bundle -> bundle.name })
+        closeRuntimeResources(bundles, phase = "shutdown")
+    }
+}
+
+private fun buildBundleShutdownTasksWithExtraRealtimes(
+    bundles: List<RuntimeBundle>,
+    shutdownState: LifecycleShutdownState,
+): List<NamedShutdownTask> {
+    val coveredRealtimes =
+        Collections.newSetFromMap(IdentityHashMap<RealtimeLifecycle, Boolean>()).apply {
+            bundles.flatMap { it.leaderLifecycles }.mapNotNullTo(this) { it.realtime }
+        }
+    val extraRealtimes = shutdownState.registeredRealtimes().filterNot { it in coveredRealtimes }
+    val baseTasks = buildAllShutdownTasks(bundles)
+    if (extraRealtimes.isEmpty()) return baseTasks
+    return baseTasks +
+        extraRealtimes.mapIndexed { idx, rt ->
+            val name = if (extraRealtimes.size == 1) "extra-realtime-pipeline" else "extra-realtime-pipeline-${idx + 1}"
+            NamedShutdownTask(name) { rt.stop() }
+        }
+}
+
+internal fun cleanupOnStartupFailure(
+    bundles: List<RuntimeBundle>,
+    leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+) {
+    if (leaderElectionCoordinator != null) {
+        runBlocking { leaderElectionCoordinator.stop() }
+        val alwaysOnTasks = buildAlwaysOnShutdownTasks(bundles)
+        val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, alwaysOnTasks) }
+        logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
+    } else {
+        val tasks = buildAllShutdownTasks(bundles)
+        val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks) }
+        logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
+    }
+    runRuntimeScopeShutdownHooks(bundles)
+    closeRuntimeResources(bundles, phase = "startup failure cleanup")
+}
 
 internal fun Application.registerLifecycleHandlers(
     syncServices: SyncServices,

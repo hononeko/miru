@@ -12,7 +12,6 @@ import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
-import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
 import app.hononeko.miru.artwork.ArtworkProxyService
@@ -20,8 +19,6 @@ import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.NativeImageTranscoder
 import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.artwork.TieredArtworkCache
-import app.hononeko.miru.auth.AccountProfileAutoImporter
-import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthRateLimiter
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.EmailMediaUserLinker
@@ -50,17 +47,10 @@ import app.hononeko.miru.http.authRoutes
 import app.hononeko.miru.http.createDedicatedMetricsServer
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
-import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
-import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
-import app.hononeko.miru.analytics.service.PersonalHighlightsService
-import app.hononeko.miru.analytics.service.WrappedPatternsService
-import app.hononeko.miru.analytics.service.accountViewerScopeKey
 import arrow.core.Either
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
@@ -97,36 +87,40 @@ import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
-import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
-import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
-import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
-import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
-import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
-import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
-import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.runtime.AnalyticsRuntime
+import app.hononeko.miru.runtime.AuthRuntime
+import app.hononeko.miru.runtime.CoreRuntime
+import app.hononeko.miru.runtime.ImportRuntime
+import app.hononeko.miru.runtime.PersistenceRuntime
+import app.hononeko.miru.runtime.RuntimeBundle
+import app.hononeko.miru.runtime.buildLeaderManagedShutdownTasks
+import app.hononeko.miru.runtime.createAnalyticsRuntime
+import app.hononeko.miru.runtime.createAnalyticsStatsCache
+import app.hononeko.miru.runtime.createAuthRuntime
+import app.hononeko.miru.runtime.createCoreRuntime
+import app.hononeko.miru.runtime.createImportRuntime
+import app.hononeko.miru.runtime.createPersistenceRuntime
+import app.hononeko.miru.runtime.invalidateRuntimeCaches
+import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runStatsRollupMaintenance
@@ -215,7 +209,6 @@ private val DEFAULT_SSE_KEEPALIVE_INTERVAL = 15.seconds
 private const val COMPRESSION_MIN_SIZE_BYTES = 1024L
 internal const val NETTY_SHUTDOWN_GRACE_PERIOD_MS = 1_000L
 internal const val NETTY_SHUTDOWN_TIMEOUT_MS = 3_000L
-private const val MILLIS_PER_SECOND = 1_000L
 
 /** Default request body size limit enforced on JSON and general API endpoints (64 KiB). */
 const val DEFAULT_JSON_BODY_LIMIT_BYTES: Long = 64L * 1024L
@@ -273,21 +266,42 @@ private val INITIAL_FOLLOWER_STATE: LeadershipState =
 
 internal data class ServerRuntime(
     val server: EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration>,
-    val wiring: CoreServiceWiring,
-    val authService: AuthService,
-    val statsCache: StatsResultCache,
-    val mediaServerRepository: CachingMediaServerRepository,
-    val metricsRuntime: MetricsRuntime?,
-    val importRuntime: AdminImportRuntime,
-    val oidcClient: OidcClient?,
+    val persistenceRuntime: PersistenceRuntime,
+    val authRuntime: AuthRuntime,
+    val coreRuntime: CoreRuntime,
+    val analyticsRuntime: AnalyticsRuntime,
+    val importRuntime: ImportRuntime,
     val leaderElectionCoordinator: LeaderElectionCoordinator?,
-    val authActivityScope: CoroutineScope? = null,
 ) {
+    val bundles: List<RuntimeBundle>
+        get() = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
+
+    val wiring: CoreServiceWiring
+        get() = coreRuntime.wiring
+
+    val authService: AuthService
+        get() = authRuntime.authService
+
+    val statsCache: StatsResultCache
+        get() = analyticsRuntime.statsCache
+
+    val mediaServerRepository: CachingMediaServerRepository
+        get() = persistenceRuntime.mediaServerRepository
+
+    val metricsRuntime: MetricsRuntime?
+        get() = coreRuntime.metricsRuntime
+
+    val oidcClient: OidcClient?
+        get() = authRuntime.oidcClient
+
+    val authActivityScope: CoroutineScope
+        get() = authRuntime.authActivityScope
+
     val tautulliImportJobManager: TautulliImportJobManager
-        get() = requireNotNull(importRuntime.tautulliImportJobManager)
+        get() = importRuntime.tautulliImportJobManager
 
     val tracearrImportJobManager: TracearrImportJobManager
-        get() = requireNotNull(importRuntime.tracearrImportJobManager)
+        get() = importRuntime.tracearrImportJobManager
 }
 
 private fun runServer() {
@@ -308,25 +322,13 @@ private fun runServer() {
         runtime.server.start(wait = true)
     } catch (e: Throwable) {
         cleanupOnStartupFailure(
-            syncServices = runtime.wiring.syncServices,
-            plexRuntimeManager = runtime.wiring.mediaServerRegistry,
-            databaseHandle = databaseHandle,
-            metricsRuntime = runtime.metricsRuntime,
-            tautulliImportJobManager = null,
-            runtime.wiring.plexOAuthHttpClient,
-            runtime.wiring.jellyfinQuickConnectHttpClient,
-            runtime.wiring.mediaServerHttpEngine,
-            runtime.wiring.releaseCheckHttpClient,
-            runtime.oidcClient,
+            bundles = runtime.bundles,
             leaderElectionCoordinator = runtime.leaderElectionCoordinator,
-            authActivityScope = runtime.authActivityScope,
-            importJobManagers = runtime.importRuntime.jobLifecycles,
         )
         throw e
     }
 }
 
-@Suppress("LongMethod")
 internal fun createServerRuntime(
     appConfig: AppConfig,
     appVersion: String,
@@ -341,235 +343,63 @@ internal fun createServerRuntime(
         )
     val isLeader: () -> Boolean = { leadershipRef.get().isLeader }
     val singleReplicaCacheActive: () -> Boolean = { !appConfig.leaderElection.enabled && isLeader() }
-    val transactionRunner = ExposedTransactionRunner(databaseHandle)
-    val statsCache = createStatsResultCache(appConfig, isCacheActive = isLeader)
-    val identityCache = MediaUserIdentityCache(isCacheActive = singleReplicaCacheActive)
-    val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
-    val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(databaseHandle)
-    val exposedLibraryRepository = ExposedLibraryRepository(databaseHandle, isCacheActive = isLeader)
-    val cachingAccountLinksRepository =
-        CachingAuthAccountLinksRepository(
-            delegate = ExposedAuthAccountRepository(databaseHandle),
-            isCacheActive = singleReplicaCacheActive,
-        )
-    val mediaServerRepository =
-        CachingMediaServerRepository(
-            delegate =
-                ExposedMediaServerRepository(databaseHandle).invalidatingStats(
-                    cache = statsCache,
-                    onServerDeleted = {
-                        wrappedSnapshotRepository.deleteAll()
-                        personalHighlightsSnapshotRepository.deleteAll()
-                        exposedLibraryRepository.invalidateDeepSyncCache()
-                        cachingAccountLinksRepository.invalidateCache()
-                    },
-                    onMutated = { identityCache.invalidate() },
-                ),
-            isCacheActive = isLeader,
-        )
-    val userRepository =
-        ExposedUserRepository(databaseHandle).invalidatingStats(
-            cache = statsCache,
-            onMutated = { identityCache.invalidate() },
-        )
-    val dimensionStore = HistoryDimensionStore()
-    val playbackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle, dimensionStore).invalidatingStats(statsCache)
-    val historyReadRepository = ExposedHistoryReadRepository(databaseHandle, dimensionStore)
-    val analyticsQueryRepository = ExposedAnalyticsQueryRepository(databaseHandle.readDatabase, dimensionStore)
-    val reconcileRollups: suspend (String) -> Unit = { phase ->
-        playbackWriteRepository.reconcileStatsRollupsChunked().fold(
-            ifLeft = { error ->
-                logger.warn("Failed to reconcile playback stats rollups during {}: {}", phase, error.message)
-            },
-            ifRight = { summary ->
-                if (summary.rebuilt) {
-                    logger.info(
-                        "Rebuilt playback stats rollups from playback_history during {} (rows={}, chunks={}, resumed={})",
-                        phase,
-                        summary.rowsProcessed,
-                        summary.chunksProcessed,
-                        summary.resumed,
-                    )
-                }
-            },
-        )
-        databaseHandle.optimizeQueryPlanner().fold(
-            ifLeft = { error ->
-                logger.warn("Failed to optimize SQLite query planner during {}: {}", phase, error.message)
-            },
-            ifRight = {},
-        )
-    }
-    if (!appConfig.leaderElection.enabled) {
-        runBlocking { reconcileRollups("startup") }
-    }
-    val accountRepository =
-        cachingAccountLinksRepository.invalidatingStats(
-            cache = statsCache,
-            onAccountLinksChanged = { accountId ->
-                val scopeKey = accountViewerScopeKey(accountId)
-                wrappedSnapshotRepository.deleteByViewerScopeKey(scopeKey)
-                personalHighlightsSnapshotRepository.deleteByViewerScopeKey(scopeKey)
-            },
-            onMutated = { identityCache.invalidate() },
-        )
-    val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
-    val cachingUserPreferencesRepository =
-        CachingUserPreferencesRepository(
-            delegate = ExposedUserPreferencesRepository(databaseHandle),
-            isCacheActive = singleReplicaCacheActive,
-        )
-    val userPreferencesRepository = cachingUserPreferencesRepository
-    val libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache)
-    val wrappedPatternsService =
-        WrappedPatternsService(
-            analyticsQueryRepository = analyticsQueryRepository,
-            wrappedSnapshotRepository = wrappedSnapshotRepository,
-            authAccountRepository = accountRepository,
-            userPreferencesRepository = userPreferencesRepository,
-            libraryRepository = libraryRepository,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-        )
-    val personalHighlightsService =
-        PersonalHighlightsService(
-            analyticsQueryRepository = analyticsQueryRepository,
-            snapshotRepository = personalHighlightsSnapshotRepository,
-            authAccountRepository = accountRepository,
-            userPreferencesRepository = userPreferencesRepository,
-            libraryRepository = libraryRepository,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-        )
-    val emailLinker = EmailMediaUserLinker(accountRepository, userRepository, appConfig.auth)
-    val authActivityScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-activity-touch"))
-    val authService =
-        initAuthService(
-            appConfig = appConfig,
+
+    val statsCache = createAnalyticsStatsCache(appConfig, isCacheActive = isLeader)
+    val persistenceRuntime =
+        createPersistenceRuntime(
             databaseHandle = databaseHandle,
-            accountRepository = accountRepository,
-            sessionRepository = sessionRepository,
-            userRepository = userRepository,
-            emailLinker = emailLinker,
-            principalCacheActive = singleReplicaCacheActive,
-            transactionRunner = transactionRunner,
-            userPreferencesRepository = userPreferencesRepository,
-            activityTouchScope = authActivityScope,
+            statsCache = statsCache,
+            isLeader = isLeader,
+            singleReplicaCacheActive = singleReplicaCacheActive,
         )
-    val wiring =
-        createCoreServiceWiring(
+    if (!appConfig.leaderElection.enabled) {
+        runBlocking { persistenceRuntime.reconcileRollups("startup") }
+    }
+    val baseAuthRuntime =
+        createAuthRuntime(
+            appConfig = appConfig,
+            persistenceRuntime = persistenceRuntime,
+            principalCacheActive = singleReplicaCacheActive,
+        )
+    val analyticsRuntime =
+        createAnalyticsRuntime(
+            appConfig = appConfig,
+            persistenceRuntime = persistenceRuntime,
+            statsCache = statsCache,
+        )
+    val coreRuntime =
+        createCoreRuntime(
             appConfig = appConfig,
             appVersion = appVersion,
-            databaseHandle = databaseHandle,
-            mediaServerRepository = mediaServerRepository,
-            userRepository = userRepository,
-            playbackWriteRepository = playbackWriteRepository,
-            historyReadRepository = historyReadRepository,
-            sessionRepository = sessionRepository,
-            emailLinker = emailLinker,
-            accountRepository = accountRepository,
-            onExpiredSessionsCleaned = { nowMs -> authService.evictExpiredSessions(nowMs) },
-            onAccountProfileChanged = { accountId ->
-                authService.invalidateAccount(accountId)
-                identityCache.invalidate()
-            },
-            isCacheActive = isLeader,
-            transactionRunner = transactionRunner,
-            refreshWrappedPatterns = { wrappedPatternsService.refreshCurrentYearSnapshots() },
-            refreshPersonalHighlights = { personalHighlightsService.refreshCurrentSnapshots() },
-            onDeepLibrarySynced = {
-                personalHighlightsSnapshotRepository.deleteAll().onLeft { error ->
-                    logger.warn("Failed to invalidate personal highlights snapshots after deep library sync: {}", error.message)
-                }
-                wrappedSnapshotRepository.deleteAll().onLeft { error ->
-                    logger.warn("Failed to invalidate wrapped snapshots after deep library sync: {}", error.message)
-                }
-            },
-            statsCache = statsCache,
-            libraryRepository = libraryRepository,
-            identityCache = identityCache,
+            persistenceRuntime = persistenceRuntime,
+            authRuntime = baseAuthRuntime,
+            analyticsRuntime = analyticsRuntime,
+            isLeader = isLeader,
         )
-    val (oidcClient, oidcAuthService) =
-        initOidcServices(appConfig, authService, accountRepository, emailLinker, wiring.webhookBundle.rail)
+    val authRuntime = baseAuthRuntime.withOidc(webhookEmitter = coreRuntime.webhookBundle.rail)
+    authRuntime.attachProfileAutoImporter(
+        artworkProxyService = coreRuntime.artworkProxyService,
+        scope = coreRuntime.syncServices.userSyncScope,
+    )
     val importRuntime =
-        createAdminImportRuntime(
+        createImportRuntime(
             appConfig = appConfig,
-            databaseHandle = databaseHandle,
-            mediaServerHttpEngine = wiring.mediaServerHttpEngine,
-            mediaServerRepository = mediaServerRepository,
-            userRepository = userRepository,
-            playbackHistoryRepository = playbackWriteRepository,
-            authAccountRepository = accountRepository,
-            wrappedSnapshotRepository = wrappedSnapshotRepository,
-            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-            webhookEmitter = wiring.webhookBundle.rail,
-            onAccountProfileChanged = { authService.invalidateAccount(it) },
+            persistenceRuntime = persistenceRuntime,
+            mediaServerHttpEngine = coreRuntime.mediaServerHttpEngine,
+            webhookEmitter = coreRuntime.webhookBundle.rail,
+            onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
         )
-    val analyticsServices =
-        createAnalyticsServices(
-            historyReadRepository = historyReadRepository,
-            analyticsQueryRepository = analyticsQueryRepository,
-            userRepository = userRepository,
-            mediaServerRepository = mediaServerRepository,
-            accountRepository = accountRepository,
-            statsCache = statsCache,
-            libraryRepository = wiring.libraryRepository,
-            transactionRunner = transactionRunner,
-            watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            userPreferencesRepository = userPreferencesRepository,
-            wrappedSnapshotRepository = wrappedSnapshotRepository,
-            wrappedPatternsService = wrappedPatternsService,
-            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-            personalHighlightsService = personalHighlightsService,
-            identityCache = identityCache,
-        )
-    attachAccountProfileAutoImporter(authService, accountRepository, userRepository, mediaServerRepository, emailLinker, wiring)
-    val metricsRuntime =
-        createMetricsRuntime(
-            appConfig = appConfig,
-            libraryRepository = wiring.libraryRepository,
-            mediaServerRepository = mediaServerRepository,
-            mediaServerRegistry = wiring.mediaServerRegistry,
-            librarySyncEvents = wiring.mediaServerRegistry.librarySyncEvents(),
-            artworkCacheStatsProvider = wiring.artworkCache::statsFor,
-        )
-    metricsRuntime?.service?.let { metrics ->
-        statsCache.listener = metrics.statsCacheListener()
-        wiring.artworkCache.metricsListener = ArtworkCacheMetricsListener(metrics::recordArtworkCacheLookup)
-    }
-    val mediaServerManagementService =
-        createMediaServerManagementService(
-            appConfig = appConfig,
-            wiring = wiring,
-            mediaServerRepository = mediaServerRepository,
-            metricsRuntime = metricsRuntime,
-            authService = authService,
-        )
+
+    val bundles: List<RuntimeBundle> =
+        listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
     val applicationRef = AtomicReference<Application?>(null)
-    val invalidateAllCaches =
-        createCacheInvalidator(
-            authService = authService,
-            statsCache = statsCache,
-            mediaServerRepository = mediaServerRepository,
-            webhookTargetRepository = wiring.webhookBundle.targetRepository,
-            liveActiveSessionRepository = wiring.liveActiveSessionRepository,
-            extraInvalidators =
-                listOf(
-                    { identityCache.invalidate() },
-                    { exposedLibraryRepository.invalidateDeepSyncCache() },
-                    { cachingAccountLinksRepository.invalidateCache() },
-                    { cachingUserPreferencesRepository.invalidateCache() },
-                    { wiring.sectionAccessChecker.invalidateCache() },
-                ),
-        )
     val leaderElectionCoordinator =
         createLeaderElectionCoordinator(
             appConfig = appConfig,
-            wiring = wiring,
-            tautulliImportJobManager = null,
-            invalidateAllCaches = invalidateAllCaches,
+            bundles = bundles,
             applicationProvider = { applicationRef.get() },
             leaderLockFactory = leaderLockFactory,
-            onBeforeLeaderReady = { reconcileRollups("leader takeover") },
-            importJobManagers = importRuntime.jobLifecycles,
+            onBeforeLeaderReady = { persistenceRuntime.reconcileRollups("leader takeover") },
         )
     if (leaderElectionCoordinator != null) {
         leadershipRef.set(leaderElectionCoordinator)
@@ -579,33 +409,92 @@ internal fun createServerRuntime(
         buildMainServer(
             appConfig = appConfig,
             appVersion = appVersion,
-            databaseHandle = databaseHandle,
-            wiring = wiring,
-            authService = authService,
-            oidcClient = oidcClient,
-            oidcAuthService = oidcAuthService,
-            tautulliImporterService = importRuntime.tautulliImporterService,
-            analyticsServices = analyticsServices,
-            metricsRuntime = metricsRuntime,
-            mediaServerManagementService = mediaServerManagementService,
+            persistenceRuntime = persistenceRuntime,
+            authRuntime = authRuntime,
+            coreRuntime = coreRuntime,
+            analyticsRuntime = analyticsRuntime,
             importRuntime = importRuntime,
-            leadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER,
+            bundles = bundles,
             leaderElectionCoordinator = leaderElectionCoordinator,
-            authActivityScope = authActivityScope,
             onApplicationCreated = { applicationRef.set(it) },
         )
     return ServerRuntime(
         server = server,
-        wiring = wiring,
-        authService = authService,
-        statsCache = statsCache,
-        mediaServerRepository = mediaServerRepository,
-        metricsRuntime = metricsRuntime,
+        persistenceRuntime = persistenceRuntime,
+        authRuntime = authRuntime,
+        coreRuntime = coreRuntime,
+        analyticsRuntime = analyticsRuntime,
         importRuntime = importRuntime,
-        oidcClient = oidcClient,
         leaderElectionCoordinator = leaderElectionCoordinator,
-        authActivityScope = authActivityScope,
     )
+}
+
+@Suppress("LongParameterList")
+internal fun buildMainServer(
+    appConfig: AppConfig,
+    appVersion: String,
+    persistenceRuntime: PersistenceRuntime,
+    authRuntime: AuthRuntime,
+    coreRuntime: CoreRuntime,
+    analyticsRuntime: AnalyticsRuntime,
+    importRuntime: ImportRuntime,
+    bundles: List<RuntimeBundle> = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime),
+    leaderElectionCoordinator: LeaderElectionCoordinator? = null,
+    onApplicationCreated: (Application) -> Unit = {},
+): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
+    val readinessChecks = listOf(NamedReadinessCheck("database", DatabaseReadinessCheck(persistenceRuntime.databaseHandle)))
+    val leadershipState: LeadershipState = leaderElectionCoordinator ?: LeadershipState.ALWAYS_LEADER
+    return embeddedServer(
+        factory = Netty,
+        configure = {
+            connector {
+                host = appConfig.server.host
+                port = appConfig.server.port
+            }
+            shutdownGracePeriod = NETTY_SHUTDOWN_GRACE_PERIOD_MS
+            shutdownTimeout = NETTY_SHUTDOWN_TIMEOUT_MS
+        },
+    ) {
+        onApplicationCreated(this)
+        registerLifecycleHandlers(
+            bundles = bundles,
+            leaderElectionCoordinator = leaderElectionCoordinator,
+        )
+        miruModule(
+            config = appConfig,
+            readinessChecks = readinessChecks,
+            appVersion = appVersion,
+            realtime = coreRuntime.mediaServerRegistry,
+            authRuntime = authRuntime,
+            authService = authRuntime.authService,
+            oidcAuthService = authRuntime.oidcAuthService,
+            artworkProxyService = coreRuntime.artworkProxyService,
+            streamsAndUsersService = coreRuntime.streamsAndUsersService,
+            streamControlService = coreRuntime.streamControlService,
+            webhookService = coreRuntime.webhookBundle.service,
+            sessionEvents = coreRuntime.mediaServerRegistry.sessionEvents,
+            sseKeepaliveInterval = DEFAULT_SSE_KEEPALIVE_INTERVAL,
+            analyticsServices = analyticsRuntime.services,
+            libraryQueryService = coreRuntime.libraryQueryService,
+            librarySyncTrigger = coreRuntime.syncServices.compositeLibrarySyncTrigger,
+            mediaDetailsService = coreRuntime.mediaDetailsService,
+            importRuntime = importRuntime.adminImportRuntime,
+            tautulliCompatService = coreRuntime.tautulliCompatService,
+            plexOAuthService = coreRuntime.plexOAuthService,
+            jellyfinQuickConnectService = coreRuntime.jellyfinQuickConnectService,
+            authRateLimiter = authRuntime.authRateLimiter,
+            metricsService = coreRuntime.metricsRuntime?.service,
+            mediaServerRegistry = coreRuntime.mediaServerRegistry,
+            mediaServerStatusService = coreRuntime.mediaServerStatusService,
+            mediaServerManagementService = coreRuntime.mediaServerManagementService,
+            mediaServerOnboardingService = coreRuntime.mediaServerOnboardingService,
+            syncServerUsers = { serverId -> coreRuntime.mediaServerRegistry.syncUsersOf(serverId) },
+            leadershipState = leadershipState,
+            webhookEmitter = coreRuntime.webhookBundle.rail,
+            releaseCheckService = coreRuntime.releaseCheckService,
+            scheduledJobService = coreRuntime.scheduledJobService,
+        )
+    }
 }
 
 @Suppress("LongParameterList")
@@ -728,6 +617,11 @@ internal fun createCoreServiceWiring(
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
         },
     identityCache: MediaUserIdentityCache? = null,
+    sessionCleanupScopeOverride: CoroutineScope? = null,
+    sessionCleanupServiceOverride: SessionCleanupService? = null,
+    activeSessionRepositoryOverride: ExposedActiveSessionRepository? = null,
+    scheduledJobRepositoryOverride: ScheduledJobRepository? = null,
+    releaseCheckStateRepositoryOverride: ExposedReleaseCheckStateRepository? = null,
 ): CoreServiceWiring {
     val mediaServerHttpEngine = SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -792,7 +686,7 @@ internal fun createCoreServiceWiring(
             imageTranscoder = imageTranscoder,
             tieredCache = artworkCache,
         )
-    val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
+    val activeSessionRepository = activeSessionRepositoryOverride ?: ExposedActiveSessionRepository(databaseHandle)
     val liveActiveSessionRepository =
         LiveActiveSessionRepository(
             delegate = activeSessionRepository,
@@ -856,7 +750,11 @@ internal fun createCoreServiceWiring(
             activeSessionRepository = liveActiveSessionRepository,
         )
     val (releaseCheckHttpClient, releaseCheckService) =
-        createReleaseCheckServices(appConfig, appVersion, ExposedReleaseCheckStateRepository(databaseHandle))
+        createReleaseCheckServices(
+            appConfig,
+            appVersion,
+            releaseCheckStateRepositoryOverride ?: ExposedReleaseCheckStateRepository(databaseHandle),
+        )
     val syncServices =
         createSyncServices(
             mediaServerRegistry = mediaServerRegistry,
@@ -870,7 +768,7 @@ internal fun createCoreServiceWiring(
             webhookTargetRepository = webhookBundle.targetRepository,
             sessionRepository = sessionRepository,
             onExpiredSessionsCleaned = onExpiredSessionsCleaned,
-            scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle),
+            scheduledJobRepository = scheduledJobRepositoryOverride ?: ExposedScheduledJobRepository(databaseHandle),
             refreshWrappedPatterns = refreshWrappedPatterns,
             refreshPersonalHighlights = refreshPersonalHighlights,
             runRollupMaintenance = {
@@ -882,6 +780,8 @@ internal fun createCoreServiceWiring(
             releaseCheckService = releaseCheckService,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
             onDeepLibrarySynced = onDeepLibrarySynced,
+            sessionCleanupScopeOverride = sessionCleanupScopeOverride,
+            sessionCleanupServiceOverride = sessionCleanupServiceOverride,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1166,18 +1066,9 @@ internal fun createArtworkProxyService(
         tieredCache = tieredCache,
     )
 
-private fun MiruMetricsService.statsCacheListener(): StatsCacheListener =
-    StatsCacheListener { endpoint, hit -> recordStatsCacheLookup(endpoint.label, hit) }
-
-private fun createStatsResultCache(
-    appConfig: AppConfig,
-    isCacheActive: () -> Boolean = { true },
-): StatsResultCache =
-    StatsResultCache(
-        maxBytes = StatsResultCache.megabytes(appConfig.statsCache.maxMegabytes),
-        ttlMs = appConfig.statsCache.ttlSeconds * MILLIS_PER_SECOND,
-        isCacheActive = isCacheActive,
-    )
+internal fun createCacheInvalidator(
+    bundles: List<RuntimeBundle>,
+): () -> Unit = { invalidateRuntimeCaches(bundles) }
 
 internal fun createCacheInvalidator(
     authService: AuthService,
@@ -1195,6 +1086,50 @@ internal fun createCacheInvalidator(
         liveActiveSessionRepository.invalidateCache()
         extraInvalidators.forEach { it() }
     }
+
+/**
+ * Creates a [LeaderElectionCoordinator] whose acquire/step-down callbacks iterate uniformly over
+ * [bundles] so cache invalidation and leader-gated background lifecycles stay in sync.
+ */
+internal fun createLeaderElectionCoordinator(
+    appConfig: AppConfig,
+    bundles: List<RuntimeBundle>,
+    applicationProvider: () -> Application?,
+    leaderLockFactory: (DatabaseConfig.Postgres, Long) -> LeaderLock = { pg, key ->
+        PostgresAdvisoryLeaderLock.forConfig(pg, key)
+    },
+    onBeforeLeaderReady: suspend () -> Unit = {},
+): LeaderElectionCoordinator? {
+    if (!appConfig.leaderElection.enabled) {
+        return null
+    }
+    val pgConfig =
+        requireNotNull(appConfig.database as? DatabaseConfig.Postgres) {
+            "Leader election requires DB_ENGINE=postgres"
+        }
+    val leaderLock = leaderLockFactory(pgConfig, appConfig.leaderElection.lockKey)
+    val invalidateAllCaches = createCacheInvalidator(bundles)
+    return LeaderElectionCoordinator(
+        leaderLock = leaderLock,
+        retryInterval = appConfig.leaderElection.retryIntervalSeconds.seconds,
+        healthCheckInterval = appConfig.leaderElection.healthCheckIntervalSeconds.seconds,
+        onBeforeBecomeLeader = {
+            applicationProvider()?.resetSseStreamsIfNotStopping()
+            onBeforeLeaderReady()
+            invalidateAllCaches()
+        },
+        onLeadershipAcquired = {
+            startLeaderManagedLifecycles(bundles)
+        },
+        onLeadershipLost = {
+            applicationProvider()?.cancelSseStreams()
+            invalidateAllCaches()
+            val tasks = buildLeaderManagedShutdownTasks(bundles)
+            val summary = stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, tasks)
+            logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "leadership loss")
+        },
+    )
+}
 
 @Suppress("LongParameterList")
 internal fun createLeaderElectionCoordinator(
@@ -1333,6 +1268,8 @@ internal fun createSyncServices(
     releaseCheckService: ReleaseCheckService? = null,
     onLibrarySynced: (suspend () -> Unit)? = null,
     onDeepLibrarySynced: (suspend () -> Unit)? = null,
+    sessionCleanupScopeOverride: CoroutineScope? = null,
+    sessionCleanupServiceOverride: SessionCleanupService? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1381,20 +1318,22 @@ internal fun createSyncServices(
             null
         }
     val sessionCleanupScope =
-        sessionRepository?.let {
-            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
-        }
+        sessionCleanupScopeOverride
+            ?: sessionRepository?.let {
+                CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("auth-session-cleanup"))
+            }
     val sessionCleanupService =
-        if (sessionRepository != null && sessionCleanupScope != null) {
-            SessionCleanupService(
-                sessionRepository = sessionRepository,
-                scope = sessionCleanupScope,
-                onExpiredCleaned = onExpiredSessionsCleaned,
-                enablePeriodicLoop = enablePeriodicLoops,
-            )
-        } else {
-            null
-        }
+        sessionCleanupServiceOverride
+            ?: if (sessionRepository != null && sessionCleanupScope != null) {
+                SessionCleanupService(
+                    sessionRepository = sessionRepository,
+                    scope = sessionCleanupScope,
+                    onExpiredCleaned = onExpiredSessionsCleaned,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                )
+            } else {
+                null
+            }
     val scheduledJobScope =
         scheduledJobRepository?.let {
             CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("scheduled-jobs"))
@@ -1529,62 +1468,6 @@ private fun initDatabase(appConfig: AppConfig): DatabaseHandle =
             ifRight = { it },
         )
 
-/** Gives accounts SSO links by email the profile of their user on the first-connected server. */
-private fun attachAccountProfileAutoImporter(
-    authService: AuthService,
-    accountRepository: AuthAccountRepository,
-    userRepository: UserRepository,
-    mediaServerRepository: MediaServerRepository,
-    emailLinker: EmailMediaUserLinker,
-    wiring: CoreServiceWiring,
-) {
-    AccountProfileAutoImporter(
-        authService = authService,
-        accountRepository = accountRepository,
-        userRepository = userRepository,
-        mediaServerRepository = mediaServerRepository,
-        profileImport = ProfileImportSources(artworkProxyService = wiring.artworkProxyService),
-        scope = wiring.syncServices.userSyncScope,
-    ).attachTo(emailLinker)
-}
-
-@Suppress("LongParameterList")
-private fun initAuthService(
-    appConfig: AppConfig,
-    databaseHandle: DatabaseHandle,
-    accountRepository: AuthAccountRepository,
-    sessionRepository: ExposedAuthSessionRepository,
-    userRepository: UserRepository,
-    emailLinker: EmailMediaUserLinker,
-    principalCacheActive: () -> Boolean = { true },
-    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
-    userPreferencesRepository: UserPreferencesRepository = ExposedUserPreferencesRepository(databaseHandle),
-    activityTouchScope: CoroutineScope? = null,
-): AuthService {
-    val authService =
-        AuthService(
-            accountRepository = accountRepository,
-            sessionRepository = sessionRepository,
-            apiKeyRepository = ExposedApiKeyRepository(databaseHandle),
-            userRepository = userRepository,
-            passwordHasher = Argon2idPasswordHasher(),
-            authConfig = appConfig.auth,
-            preferencesRepository = userPreferencesRepository,
-            emailLinker = emailLinker,
-            principalCacheActive = principalCacheActive,
-            transactionRunner = transactionRunner,
-            activityTouchScope = activityTouchScope,
-        )
-    runBlocking {
-        authService.bootstrapAdminIfConfigured()
-    }.onLeft { error ->
-        logger.error("Initial admin bootstrap failed: {}", error.message)
-        databaseHandle.close()
-        exitProcess(1)
-    }
-    return authService
-}
-
 internal fun initOidcServices(
     appConfig: AppConfig,
     authService: AuthService,
@@ -1613,8 +1496,9 @@ fun Application.miruModule(
     readinessChecks: List<NamedReadinessCheck> = emptyList(),
     appVersion: String = resolveAppVersion(),
     realtime: RealtimeLifecycle? = null,
-    authService: AuthService? = null,
-    oidcAuthService: OidcAuthService? = null,
+    authRuntime: AuthRuntime? = null,
+    authService: AuthService? = authRuntime?.authService,
+    oidcAuthService: OidcAuthService? = authRuntime?.oidcAuthService,
     artworkProxyService: ArtworkProxyService? = null,
     streamsAndUsersService: StreamsAndUsersService? = null,
     streamControlService: StreamControlService? = null,
@@ -1715,7 +1599,9 @@ fun Application.miruModule(
     installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
 
     val readinessService = ReadinessService(readinessChecks)
-    if (authService != null) {
+    if (authRuntime != null) {
+        authRuntime.installAuth(this)
+    } else if (authService != null) {
         installMiruAuth(authService = authService, authConfig = config.auth)
     }
 

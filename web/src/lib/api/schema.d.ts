@@ -1867,7 +1867,7 @@ export interface components {
              * @enum {string}
              */
             motionPreference: "system" | "full" | "reduced";
-            /** @default false */
+            /** @default true */
             smoothLiveProgress: boolean;
             /**
              * @description Whether to display the personal highlights strip on the Live Activity dashboard.

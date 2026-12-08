@@ -6058,7 +6058,7 @@ components:
           default: system
         smoothLiveProgress:
           type: boolean
-          default: false
+          default: true
         showDashboardHighlights:
           type: boolean
           default: true

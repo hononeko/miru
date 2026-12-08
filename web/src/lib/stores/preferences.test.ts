@@ -57,6 +57,7 @@ describe('PreferencesStore', () => {
 			timeZone: '   '
 		});
 		expect(normalized).toEqual(DEFAULT_USER_PREFERENCES);
+		expect(normalized.smoothLiveProgress).toBe(true);
 		expect(normalized.showDashboardHighlights).toBe(true);
 
 		const trimmedTz = normalizePreferences({

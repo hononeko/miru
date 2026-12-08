@@ -35,7 +35,7 @@ export const DEFAULT_USER_PREFERENCES: UserPreferencesResponse = {
 	relativeTimestamps: true,
 	analyticsMetric: 'plays',
 	motionPreference: 'system',
-	smoothLiveProgress: false,
+	smoothLiveProgress: true,
 	showDashboardHighlights: true,
 	timeZone: null,
 	updatedAtMs: null

@@ -214,7 +214,7 @@ data class UserPreferencesResponse(
     val relativeTimestamps: Boolean,
     val analyticsMetric: String = "plays",
     val motionPreference: String = "system",
-    val smoothLiveProgress: Boolean = false,
+    val smoothLiveProgress: Boolean = true,
     val showDashboardHighlights: Boolean = true,
     val timeZone: String? = null,
     val updatedAtMs: Long? = null,

@@ -2,7 +2,7 @@
 
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.adapter.foldTitleForGraph
+import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.ShowTargetLookup

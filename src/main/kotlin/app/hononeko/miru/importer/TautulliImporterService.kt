@@ -1,7 +1,8 @@
 package app.hononeko.miru.importer
 
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
-import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+import app.hononeko.miru.persistence.model.classify
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.core.HistoryBatchImportSink
 import app.hononeko.miru.importer.core.ImportPlayNormalizer

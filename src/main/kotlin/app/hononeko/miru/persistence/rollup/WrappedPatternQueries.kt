@@ -1,8 +1,11 @@
 @file:Suppress("TooManyFunctions")
 
-package app.hononeko.miru.analytics.rollup
+package app.hononeko.miru.persistence.rollup
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeShowKey
+import app.hononeko.miru.domain.parseMovieKey
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.PriorHistoryPatternSummary
 import app.hononeko.miru.persistence.model.PriorMediaPlayRow

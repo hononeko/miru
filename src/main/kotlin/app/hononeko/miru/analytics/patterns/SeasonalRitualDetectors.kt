@@ -1,7 +1,7 @@
 package app.hononeko.miru.analytics.patterns
 
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import java.time.Instant
 import java.time.LocalDate

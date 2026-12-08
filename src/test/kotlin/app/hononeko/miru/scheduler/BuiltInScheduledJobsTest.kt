@@ -1,6 +1,6 @@
 package app.hononeko.miru.scheduler
 
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError

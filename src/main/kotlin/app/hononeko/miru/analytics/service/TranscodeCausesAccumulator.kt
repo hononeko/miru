@@ -1,16 +1,19 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.domain.TranscodeCause
+import app.hononeko.miru.domain.TranscodeCauseClassifier
+import app.hononeko.miru.domain.TranscodeCauseInput
 import app.hononeko.miru.analytics.http.TranscodeAffectedFormatDto
 import app.hononeko.miru.analytics.http.TranscodeCauseDetailDto
 import app.hononeko.miru.analytics.http.TranscodeCauseItemDto
 import app.hononeko.miru.analytics.http.TranscodeCauseTakeawayDto
 import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
 import app.hononeko.miru.analytics.http.TranscodeClientCauseDto
-import app.hononeko.miru.analytics.rollup.normalizePlatformKey
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.domain.classifyStreamDecision
 import kotlin.math.roundToInt
 
 enum class TranscodeCausesScope(

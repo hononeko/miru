@@ -6,12 +6,12 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.MediaProviderGuid
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.PlaybackState
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.SeasonDetailsInfo
 import app.hononeko.miru.adapter.SeriesOverviewInfo
 import app.hononeko.miru.adapter.ServerIdentity
@@ -21,7 +21,7 @@ import app.hononeko.miru.adapter.StreamMedia
 import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
-import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+import app.hononeko.miru.domain.TranscodeCauseClassifier
 
 private const val STREAM_TYPE_VIDEO = 1
 private const val STREAM_TYPE_AUDIO = 2

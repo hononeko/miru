@@ -10,7 +10,7 @@ import app.hononeko.miru.analytics.http.WrappedStandoutPickDto
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.http.buildThumbUrl

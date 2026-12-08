@@ -1,9 +1,4 @@
-package app.hononeko.miru.analytics.service
-
-import app.hononeko.miru.library.LibraryNormalizer
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
-import app.hononeko.miru.persistence.model.StreamTechRecord
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+package app.hononeko.miru.domain
 
 enum class TranscodeCause(
     val code: String,
@@ -110,34 +105,6 @@ private const val RESOLUTION_360P = 360
 private const val RESOLUTION_240P = 240
 
 object TranscodeCauseClassifier {
-    fun classify(
-        streamTech: StreamTechRecord,
-        mediaType: String? = null,
-    ): TranscodeCauseClassification =
-        classify(
-            TranscodeCauseInput(
-                streamDecision = streamTech.streamDecision,
-                videoDecision = streamTech.videoDecision,
-                audioDecision = streamTech.audioDecision,
-                subtitleDecision = streamTech.subtitleDecision,
-                subtitleCodec = streamTech.subtitleCodec,
-                videoCodec = streamTech.videoCodec,
-                transcodeVideoCodec = streamTech.transcodeVideoCodec,
-                videoResolution = streamTech.videoResolution,
-                transcodeVideoResolution = streamTech.transcodeVideoResolution,
-                audioCodec = streamTech.audioCodec,
-                transcodeAudioCodec = streamTech.transcodeAudioCodec,
-                audioChannels = streamTech.audioChannels,
-                transcodeAudioChannels = streamTech.transcodeAudioChannels,
-                container = streamTech.container,
-                transcodeContainer = streamTech.transcodeContainer,
-                hdrToneMapped = streamTech.hdrToneMapped,
-                serverTranscodeReasons = parseServerTranscodeReasons(streamTech.serverTranscodeReasons),
-                mediaType = mediaType,
-                hwTranscode = streamTech.hwTranscode,
-            ),
-        )
-
     @Suppress("CyclomaticComplexMethod")
     fun classify(input: TranscodeCauseInput): TranscodeCauseClassification {
         val effective =
@@ -335,6 +302,6 @@ object TranscodeCauseClassifier {
     fun normalizedCodecOrNull(raw: String?): String? =
         raw
             ?.takeIf { it.isNotBlank() && it.trim() != "*" }
-            ?.let(LibraryNormalizer::normalizeCodec)
+            ?.let(MediaCodecNormalizer::normalizeCodec)
             ?.takeIf { !it.equals("unknown", ignoreCase = true) }
 }

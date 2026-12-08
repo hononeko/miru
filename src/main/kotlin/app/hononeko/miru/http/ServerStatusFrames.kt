@@ -1,7 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.service.MediaServerStatusService
 import io.ktor.sse.ServerSentEvent

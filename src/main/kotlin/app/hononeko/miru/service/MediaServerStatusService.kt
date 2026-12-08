@@ -2,8 +2,8 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
-import app.hononeko.miru.adapter.ManagedMediaServerRuntime
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError

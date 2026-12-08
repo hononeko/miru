@@ -2,7 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
 import app.hononeko.miru.adapter.MediaServerExternalUrl
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal

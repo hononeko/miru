@@ -16,7 +16,7 @@ import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
-import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.mediaServerSecretDecryptor

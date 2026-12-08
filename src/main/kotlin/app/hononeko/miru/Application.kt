@@ -1,11 +1,11 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.adapter.ServerAdapterResolver
-import app.hononeko.miru.adapter.ServerInstanceRuntime
-import app.hononeko.miru.adapter.ServerRuntimeFactory
-import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
@@ -81,10 +81,8 @@ import app.hononeko.miru.http.streamsAndUsersRoutes
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
-import app.hononeko.miru.importer.ImportCli
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.core.AdminImportRuntime
 import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import app.hononeko.miru.library.LibraryStatsCollector

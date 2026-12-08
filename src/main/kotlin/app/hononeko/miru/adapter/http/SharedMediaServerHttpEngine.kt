@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter
+package app.hononeko.miru.adapter.http
 
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either

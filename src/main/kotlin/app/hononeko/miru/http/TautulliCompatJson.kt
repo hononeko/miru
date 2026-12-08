@@ -1,7 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.service.TautulliActivity

@@ -1,10 +1,10 @@
 package app.hononeko.miru.service
 
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
-import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal
@@ -26,11 +26,11 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.DisplayNameMutation
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository

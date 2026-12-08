@@ -5,9 +5,9 @@ import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
-import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.StaticServerConfig
-import app.hononeko.miru.adapter.webSocketAllowedOrigins
+import app.hononeko.miru.adapter.http.webSocketAllowedOrigins
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord

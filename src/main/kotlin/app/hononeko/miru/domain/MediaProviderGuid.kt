@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter
+package app.hononeko.miru.domain
 
 import java.text.Normalizer
 import java.util.Locale

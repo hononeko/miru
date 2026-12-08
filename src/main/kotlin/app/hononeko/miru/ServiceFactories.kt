@@ -1,7 +1,7 @@
 package app.hononeko.miru
 
-import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.adapter.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -17,7 +17,7 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.core.AdminImportRuntime
+import app.hononeko.miru.importer.core.ImportJobLifecycle
 import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
@@ -38,6 +38,22 @@ import app.hononeko.miru.webhook.WebhookEmitter
 import org.slf4j.LoggerFactory
 
 private val serviceFactoryLogger = LoggerFactory.getLogger("app.hononeko.miru.ServiceFactories")
+
+/**
+ * Unified runtime bundle of configured admin importers passed through application startup,
+ * leader election, shutdown coordination, and HTTP route mounting.
+ */
+data class AdminImportRuntime(
+    val tautulliImporterService: TautulliImporterService? = null,
+    val tautulliImportJobManager: TautulliImportJobManager? = null,
+    val tracearrImportJobManager: TracearrImportJobManager? = null,
+) {
+    val jobLifecycles: List<ImportJobLifecycle>
+        get() = listOfNotNull(tautulliImportJobManager, tracearrImportJobManager)
+
+    val hasAnyRoutes: Boolean
+        get() = tautulliImporterService != null || tautulliImportJobManager != null || tracearrImportJobManager != null
+}
 
 /*
  * Factories of the services that name people across Miru's API, history and imports, kept apart from

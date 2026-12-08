@@ -12,7 +12,9 @@ import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.plex.PlexFixtures
-import app.hononeko.miru.adapter.plex.buildPlexRuntime
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.plex.toRuntimeOptions
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SessionConfig
@@ -23,7 +25,7 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -32,7 +34,7 @@ import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
 import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -898,7 +900,7 @@ class SessionStateEngineTest :
             }
         }
 
-        test("buildPlexRuntime with databaseHandle wires SessionStateEngine and resolves serverId lazily with offline fallback") {
+        test("ServerInstanceRuntime wires SessionStateEngine and resolves serverId lazily with offline fallback") {
             runTest {
                 newEnv().use { env ->
                     val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
@@ -918,18 +920,24 @@ class SessionStateEngineTest :
                         }
 
                     val runtime =
-                        buildPlexRuntime(
-                            config =
+                        ServerInstanceRuntime(
+                            provider =
+                                PlexMediaServerProvider(
+                                    httpClientEngineFactory = { mockEngine },
+                                    plexTvBaseUrl = null,
+                                ),
+                            options =
                                 PlexConfig(
                                     baseUrl = "http://plex.local:32400",
                                     token = "test-token",
                                     websocketEnabled = false,
-                                ),
+                                ).toRuntimeOptions(),
                             databaseHandle = env.handle,
                             sessionConfig = SessionConfig(minPlayDurationSeconds = 30),
-                            httpClientEngine = mockEngine,
+                            mediaServerRepository = env.servers,
                         )
-                    val engine = runtime.sessionEngine.shouldNotBeNull()
+                    runtime.initialize().shouldBeRight() shouldBe true
+                    val engine = runtime.sessionEngine
 
                     // When Plex is down and DB has no matching server, reconcile returns Left and onSnapshots handles it cleanly
                     engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeLeft()
@@ -944,17 +952,23 @@ class SessionStateEngineTest :
                     // Fresh runtime when Plex is down falls back to existing media_servers row matching serverType + baseUrl
                     plexUp = false
                     val runtimeFallback =
-                        buildPlexRuntime(
-                            config =
+                        ServerInstanceRuntime(
+                            provider =
+                                PlexMediaServerProvider(
+                                    httpClientEngineFactory = { MockEngine { respond("down", HttpStatusCode.ServiceUnavailable) } },
+                                    plexTvBaseUrl = null,
+                                ),
+                            options =
                                 PlexConfig(
                                     baseUrl = "http://plex.local:32400",
                                     token = "test-token",
                                     websocketEnabled = false,
-                                ),
+                                ).toRuntimeOptions(),
                             databaseHandle = env.handle,
-                            httpClientEngine = MockEngine { respond("down", HttpStatusCode.ServiceUnavailable) },
+                            mediaServerRepository = env.servers,
                         )
-                    val fallbackEngine = runtimeFallback.sessionEngine.shouldNotBeNull()
+                    runtimeFallback.initialize().shouldBeRight() shouldBe true
+                    val fallbackEngine = runtimeFallback.sessionEngine
                     val started =
                         fallbackEngine
                             .reconcile(listOf(sampleSnapshot()), ReconcileTrigger.PERIODIC)
@@ -963,8 +977,8 @@ class SessionStateEngineTest :
                             .shouldBeInstanceOf<SessionEvent.SessionStarted>()
                     started.serverId shouldBe persistedServer.id
 
-                    runtime.realtime.stop()
-                    runtimeFallback.realtime.stop()
+                    runtime.stop()
+                    runtimeFallback.stop()
                 }
             }
         }

@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter
+package app.hononeko.miru.domain
 
 /**
  * Resolves generic/framework player platform tokens (such as `"Flutter"`, `"Generic"`, or `"Electron"`)

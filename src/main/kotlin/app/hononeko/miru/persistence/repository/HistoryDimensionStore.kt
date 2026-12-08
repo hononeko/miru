@@ -1,8 +1,9 @@
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.analytics.rollup.normalizePlatformKey
-import app.hononeko.miru.analytics.service.TranscodeCause
-import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+import app.hononeko.miru.persistence.model.classify
+import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.domain.TranscodeCause
+import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.HistoryFilter

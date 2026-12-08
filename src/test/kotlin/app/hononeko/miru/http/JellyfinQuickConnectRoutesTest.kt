@@ -2,9 +2,9 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.CredentialSource
-import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.adapter.ServerInstanceRuntime
-import app.hononeko.miru.adapter.ServerRuntimeFactory
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
+import app.hononeko.miru.adapter.runtime.ServerRuntimeFactory
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient

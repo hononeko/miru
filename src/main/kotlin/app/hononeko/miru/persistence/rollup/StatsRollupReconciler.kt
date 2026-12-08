@@ -1,5 +1,7 @@
-package app.hononeko.miru.analytics.rollup
+package app.hononeko.miru.persistence.rollup
 
+import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
+import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
@@ -32,15 +34,6 @@ internal const val CURRENT_ENRICHMENT_VERSION = 1
 internal const val DEFAULT_REBUILD_CHUNK_ROWS = 5_000
 private const val WAL_CHECKPOINT_INTERVAL_CHUNKS = 10
 private const val MAX_REBUILD_ATTEMPTS = 2
-
-/** Outcome of a chunked, crash-resumable rollup reconciliation run. */
-data class RollupReconcileSummary(
-    val rebuilt: Boolean,
-    val resumed: Boolean = false,
-    val chunksProcessed: Int = 0,
-    val rowsProcessed: Long = 0L,
-    val enrichmentUpdated: Boolean = false,
-)
 
 internal sealed interface RebuildStartAction {
     data class AlreadyInSync(

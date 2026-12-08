@@ -4,10 +4,10 @@ import app.hononeko.miru.adapter.BackoffPolicy
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaServerNotificationSource
-import app.hononeko.miru.adapter.ServerOrigin
-import app.hononeko.miru.adapter.ServerOriginGuard
-import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
-import app.hononeko.miru.adapter.ensureWebSocketOriginAllowed
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.ServerOriginGuard
+import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.ensureWebSocketOriginAllowed
 import app.hononeko.miru.config.PlexConfig
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine

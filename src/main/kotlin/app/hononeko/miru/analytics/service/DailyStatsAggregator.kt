@@ -3,8 +3,8 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.analytics.http.DailyMediaPlayDto
 import app.hononeko.miru.analytics.http.DailyPlayStatDto
 import app.hononeko.miru.analytics.http.DailyUserPlayDto
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
-import app.hononeko.miru.analytics.rollup.normalizeTrackKey
+import app.hononeko.miru.domain.normalizeShowTitle
+import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieTargetLookup

@@ -1,6 +1,6 @@
 package app.hononeko.miru.persistence
 
-import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget

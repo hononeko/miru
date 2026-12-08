@@ -1,14 +1,36 @@
 @file:Suppress("TooManyFunctions")
 
-package app.hononeko.miru.analytics.rollup
+package app.hononeko.miru.persistence.rollup
 
-import app.hononeko.miru.adapter.foldTitleForGraph
+import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.analytics.rollup.EFFECTIVE_COMPLETIONS_OFFSET_BP
+import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
+import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
+import app.hononeko.miru.analytics.rollup.completionPercentToBp
+import app.hononeko.miru.analytics.rollup.effectiveCompletions
+import app.hononeko.miru.analytics.rollup.effectiveCompletionsDivisor
+import app.hononeko.miru.analytics.rollup.hybridSublinearWeight
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
+import app.hononeko.miru.analytics.rollup.rollupUtcHour
+import app.hononeko.miru.analytics.rollup.watchRatioToBp
+import app.hononeko.miru.domain.EffectiveStreamDecision
+import app.hononeko.miru.domain.MOVIE_KEY_YEAR_SEPARATOR
+import app.hononeko.miru.domain.classifyStreamDecision
+import app.hononeko.miru.domain.foldTitleForGraph
+import app.hononeko.miru.domain.normalizeClientKey
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizePlatformKey
+import app.hononeko.miru.domain.normalizePlayerPlatformKey
+import app.hononeko.miru.domain.normalizeShowKey
+import app.hononeko.miru.domain.normalizeShowTitle
+import app.hononeko.miru.domain.normalizeTrackKey
+import app.hononeko.miru.domain.parseMovieKey
+import app.hononeko.miru.domain.parsePlayerPlatformKey
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.DecisionRollupBucket
 import app.hononeko.miru.persistence.model.DimensionCountDuration
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HourlyPlayBucket
 import app.hononeko.miru.persistence.model.HourlyUserPlayBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
@@ -21,7 +43,6 @@ import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
-import app.hononeko.miru.persistence.model.classifyStreamDecision
 import org.jetbrains.exposed.v1.jdbc.JdbcTransaction
 import java.sql.Connection
 import java.sql.PreparedStatement

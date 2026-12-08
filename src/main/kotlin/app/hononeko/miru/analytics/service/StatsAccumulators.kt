@@ -10,7 +10,7 @@ import app.hononeko.miru.analytics.http.TopMediaStatDto
 import app.hononeko.miru.analytics.http.TopTrackStatDto
 import app.hononeko.miru.analytics.http.WrappedMonthStatDto
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
-import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.library.LibraryNormalizer
 import app.hononeko.miru.persistence.model.ClientStatsGroup

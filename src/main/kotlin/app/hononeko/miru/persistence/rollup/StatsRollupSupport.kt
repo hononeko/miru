@@ -1,11 +1,27 @@
 @file:Suppress("TooManyFunctions")
 
-package app.hononeko.miru.analytics.rollup
+package app.hononeko.miru.persistence.rollup
 
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
+import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
+import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
+import app.hononeko.miru.analytics.rollup.completionPercentToBp
+import app.hononeko.miru.analytics.rollup.rollupUtcDay
+import app.hononeko.miru.analytics.rollup.rollupUtcHour
+import app.hononeko.miru.analytics.rollup.rollupUtcMonth
+import app.hononeko.miru.analytics.rollup.utcMonthEndMs
+import app.hononeko.miru.analytics.rollup.utcMonthStartMs
+import app.hononeko.miru.analytics.rollup.watchRatioToBp
+import app.hononeko.miru.domain.EffectiveStreamDecision
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.classifyStreamDecision
+import app.hononeko.miru.domain.formatPlatformKey
+import app.hononeko.miru.domain.formatPlayerPlatformKey
+import app.hononeko.miru.domain.normalizeClientKey
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeShowKey
+import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.model.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
@@ -45,210 +61,16 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.LocalDate
-import java.time.ZoneOffset
-import kotlin.math.roundToLong
-import kotlin.math.sqrt
 
 internal const val STATS_ROLLUP_VERSION = 8
 internal const val STATS_ROLLUP_STATE_ID = 1
-internal const val DEFAULT_WATCHED_THRESHOLD_PERCENT = 85
-internal const val WATCH_RATIO_BP_MAX = 10_000L
-internal const val EFFECTIVE_COMPLETIONS_OFFSET_BP = 1_000L
-internal const val MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP = 8_500L
-internal const val MOVIE_KEY_YEAR_SEPARATOR = '\u001F'
-internal const val DIMENSION_PAIR_SEPARATOR = '\u001F'
-internal const val MILLIS_PER_UTC_HOUR = 3_600_000L
-internal const val MILLIS_PER_UTC_DAY = 86_400_000L
-internal const val MONTHS_PER_YEAR = 12
 internal const val ROLLUP_DIM_PLATFORM = "platform"
 internal const val ROLLUP_DIM_CLIENT = "client"
 internal const val ROLLUP_DIM_LIBRARY = "library"
 internal const val ROLLUP_DIM_PLAYER_PLATFORM = "player_platform"
-private const val COMPLETION_BP_SCALE = 100.0
-private const val WATCH_RATIO_BP_SCALE = 10_000.0
-private const val MILLIS_PER_SECOND_DOUBLE = 1_000.0
-private const val MIN_WATCHED_THRESHOLD_PERCENT = 1
-private const val MAX_WATCHED_THRESHOLD_PERCENT = 100
-private const val BP_PER_PERCENT = 100L
 private const val ROLLUP_UPSERT_BATCH_SIZE = 1_024
 private const val REBUILD_STREAM_FETCH_SIZE = 5_000
 internal const val REBUILD_FLUSH_THRESHOLD = 250_000
-
-internal fun rollupUtcHour(stoppedAtMs: Long): Long = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_HOUR)
-
-internal fun rollupUtcDay(stoppedAtMs: Long): Long = Math.floorDiv(stoppedAtMs, MILLIS_PER_UTC_DAY)
-
-internal fun rollupUtcMonth(stoppedAtMs: Long): Int {
-    val date = LocalDate.ofEpochDay(rollupUtcDay(stoppedAtMs))
-    return date.year * MONTHS_PER_YEAR + (date.monthValue - 1)
-}
-
-internal fun rollupUtcYear(stoppedAtMs: Long): Int = LocalDate.ofEpochDay(rollupUtcDay(stoppedAtMs)).year
-
-internal fun utcMonthStartMs(utcMonth: Int): Long {
-    val year = Math.floorDiv(utcMonth, MONTHS_PER_YEAR)
-    val month = Math.floorMod(utcMonth, MONTHS_PER_YEAR) + 1
-    return LocalDate.of(year, month, 1).atStartOfDay(ZoneOffset.UTC).toInstant().toEpochMilli()
-}
-
-internal fun utcMonthEndMs(utcMonth: Int): Long = utcMonthStartMs(utcMonth + 1) - 1L
-
-internal fun completionPercentToBp(completionPercent: Double): Long = (completionPercent * COMPLETION_BP_SCALE).roundToLong()
-
-internal fun averageCompletionPercentFromBp(
-    sumBp: Long,
-    totalPlays: Long,
-): Double =
-    if (totalPlays <= 0L) {
-        0.0
-    } else {
-        (sumBp.toDouble() / totalPlays).roundToLong() / COMPLETION_BP_SCALE
-    }
-
-internal fun watchRatioToBp(
-    watchedDurationSec: Int,
-    durationMs: Long,
-    isWatched: Boolean,
-): Long =
-    when {
-        durationMs > 0L && watchedDurationSec > 0 ->
-            ((watchedDurationSec.toDouble() * MILLIS_PER_SECOND_DOUBLE / durationMs.toDouble()) * WATCH_RATIO_BP_SCALE)
-                .roundToLong()
-                .coerceIn(0L, WATCH_RATIO_BP_MAX)
-        isWatched -> WATCH_RATIO_BP_MAX
-        else -> 0L
-    }
-
-internal fun effectiveCompletionsDivisor(watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT): Long {
-    val clamped = watchedThresholdPercent.coerceIn(MIN_WATCHED_THRESHOLD_PERCENT, MAX_WATCHED_THRESHOLD_PERCENT)
-    return minOf(MAX_EFFECTIVE_COMPLETIONS_DIVISOR_BP, clamped.toLong() * BP_PER_PERCENT)
-}
-
-internal fun effectiveCompletions(
-    completedPlays: Long,
-    watchRatioBp: Long,
-    watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
-): Long {
-    if (completedPlays <= 0L || watchRatioBp <= 0L) return 0L
-    val divisor = effectiveCompletionsDivisor(watchedThresholdPercent)
-    val fromRatio = (watchRatioBp + EFFECTIVE_COMPLETIONS_OFFSET_BP) / divisor
-    return minOf(completedPlays, fromRatio).coerceAtLeast(0L)
-}
-
-internal fun hybridSublinearWeight(value: Double): Double =
-    when {
-        value <= 0.0 -> 0.0
-        value <= 1.0 -> value
-        else -> sqrt(value)
-    }
-
-internal fun normalizeMovieKey(
-    title: String,
-    year: Int?,
-): String {
-    val normalizedTitle = title.trim().lowercase()
-    return if (year != null && year > 0) {
-        "$normalizedTitle$MOVIE_KEY_YEAR_SEPARATOR$year"
-    } else {
-        normalizedTitle
-    }
-}
-
-internal fun parseMovieKey(mediaKey: String): Pair<String, Int?> {
-    val sepIdx = mediaKey.lastIndexOf(MOVIE_KEY_YEAR_SEPARATOR)
-    return if (sepIdx >= 0) {
-        val title = mediaKey.substring(0, sepIdx)
-        val year = mediaKey.substring(sepIdx + 1).toIntOrNull()?.takeIf { it > 0 }
-        title to year
-    } else {
-        mediaKey to null
-    }
-}
-
-internal fun normalizeShowTitle(
-    grandparentTitle: String?,
-    title: String,
-): String = grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: title.trim()
-
-internal fun normalizeShowKey(
-    grandparentTitle: String?,
-    title: String,
-): String = normalizeShowTitle(grandparentTitle, title).lowercase()
-
-internal fun normalizeTrackKey(
-    artist: String?,
-    title: String,
-): String {
-    val normalizedArtist = artist?.trim()?.lowercase().orEmpty()
-    val normalizedTitle = title.trim().lowercase()
-    return "$normalizedArtist$MOVIE_KEY_YEAR_SEPARATOR$normalizedTitle"
-}
-
-private fun formatPlatformKey(
-    resolvedPlatform: String?,
-    playerProduct: String?,
-): String =
-    resolvedPlatform
-        ?: playerProduct?.trim()?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
-        ?: "Unknown"
-
-private fun formatPlayerPlatformKey(
-    clientKey: String,
-    resolvedPlatform: String?,
-): String {
-    val player = clientKey.replace(DIMENSION_PAIR_SEPARATOR, ' ')
-    val platform = resolvedPlatform?.replace(DIMENSION_PAIR_SEPARATOR, ' ').orEmpty()
-    return "$player$DIMENSION_PAIR_SEPARATOR$platform"
-}
-
-internal fun normalizePlatformKey(
-    playerPlatform: String?,
-    playerProduct: String?,
-    playerName: String? = null,
-): String =
-    formatPlatformKey(
-        resolvedPlatform =
-            PlayerPlatformNormalizer.resolvePlatform(
-                platform = playerPlatform,
-                product = playerProduct,
-                title = playerName,
-            ),
-        playerProduct = playerProduct,
-    )
-
-internal fun normalizeClientKey(
-    playerProduct: String?,
-    playerName: String?,
-): String =
-    playerProduct?.trim()?.takeIf { it.isNotEmpty() }
-        ?: playerName?.trim()?.takeIf { it.isNotEmpty() }
-        ?: "Unknown"
-
-internal fun normalizePlayerPlatformKey(
-    playerPlatform: String?,
-    playerProduct: String?,
-    playerName: String? = null,
-): String =
-    formatPlayerPlatformKey(
-        clientKey = normalizeClientKey(playerProduct, playerName),
-        resolvedPlatform =
-            PlayerPlatformNormalizer.resolvePlatform(
-                platform = playerPlatform,
-                product = playerProduct,
-                title = playerName,
-            ),
-    )
-
-internal fun parsePlayerPlatformKey(dimensionKey: String): Pair<String, String?> {
-    val sepIdx = dimensionKey.indexOf(DIMENSION_PAIR_SEPARATOR)
-    return if (sepIdx >= 0) {
-        val player = dimensionKey.substring(0, sepIdx).ifBlank { "Unknown" }
-        val platform = dimensionKey.substring(sepIdx + 1).takeIf { it.isNotBlank() }
-        player to platform
-    } else {
-        dimensionKey.ifBlank { "Unknown" } to null
-    }
-}
 
 internal fun normalizeLibrarySectionKey(librarySectionKey: String?): String =
     librarySectionKey?.takeIf { it.isNotBlank() }.orEmpty()

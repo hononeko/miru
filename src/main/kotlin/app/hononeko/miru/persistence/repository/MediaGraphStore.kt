@@ -2,9 +2,9 @@
 
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.adapter.MediaProviderGuid
-import app.hononeko.miru.adapter.foldTitleForGraph
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.foldTitleForGraph
+import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import java.sql.Connection

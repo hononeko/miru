@@ -2,6 +2,8 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.ReconcileHealthSignal
+import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.CredentialCrypto
@@ -13,18 +15,49 @@ import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineName
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Deferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeoutOrNull
+import java.util.concurrent.ConcurrentHashMap
 
 /**
  * Projects public and admin media server status DTOs from [MediaServerRegistry] runtimes and
  * persisted [MediaServerRecord]s, keeping HTTP/auth DTO projection out of the `adapter/` layer.
  */
+@Suppress("LongParameterList")
 class MediaServerStatusService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository? = null,
     private val encryptionKey: String? = null,
     private val tautulliCompatEnabled: Boolean = false,
-) {
+    private val initialProbeWaitMs: Long = DEFAULT_INITIAL_PROBE_WAIT_MS,
+    private val liveProbeTimeoutMs: Long = DEFAULT_LIVE_PROBE_TIMEOUT_MS,
+    private val probeScope: CoroutineScope? = null,
+) : AutoCloseable {
+    private data class ProbeHandle(
+        val deferred: Deferred<Either<MiruError, ServerIdentity>>,
+        val startedNow: Boolean,
+    )
+
+    private val effectiveProbeScope: CoroutineScope =
+        probeScope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("admin-server-health-probe"))
+    private val inFlightProbes = ConcurrentHashMap<String, Deferred<Either<MiruError, ServerIdentity>>>()
+
+    override fun close() {
+        if (probeScope == null) {
+            effectiveProbeScope.cancel()
+        }
+    }
     suspend fun listPublicServersFor(principal: MiruPrincipal): Either<MiruError, MediaServersListResult> {
         if (principal.isAdmin()) {
             return Either.Right(listPublicServers())
@@ -108,10 +141,12 @@ class MediaServerStatusService(
     suspend fun listAdminServers(): AdminServersListResult {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val dataCounts = mediaServerRepository.countAllServerData().getOrNull().orEmpty()
+        val runtimes = mediaServerRegistry.runtimes
+        val completedProbes = triggerAndAwaitInitialProbes(runtimes)
         val matchedIds = linkedSetOf<String>()
         val items = mutableListOf<AdminServerStatus>()
 
-        for (runtime in mediaServerRegistry.runtimes) {
+        for (runtime in runtimes) {
             val matchedRecord =
                 mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
                     ?: runtime.cachedServerIdOrNull()?.let { id -> dbServers.firstOrNull { it.id == id } }
@@ -119,7 +154,14 @@ class MediaServerStatusService(
             if (resolvedId != null) {
                 matchedIds += resolvedId
             }
-            items += buildRuntimeAdminStatus(runtime, matchedRecord, resolvedId, dataCounts)
+            items +=
+                buildRuntimeAdminStatus(
+                    runtime = runtime,
+                    matchedRecord = matchedRecord,
+                    resolvedId = resolvedId,
+                    dataCounts = dataCounts,
+                    healthResult = completedProbes[runtime.runtimeKey],
+                )
         }
 
         for (record in dbServers) {
@@ -149,30 +191,140 @@ class MediaServerStatusService(
                 resolvedId == serverId
             }
         return if (matchedRuntime != null) {
-            buildRuntimeAdminStatus(matchedRuntime, record, serverId, dataCounts)
+            val completed = triggerAndAwaitInitialProbes(listOf(matchedRuntime))
+            buildRuntimeAdminStatus(
+                runtime = matchedRuntime,
+                matchedRecord = record,
+                resolvedId = serverId,
+                dataCounts = dataCounts,
+                healthResult = completed[matchedRuntime.runtimeKey],
+            )
         } else {
             buildUnmatchedAdminStatus(record, dataCounts)
         }
     }
 
-    private suspend fun buildRuntimeAdminStatus(
+    /**
+     * Triggers coalesced background live health probes for every configured runtime without blocking
+     * the admin endpoint on unreachable servers. Only runtimes with no cached health yet are awaited
+     * in parallel for up to [initialProbeWaitMs]; already-probed runtimes return immediately using
+     * cached reachability while their background probe refreshes asynchronously and pushes SSE updates.
+     */
+    private suspend fun triggerAndAwaitInitialProbes(
+        runtimes: List<ManagedMediaServerRuntime>,
+    ): Map<String, Either<MiruError, ServerIdentity>> {
+        val pendingInitial = mutableListOf<Pair<String, Deferred<Either<MiruError, ServerIdentity>>>>()
+        for (runtime in runtimes) {
+            if (!runtime.isConfigured()) continue
+            val hadCachedHealth = runtime.lastReconcileHealth() != null
+            val handle = triggerLiveProbe(runtime)
+            if (!hadCachedHealth && handle.startedNow) {
+                pendingInitial += runtime.runtimeKey to handle.deferred
+            }
+        }
+        if (pendingInitial.isEmpty() || initialProbeWaitMs <= 0L) {
+            return emptyMap()
+        }
+        val completed = ConcurrentHashMap<String, Either<MiruError, ServerIdentity>>()
+        withTimeoutOrNull(initialProbeWaitMs) {
+            coroutineScope {
+                pendingInitial
+                    .map { (key, deferred) ->
+                        async {
+                            Either.catch { deferred.await() }.onRight { outcome ->
+                                completed[key] = outcome
+                            }
+                        }
+                    }.awaitAll()
+            }
+        }
+        return completed
+    }
+
+    private fun triggerLiveProbe(runtime: ManagedMediaServerRuntime): ProbeHandle {
+        val key = runtime.runtimeKey
+        val existing = inFlightProbes[key]
+        if (existing != null && existing.isActive) {
+            return ProbeHandle(deferred = existing, startedNow = false)
+        }
+        val fresh = CompletableDeferred<Either<MiruError, ServerIdentity>>()
+        val raced = inFlightProbes.putIfAbsent(key, fresh)
+        if (raced != null && raced.isActive) {
+            return ProbeHandle(deferred = raced, startedNow = false)
+        }
+        if (raced != null) {
+            inFlightProbes[key] = fresh
+        }
+        effectiveProbeScope.launch {
+            try {
+                val outcome =
+                    Either
+                        .catch {
+                            withTimeoutOrNull(liveProbeTimeoutMs) {
+                                runtime.adapter.checkHealth()
+                            } ?: Either.Left(
+                                MiruError.UpstreamUnavailable(
+                                    provider = runtime.serverType,
+                                    message = "${runtime.displayName} health check timed out",
+                                ),
+                            )
+                        }.fold(
+                            ifLeft = { ex ->
+                                Either.Left(
+                                    MiruError.UpstreamUnavailable(
+                                        provider = runtime.serverType,
+                                        message =
+                                            "${runtime.displayName} health check failed: ${ex.message ?: ex::class.simpleName}",
+                                    ),
+                                )
+                            },
+                            ifRight = { it },
+                        )
+                if (runtime.isConfigured()) {
+                    runtime.recordHealthCheck(outcome)
+                }
+                inFlightProbes.remove(key, fresh)
+                fresh.complete(outcome)
+            } finally {
+                inFlightProbes.remove(key, fresh)
+                if (!fresh.isCompleted) {
+                    fresh.cancel()
+                }
+            }
+        }
+        return ProbeHandle(deferred = fresh, startedNow = true)
+    }
+
+    private fun buildRuntimeAdminStatus(
         runtime: ManagedMediaServerRuntime,
         matchedRecord: MediaServerRecord?,
         resolvedId: String?,
         dataCounts: Map<String, ServerDataCounts>,
+        healthResult: Either<MiruError, ServerIdentity>?,
     ): AdminServerStatus {
         val configured = runtime.isConfigured()
         val credentialSource = resolveCredentialSource(runtime, matchedRecord)
         val baseUrl = runtime.currentBaseUrl() ?: matchedRecord?.baseUrl
         val machineId = runtime.currentMachineId() ?: matchedRecord?.machineId
-        val healthResult = if (configured) runtime.adapter.checkHealth() else null
-        if (healthResult != null) {
-            runtime.recordHealthCheck(healthResult)
-        }
         val lastHealth = runtime.lastReconcileHealth()
+        val wsState = if (configured) runtime.connectionState() else ConnectionState.Disconnected
 
-        val reachable = healthResult?.isRight() ?: false
-        val statusMessage = resolveRuntimeStatusMessage(configured, runtime.displayName, matchedRecord, healthResult, lastHealth)
+        val reachable =
+            when {
+                !configured -> false
+                healthResult != null -> healthResult.isRight()
+                lastHealth != null -> lastHealth.reachable
+                else -> wsState == ConnectionState.Connected
+            }
+        val statusMessage =
+            resolveRuntimeStatusMessage(
+                configured = configured,
+                displayName = runtime.displayName,
+                matchedRecord = matchedRecord,
+                healthResult = healthResult,
+                lastHealth = lastHealth,
+                wsState = wsState,
+            )
         val serverName = resolveRuntimeServerName(runtime, matchedRecord, healthResult)
         val envKey =
             runtime.envKey()
@@ -201,7 +353,7 @@ class MediaServerStatusService(
             pollIntervalSeconds = if (configured) runtime.pollIntervalSeconds() else matchedRecord?.pollIntervalSeconds,
             reachable = reachable,
             websocketEnabled = if (configured) runtime.websocketEnabled() else false,
-            websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
+            websocketState = wsState.toStatusLabel(),
             statusMessage = statusMessage,
             lastCheckedAtMs = lastHealth?.timestampMs,
             canDisconnect = canDisconnect,
@@ -211,17 +363,21 @@ class MediaServerStatusService(
         )
     }
 
+    @Suppress("LongParameterList")
     private fun resolveRuntimeStatusMessage(
         configured: Boolean,
         displayName: String,
         matchedRecord: MediaServerRecord?,
-        healthResult: Either<MiruError, app.hononeko.miru.adapter.ServerIdentity>?,
-        lastHealth: app.hononeko.miru.adapter.ReconcileHealthSignal?,
+        healthResult: Either<MiruError, ServerIdentity>?,
+        lastHealth: ReconcileHealthSignal?,
+        wsState: ConnectionState,
     ): String? =
         when {
             !configured -> unconfiguredStatusMessage(displayName, matchedRecord)
             healthResult is Either.Left -> healthResult.value.message
             lastHealth != null && !lastHealth.reachable -> lastHealth.errorMessage
+            lastHealth == null && healthResult == null && wsState != ConnectionState.Connected ->
+                CHECKING_CONNECTIVITY_MESSAGE
             else -> null
         }
 
@@ -316,4 +472,10 @@ class MediaServerStatusService(
             ConnectionState.Disconnected -> "DISCONNECTED"
             ConnectionState.Stopped -> "STOPPED"
         }
+
+    companion object {
+        const val DEFAULT_INITIAL_PROBE_WAIT_MS = 250L
+        const val DEFAULT_LIVE_PROBE_TIMEOUT_MS = 5_000L
+        private const val CHECKING_CONNECTIVITY_MESSAGE = "Checking connectivity…"
+    }
 }

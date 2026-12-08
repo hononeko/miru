@@ -705,4 +705,125 @@ describe('Admin multi-server management (MRU-62)', () => {
 			token: 'sa_test_silo_key'
 		});
 	});
+
+	it('renders System Status immediately while /api/v1/admin/servers is still pending', async () => {
+		const harness = setupAdminHarness({ servers: [] });
+		let resolveServers!: (value: unknown) => void;
+		const pendingServers = new Promise((resolve) => {
+			resolveServers = resolve;
+		});
+
+		const baseImpl = harness.getSpy.getMockImplementation() as (url: string, opts?: unknown) => unknown;
+		harness.getSpy.mockImplementation(((url: string, opts?: unknown) => {
+			if (url === '/api/v1/admin/servers') {
+				return pendingServers;
+			}
+			return baseImpl(url, opts);
+		}) as never);
+
+		render(AdminPage);
+
+		// System Status and per-row loading skeletons render without waiting on /api/v1/admin/servers
+		await waitFor(() => expect(screen.getByText('System Status')).toBeTruthy());
+		expect(screen.getByText('v2.0.0')).toBeTruthy();
+		expect(screen.getByTestId('admin-servers-skeleton')).toBeTruthy();
+		expect(screen.getAllByTestId('admin-server-skeleton-row')).toHaveLength(2);
+		expect(screen.getByText('Checking media server connections…')).toBeTruthy();
+
+		resolveServers({
+			data: {
+				servers: [makeServer({ id: 'srv-1', name: 'Home Plex' })],
+				maxServers: 10,
+				activeCount: 1,
+				encryptionKeyConfigured: true
+			},
+			response: new Response(null, { status: 200 })
+		});
+
+		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
+		expect(screen.queryByTestId('admin-servers-skeleton')).toBeNull();
+		expect(screen.queryByTestId('server-connecting-indicator')).toBeNull();
+	});
+
+	it('shows per-server progress bar while checking or reconnecting and clears when SSE marks it connected', async () => {
+		const healthyServer = makeServer({
+			id: 'srv-plex-1',
+			slug: 'plex-home',
+			name: 'Home Plex',
+			serverType: 'plex',
+			reachable: true,
+			websocketState: 'CONNECTED'
+		});
+		const checkingServer = makeServer({
+			id: 'srv-silo-1',
+			slug: 'silo-home',
+			name: 'Home Silo',
+			serverType: 'silo',
+			reachable: false,
+			lastCheckedAtMs: null,
+			statusMessage: 'Checking connectivity…',
+			websocketState: 'CONNECTING',
+			tautulliBasePath: null
+		});
+		const harness = setupAdminHarness({ servers: [healthyServer, checkingServer] });
+
+		render(AdminPage);
+
+		await waitFor(() => expect(screen.getByText('Home Silo')).toBeTruthy());
+		const rows = screen.getAllByTestId('admin-server-row');
+		const plexRow = rows.find((row) => row.getAttribute('data-server-id') === 'srv-plex-1')!;
+		const siloRow = rows.find((row) => row.getAttribute('data-server-id') === 'srv-silo-1')!;
+
+		// Healthy row stays calm with no progress bar; checking row shows its own indeterminate bar
+		expect(within(plexRow).queryByRole('progressbar')).toBeNull();
+		expect(within(siloRow).getByText('Checking…')).toBeTruthy();
+		expect(within(siloRow).getByText('Checking connectivity…')).toBeTruthy();
+		expect(
+			within(siloRow).getByRole('progressbar', { name: 'Checking connection to Home Silo' })
+		).toBeTruthy();
+
+		// Simulate background probe finishing on backend and pushing live SSE update to serversStore
+		harness.setServers([
+			healthyServer,
+			makeServer({
+				id: 'srv-silo-1',
+				slug: 'silo-home',
+				name: 'Home Silo',
+				serverType: 'silo',
+				reachable: true,
+				lastCheckedAtMs: 1_700_000_005_000,
+				statusMessage: null,
+				websocketState: 'CONNECTED',
+				tautulliBasePath: null
+			})
+		]);
+		serversStore.applyServers([
+			{
+				id: 'srv-plex-1',
+				slug: 'plex-home',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				externalUrl: null
+			},
+			{
+				id: 'srv-silo-1',
+				slug: 'silo-home',
+				name: 'Home Silo',
+				serverType: 'silo',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				externalUrl: null
+			}
+		]);
+
+		await waitFor(() => expect(within(siloRow).getByText('Connected')).toBeTruthy());
+		expect(within(siloRow).queryByText('Checking…')).toBeNull();
+		expect(within(siloRow).queryByRole('progressbar')).toBeNull();
+	});
 });

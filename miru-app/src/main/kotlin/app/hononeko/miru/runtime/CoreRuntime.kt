@@ -172,6 +172,7 @@ internal class CoreRuntime(
 
     override val closeables: List<AutoCloseable> =
         buildList {
+            add(wiring.mediaServerStatusService)
             add(wiring.plexOAuthHttpClient)
             add(wiring.jellyfinQuickConnectHttpClient)
             add(wiring.mediaServerHttpEngine)

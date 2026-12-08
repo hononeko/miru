@@ -115,6 +115,8 @@ export const queryKeys = {
 
 	adminConsole: () => 'admin:console',
 
+	adminServers: () => 'admin:console:servers',
+
 	adminAudit: (source: 'ALL' | TerminationAuditSource, offset: number) =>
 		`admin:audit:${source}:${offset}`,
 

@@ -32,6 +32,11 @@ sealed interface SiloWsParseResult {
 
     data object AccessChanged : SiloWsParseResult
 
+    data class ServerError(
+        val code: String?,
+        val message: String?,
+    ) : SiloWsParseResult
+
     data object Ignored : SiloWsParseResult
 }
 
@@ -87,7 +92,14 @@ object SiloNotificationParser {
 
             TYPE_EVENT -> parseEvent(envelope)
 
-            TYPE_SUBSCRIBED, TYPE_ERROR -> SiloWsParseResult.Ignored.right()
+            TYPE_ERROR ->
+                SiloWsParseResult
+                    .ServerError(
+                        code = envelope.code?.trim()?.takeIf { it.isNotEmpty() },
+                        message = envelope.message?.trim()?.takeIf { it.isNotEmpty() },
+                    ).right()
+
+            TYPE_SUBSCRIBED -> SiloWsParseResult.Ignored.right()
 
             else -> SiloWsParseResult.Ignored.right()
         }

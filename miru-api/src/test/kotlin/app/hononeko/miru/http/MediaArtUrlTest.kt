@@ -30,6 +30,23 @@ class MediaArtUrlTest :
             buildArtUrl("ep-1", "/Items/series-9/Images/Backdrop?tag=jfTag987") shouldBe
                 "/api/v1/media/series-9/art?v=$jfTag"
             buildThumbUrl("ep-1", "/Items/series-9/Images/Primary") shouldBe "/api/v1/media/series-9/thumb"
+
+            // Silo /api/v2/item-posters/<id> parent deduplication without hashing rotating exp/sig params
+            buildThumbUrl(
+                "ep-42",
+                "/api/v2/item-posters/series-9?exp=1700000000&sig=rotating",
+                serverId = "srv-silo",
+            ) shouldBe "/api/v1/media/series-9/thumb?serverId=srv-silo"
+            val siloRev = shortArtworkVersionHash("rev-4")
+            buildThumbUrl(
+                "ep-42",
+                "/api/v2/item-posters/series-9?v=rev-4&exp=1700&sig=abc",
+            ) shouldBe "/api/v1/media/series-9/thumb?v=$siloRev"
+            buildArtUrl("ep-42", "/api/v2/item-posters/series-9?kind=backdrop") shouldBe
+                "/api/v1/media/series-9/art"
+            // Mismatched kind (poster path requested as backdrop) falls back to item's own key
+            buildArtUrl("ep-42", "/api/v2/item-posters/series-9?exp=1700&sig=abc") shouldBe
+                "/api/v1/media/ep-42/art"
         }
 
         test("falls back to the item's own rating key for other artwork paths and returns null when blank") {

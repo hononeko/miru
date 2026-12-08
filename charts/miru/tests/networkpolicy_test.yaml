@@ -1,0 +1,68 @@
+suite: NetworkPolicy egress rules
+templates:
+  - templates/networkpolicy.yaml
+set:
+  auth.sessionSecret: unittest-session-secret-0123456789abcdef
+  networkPolicy.enabled: true
+tests:
+  - it: allows Plex, Jellyfin, and Silo default egress ports when NetworkPolicy is enabled
+    asserts:
+      - hasDocuments:
+          count: 1
+      - isKind:
+          of: NetworkPolicy
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 32400
+                protocol: TCP
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 8096
+                protocol: TCP
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 8080
+                protocol: TCP
+
+  - it: honors custom Silo port and destination selectors and omits rule when disabled
+    set:
+      networkPolicy:
+        egress:
+          silo:
+            enabled: true
+            port: 9080
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: media
+    asserts:
+      - contains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 9080
+                protocol: TCP
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: media
+
+  - it: omits Silo egress rule when networkPolicy.egress.silo.enabled is false
+    set:
+      networkPolicy:
+        egress:
+          silo:
+            enabled: false
+    asserts:
+      - notContains:
+          path: spec.egress
+          content:
+            ports:
+              - port: 8080
+                protocol: TCP

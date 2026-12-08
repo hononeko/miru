@@ -1200,7 +1200,7 @@
 							<div>
 								<p class="font-heading font-semibold text-warning">MIRU_ENCRYPTION_KEY is not configured</p>
 								<p class="mt-0.5 text-xs text-pretty">
-									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex and Jellyfin credentials encrypted at rest.
+									Set <code class="font-mono text-fg-primary">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) in your environment to save Plex, Jellyfin, and Silo credentials encrypted at rest.
 								</p>
 							</div>
 						</div>
@@ -2144,7 +2144,9 @@
 					maxlength={128}
 					placeholder={editServerTarget.serverType === 'plex'
 						? 'e.g. Living Room Plex'
-						: 'e.g. Home Jellyfin'}
+						: editServerTarget.serverType === 'silo'
+							? 'e.g. Home Silo'
+							: 'e.g. Home Jellyfin'}
 					bind:value={editServerNameInput}
 					aria-invalid={editServerNameValidationError ? 'true' : undefined}
 					class={cn(
@@ -2202,13 +2204,17 @@
 					type="url"
 					placeholder={editServerTarget.serverType === 'plex'
 						? 'https://plex.example.com'
-						: 'https://jellyfin.example.com'}
+						: editServerTarget.serverType === 'silo'
+							? 'https://silo.example.com'
+							: 'https://jellyfin.example.com'}
 					bind:value={editServerExternalUrlInput}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
 				<span class="text-xs text-fg-muted text-pretty">
 					{#if editServerTarget.serverType === 'plex'}
 						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
+					{:else if editServerTarget.serverType === 'silo'}
+						Browser-reachable URL (e.g. <code class="font-mono">https://silo.example.com</code>). Leave blank to clear.
 					{:else}
 						Browser-reachable URL (e.g. <code class="font-mono">https://jellyfin.example.com</code>). Leave blank to clear.
 					{/if}

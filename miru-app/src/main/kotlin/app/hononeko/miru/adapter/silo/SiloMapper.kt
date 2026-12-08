@@ -85,11 +85,13 @@ object SiloMapper {
         val location = mapStreamLocation(dto.streamLocation)
         val isLocal = location == StreamLocation.LAN
 
+        val safePositionSeconds = dto.positionSeconds.takeIf { it.isFinite() } ?: 0.0
+
         return ActiveStreamSnapshot(
             sessionId = sessionId,
             sessionKey = sessionId,
             state = if (dto.isPaused) PlaybackState.PAUSED else PlaybackState.PLAYING,
-            viewOffsetMs = (dto.positionSeconds * MILLIS_PER_SECOND).toLong().coerceAtLeast(0L),
+            viewOffsetMs = (safePositionSeconds * MILLIS_PER_SECOND).toLong().coerceAtLeast(0L),
             media = mapStreamMedia(dto, ratingKey, mediaType),
             user = mapStreamUser(dto),
             player = mapStreamPlayer(dto, sessionId, location, isLocal),
@@ -100,11 +102,13 @@ object SiloMapper {
     fun mapUsersAndProfiles(
         users: List<SiloAdminUserDto>,
         profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
+        skippedAccountIds: Set<String> = emptySet(),
     ): List<MediaUser> =
         buildList {
             for (user in users) {
                 if (!user.enabled) continue
                 val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
+                if (accountId in skippedAccountIds) continue
                 val accountUsername = user.username.trim().ifEmpty { accountId }
                 val isAdminAccount = user.role.equals("admin", ignoreCase = true)
                 val email = user.email?.trim()?.takeIf { it.isNotEmpty() }
@@ -153,11 +157,13 @@ object SiloMapper {
     fun mapUserLibraryAccess(
         users: List<SiloAdminUserDto>,
         profilesByUserId: Map<String, List<SiloAccountProfileDto>>,
+        skippedAccountIds: Set<String> = emptySet(),
     ): List<MediaUserLibraryAccess> =
         buildList {
             for (user in users) {
                 if (!user.enabled) continue
                 val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
+                if (accountId in skippedAccountIds) continue
                 val isAdminAccount = user.role.equals("admin", ignoreCase = true)
                 val explicitLibs = user.libraryIds?.map { it.trim() }?.filter { it.isNotEmpty() }?.toSet()
                 val allLibraries = isAdminAccount || explicitLibs == null
@@ -275,7 +281,7 @@ object SiloMapper {
         val directors = extractDirectors(item.crew).ifEmpty { extractDirectors(parentSeries?.crew) }
         val thumbPath = sanitizeRelativePath(item.posterUrl) ?: sanitizeRelativePath(parentSeries?.posterUrl)
         val seriesInfo = buildSeriesOverview(item, parentSeries, mediaType, effectiveStudio, genres, thumbPath)
-        val seasonInfo = buildSeasonDetails(item, mediaType, ratingKey, thumbPath)
+        val seasonInfo = buildSeasonDetails(item, mediaType)
         val technical = item.versions?.firstOrNull()?.let(::buildTechnicalSpecs)
 
         return MediaItemDetails(
@@ -299,7 +305,7 @@ object SiloMapper {
             librarySectionId = librarySectionId,
             librarySectionTitle = librarySectionTitle,
             addedAtEpochSeconds = parseEpochSeconds(item.addedAt),
-            parentRatingKey = seasonInfo?.ratingKey,
+            parentRatingKey = null,
             grandparentRatingKey = item.seriesId?.trim()?.takeIf { it.isNotEmpty() },
             parentTitle = seasonInfo?.title,
             grandparentTitle =
@@ -386,20 +392,20 @@ object SiloMapper {
     private fun buildSeasonDetails(
         item: SiloAdminCatalogItemDto,
         mediaType: MediaType,
-        ratingKey: String,
-        thumbPath: String?,
     ): SeasonDetailsInfo? {
         val seasonNumber = item.seasonNumber ?: return null
         if (mediaType != MediaType.EPISODE) return null
+        // Silo has no standalone season entity or season artwork endpoint; keep ratingKey empty and
+        // hasThumb false so UI/API consumers do not attempt /api/v1/media/<seasonKey> lookups.
         return SeasonDetailsInfo(
-            ratingKey = "${item.seriesId ?: ratingKey}:season:$seasonNumber",
+            ratingKey = "",
             title = "Season $seasonNumber",
             seasonIndex = seasonNumber,
             year = item.year ?: parseYearPrefix(item.airDate),
             summary = null,
             episodeCount = null,
             currentEpisodeIndex = item.episodeNumber,
-            hasThumb = thumbPath != null,
+            hasThumb = false,
         )
     }
 
@@ -435,6 +441,14 @@ object SiloMapper {
             "clip", "extra", "trailer" -> MediaType.CLIP
             "live_tv", "livetv", "channel" -> MediaType.LIVE_TV
             else -> MediaType.UNKNOWN
+        }
+
+    fun inferSectionTypeFromItemType(rawItemType: String?): LibrarySectionType =
+        when (mapMediaType(rawItemType)) {
+            MediaType.MOVIE -> LibrarySectionType.MOVIE
+            MediaType.SHOW, MediaType.SEASON, MediaType.EPISODE -> LibrarySectionType.SHOW
+            MediaType.ARTIST, MediaType.ALBUM, MediaType.TRACK -> LibrarySectionType.ARTIST
+            else -> LibrarySectionType.OTHER
         }
 
     fun mapLibrarySectionType(raw: String?): LibrarySectionType =
@@ -484,7 +498,12 @@ object SiloMapper {
             parentIndex = dto.seasonNumber,
             index = dto.episodeNumber,
             year = null,
-            durationMs = dto.fileDuration?.takeIf { it > 0L }?.times(MILLIS_PER_SECOND),
+            durationMs =
+                dto.fileDuration
+                    ?.takeIf { it.isFinite() && it > 0.0 }
+                    ?.times(MILLIS_PER_SECOND)
+                    ?.toLong()
+                    ?.takeIf { it > 0L },
             thumbPath = sanitizeRelativePath(dto.posterUrl),
             grandparentThumbPath = null,
             artPath = null,

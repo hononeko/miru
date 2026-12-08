@@ -4,6 +4,9 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.adapter.silo.SiloConfig
+import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
+import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
@@ -31,6 +34,8 @@ private const val PLEX_TV_CONTRACT_URL = "http://plextv.contract.local"
 private const val PLEX_CONTRACT_TOKEN = "plex-contract-secret-token-777"
 private const val JF_CONTRACT_URL = "http://jellyfin.contract.local:8096"
 private const val JF_CONTRACT_KEY = "jf-contract-secret-key-888"
+private const val SILO_CONTRACT_URL = "http://silo.contract.local:8080"
+private const val SILO_CONTRACT_KEY = "sa_silo_contract_secret_999"
 
 private fun jsonHeaders() = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
 
@@ -364,6 +369,7 @@ class MediaServerAdapterContractTest :
     FunSpec({
         include(MediaServerAdapterContractSpec.tests("Plex", PlexContractHarness))
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
+        include(MediaServerAdapterContractSpec.tests("Silo", SiloContractHarness))
 
         test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
             val (plexDelegate, recorded) = PlexContractHarness.createHealthyAdapter()
@@ -760,5 +766,298 @@ private val JF_CONTRACT_SHOW_DETAILS_JSON =
       "ChildCount": 2,
       "RecursiveItemCount": 20,
       "UserData": { "UnplayedItemCount": 5 }
+    }
+    """.trimIndent()
+
+private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
+    override val expectedServerType = "silo"
+    override val secretToken = SILO_CONTRACT_KEY
+    override val moviesSectionKey = "silo-movies"
+    override val showsSectionKey = "silo-shows"
+    override val movieRatingKey = "silo-movie-101"
+    override val episodeRatingKey = "silo-ep-202"
+    override val seasonRatingKey = "silo-season-201"
+    override val showRatingKey = "silo-show-200"
+    override val terminateSessionId = "silo-term-sess-1"
+    override val supportsPlatformIdentity = false
+    override val supportsSingleRequestHealthCheck = false
+    override val supportsMusicHierarchy = false
+    override val supportsExactTotalCount = false
+    override val supportsStandaloneSeasons = false
+    override val supportsShowCounts = false
+
+    override fun assertAuthHeader(request: HttpRequestData) {
+        request.headers[HttpHeaders.Authorization] shouldBe "Bearer $SILO_CONTRACT_KEY"
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) {
+        request.url.parameters["library_id"] shouldBe showsSectionKey
+        request.url.parameters["type"] shouldBe "episode"
+    }
+
+    override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> =
+        buildAdapter(missingParents = false)
+
+    override fun createMissingParentDetailsAdapter(): MediaServerAdapter =
+        buildAdapter(missingParents = true).first
+
+    override fun createEmptySessionsAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { respondJson("""{"items":[],"page":{"has_more":false}}""") }
+
+    override fun createStatusErrorAdapter(status: HttpStatusCode): MediaServerAdapter =
+        buildSimpleAdapter { respond("", status = status) }
+
+    override fun createMalformedJsonAdapter(): MediaServerAdapter =
+        buildSimpleAdapter { respondJson("{not-valid-json") }
+
+    override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
+        buildSimpleAdapter { throw IOException(messageWithSecret) }
+
+    private fun buildSimpleAdapter(
+        handler: suspend MockRequestHandleScope.(HttpRequestData) -> HttpResponseData,
+    ): MediaServerAdapter =
+        SiloMediaServerAdapter(
+            config = SiloConfig(baseUrl = SILO_CONTRACT_URL, apiKey = SILO_CONTRACT_KEY),
+            httpClient = createSiloHttpClient(engine = MockEngine { req -> handler(req) }),
+        )
+
+    private fun buildAdapter(missingParents: Boolean): Pair<MediaServerAdapter, () -> List<HttpRequestData>> {
+        val recorded = mutableListOf<HttpRequestData>()
+        val engine =
+            MockEngine { req ->
+                recorded += req
+                handleSiloRequest(req, missingParents)
+            }
+        val adapter =
+            SiloMediaServerAdapter(
+                config = SiloConfig(baseUrl = SILO_CONTRACT_URL, apiKey = SILO_CONTRACT_KEY),
+                httpClient = createSiloHttpClient(engine = engine),
+            )
+        return adapter to { recorded.toList() }
+    }
+
+    @Suppress("CyclomaticComplexMethod")
+    private fun MockRequestHandleScope.handleSiloRequest(
+        req: HttpRequestData,
+        missingParents: Boolean,
+    ): HttpResponseData =
+        when (req.url.encodedPath) {
+            "/api/v2/admin/server/status" -> respondJson("""{"started_at":"2026-12-01T00:00:00Z"}""")
+            "/api/v2/system/identity" -> respondJson("""{"server_id":"silo-mid-contract"}""")
+            "/api/v2/system/info" -> respondJson("""{"server_version":"1.2.0","api_major":2}""")
+            "/api/v2/theme/branding" -> respondJson("""{"server_name":"Contract Silo"}""")
+            "/api/v2/admin/sessions" -> respondJson(SILO_CONTRACT_SESSIONS_JSON)
+            "/api/v2/admin/users" -> respondJson(SILO_CONTRACT_USERS_JSON)
+            "/api/v2/admin/users/u-1/profiles" -> respond("", status = HttpStatusCode.NotFound)
+            "/api/v2/admin/users/u-2/profiles" -> respond("", status = HttpStatusCode.NotFound)
+            "/api/v2/libraries" -> respondJson(SILO_CONTRACT_LIBRARIES_JSON)
+            "/api/v2/admin/catalog/items" -> handleSiloCatalogRequest(req, missingParents)
+            "/api/v2/artwork/dune-contract.png" ->
+                respond(
+                    content = byteArrayOf(1, 2, 3, 4),
+                    status = HttpStatusCode.OK,
+                    headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                )
+
+            "/api/v2/admin/sessions/$terminateSessionId/terminate" ->
+                if (req.method == HttpMethod.Post) {
+                    respond("", HttpStatusCode.NoContent)
+                } else {
+                    respond("", HttpStatusCode.MethodNotAllowed)
+                }
+
+            else -> respond("", status = HttpStatusCode.NotFound)
+        }
+
+    private fun MockRequestHandleScope.handleSiloCatalogRequest(
+        req: HttpRequestData,
+        missingParents: Boolean,
+    ): HttpResponseData {
+        val contentIds = req.url.parameters["content_ids"]
+        if (contentIds != null) {
+            return when (contentIds) {
+                movieRatingKey -> respondJson("""{"items":[$SILO_CONTRACT_MOVIE_JSON]}""")
+                episodeRatingKey -> respondJson("""{"items":[$SILO_CONTRACT_EPISODE_JSON]}""")
+                showRatingKey ->
+                    if (missingParents) {
+                        respondJson("""{"items":[]}""")
+                    } else {
+                        respondJson("""{"items":[$SILO_CONTRACT_SHOW_JSON]}""")
+                    }
+
+                else -> respondJson("""{"items":[]}""")
+            }
+        }
+        val items =
+            (1..25).joinToString(",") { idx ->
+                val epId = if (idx == 6) episodeRatingKey else "silo-ep-other-$idx"
+                """{"content_id":"$epId","type":"episode","title":"Pilot","series_id":"$showRatingKey",""" +
+                    """"series_title":"Severance","season_number":1,"episode_number":$idx,""" +
+                    """"versions":[{"file_id":"f-$idx","library_id":"$showsSectionKey",""" +
+                    """"file_size":500000000,"resolution":"1080p","codec_video":"h264","codec_audio":"aac"}]}"""
+            }
+        return respondJson("""{"items":[$items],"page":{"has_more":false}}""")
+    }
+}
+
+private val SILO_CONTRACT_SESSIONS_JSON =
+    """
+    {
+      "items": [
+        {
+          "session_id": "silo-s1",
+          "user_id": "u-1",
+          "username": "alice",
+          "profile_id": "u-1",
+          "media_item_id": "silo-movie-101",
+          "media_title": "Dune",
+          "media_type": "movie",
+          "file_duration": 9300,
+          "position_seconds": 120,
+          "is_paused": false,
+          "stream_location": "lan",
+          "play_method": "direct",
+          "effective_play_method": "direct",
+          "source_video_resolution": "2160p",
+          "source_video_codec": "hevc",
+          "source_audio_codec": "truehd",
+          "client_label": "Silo Apple TV",
+          "device_id": "atv-1"
+        },
+        {
+          "session_id": "silo-s2",
+          "user_id": "u-2",
+          "username": "bob",
+          "profile_id": "u-2",
+          "media_item_id": "silo-ep-202",
+          "media_title": "Pilot",
+          "media_type": "episode",
+          "series_title": "Severance",
+          "season_number": 1,
+          "episode_number": 1,
+          "file_duration": 3000,
+          "position_seconds": 600,
+          "is_paused": true,
+          "stream_location": "wan",
+          "play_method": "transcode",
+          "effective_play_method": "transcode",
+          "video_decision": "transcode",
+          "audio_decision": "transcode",
+          "transcode_hw_accel": "nvenc",
+          "source_video_codec": "hevc",
+          "target_video_codec": "h264",
+          "source_audio_codec": "dts",
+          "target_audio_codec": "aac",
+          "subtitle": { "delivery": "burn_in", "codec": "pgs" },
+          "client_label": "Silo Web",
+          "device_id": "web-2"
+        },
+        {
+          "session_id": "silo-s3",
+          "user_id": "u-1",
+          "username": "alice",
+          "profile_id": "u-1",
+          "media_item_id": "silo-clip-301",
+          "media_title": "Remux Clip",
+          "media_type": "clip",
+          "file_duration": 600,
+          "position_seconds": 10,
+          "is_paused": false,
+          "stream_location": "lan",
+          "play_method": "remux",
+          "effective_play_method": "remux"
+        },
+        {
+          "session_id": "silo-s4",
+          "user_id": "u-1",
+          "username": "alice",
+          "profile_id": "u-1",
+          "media_item_id": "silo-track-401",
+          "media_title": "Time",
+          "media_type": "track",
+          "file_duration": 275,
+          "position_seconds": 15,
+          "is_paused": false,
+          "stream_location": "lan",
+          "play_method": "direct"
+        },
+        {
+          "session_id": "silo-s5",
+          "user_id": "u-2",
+          "username": "bob",
+          "profile_id": "u-2",
+          "media_item_id": "silo-live-501",
+          "media_title": "Evening News",
+          "media_type": "live_tv",
+          "file_duration": 1800,
+          "position_seconds": 300,
+          "is_paused": false,
+          "stream_location": "lan",
+          "play_method": "direct"
+        }
+      ],
+      "page": { "has_more": false }
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_USERS_JSON =
+    """
+    {
+      "items": [
+        { "id": "u-1", "username": "alice", "role": "admin", "enabled": true, "library_ids": null },
+        { "id": "u-2", "username": "bob", "role": "user", "enabled": true, "library_ids": ["silo-movies"] }
+      ],
+      "page": { "has_more": false }
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_LIBRARIES_JSON =
+    """
+    {
+      "items": [
+        { "id": "silo-movies", "name": "Movies", "type": "movies", "enabled": true },
+        { "id": "silo-shows", "name": "TV Shows", "type": "series", "enabled": true },
+        { "id": "silo-music", "name": "Music", "type": "music", "enabled": true },
+        { "id": "silo-photos", "name": "Photos", "type": "photos", "enabled": true }
+      ]
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_MOVIE_JSON =
+    """
+    {
+      "content_id": "silo-movie-101",
+      "type": "movie",
+      "title": "Dune",
+      "year": 2021,
+      "genres": ["Sci-Fi"],
+      "crew": [{ "name": "Denis Villeneuve", "job": "Director" }],
+      "library_ids": ["silo-movies"],
+      "poster_url": "/api/v2/artwork/dune-contract.png",
+      "versions": [{ "file_id": "f1", "library_id": "silo-movies", "codec_video": "hevc", "resolution": "2160p" }]
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_EPISODE_JSON =
+    """
+    {
+      "content_id": "silo-ep-202",
+      "type": "episode",
+      "title": "Pilot",
+      "library_ids": ["silo-shows"],
+      "series_id": "silo-show-200",
+      "series_title": "Severance",
+      "season_number": 1,
+      "episode_number": 1
+    }
+    """.trimIndent()
+
+private val SILO_CONTRACT_SHOW_JSON =
+    """
+    {
+      "content_id": "silo-show-200",
+      "type": "series",
+      "title": "Severance",
+      "library_ids": ["silo-shows"]
     }
     """.trimIndent()

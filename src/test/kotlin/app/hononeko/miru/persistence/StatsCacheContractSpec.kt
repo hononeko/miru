@@ -20,6 +20,9 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.NameUpdate
@@ -33,9 +36,11 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -43,6 +48,7 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.service.StatsOverviewService
 import app.hononeko.miru.analytics.service.WrappedStatsService
+import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionStateEngine
 import arrow.core.Either
@@ -71,6 +77,7 @@ import java.nio.file.Files
 import java.nio.file.Path
 import java.sql.DriverManager
 import java.time.Instant
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
 private val HISTORY_WRITE_METHODS =
@@ -121,15 +128,23 @@ private class OverviewScanGate(
 
 private class StatsCacheEnv(
     val handle: DatabaseHandle,
+    staleWhileRevalidateMs: Long = 0L,
+    val isLeader: AtomicBoolean = AtomicBoolean(true),
 ) {
     var nowMs: Long = Instant.parse("2026-04-10T12:00:00Z").toEpochMilli()
-    val cache = StatsResultCache()
+    val cache =
+        StatsResultCache(
+            staleWhileRevalidateMs = staleWhileRevalidateMs,
+            isCacheActive = isLeader::get,
+            clock = { nowMs },
+        )
     val historyReads = AtomicInteger()
     val gate = OverviewScanGate(ExposedPlaybackHistoryRepository(handle))
     val history: PlaybackHistoryRepository = countingReads(gate, historyReads).invalidatingStats(cache)
     val users: UserRepository = ExposedUserRepository(handle).invalidatingStats(cache)
     val servers: MediaServerRepository = ExposedMediaServerRepository(handle).invalidatingStats(cache)
     val accounts: AuthAccountRepository = ExposedAuthAccountRepository(handle).invalidatingStats(cache)
+    val libraries: LibraryRepository = ExposedLibraryRepository(handle).invalidatingStats(cache)
     val overview =
         StatsOverviewService(
             analyticsQueryRepository = history,
@@ -144,6 +159,13 @@ private class StatsCacheEnv(
             userRepository = users,
             clock = { nowMs },
             authAccountRepository = accounts,
+            statsCache = cache,
+        )
+    val libraryQuery =
+        LibraryQueryService(
+            libraryRepository = libraries,
+            clock = { nowMs },
+            mediaServerRepository = servers,
             statsCache = cache,
         )
 
@@ -354,6 +376,10 @@ fun statsCacheContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
             env = StatsCacheEnv(handle)
         }
 
+        afterEach {
+            env.cache.close()
+        }
+
         statsCacheHitTests { env }
         statsCachePlayWriteTests { env }
         statsCacheViewerWriteTests { env }
@@ -362,6 +388,8 @@ fun statsCacheContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         statsCacheClockTests { env }
         statsCacheIsolationTests { env }
         statsCacheConcurrencyTests { env }
+        statsCacheScopedInvalidationTests(handleProvider)
+        statsCacheSwrAndFollowerTests(handleProvider)
     }
 
 private fun FunSpecRootScope.statsCacheHitTests(envProvider: () -> StatsCacheEnv) {
@@ -871,6 +899,173 @@ private fun FunSpecRootScope.statsCacheConcurrencyTests(envProvider: () -> Stats
 
             results.map { it.shouldBeRight().totalPlays } shouldContainExactly List(CONCURRENT_CALLERS) { 1L }
             reads shouldBe scansPerRequest
+        }
+    }
+}
+
+private fun FunSpecRootScope.statsCacheScopedInvalidationTests(handleProvider: () -> DatabaseHandle) {
+    context("Stats cache scoped invalidation") {
+        test("playback commits leave unrelated servers, viewers, and StorageRoi warm; library syncs evict only matching StorageRoi") {
+            val env = StatsCacheEnv(handleProvider())
+            try {
+                env.seedServer("srv-1")
+                env.seedServer("srv-2")
+                env.seedUser("u-alice", serverId = "srv-1")
+                env.seedUser("u-bob", serverId = "srv-1")
+                env.seedUser("u-carol", serverId = "srv-2")
+                env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z", serverId = "srv-1")
+                env.seedPlay("p-2", "u-bob", "2026-04-09T20:10:00Z", serverId = "srv-1")
+                env.seedPlay("p-3", "u-carol", "2026-04-09T20:20:00Z", serverId = "srv-2")
+                env.libraries.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-1",
+                        sectionKey = "sec-1",
+                        title = "Movies 1",
+                        sectionType = "movie",
+                        itemCount = 1,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                env.libraries.upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-2",
+                        sectionKey = "sec-2",
+                        title = "Movies 2",
+                        sectionType = "movie",
+                        itemCount = 1,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+                env.libraries.upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            sectionKey = "sec-1",
+                            ratingKey = "rk-1",
+                            mediaType = "movie",
+                            title = "M1",
+                            tech = MediaItemTechRecord(fileSizeBytes = 10_000L),
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-2",
+                            sectionKey = "sec-2",
+                            ratingKey = "rk-2",
+                            mediaType = "movie",
+                            title = "M2",
+                            tech = MediaItemTechRecord(fileSizeBytes = 20_000L),
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+                val alice = restricted("acc-alice", "u-alice")
+                val bob = restricted("acc-bob", "u-bob")
+                val roiHits = mutableListOf<Pair<String, Boolean>>()
+                env.cache.listener =
+                    app.hononeko.miru.analytics.cache.StatsCacheListener { endpoint, hit ->
+                        if (endpoint.isLibraryBacked) roiHits += endpoint.label to hit
+                    }
+
+                // Warm overview (srv-1, srv-2, alice, bob) and StorageRoi (srv-1, srv-2)
+                env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 2L
+                env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-2").shouldBeRight().totalPlays shouldBe 1L
+                env.overview.getOverviewStats(alice, "30d", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
+                env.overview.getOverviewStats(bob, "30d", serverId = "srv-1").shouldBeRight().totalPlays shouldBe 1L
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-1", rangeRaw = "90d").shouldBeRight().itemCount shouldBe 1
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-2", rangeRaw = "90d").shouldBeRight().itemCount shouldBe 1
+                roiHits.clear()
+
+                // Playback commit for u-alice on srv-1 invalidates srv-1 admin & alice, NOT srv-2, bob, or StorageRoi
+                env.seedPlay("p-4", "u-alice", "2026-04-09T21:00:00Z", serverId = "srv-1")
+                env.reads { env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-2").shouldBeRight() }.second shouldBe 0
+                env.reads { env.overview.getOverviewStats(bob, "30d", serverId = "srv-1").shouldBeRight() }.second shouldBe 0
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-1", rangeRaw = "90d").shouldBeRight()
+                roiHits shouldContainExactly listOf("library_storage_roi" to true)
+
+                val (srv1Updated, srv1Reads) =
+                    env.reads { env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-1").shouldBeRight() }
+                srv1Reads shouldBeGreaterThan 0
+                srv1Updated.totalPlays shouldBe 3L
+                val (aliceUpdated, aliceReads) =
+                    env.reads { env.overview.getOverviewStats(alice, "30d", serverId = "srv-1").shouldBeRight() }
+                aliceReads shouldBeGreaterThan 0
+                aliceUpdated.totalPlays shouldBe 2L
+
+                // Library sync on srv-1 invalidates srv-1 StorageRoi only — srv-2 StorageRoi and srv-1 playback stay warm
+                roiHits.clear()
+                env.libraries.upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            sectionKey = "sec-1",
+                            ratingKey = "rk-3",
+                            mediaType = "movie",
+                            title = "M3",
+                            tech = MediaItemTechRecord(fileSizeBytes = 30_000L),
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+                env.reads { env.overview.getOverviewStats(ADMIN, "30d", serverId = "srv-1").shouldBeRight() }.second shouldBe 0
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-2", rangeRaw = "90d").shouldBeRight().itemCount shouldBe 1
+                env.libraryQuery.getStorageRoi(ADMIN, serverId = "srv-1", rangeRaw = "90d").shouldBeRight().itemCount shouldBe 2
+                roiHits shouldContainExactly listOf("library_storage_roi" to true, "library_storage_roi" to false)
+            } finally {
+                env.cache.close()
+            }
+        }
+    }
+}
+
+private fun FunSpecRootScope.statsCacheSwrAndFollowerTests(handleProvider: () -> DatabaseHandle) {
+    context("Stats cache SWR, RBAC safety, and follower bypass") {
+        test("SWR refreshes coarse overview in background while account/RBAC link mutations hard-invalidate immediately") {
+            val env = StatsCacheEnv(handleProvider(), staleWhileRevalidateMs = 30_000L)
+            try {
+                env.seedServer("srv-1")
+                env.seedUser("u-alice", serverId = "srv-1")
+                env.seedUser("u-bob", serverId = "srv-1")
+                env.seedPlay("p-1", "u-alice", "2026-04-09T20:00:00Z", serverId = "srv-1")
+                env.accounts.insert(statsAccount("acc-alice")).shouldBeRight()
+                env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice"), createdAtMs = 1_000L).shouldBeRight()
+
+                val initial = env.overview.getOverviewStats(ADMIN, "all").shouldBeRight()
+                initial.totalPlays shouldBe 1L
+
+                // Playback commit soft-invalidates coarse `all` overview -> immediate stale hit triggers background refresh
+                env.seedPlay("p-2", "u-alice", "2026-04-09T21:00:00Z", serverId = "srv-1")
+                val staleHit = env.overview.getOverviewStats(ADMIN, "all").shouldBeRight()
+                staleHit.totalPlays shouldBe 1L
+
+                // Wait for background SWR refresh to populate updated payload (2 plays)
+                withTimeout(GATE_TIMEOUT_MS) {
+                    while (env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays != 2L) {
+                        delay(20L)
+                    }
+                }
+                env.overview.getOverviewStats(ADMIN, "all").shouldBeRight().totalPlays shouldBe 2L
+
+                // Warm user-scoped overview for acc-alice, then mutate account links -> must hard-invalidate immediately (no stale!)
+                env.overview.getUserStats(ADMIN, "acc-alice", "all").shouldBeRight().totalPlays shouldBe 2L
+                env.seedPlay("p-3", "u-bob", "2026-04-09T22:00:00Z", serverId = "srv-1")
+                env.accounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice", "u-bob"), createdAtMs = 2_000L).shouldBeRight()
+                val afterLinkChange = env.overview.getUserStats(ADMIN, "acc-alice", "all").shouldBeRight()
+                afterLinkChange.totalPlays shouldBe 3L
+
+                // Follower bypass & leadership handoff: never serves cached or stale entries
+                env.isLeader.set(false)
+                env.cache.invalidateAll()
+                val (_, followerReads1) = env.reads { env.overview.getOverviewStats(ADMIN, "all").shouldBeRight() }
+                val (_, followerReads2) = env.reads { env.overview.getOverviewStats(ADMIN, "all").shouldBeRight() }
+                followerReads1 shouldBeGreaterThan 0
+                followerReads2 shouldBeGreaterThan 0
+            } finally {
+                env.cache.close()
+            }
         }
     }
 }

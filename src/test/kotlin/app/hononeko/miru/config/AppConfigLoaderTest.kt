@@ -760,33 +760,62 @@ class AppConfigLoaderTest :
 
         test("loads and validates STATS_CACHE_* settings from env and HOCON") {
             val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
-            defaults.statsCache shouldBe StatsCacheConfig(maxMegabytes = 16, ttlSeconds = 300)
+            defaults.statsCache shouldBe StatsCacheConfig(maxMegabytes = 16, ttlSeconds = 300, staleWhileRevalidateSeconds = 30)
 
             val fromEnv =
                 AppConfigLoader
-                    .load(env = baseSqliteEnv(mapOf("STATS_CACHE_MAX_MB" to "0", "STATS_CACHE_TTL_SECONDS" to "60")))
-                    .shouldBeRight()
-            fromEnv.statsCache shouldBe StatsCacheConfig(maxMegabytes = 0, ttlSeconds = 60)
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "STATS_CACHE_MAX_MB" to "0",
+                                    "STATS_CACHE_TTL_SECONDS" to "60",
+                                    "STATS_CACHE_SWR_SECONDS" to "0",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            fromEnv.statsCache shouldBe StatsCacheConfig(maxMegabytes = 0, ttlSeconds = 60, staleWhileRevalidateSeconds = 0)
 
             val fromHocon =
                 AppConfigLoader
                     .load(
                         env = mapOf("AUTH_SESSION_SECRET" to validSecret),
-                        hocon = MapApplicationConfig("miru.statsCache.maxMb" to "64", "miru.statsCache.ttlSeconds" to "900"),
+                        hocon =
+                            MapApplicationConfig(
+                                "miru.statsCache.maxMb" to "64",
+                                "miru.statsCache.ttlSeconds" to "900",
+                                "miru.statsCache.staleWhileRevalidateSeconds" to "120",
+                            ),
                     ).shouldBeRight()
-            fromHocon.statsCache shouldBe StatsCacheConfig(maxMegabytes = 64, ttlSeconds = 900)
+            fromHocon.statsCache shouldBe StatsCacheConfig(maxMegabytes = 64, ttlSeconds = 900, staleWhileRevalidateSeconds = 120)
 
             val invalid =
                 AppConfigLoader
-                    .load(env = baseSqliteEnv(mapOf("STATS_CACHE_MAX_MB" to "-1", "STATS_CACHE_TTL_SECONDS" to "0")))
-                    .shouldBeLeft()
-            invalid.fieldErrors.keys shouldBe setOf("STATS_CACHE_MAX_MB", "STATS_CACHE_TTL_SECONDS")
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "STATS_CACHE_MAX_MB" to "-1",
+                                    "STATS_CACHE_TTL_SECONDS" to "0",
+                                    "STATS_CACHE_SWR_SECONDS" to "-1",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            invalid.fieldErrors.keys shouldBe setOf("STATS_CACHE_MAX_MB", "STATS_CACHE_TTL_SECONDS", "STATS_CACHE_SWR_SECONDS")
 
             val tooLarge =
                 AppConfigLoader
-                    .load(env = baseSqliteEnv(mapOf("STATS_CACHE_MAX_MB" to "4096", "STATS_CACHE_TTL_SECONDS" to "soon")))
-                    .shouldBeLeft()
-            tooLarge.fieldErrors.keys shouldBe setOf("STATS_CACHE_MAX_MB", "STATS_CACHE_TTL_SECONDS")
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "STATS_CACHE_MAX_MB" to "4096",
+                                    "STATS_CACHE_TTL_SECONDS" to "soon",
+                                    "STATS_CACHE_SWR_SECONDS" to "3601",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            tooLarge.fieldErrors.keys shouldBe setOf("STATS_CACHE_MAX_MB", "STATS_CACHE_TTL_SECONDS", "STATS_CACHE_SWR_SECONDS")
         }
 
         test("parses, validates, and redacts keyed MEDIA_SERVER_<KEY>_* multi-server configuration") {

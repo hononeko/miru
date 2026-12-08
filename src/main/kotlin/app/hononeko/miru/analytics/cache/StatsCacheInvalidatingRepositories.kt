@@ -28,80 +28,86 @@ import app.hononeko.miru.persistence.runAfterTransactionCommit
 import arrow.core.Either
 
 /*
- * Repository decorators that invalidate the stats cache after every write that changes a stats payload: plays
- * recorded, merged, imported, or removed with their server, and the names, links and profiles that label the
- * viewers in them. Reads and the other writes pass straight through.
+ * Repository decorators that invalidate the stats cache after writes affecting cached analytics:
+ * - Playback single-play writes (insert, merge, finalize) perform scoped playback invalidation
+ *   by (serverId, userId), leaving unrelated servers, unrelated viewers, and StorageRoi entries warm.
+ * - Library sync writes perform scoped library invalidation by serverId, targeting only StorageRoi entries.
+ * - Media-user renames/aliases perform hard scoped user invalidation.
+ * - Account/RBAC/link mutations, server mutations, bulk imports, and rollup rebuilds perform immediate
+ *   hard global invalidation (`invalidateAll`) so stale payloads are never served across permission or
+ *   structural changes.
  */
 
 /** Plays: finalized sessions, resume merges, bulk imports, and rollup reconciliations. */
 class StatsInvalidatingPlaybackWriteRepository(
     private val delegate: PlaybackWriteRepository,
     private val invalidate: () -> Unit,
+    private val invalidatePlayback: (serverId: String?, userId: String?) -> Unit = { _, _ -> invalidate() },
 ) : PlaybackWriteRepository by delegate {
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
-        invalidatingAfter(invalidate) { delegate.insert(record) }
+        invalidatingResult(
+            onSuccess = { invalidatePlayback(record.serverId, record.userId) },
+            onFailure = invalidate,
+            write = { delegate.insert(record) },
+        )
 
     override suspend fun insertIfAbsentByImportKey(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.insertIfAbsentByImportKey(record) }
+        invalidatingWhen(
+            onMatch = { invalidatePlayback(record.serverId, record.userId) },
+            onFailure = invalidate,
+            shouldInvalidate = { it },
+            write = { delegate.insertIfAbsentByImportKey(record) },
+        )
 
     override suspend fun insertBatchIfAbsentByImportKey(records: List<PlaybackHistoryRecord>): Either<MiruError.PersistenceError, Int> =
-        invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) { delegate.insertBatchIfAbsentByImportKey(records) }
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.insertBatchIfAbsentByImportKey(records) },
+        )
 
     override suspend fun updateMergedSession(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.updateMergedSession(record) }
+        invalidatingWhen(
+            onMatch = { invalidatePlayback(record.serverId, record.userId) },
+            onFailure = invalidate,
+            shouldInvalidate = { it },
+            write = { delegate.updateMergedSession(record) },
+        )
 
     override suspend fun finalizeActiveSession(
         request: SessionFinalizationRequest,
         historyIdGenerator: () -> String,
     ): Either<MiruError.PersistenceError, SessionFinalizationOutcome> =
-        try {
-            val result = delegate.finalizeActiveSession(request, historyIdGenerator)
-            val shouldInvalidate =
-                result.fold(
-                    ifLeft = { true },
-                    ifRight = { outcome ->
-                        outcome is SessionFinalizationOutcome.Inserted ||
-                            outcome is SessionFinalizationOutcome.Merged
-                    },
-                )
-            if (shouldInvalidate) {
-                runAfterTransactionCommit(invalidate)
-            }
-            result
-        } catch (t: Throwable) {
-            invalidate()
-            throw t
-        }
+        invalidatingWhen(
+            onMatch = { invalidatePlayback(request.session.serverId, request.session.userId) },
+            onFailure = invalidate,
+            shouldInvalidate = { outcome ->
+                outcome is SessionFinalizationOutcome.Inserted ||
+                    outcome is SessionFinalizationOutcome.Merged
+            },
+            write = { delegate.finalizeActiveSession(request, historyIdGenerator) },
+        )
 
     override suspend fun reconcileStatsRollupsIfNeeded(nowMs: Long): Either<MiruError.PersistenceError, Boolean> =
-        try {
-            val result = delegate.reconcileStatsRollupsIfNeeded(nowMs)
-            val shouldInvalidate = result.fold(ifLeft = { true }, ifRight = { rebuilt -> rebuilt })
-            if (shouldInvalidate) {
-                runAfterTransactionCommit(invalidate)
-            }
-            result
-        } catch (t: Throwable) {
-            invalidate()
-            throw t
-        }
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { rebuilt -> rebuilt },
+            write = { delegate.reconcileStatsRollupsIfNeeded(nowMs) },
+        )
 
     override suspend fun reconcileStatsRollupsChunked(
         nowMs: Long,
         chunkSize: Int,
         interChunkDelayMs: Long,
     ): Either<MiruError.PersistenceError, RollupReconcileSummary> =
-        try {
-            val result = delegate.reconcileStatsRollupsChunked(nowMs, chunkSize, interChunkDelayMs)
-            val shouldInvalidate = result.fold(ifLeft = { true }, ifRight = { summary -> summary.rebuilt })
-            if (shouldInvalidate) {
-                runAfterTransactionCommit(invalidate)
-            }
-            result
-        } catch (t: Throwable) {
-            invalidate()
-            throw t
-        }
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { summary -> summary.rebuilt },
+            write = { delegate.reconcileStatsRollupsChunked(nowMs, chunkSize, interChunkDelayMs) },
+        )
 }
 
 /** Composite playback repository decorator delegating write invalidation to [StatsInvalidatingPlaybackWriteRepository]. */
@@ -121,6 +127,20 @@ class StatsInvalidatingPlaybackHistoryRepository private constructor(
         readDelegate = delegate,
         analyticsDelegate = delegate,
     )
+
+    constructor(
+        delegate: PlaybackHistoryRepository,
+        cache: StatsResultCache,
+    ) : this(
+        writeDelegate =
+            StatsInvalidatingPlaybackWriteRepository(
+                delegate = delegate,
+                invalidate = cache::invalidateAll,
+                invalidatePlayback = { serverId, userId -> cache.invalidatePlayback(serverId, userId) },
+            ),
+        readDelegate = delegate,
+        analyticsDelegate = delegate,
+    )
 }
 
 /**
@@ -130,27 +150,42 @@ class StatsInvalidatingPlaybackHistoryRepository private constructor(
 class StatsInvalidatingUserRepository(
     private val delegate: UserRepository,
     private val invalidate: () -> Unit,
+    private val invalidateUser: (userId: String, serverId: String?) -> Unit = { _, _ -> invalidate() },
 ) : UserRepository by delegate {
     override suspend fun upsert(user: UserRecord): Either<MiruError.PersistenceError, UserRecord> =
-        invalidatingAfter(invalidate) { delegate.upsert(user) }
+        invalidatingResult(
+            onSuccess = { invalidateUser(user.id, user.serverId) },
+            onFailure = invalidate,
+            write = { delegate.upsert(user) },
+        )
 
     override suspend fun updateAlias(
         id: String,
         alias: String?,
         updatedAtMs: Long,
-    ): Either<MiruError.PersistenceError, UserRecord?> = invalidatingAfter(invalidate) { delegate.updateAlias(id, alias, updatedAtMs) }
+    ): Either<MiruError.PersistenceError, UserRecord?> =
+        invalidatingResult(
+            onSuccess = { invalidateUser(id, null) },
+            onFailure = invalidate,
+            write = { delegate.updateAlias(id, alias, updatedAtMs) },
+        )
 
     override suspend fun setAliasIfUnset(
         id: String,
         alias: String,
         updatedAtMs: Long,
     ): Either<MiruError.PersistenceError, Boolean> =
-        invalidatingWhen(invalidate, shouldInvalidate = { it }) { delegate.setAliasIfUnset(id, alias, updatedAtMs) }
+        invalidatingWhen(
+            onMatch = { invalidateUser(id, null) },
+            onFailure = invalidate,
+            shouldInvalidate = { it },
+            write = { delegate.setAliasIfUnset(id, alias, updatedAtMs) },
+        )
 }
 
 /**
- * Servers: every mutating write invalidates cached stats & viewer identities; explicit delegation
- * ensures new [MediaServerRepository] write methods cannot silently bypass cache invalidation.
+ * Servers: every mutating write performs immediate hard invalidation of cached stats & viewer identities;
+ * explicit delegation ensures new [MediaServerRepository] write methods cannot silently bypass invalidation.
  */
 class StatsInvalidatingMediaServerRepository(
     private val delegate: MediaServerRepository,
@@ -237,8 +272,8 @@ class StatsInvalidatingMediaServerRepository(
 }
 
 /**
- * Accounts group their linked media users into one viewer and name it, so stats change with the links and the
- * account's display name. Sign-in, password and role writes do not change them.
+ * Accounts group their linked media users into one viewer and name it, so every account/link/profile mutation
+ * performs immediate hard invalidation (`invalidateAll`) and never serves stale payloads across RBAC changes.
  */
 class StatsInvalidatingAuthAccountRepository(
     private val delegate: AuthAccountRepository,
@@ -355,15 +390,26 @@ class StatsInvalidatingAuthAccountRepository(
 class StatsInvalidatingLibraryRepository(
     private val delegate: LibraryRepository,
     private val invalidate: () -> Unit,
+    private val invalidateLibraries: (serverIds: Set<String>) -> Unit = { invalidate() },
 ) : LibraryRepository by delegate {
     override suspend fun upsertSection(section: LibrarySectionRecord): Either<MiruError.PersistenceError, Unit> =
-        invalidatingAfter(invalidate) { delegate.upsertSection(section) }
+        invalidatingResult(
+            onSuccess = { invalidateLibraries(setOf(section.serverId)) },
+            onFailure = invalidate,
+            write = { delegate.upsertSection(section) },
+        )
 
     override suspend fun upsertMediaItems(items: List<MediaItemCacheRecord>): Either<MiruError.PersistenceError, Int> =
         if (items.isEmpty()) {
             delegate.upsertMediaItems(items)
         } else {
-            invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) { delegate.upsertMediaItems(items) }
+            val serverIds = items.mapTo(LinkedHashSet()) { it.serverId }
+            invalidatingWhen(
+                onMatch = { invalidateLibraries(serverIds) },
+                onFailure = invalidate,
+                shouldInvalidate = { it > 0 },
+                write = { delegate.upsertMediaItems(items) },
+            )
         }
 
     override suspend fun deleteItemsNotIn(
@@ -371,19 +417,30 @@ class StatsInvalidatingLibraryRepository(
         sectionKey: String,
         activeRatingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Int> =
-        invalidatingWhen(invalidate, shouldInvalidate = { it > 0 }) {
-            delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys)
-        }
+        invalidatingWhen(
+            onMatch = { invalidateLibraries(setOf(serverId)) },
+            onFailure = invalidate,
+            shouldInvalidate = { it > 0 },
+            write = { delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys) },
+        )
 }
 
 fun PlaybackWriteRepository.invalidatingStats(cache: StatsResultCache): PlaybackWriteRepository =
-    StatsInvalidatingPlaybackWriteRepository(this, cache::invalidate)
+    StatsInvalidatingPlaybackWriteRepository(
+        delegate = this,
+        invalidate = cache::invalidateAll,
+        invalidatePlayback = { serverId, userId -> cache.invalidatePlayback(serverId, userId) },
+    )
 
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =
-    StatsInvalidatingPlaybackHistoryRepository(this, cache::invalidate)
+    StatsInvalidatingPlaybackHistoryRepository(this, cache)
 
 fun LibraryRepository.invalidatingStats(cache: StatsResultCache): LibraryRepository =
-    StatsInvalidatingLibraryRepository(this, cache::invalidate)
+    StatsInvalidatingLibraryRepository(
+        delegate = this,
+        invalidate = cache::invalidateAll,
+        invalidateLibraries = { serverIds -> cache.invalidateLibraries(serverIds) },
+    )
 
 fun UserRepository.invalidatingStats(
     cache: StatsResultCache,
@@ -392,7 +449,11 @@ fun UserRepository.invalidatingStats(
     StatsInvalidatingUserRepository(
         delegate = this,
         invalidate = {
-            cache.invalidate()
+            cache.invalidateAll()
+            onMutated()
+        },
+        invalidateUser = { userId, serverId ->
+            cache.invalidateUser(userId = userId, serverId = serverId)
             onMutated()
         },
     )
@@ -405,7 +466,7 @@ fun MediaServerRepository.invalidatingStats(
     StatsInvalidatingMediaServerRepository(
         delegate = this,
         invalidate = {
-            cache.invalidate()
+            cache.invalidateAll()
             onMutated()
         },
         onServerDeleted = onServerDeleted,
@@ -419,15 +480,15 @@ fun AuthAccountRepository.invalidatingStats(
     StatsInvalidatingAuthAccountRepository(
         delegate = this,
         invalidate = {
-            cache.invalidate()
+            cache.invalidateAll()
             onMutated()
         },
         onAccountLinksChanged = onAccountLinksChanged,
     )
 
 // After the write (and strictly after commit when inside a write transaction), never before: a stats read
-// starting in between would cache the old rows under the new generation. On exception, invalidate immediately
-// since a write can commit before its error surfaces.
+// starting in between would cache the old rows under the new generation. On error/exception, fall back to
+// hard invalidation immediately since a write can commit before its error surfaces.
 private suspend fun <T> invalidatingAfter(
     invalidate: () -> Unit,
     write: suspend () -> T,
@@ -441,19 +502,39 @@ private suspend fun <T> invalidatingAfter(
         throw t
     }
 
+private suspend fun <E, T> invalidatingResult(
+    onSuccess: () -> Unit,
+    onFailure: () -> Unit,
+    write: suspend () -> Either<E, T>,
+): Either<E, T> =
+    try {
+        val result = write()
+        val action = result.fold(ifLeft = { onFailure }, ifRight = { onSuccess })
+        runAfterTransactionCommit(action)
+        result
+    } catch (t: Throwable) {
+        onFailure()
+        throw t
+    }
+
 private suspend fun <E, T> invalidatingWhen(
-    invalidate: () -> Unit,
+    onMatch: () -> Unit,
+    onFailure: () -> Unit,
     shouldInvalidate: (T) -> Boolean,
     write: suspend () -> Either<E, T>,
 ): Either<E, T> =
     try {
         val result = write()
-        val needsInvalidation = result.fold(ifLeft = { true }, ifRight = shouldInvalidate)
-        if (needsInvalidation) {
-            runAfterTransactionCommit(invalidate)
+        val action =
+            result.fold(
+                ifLeft = { onFailure },
+                ifRight = { value -> if (shouldInvalidate(value)) onMatch else null },
+            )
+        if (action != null) {
+            runAfterTransactionCommit(action)
         }
         result
     } catch (t: Throwable) {
-        invalidate()
+        onFailure()
         throw t
     }

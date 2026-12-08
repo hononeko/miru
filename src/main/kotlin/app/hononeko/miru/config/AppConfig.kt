@@ -238,12 +238,15 @@ data class MetricsConfig(
 data class StatsCacheConfig(
     val maxMegabytes: Int = DEFAULT_MAX_MEGABYTES,
     val ttlSeconds: Int = DEFAULT_TTL_SECONDS,
+    val staleWhileRevalidateSeconds: Int = DEFAULT_STALE_WHILE_REVALIDATE_SECONDS,
 ) {
     companion object {
         const val DEFAULT_MAX_MEGABYTES = 16
         const val MAX_MEGABYTES = 1_024
         const val DEFAULT_TTL_SECONDS = 300
         const val MAX_TTL_SECONDS = 86_400
+        const val DEFAULT_STALE_WHILE_REVALIDATE_SECONDS = 30
+        const val MAX_STALE_WHILE_REVALIDATE_SECONDS = 3_600
     }
 }
 
@@ -799,9 +802,21 @@ object AppConfigLoader {
             errors["STATS_CACHE_TTL_SECONDS"] = "must be an integer between 1 and ${StatsCacheConfig.MAX_TTL_SECONDS}"
         }
 
+        val staleWhileRevalidateSeconds =
+            parseBoundedInt(
+                envKey = "STATS_CACHE_SWR_SECONDS",
+                hoconPath = "miru.statsCache.staleWhileRevalidateSeconds",
+                default = StatsCacheConfig.DEFAULT_STALE_WHILE_REVALIDATE_SECONDS,
+                min = 0,
+                max = StatsCacheConfig.MAX_STALE_WHILE_REVALIDATE_SECONDS,
+                get = get,
+                errors = errors,
+            )
+
         return StatsCacheConfig(
             maxMegabytes = maxMegabytes ?: StatsCacheConfig.DEFAULT_MAX_MEGABYTES,
             ttlSeconds = ttlSeconds ?: StatsCacheConfig.DEFAULT_TTL_SECONDS,
+            staleWhileRevalidateSeconds = staleWhileRevalidateSeconds,
         )
     }
 

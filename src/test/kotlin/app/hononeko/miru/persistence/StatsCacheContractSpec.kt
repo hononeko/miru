@@ -15,6 +15,7 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DisplayNameMutation
@@ -453,9 +454,12 @@ private fun FunSpecRootScope.statsCachePlayWriteTests(envProvider: () -> StatsCa
             try {
                 val importer =
                     TautulliImporterService(
-                        mediaServerRepository = env.servers,
-                        userRepository = env.users,
-                        playbackHistoryRepository = env.history,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = env.servers,
+                                userRepository = env.users,
+                                playbackHistoryRepository = env.history,
+                            ),
                     )
                 importer
                     .import(createStatsCacheTautulliDb(tempDir.resolve("tautulli.db")), TautulliImportOptions(serverId = "srv-1"))

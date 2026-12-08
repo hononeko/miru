@@ -27,6 +27,14 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.SerializationException
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.booleanOrNull
+import kotlinx.serialization.json.doubleOrNull
+import org.slf4j.LoggerFactory
 import java.time.Instant
 import java.time.ZonedDateTime
 import java.time.format.DateTimeFormatter
@@ -53,6 +61,10 @@ private const val HTTP_SERVICE_UNAVAILABLE = 503
 private const val HTTP_GATEWAY_TIMEOUT = 504
 private const val MILLIS_PER_SECOND = 1_000L
 private const val MAX_TOKEN_LENGTH = 512
+private const val MIN_COMPATIBLE_TRACEARR_MAJOR = 1
+private const val MAX_TESTED_TRACEARR_MAJOR = 2
+private val SEMVER_MAJOR_REGEX = Regex("""^[vV]?(\d+)\.(\d+)(?:\.(\d+))?""")
+private val tracearrClientLogger = LoggerFactory.getLogger(TracearrPublicApiClient::class.java)
 
 /**
  * [TracearrDataSource] backed by Tracearr's Public API v2 (`/api/v2/public`).
@@ -79,9 +91,12 @@ class TracearrPublicApiClient internal constructor(
                     isInspectEndpoint = true,
                     onRateLimitWait = {},
                 ).bind()
+            validateServersEnvelopeContract(rawBody).bind()
             val envelope = decodeJson<TracearrPublicServersEnvelope>(rawBody, "servers").bind()
+            val version = envelope.tracearrVersion?.trim()?.takeIf { it.isNotEmpty() }
+            validateTracearrVersionCompatibility(version).bind()
             TracearrInspectSnapshot(
-                tracearrVersion = envelope.tracearrVersion?.trim()?.takeIf { it.isNotEmpty() },
+                tracearrVersion = version,
                 servers =
                     envelope.data.map { dto ->
                         TracearrSourceServer(
@@ -93,6 +108,82 @@ class TracearrPublicApiClient internal constructor(
                         )
                     },
             )
+        }
+
+    private fun validateServersEnvelopeContract(rawBody: String): Either<MiruError, Unit> =
+        either {
+            val root =
+                Either
+                    .catch { Json.parseToJsonElement(rawBody) }
+                    .mapLeft { ex ->
+                        MiruError.UpstreamUnavailable(
+                            provider = TRACEARR_PROVIDER,
+                            message =
+                                "Invalid JSON payload from Tracearr servers endpoint: ${sanitizeToken(ex.message.orEmpty())}",
+                            cause = ex,
+                        )
+                    }.bind()
+            val isMalformedJsonLiteral =
+                root is JsonPrimitive &&
+                    !root.isString &&
+                    root !is JsonNull &&
+                    root.booleanOrNull == null &&
+                    root.doubleOrNull == null
+            if (isMalformedJsonLiteral) {
+                raise(
+                    MiruError.UpstreamUnavailable(
+                        provider = TRACEARR_PROVIDER,
+                        message = "Invalid JSON payload from Tracearr servers endpoint: unexpected literal",
+                    ),
+                )
+            }
+            val obj =
+                root as? JsonObject
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message =
+                                "Unexpected response from Tracearr Public API v2 ($PUBLIC_API_V2_PREFIX/servers): " +
+                                    "expected a JSON object envelope.",
+                            fieldErrors = mapOf("baseUrl" to "invalid Public API v2 response"),
+                        ),
+                    )
+            ensure(obj["data"] is JsonArray) {
+                MiruError.ValidationError(
+                    message =
+                        "Unexpected response from Tracearr Public API v2 ($PUBLIC_API_V2_PREFIX/servers): " +
+                            "missing 'data' array. Verify the base URL points to a Tracearr instance supporting Public API v2.",
+                    fieldErrors = mapOf("baseUrl" to "missing Public API v2 'data' array"),
+                )
+            }
+        }
+
+    private fun validateTracearrVersionCompatibility(version: String?): Either<MiruError, Unit> =
+        either {
+            if (version == null) return@either
+            val match = SEMVER_MAJOR_REGEX.find(version)
+            if (match == null) {
+                tracearrClientLogger.warn(
+                    "Tracearr reported non-SemVer version '{}'; proceeding with tolerant Public API v2 decoding",
+                    version,
+                )
+                return@either
+            }
+            val major = match.groupValues[1].toIntOrNull() ?: return@either
+            ensure(major >= MIN_COMPATIBLE_TRACEARR_MAJOR) {
+                MiruError.ValidationError(
+                    message =
+                        "Tracearr version '$version' is incompatible with Public API v2 " +
+                            "(requires Tracearr $MIN_COMPATIBLE_TRACEARR_MAJOR.x or $MAX_TESTED_TRACEARR_MAJOR.x).",
+                    fieldErrors = mapOf("baseUrl" to "unsupported Tracearr version '$version'"),
+                )
+            }
+            if (major > MAX_TESTED_TRACEARR_MAJOR) {
+                tracearrClientLogger.warn(
+                    "Tracearr reported version '{}' (newer than tested {}.x); proceeding with tolerant Public API v2 decoding",
+                    version,
+                    MAX_TESTED_TRACEARR_MAJOR,
+                )
+            }
         }
 
     override suspend fun fetchUsers(

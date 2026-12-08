@@ -23,6 +23,7 @@ import app.hononeko.miru.importer.TautulliImportJobStatus
 import app.hononeko.miru.importer.TautulliImportPhase
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.TautulliUploadChunkResponse
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -106,9 +107,12 @@ private fun createChunkedRoutesHarness(maxUploadBytes: Long = 10L * 1024L * 1024
         )
     val importerService =
         TautulliImporterService(
-            mediaServerRepository = serverRepo,
-            userRepository = userRepo,
-            playbackHistoryRepository = historyRepo,
+            importPort =
+                MiruCanonicalHistoryImportPort(
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    playbackHistoryRepository = historyRepo,
+                ),
         )
     return ChunkedRoutesHarness(
         tempDir = dir,

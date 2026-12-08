@@ -1,0 +1,26 @@
+{
+  "data": [
+    {
+      "id": "uid-owner",
+      "username": "alex",
+      "identity_name": "Alex K.",
+      "email": "alex@example.com",
+      "plex_account_id": "990011",
+      "future_badge": "founder",
+      "accounts": [
+        {
+          "server_id": "srv-plex-1",
+          "server_type": "plex",
+          "server_user_id": "su-owner",
+          "external_user_id": "1",
+          "username": "alex",
+          "unknown_account_prop": 42
+        }
+      ]
+    }
+  ],
+  "meta": {
+    "nextCursor": null,
+    "pageSize": 100
+  }
+}

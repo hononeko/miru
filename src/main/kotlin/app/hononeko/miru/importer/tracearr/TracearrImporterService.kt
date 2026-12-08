@@ -1,23 +1,18 @@
 package app.hononeko.miru.importer.tracearr
 
-import app.hononeko.miru.persistence.model.classify
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.core.HistoryBatchImportSink
+import app.hononeko.miru.importer.core.CanonicalExistingUserHint
+import app.hononeko.miru.importer.core.CanonicalHistoryImportPort
+import app.hononeko.miru.importer.core.CanonicalImportMedia
+import app.hononeko.miru.importer.core.CanonicalImportOptions
+import app.hononeko.miru.importer.core.CanonicalImportPlayer
+import app.hononeko.miru.importer.core.CanonicalImportRecord
+import app.hononeko.miru.importer.core.CanonicalImportStreamTech
+import app.hononeko.miru.importer.core.CanonicalImportTargetServer
+import app.hononeko.miru.importer.core.CanonicalPlaceholderServerRequest
 import app.hononeko.miru.importer.core.ImportPlayNormalizer
-import app.hononeko.miru.importer.core.ImportedUserProfile
-import app.hononeko.miru.importer.core.ImportedUserWriter
-import app.hononeko.miru.persistence.model.MediaMetadataRecord
-import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.model.PlayerRecord
-import app.hononeko.miru.persistence.model.StreamTechRecord
-import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.repository.AuthAccountRepository
-import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -25,8 +20,8 @@ import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.slf4j.LoggerFactory
 import java.time.Instant
-import java.util.UUID
 
+private const val TRACEARR_SOURCE_NAME = "tracearr"
 private const val MILLIS_PER_SECOND = 1_000L
 private const val PLEX_LOCAL_OWNER_ID = "1"
 private const val UNSUPPORTED_SERVER_REASON = "Miru currently supports Plex and Jellyfin servers only."
@@ -34,29 +29,17 @@ private const val PROGRESS_ROW_INTERVAL = 250
 private val ACTIVE_SESSION_STATES = setOf("playing", "paused", "buffering")
 
 /**
- * Inspects a Tracearr instance and imports historical users and playback chains for mapped Plex and
- * Jellyfin servers into Miru using bounded-memory batches and `external_import_key` idempotency.
+ * Anti-Corruption Layer importer translating Tracearr Public API v2 snapshots and history streams
+ * strictly into persistence-free [CanonicalImportRecord] DTOs and delegating ingestion to
+ * [CanonicalHistoryImportPort].
  */
 class TracearrImporterService(
     private val dataSourceFactory: TracearrDataSourceFactory,
-    private val mediaServerRepository: MediaServerRepository,
-    private val userRepository: UserRepository,
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val importPort: CanonicalHistoryImportPort,
     private val defaultWatchedThresholdPercent: Int = DEFAULT_TRACEARR_WATCHED_THRESHOLD_PERCENT,
     private val clock: () -> Long = System::currentTimeMillis,
-    private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    authAccountRepository: AuthAccountRepository? = null,
-    onAccountProfileChanged: (accountId: String) -> Unit = {},
-    private val onHistoryImported: suspend () -> Unit = {},
 ) {
     private val logger = LoggerFactory.getLogger(TracearrImporterService::class.java)
-    private val userWriter =
-        ImportedUserWriter(
-            userRepository = userRepository,
-            authAccountRepository = authAccountRepository,
-            idGenerator = idGenerator,
-            onAccountProfileChanged = onAccountProfileChanged,
-        )
 
     suspend fun inspect(
         baseUrl: String,
@@ -72,7 +55,7 @@ class TracearrImporterService(
         either {
             currentCoroutineContext().ensureActive()
             val snapshot = dataSource.inspect().bind()
-            val miruServers = mediaServerRepository.findAll().bind()
+            val miruServers = importPort.listTargetServers().bind()
             val supportedMiruServers =
                 miruServers.filter { it.serverType.lowercase() in SUPPORTED_TRACEARR_SERVER_TYPES }
 
@@ -136,7 +119,7 @@ class TracearrImporterService(
             val nowMs = clock()
             val thresholdPercent = (options.watchedThresholdPercent ?: defaultWatchedThresholdPercent).coerceIn(1, 100)
             val batchSize = options.batchSize.coerceAtLeast(1)
-            val resolvedPlans = resolveServerPlans(options, snapshot, nowMs).bind()
+            val resolvedPlans = resolveServerPlans(options, snapshot).bind()
 
             currentCoroutineContext().ensureActive()
             tracker.emit(TracearrImportPhase.READING_USERS)
@@ -163,6 +146,7 @@ class TracearrImporterService(
                     importServerHistory(
                         dataSource = dataSource,
                         plan = plan,
+                        tracearrVersion = snapshot.tracearrVersion,
                         accountLookup = accountLookup,
                         dryRun = options.dryRun,
                         sinceMs = options.sinceMs,
@@ -179,7 +163,7 @@ class TracearrImporterService(
 
             val totalImported = serverReports.sumOf { it.historyImported }
             if (!options.dryRun && totalImported > 0) {
-                onHistoryImported()
+                importPort.notifyHistoryImported()
             }
 
             val report =
@@ -262,7 +246,6 @@ class TracearrImporterService(
     private suspend fun resolveServerPlans(
         options: TracearrImportOptions,
         snapshot: TracearrInspectSnapshot,
-        nowMs: Long,
     ): Either<MiruError, List<ResolvedServerPlan>> =
         either {
             val tracearrById = snapshot.servers.associateBy { it.id }
@@ -294,7 +277,7 @@ class TracearrImporterService(
                                     ),
                                 )
                         val miruServer =
-                            mediaServerRepository.findById(targetId).bind()
+                            importPort.findTargetServerById(targetId).bind()
                                 ?: raise(MiruError.NotFound("MediaServer", targetId))
                         ensure(miruServer.serverType.equals(tracearrServer.serverType, ignoreCase = true)) {
                             MiruError.ValidationError(
@@ -314,7 +297,7 @@ class TracearrImporterService(
 
                     TracearrServerTargetMode.CREATE_PLACEHOLDER -> {
                         val machineId = "tracearr-import:${tracearrServer.id}"
-                        val existing = mediaServerRepository.findByMachineId(machineId).bind()
+                        val existing = importPort.findTargetServerByMachineId(machineId).bind()
                         if (existing != null) {
                             plans +=
                                 ResolvedServerPlan(
@@ -332,17 +315,13 @@ class TracearrImporterService(
                         } else {
                             val defaultPort = if (tracearrServer.serverType == "plex") 32400 else 8096
                             val created =
-                                mediaServerRepository
-                                    .upsert(
-                                        MediaServerRecord(
-                                            id = idGenerator(),
+                                importPort
+                                    .createPlaceholderServer(
+                                        CanonicalPlaceholderServerRequest(
                                             name = tracearrServer.name.ifBlank { "Tracearr Import" },
                                             serverType = tracearrServer.serverType,
                                             machineId = machineId,
                                             baseUrl = "http://localhost:$defaultPort",
-                                            encryptedToken = null,
-                                            createdAtMs = nowMs,
-                                            updatedAtMs = nowMs,
                                         ),
                                     ).bind()
                             plans +=
@@ -362,6 +341,7 @@ class TracearrImporterService(
     private suspend fun importServerHistory(
         dataSource: TracearrDataSource,
         plan: ResolvedServerPlan,
+        tracearrVersion: String?,
         accountLookup: Map<Pair<String, String>, ResolvedTracearrAccount>,
         dryRun: Boolean,
         sinceMs: Long?,
@@ -376,94 +356,106 @@ class TracearrImporterService(
                 if (dryRun && plan.createdPlaceholder) {
                     emptyList()
                 } else {
-                    userRepository.findByServer(plan.miruServerId).bind()
+                    importPort.listExistingUsers(plan.miruServerId).bind()
                 }
             val userCache =
-                ServerUserResolutionCache(
-                    miruServerId = plan.miruServerId,
+                ServerUserTranslationCache(
                     serverType = plan.tracearrServer.serverType,
                     existingUsers = existingUsers,
-                    dryRun = dryRun,
-                    nowMs = nowMs,
                     warnings = warnings,
                 )
 
-            val historySink =
-                HistoryBatchImportSink(
-                    playbackHistoryRepository = playbackHistoryRepository,
-                    dryRun = dryRun,
-                    batchSize = batchSize,
-                    onBatchFlushed = { delta ->
-                        tracker.historyImported += delta.imported
-                        tracker.historySkippedDuplicate += delta.skippedDuplicate
-                    },
-                )
             val state = ServerImportCounters()
             var lastReportedRows = 0
 
-            dataSource
-                .streamHistory(
-                    tracearrServerId = plan.tracearrServer.id,
-                    sinceMs = sinceMs,
-                    onRateLimitWait = { waitMs ->
-                        tracker.rateLimitWaitMs += waitMs
-                        tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
-                    },
-                ) { rawRow ->
-                    either {
-                        state.rowsRead++
-                        tracker.rowsRead++
+            val manifest =
+                CanonicalImportRecord.Manifest(
+                    source = TRACEARR_SOURCE_NAME,
+                    exportedAtMs = nowMs,
+                    sourceVersion = tracearrVersion,
+                    sourceServerId = plan.tracearrServer.id,
+                    sourceServerName = plan.tracearrServer.name,
+                    sourceServerType = plan.tracearrServer.serverType,
+                )
 
-                        if (isActiveSession(rawRow)) {
-                            state.skippedActive++
-                            tracker.historySkippedActive++
-                        } else {
-                            val normalizedMediaType = rawRow.mediaType?.trim()?.lowercase()
-                            if (normalizedMediaType == null || normalizedMediaType !in SUPPORTED_TRACEARR_MEDIA_TYPES) {
-                                state.skippedUnsupportedMedia++
-                                tracker.historySkippedUnsupportedMedia++
-                            } else {
-                                val validated = validateRow(rawRow, normalizedMediaType, plan, warnings)
-                                if (validated == null) {
-                                    state.malformedRows++
-                                    tracker.malformedRows++
+            val portResult =
+                importPort
+                    .importStream(
+                        manifest = manifest,
+                        options =
+                            CanonicalImportOptions(
+                                serverId = plan.miruServerId,
+                                dryRun = dryRun,
+                                watchedThresholdPercent = watchedThresholdPercent,
+                                batchSize = batchSize,
+                                invalidateAfterImport = false,
+                                onBatchFlushed = { delta ->
+                                    tracker.historyImported += delta.imported
+                                    tracker.historySkippedDuplicate += delta.skippedDuplicate
+                                    lastReportedRows = state.rowsRead
+                                    tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+                                },
+                            ),
+                    ) { writer ->
+                        dataSource.streamHistory(
+                            tracearrServerId = plan.tracearrServer.id,
+                            sinceMs = sinceMs,
+                            onRateLimitWait = { waitMs ->
+                                tracker.rateLimitWaitMs += waitMs
+                                tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+                            },
+                        ) { rawRow ->
+                            either {
+                                state.rowsRead++
+                                tracker.rowsRead++
+
+                                if (isActiveSession(rawRow)) {
+                                    state.skippedActive++
+                                    tracker.historySkippedActive++
                                 } else {
-                                    val miruUserId =
-                                        resolveOrUpsertUser(
-                                            cache = userCache,
-                                            tracearrServerId = plan.tracearrServer.id,
-                                            userRef = rawRow.user,
-                                            accountLookup = accountLookup,
-                                            playTimestampMs = validated.stoppedAtMs,
-                                        ).bind()
-                                    val record =
-                                        buildHistoryRecord(
-                                            validated = validated,
-                                            miruServerId = plan.miruServerId,
-                                            miruUserId = miruUserId,
-                                            watchedThresholdPercent = watchedThresholdPercent,
-                                        )
-                                    if (historySink.add(record).bind()) {
-                                        lastReportedRows = state.rowsRead
-                                        tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
+                                    val normalizedMediaType = rawRow.mediaType?.trim()?.lowercase()
+                                    if (normalizedMediaType == null || normalizedMediaType !in SUPPORTED_TRACEARR_MEDIA_TYPES) {
+                                        state.skippedUnsupportedMedia++
+                                        tracker.historySkippedUnsupportedMedia++
+                                    } else {
+                                        val validated = validateTracearrRow(rawRow, normalizedMediaType, plan.tracearrServer.name, warnings)
+                                        if (validated == null) {
+                                            state.malformedRows++
+                                            tracker.malformedRows++
+                                        } else {
+                                            val canonicalUser =
+                                                resolveCanonicalUser(
+                                                    cache = userCache,
+                                                    tracearrServerId = plan.tracearrServer.id,
+                                                    userRef = rawRow.user,
+                                                    accountLookup = accountLookup,
+                                                    playTimestampMs = validated.stoppedAtMs,
+                                                )
+                                            if (userCache.emittedExternalIds.add(canonicalUser.externalUserId)) {
+                                                writer.emitUser(canonicalUser).bind()
+                                            }
+                                            val canonicalPlay =
+                                                buildCanonicalPlay(
+                                                    validated = validated,
+                                                    userExternalId = canonicalUser.externalUserId,
+                                                    userName = canonicalUser.username,
+                                                )
+                                            writer.emitPlay(canonicalPlay).bind()
+                                        }
                                     }
+                                }
+
+                                if (state.rowsRead - lastReportedRows >= PROGRESS_ROW_INTERVAL) {
+                                    lastReportedRows = state.rowsRead
+                                    tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
                                 }
                             }
                         }
+                    }.bind()
 
-                        if (state.rowsRead - lastReportedRows >= PROGRESS_ROW_INTERVAL) {
-                            lastReportedRows = state.rowsRead
-                            tracker.emit(TracearrImportPhase.IMPORTING_HISTORY)
-                        }
-                    }
-                }.bind()
-
-            historySink.flush().bind()
-
-            if (!dryRun) {
-                flushUserLastSeenUpdates(userCache, nowMs).bind()
+            for (portWarning in portResult.warnings) {
+                warnings.addTracearrWarning(portWarning)
             }
-
             if (state.skippedUnsupportedMedia > 0) {
                 warnings.addTracearrWarning(
                     "Skipped ${state.skippedUnsupportedMedia} unsupported media play(s) (live TV, photos, trailers, etc.) " +
@@ -477,403 +469,20 @@ class TracearrImporterService(
                 serverType = plan.tracearrServer.serverType,
                 miruServerId = plan.miruServerId,
                 createdPlaceholder = plan.createdPlaceholder,
-                usersDiscovered = userCache.discoveredCount,
-                usersUpserted = userCache.upsertedCount,
+                usersDiscovered = portResult.usersDiscovered,
+                usersUpserted = portResult.usersUpserted,
                 historyRowsRead = state.rowsRead,
-                historyImported = historySink.importedCount,
-                historySkippedDuplicate = historySink.skippedDuplicateCount,
+                historyImported = portResult.playsImported,
+                historySkippedDuplicate = portResult.playsSkippedDuplicate,
                 historySkippedUnsupportedMedia = state.skippedUnsupportedMedia,
                 historySkippedActive = state.skippedActive,
-                malformedRows = state.malformedRows,
+                malformedRows = state.malformedRows + portResult.malformedPlays,
             )
         }
-
-    private suspend fun resolveOrUpsertUser(
-        cache: ServerUserResolutionCache,
-        tracearrServerId: String,
-        userRef: TracearrHistoryUserRef?,
-        accountLookup: Map<Pair<String, String>, ResolvedTracearrAccount>,
-        playTimestampMs: Long,
-    ): Either<MiruError, String> =
-        either {
-            val serverUserKey =
-                userRef?.serverUserId?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: userRef?.id?.trim()?.takeIf { it.isNotEmpty() }
-                    ?: "unknown"
-
-            val cachedId = cache.miruUserIdByTracearrKey[serverUserKey]
-            if (cachedId != null) {
-                cache.recordLastSeen(cachedId, playTimestampMs)
-                return@either cachedId
-            }
-
-            val resolvedAccount = accountLookup[tracearrServerId to serverUserKey]
-            val profile = buildUserProfile(cache, serverUserKey, userRef, resolvedAccount, playTimestampMs)
-
-            val miruUserId =
-                if (cache.dryRun) {
-                    "dry-run-user-${cache.miruServerId}-${profile.externalUserId}"
-                } else {
-                    val saved =
-                        userWriter
-                            .upsertNonDestructive(
-                                serverId = cache.miruServerId,
-                                profile = profile,
-                                nowMs = cache.nowMs,
-                                existingHint = cache.existingByExternalId[profile.externalUserId],
-                            ).bind()
-                    cache.registerSavedUser(saved, saved.lastSeenAtMs)
-                    cache.upsertedCount++
-                    saved.id
-                }
-
-            cache.miruUserIdByTracearrKey[serverUserKey] = miruUserId
-            cache.discoveredCount++
-            cache.recordLastSeen(miruUserId, playTimestampMs)
-            miruUserId
-        }
-
-    private fun buildUserProfile(
-        cache: ServerUserResolutionCache,
-        serverUserKey: String,
-        userRef: TracearrHistoryUserRef?,
-        resolvedAccount: ResolvedTracearrAccount?,
-        playTimestampMs: Long,
-    ): ImportedUserProfile {
-        if (resolvedAccount == null) {
-            val fallbackUsername =
-                userRef?.username?.trim()?.takeIf { it.isNotEmpty() } ?: "user-$serverUserKey"
-            val externalId = "tracearr-user:$serverUserKey"
-            cache.warnings.addTracearrWarning(
-                "Tracearr history referenced unknown user '$fallbackUsername' ($serverUserKey); " +
-                    "imported with fallback external ID '$externalId'.",
-            )
-            return ImportedUserProfile(
-                externalUserId = externalId,
-                username = fallbackUsername,
-                friendlyName = null,
-                email = null,
-                thumbUrl = userRef?.thumbUrl?.trim()?.takeIf { it.isNotEmpty() },
-                lastSeenAtMs = playTimestampMs,
-            )
-        }
-
-        val account = resolvedAccount.account
-        val identity = resolvedAccount.identity
-        val reconciledExternalId = reconcileExternalUserId(cache, account, identity)
-        val username =
-            account.username.trim().takeIf { it.isNotEmpty() }
-                ?: identity.username.trim().takeIf { it.isNotEmpty() }
-                ?: "user-$reconciledExternalId"
-
-        return ImportedUserProfile(
-            externalUserId = reconciledExternalId,
-            username = username,
-            friendlyName = identity.identityName,
-            email = identity.email,
-            thumbUrl = userRef?.thumbUrl?.trim()?.takeIf { it.isNotEmpty() },
-            lastSeenAtMs = playTimestampMs,
-        )
-    }
-
-    private fun reconcileExternalUserId(
-        cache: ServerUserResolutionCache,
-        account: TracearrSourceServerAccount,
-        identity: TracearrSourceUserIdentity,
-    ): String {
-        val rawExternalId = account.externalUserId.trim()
-        if (cache.serverType == "plex") {
-            val plexAccountId = identity.plexAccountId?.trim()?.takeIf { it.isNotEmpty() }
-            if (rawExternalId == PLEX_LOCAL_OWNER_ID && plexAccountId != null) {
-                return plexAccountId
-            }
-            if (
-                plexAccountId != null &&
-                plexAccountId in cache.existingByExternalId &&
-                rawExternalId !in cache.existingByExternalId
-            ) {
-                return plexAccountId
-            }
-            if (rawExternalId == PLEX_LOCAL_OWNER_ID) {
-                val matchingAdmins =
-                    cache.existingUsers.filter { existing ->
-                        existing.isAdmin && existing.username.equals(account.username.trim(), ignoreCase = true)
-                    }
-                if (matchingAdmins.size == 1) {
-                    return matchingAdmins.first().externalUserId
-                }
-                cache.warnings.addTracearrWarning(
-                    "Plex owner '${account.username}' had local external_user_id '1' with no plex_account_id; " +
-                        "re-run after Plex user sync if a duplicate owner appears.",
-                )
-            }
-            return rawExternalId
-        }
-
-        if (cache.serverType == "jellyfin") {
-            if (rawExternalId in cache.existingByExternalId) return rawExternalId
-            val compact = rawExternalId.replace("-", "").lowercase()
-            cache.existingByCompactJellyfinId[compact]?.let { return it.externalUserId }
-            return compact
-        }
-
-        return rawExternalId
-    }
-
-    private suspend fun flushUserLastSeenUpdates(
-        cache: ServerUserResolutionCache,
-        nowMs: Long,
-    ): Either<MiruError, Unit> =
-        either {
-            for ((miruUserId, maxSeenMs) in cache.maxLastSeenByMiruUserId) {
-                val written = cache.writtenLastSeenByMiruUserId[miruUserId]
-                if (written == null || maxSeenMs > written) {
-                    userRepository.updateLastSeen(id = miruUserId, lastSeenAtMs = maxSeenMs, updatedAtMs = nowMs).bind()
-                }
-            }
-        }
-
-    private fun validateRow(
-        row: TracearrSourceHistoryRow,
-        mediaType: String,
-        plan: ResolvedServerPlan,
-        warnings: MutableList<String>,
-    ): ValidatedTracearrRow? {
-        val chainId =
-            row.referenceId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: row.id?.trim()?.takeIf { it.isNotEmpty() }
-        val title = row.mediaTitle?.trim()?.takeIf { it.isNotEmpty() }
-        if (chainId == null || title == null) {
-            warnings.addTracearrWarning(
-                "Skipped Tracearr row on '${plan.tracearrServer.name}': missing chain ID or media title",
-            )
-            return null
-        }
-
-        val startedAtMs = parseIsoEpochMs(row.startedAt)
-        val stoppedAtMs = parseIsoEpochMs(row.stoppedAt)
-        if (startedAtMs <= 0L || stoppedAtMs <= 0L) {
-            warnings.addTracearrWarning(
-                "Skipped Tracearr play '$chainId' on '${plan.tracearrServer.name}': invalid started_at or stopped_at timestamp",
-            )
-            return null
-        }
-        if (stoppedAtMs < startedAtMs) {
-            warnings.addTracearrWarning(
-                "Skipped Tracearr play '$chainId' on '${plan.tracearrServer.name}': stopped_at precedes started_at",
-            )
-            return null
-        }
-
-        val ratingKey =
-            row.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
-                ?: run {
-                    val fallbackKey = "tracearr-media:${row.mediaId?.trim()?.takeIf { it.isNotEmpty() } ?: chainId}"
-                    warnings.addTracearrWarning(
-                        "Tracearr play '$chainId' ('$title') had no rating_key; imported with fallback '$fallbackKey'",
-                    )
-                    fallbackKey
-                }
-
-        return ValidatedTracearrRow(
-            row = row,
-            chainId = chainId,
-            mediaType = mediaType,
-            title = title,
-            ratingKey = ratingKey,
-            startedAtMs = startedAtMs,
-            stoppedAtMs = stoppedAtMs,
-        )
-    }
-
-    private fun buildHistoryRecord(
-        validated: ValidatedTracearrRow,
-        miruServerId: String,
-        miruUserId: String,
-        watchedThresholdPercent: Int,
-    ): PlaybackHistoryRecord {
-        val raw = validated.row
-        val isEpisode = validated.mediaType == "episode"
-        val isTrack = validated.mediaType == "track"
-
-        val durationMs = (raw.totalDurationMs ?: 0L).coerceAtLeast(0L)
-        val viewOffsetMs = (raw.progressMs ?: 0L).coerceAtLeast(0L)
-        val watchedDurationSec =
-            if (raw.durationMs != null) {
-                (raw.durationMs.coerceAtLeast(0L) / MILLIS_PER_SECOND)
-                    .coerceAtMost(Int.MAX_VALUE.toLong())
-                    .toInt()
-            } else {
-                (((validated.stoppedAtMs - validated.startedAtMs) / MILLIS_PER_SECOND).coerceAtLeast(0L))
-                    .coerceAtMost(Int.MAX_VALUE.toLong())
-                    .toInt()
-            }
-
-        val effectiveViewOffsetMs =
-            ImportPlayNormalizer.effectiveViewOffsetMs(
-                isTrack = isTrack,
-                durationMs = durationMs,
-                viewOffsetMs = viewOffsetMs,
-                watchedDurationSec = watchedDurationSec,
-                hasWatchedFlag = raw.watched,
-            )
-
-        val completionPercent =
-            ImportPlayNormalizer.completionPercent(
-                reportedPercent = raw.percentComplete,
-                effectiveViewOffsetMs = effectiveViewOffsetMs,
-                durationMs = durationMs,
-            )
-        val isWatched = raw.watched || completionPercent >= watchedThresholdPercent.toDouble()
-
-        val grandparentTitle =
-            when {
-                isEpisode -> raw.showTitle?.trim()?.takeIf { it.isNotEmpty() }
-                isTrack -> raw.artistName?.trim()?.takeIf { it.isNotEmpty() }
-                else -> null
-            }
-        val parentTitle =
-            when {
-                isTrack -> raw.albumName?.trim()?.takeIf { it.isNotEmpty() }
-                isEpisode -> raw.seasonNumber?.let { "Season $it" }
-                else -> null
-            }
-        val parentIndex = if (isEpisode) raw.seasonNumber else if (isTrack) raw.discNumber else null
-        val mediaIndex = if (isEpisode) raw.episodeNumber else if (isTrack) raw.trackNumber else null
-
-        val streamTech = mapStreamTech(raw, validated.mediaType)
-        val classification = TranscodeCauseClassifier.classify(streamTech, validated.mediaType)
-        val playerName =
-            raw.player?.trim()?.takeIf { it.isNotEmpty() }
-                ?: raw.device?.trim()?.takeIf { it.isNotEmpty() }
-        val playerProduct = raw.product?.trim()?.takeIf { it.isNotEmpty() }
-
-        return PlaybackHistoryRecord(
-            id = idGenerator(),
-            serverId = miruServerId,
-            userId = miruUserId,
-            externalImportKey = "tracearr:$miruServerId:${validated.chainId}",
-            media =
-                MediaMetadataRecord(
-                    ratingKey = validated.ratingKey,
-                    mediaType = validated.mediaType,
-                    title = validated.title,
-                    parentTitle = parentTitle,
-                    grandparentTitle = grandparentTitle,
-                    parentIndex = parentIndex,
-                    mediaIndex = mediaIndex,
-                    year = raw.year,
-                    thumbPath = raw.thumbPath?.trim()?.takeIf { it.isNotEmpty() },
-                    librarySectionKey = raw.libraryId?.trim()?.takeIf { it.isNotEmpty() },
-                    durationMs = durationMs,
-                ),
-            viewOffsetMs = viewOffsetMs,
-            watchedDurationSec = watchedDurationSec,
-            pausedDurationSec = 0,
-            completionPercent = completionPercent,
-            isWatched = isWatched,
-            streamTech = streamTech,
-            player =
-                PlayerRecord(
-                    playerName = playerName,
-                    playerPlatform =
-                        PlayerPlatformNormalizer.resolvePlatform(
-                            platform = raw.platform,
-                            product = playerProduct,
-                            title = playerName,
-                        ),
-                    playerProduct = playerProduct,
-                    playerMachineId = null,
-                    ipAddress = null,
-                    location = null,
-                ),
-            startedAtMs = validated.startedAtMs,
-            stoppedAtMs = validated.stoppedAtMs,
-            primaryTranscodeCause = classification.primaryCode,
-            transcodeCauses = classification.serializedCauses,
-        )
-    }
-
-    private fun mapStreamTech(
-        raw: TracearrSourceHistoryRow,
-        mediaType: String,
-    ): StreamTechRecord {
-        val isTrack = mediaType == "track"
-        val videoDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.videoDecision)
-        val audioDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.audioDecision)
-        val containerDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.transcodeInfo?.containerDecision)
-        val streamDecision =
-            ImportPlayNormalizer.resolveStreamDecision(
-                videoDecision = videoDecision,
-                audioDecision = audioDecision,
-                containerDecision = containerDecision,
-                isTranscodeHint = raw.isTranscode,
-            )
-        val isVideoTranscode =
-            ImportPlayNormalizer.isVideoTranscode(
-                isTrack = isTrack,
-                streamDecision = streamDecision,
-                videoDecision = videoDecision,
-                audioDecision = audioDecision,
-            )
-        val hwTranscode =
-            isVideoTranscode &&
-                (
-                    !raw.transcodeInfo?.hwDecoding.isNullOrBlank() ||
-                        !raw.transcodeInfo?.hwEncoding.isNullOrBlank()
-                )
-        val hdrToneMapped =
-            ImportPlayNormalizer.isHdrToneMapped(
-                isVideoTranscode = isVideoTranscode,
-                sourceDynamicRange = raw.sourceVideoDetails?.dynamicRange,
-                streamDynamicRange = raw.streamVideoDetails?.dynamicRange,
-            )
-        val sourceResolution =
-            ImportPlayNormalizer.classifyResolution(raw.sourceVideoWidth, raw.sourceVideoHeight)
-                ?: ImportPlayNormalizer.normalizeResolutionLabel(raw.resolution)
-        val transcodeResolution =
-            ImportPlayNormalizer
-                .classifyResolution(raw.streamVideoDetails?.width, raw.streamVideoDetails?.height)
-                ?.takeIf { videoDecision == "transcode" }
-        val serverTranscodeReasons =
-            raw.transcodeInfo
-                ?.reasons
-                ?.mapNotNull { it.trim().takeIf { token -> token.isNotEmpty() } }
-                ?.takeIf { it.isNotEmpty() }
-                ?.joinToString(",")
-
-        return StreamTechRecord(
-            streamDecision = streamDecision,
-            videoDecision = videoDecision,
-            audioDecision = audioDecision,
-            hwTranscode = hwTranscode,
-            videoCodec = ImportPlayNormalizer.knownCodec(raw.sourceVideoCodec, lowercase = true),
-            audioCodec = ImportPlayNormalizer.knownCodec(raw.sourceAudioCodec, lowercase = true),
-            videoResolution = sourceResolution,
-            bandwidthKbps = raw.bitrate?.takeIf { it > 0 },
-            transcodeVideoCodec =
-                ImportPlayNormalizer.knownCodec(raw.streamVideoCodec, lowercase = true)?.takeIf { videoDecision == "transcode" },
-            transcodeAudioCodec =
-                ImportPlayNormalizer.knownCodec(raw.streamAudioCodec, lowercase = true)?.takeIf { audioDecision == "transcode" },
-            container = ImportPlayNormalizer.knownCodec(raw.transcodeInfo?.sourceContainer, lowercase = true),
-            transcodeContainer =
-                ImportPlayNormalizer
-                    .knownCodec(raw.transcodeInfo?.streamContainer, lowercase = true)
-                    ?.takeIf { streamDecision != "direct_play" },
-            subtitleDecision = raw.subtitleInfo?.decision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
-            subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(raw.subtitleInfo?.codec),
-            transcodeVideoResolution = transcodeResolution,
-            audioChannels = raw.sourceAudioChannels?.takeIf { it > 0 },
-            transcodeAudioChannels =
-                raw.streamAudioDetails?.channels?.takeIf { it > 0 && audioDecision == "transcode" },
-            hdrToneMapped = hdrToneMapped,
-            serverTranscodeReasons = serverTranscodeReasons,
-        )
-    }
 
     private fun suggestTargetServerId(
         tracearrServer: TracearrSourceServer,
-        miruServers: List<MediaServerRecord>,
+        miruServers: List<CanonicalImportTargetServer>,
     ): String? {
         val sameType = miruServers.filter { it.serverType.equals(tracearrServer.serverType, ignoreCase = true) }
         if (sameType.size == 1) return sameType.first().id
@@ -881,86 +490,11 @@ class TracearrImporterService(
         return if (sameName.size == 1) sameName.first().id else null
     }
 
-    private fun buildAccountLookup(
-        identities: List<TracearrSourceUserIdentity>,
-    ): Map<Pair<String, String>, ResolvedTracearrAccount> {
-        val lookup = LinkedHashMap<Pair<String, String>, ResolvedTracearrAccount>()
-        for (identity in identities) {
-            for (account in identity.accounts) {
-                lookup[account.serverId to account.serverUserId] = ResolvedTracearrAccount(identity, account)
-            }
-        }
-        return lookup
-    }
-
-    private fun isActiveSession(row: TracearrSourceHistoryRow): Boolean {
-        if (row.stoppedAt.isNullOrBlank()) return true
-        val state = row.state?.trim()?.lowercase()
-        return state != null && state in ACTIVE_SESSION_STATES
-    }
-
-    private fun parseIsoEpochMs(raw: String?): Long {
-        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return 0L
-        return Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull() ?: 0L
-    }
-
     private data class ResolvedServerPlan(
         val tracearrServer: TracearrSourceServer,
         val miruServerId: String,
         val createdPlaceholder: Boolean,
     )
-
-    private data class ResolvedTracearrAccount(
-        val identity: TracearrSourceUserIdentity,
-        val account: TracearrSourceServerAccount,
-    )
-
-    private data class ValidatedTracearrRow(
-        val row: TracearrSourceHistoryRow,
-        val chainId: String,
-        val mediaType: String,
-        val title: String,
-        val ratingKey: String,
-        val startedAtMs: Long,
-        val stoppedAtMs: Long,
-    )
-
-    private class ServerUserResolutionCache(
-        val miruServerId: String,
-        val serverType: String,
-        val existingUsers: List<UserRecord>,
-        val dryRun: Boolean,
-        val nowMs: Long,
-        val warnings: MutableList<String>,
-    ) {
-        val existingByExternalId = existingUsers.associateByTo(LinkedHashMap()) { it.externalUserId }
-        val existingByCompactJellyfinId =
-            existingUsers.associateByTo(LinkedHashMap()) { it.externalUserId.replace("-", "").lowercase() }
-        val miruUserIdByTracearrKey = LinkedHashMap<String, String>()
-        val maxLastSeenByMiruUserId = LinkedHashMap<String, Long>()
-        val writtenLastSeenByMiruUserId = LinkedHashMap<String, Long?>()
-        var discoveredCount: Int = 0
-        var upsertedCount: Int = 0
-
-        fun registerSavedUser(
-            saved: UserRecord,
-            effectiveLastSeen: Long?,
-        ) {
-            existingByExternalId[saved.externalUserId] = saved
-            existingByCompactJellyfinId[saved.externalUserId.replace("-", "").lowercase()] = saved
-            writtenLastSeenByMiruUserId[saved.id] = effectiveLastSeen
-        }
-
-        fun recordLastSeen(
-            miruUserId: String,
-            timestampMs: Long,
-        ) {
-            val current = maxLastSeenByMiruUserId[miruUserId]
-            if (current == null || timestampMs > current) {
-                maxLastSeenByMiruUserId[miruUserId] = timestampMs
-            }
-        }
-    }
 
     private class ServerImportCounters {
         var rowsRead: Int = 0
@@ -1001,4 +535,457 @@ class TracearrImporterService(
             )
         }
     }
+
+    companion object {
+        /**
+         * Translates a single Tracearr server's users + history stream strictly into canonical
+         * [CanonicalImportRecord] DTOs without touching Miru persistence. Shared with golden-file
+         * contract tests.
+         */
+        suspend fun translateServerToCanonical(
+            dataSource: TracearrDataSource,
+            tracearrServerId: String,
+            exportedAtMs: Long,
+            existingUsers: List<CanonicalExistingUserHint> = emptyList(),
+            sinceMs: Long? = null,
+            warnings: MutableList<String> = mutableListOf(),
+        ): Either<MiruError, List<CanonicalImportRecord>> =
+            either {
+                val snapshot = dataSource.inspect().bind()
+                val server =
+                    snapshot.servers.firstOrNull { it.id == tracearrServerId }
+                        ?: raise(MiruError.NotFound("TracearrServer", tracearrServerId))
+                val identities = dataSource.fetchUsers().bind()
+                val accountLookup = buildAccountLookup(identities)
+                val userCache =
+                    ServerUserTranslationCache(
+                        serverType = server.serverType,
+                        existingUsers = existingUsers,
+                        warnings = warnings,
+                    )
+
+                val users = linkedMapOf<String, CanonicalImportRecord.User>()
+                val plays = mutableListOf<CanonicalImportRecord.Play>()
+
+                dataSource
+                    .streamHistory(
+                        tracearrServerId = server.id,
+                        sinceMs = sinceMs,
+                    ) { rawRow ->
+                        either {
+                            if (isActiveSession(rawRow)) return@either
+                            val mediaType = rawRow.mediaType?.trim()?.lowercase()
+                            if (mediaType == null || mediaType !in SUPPORTED_TRACEARR_MEDIA_TYPES) return@either
+                            val validated = validateTracearrRow(rawRow, mediaType, server.name, warnings) ?: return@either
+                            val user =
+                                resolveCanonicalUser(
+                                    cache = userCache,
+                                    tracearrServerId = server.id,
+                                    userRef = rawRow.user,
+                                    accountLookup = accountLookup,
+                                    playTimestampMs = validated.stoppedAtMs,
+                                )
+                            val existing = users[user.externalUserId]
+                            users[user.externalUserId] =
+                                if (existing == null) {
+                                    user
+                                } else {
+                                    existing.copy(
+                                        lastSeenAtMs = listOfNotNull(existing.lastSeenAtMs, validated.stoppedAtMs).maxOrNull(),
+                                    )
+                                }
+                            plays +=
+                                buildCanonicalPlay(
+                                    validated = validated,
+                                    userExternalId = user.externalUserId,
+                                    userName = user.username,
+                                )
+                        }
+                    }.bind()
+
+                buildList {
+                    add(
+                        CanonicalImportRecord.Manifest(
+                            source = TRACEARR_SOURCE_NAME,
+                            exportedAtMs = exportedAtMs,
+                            sourceVersion = snapshot.tracearrVersion,
+                            sourceServerId = server.id,
+                            sourceServerName = server.name,
+                            sourceServerType = server.serverType,
+                        ),
+                    )
+                    addAll(users.values)
+                    addAll(plays)
+                }
+            }
+    }
+}
+
+private data class ResolvedTracearrAccount(
+    val identity: TracearrSourceUserIdentity,
+    val account: TracearrSourceServerAccount,
+)
+
+private data class ValidatedTracearrRow(
+    val row: TracearrSourceHistoryRow,
+    val chainId: String,
+    val mediaType: String,
+    val title: String,
+    val ratingKey: String,
+    val startedAtMs: Long,
+    val stoppedAtMs: Long,
+)
+
+private class ServerUserTranslationCache(
+    val serverType: String,
+    val existingUsers: List<CanonicalExistingUserHint>,
+    val warnings: MutableList<String>,
+) {
+    val existingByExternalId = existingUsers.associateByTo(LinkedHashMap()) { it.externalUserId }
+    val existingByCompactJellyfinId =
+        existingUsers.associateByTo(LinkedHashMap()) { it.externalUserId.replace("-", "").lowercase() }
+    val resolvedUserByTracearrKey = LinkedHashMap<String, CanonicalImportRecord.User>()
+    val emittedExternalIds = linkedSetOf<String>()
+}
+
+private fun buildAccountLookup(
+    identities: List<TracearrSourceUserIdentity>,
+): Map<Pair<String, String>, ResolvedTracearrAccount> {
+    val lookup = LinkedHashMap<Pair<String, String>, ResolvedTracearrAccount>()
+    for (identity in identities) {
+        for (account in identity.accounts) {
+            lookup[account.serverId to account.serverUserId] = ResolvedTracearrAccount(identity, account)
+        }
+    }
+    return lookup
+}
+
+private fun resolveCanonicalUser(
+    cache: ServerUserTranslationCache,
+    tracearrServerId: String,
+    userRef: TracearrHistoryUserRef?,
+    accountLookup: Map<Pair<String, String>, ResolvedTracearrAccount>,
+    playTimestampMs: Long,
+): CanonicalImportRecord.User {
+    val serverUserKey =
+        userRef?.serverUserId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: userRef?.id?.trim()?.takeIf { it.isNotEmpty() }
+            ?: "unknown"
+
+    cache.resolvedUserByTracearrKey[serverUserKey]?.let { return it }
+
+    val resolvedAccount = accountLookup[tracearrServerId to serverUserKey]
+    val canonicalUser = buildCanonicalUser(cache, serverUserKey, userRef, resolvedAccount, playTimestampMs)
+    cache.resolvedUserByTracearrKey[serverUserKey] = canonicalUser
+    return canonicalUser
+}
+
+private fun buildCanonicalUser(
+    cache: ServerUserTranslationCache,
+    serverUserKey: String,
+    userRef: TracearrHistoryUserRef?,
+    resolvedAccount: ResolvedTracearrAccount?,
+    playTimestampMs: Long,
+): CanonicalImportRecord.User {
+    if (resolvedAccount == null) {
+        val fallbackUsername =
+            userRef?.username?.trim()?.takeIf { it.isNotEmpty() } ?: "user-$serverUserKey"
+        val externalId = "tracearr-user:$serverUserKey"
+        cache.warnings.addTracearrWarning(
+            "Tracearr history referenced unknown user '$fallbackUsername' ($serverUserKey); " +
+                "imported with fallback external ID '$externalId'.",
+        )
+        return CanonicalImportRecord.User(
+            externalUserId = externalId,
+            username = fallbackUsername,
+            friendlyName = null,
+            email = null,
+            thumbUrl = userRef?.thumbUrl?.trim()?.takeIf { it.isNotEmpty() },
+            lastSeenAtMs = playTimestampMs,
+        )
+    }
+
+    val account = resolvedAccount.account
+    val identity = resolvedAccount.identity
+    val reconciledExternalId = reconcileExternalUserId(cache, account, identity)
+    val username =
+        account.username.trim().takeIf { it.isNotEmpty() }
+            ?: identity.username.trim().takeIf { it.isNotEmpty() }
+            ?: "user-$reconciledExternalId"
+
+    return CanonicalImportRecord.User(
+        externalUserId = reconciledExternalId,
+        username = username,
+        friendlyName = identity.identityName,
+        email = identity.email,
+        thumbUrl = userRef?.thumbUrl?.trim()?.takeIf { it.isNotEmpty() },
+        lastSeenAtMs = playTimestampMs,
+    )
+}
+
+private fun reconcileExternalUserId(
+    cache: ServerUserTranslationCache,
+    account: TracearrSourceServerAccount,
+    identity: TracearrSourceUserIdentity,
+): String {
+    val rawExternalId = account.externalUserId.trim()
+    if (cache.serverType == "plex") {
+        val plexAccountId = identity.plexAccountId?.trim()?.takeIf { it.isNotEmpty() }
+        if (rawExternalId == PLEX_LOCAL_OWNER_ID && plexAccountId != null) {
+            return plexAccountId
+        }
+        if (
+            plexAccountId != null &&
+            plexAccountId in cache.existingByExternalId &&
+            rawExternalId !in cache.existingByExternalId
+        ) {
+            return plexAccountId
+        }
+        if (rawExternalId == PLEX_LOCAL_OWNER_ID) {
+            val matchingAdmins =
+                cache.existingUsers.filter { existing ->
+                    existing.isAdmin && existing.username.equals(account.username.trim(), ignoreCase = true)
+                }
+            if (matchingAdmins.size == 1) {
+                return matchingAdmins.first().externalUserId
+            }
+            cache.warnings.addTracearrWarning(
+                "Plex owner '${account.username}' had local external_user_id '1' with no plex_account_id; " +
+                    "re-run after Plex user sync if a duplicate owner appears.",
+            )
+        }
+        return rawExternalId
+    }
+
+    if (cache.serverType == "jellyfin") {
+        if (rawExternalId in cache.existingByExternalId) return rawExternalId
+        val compact = rawExternalId.replace("-", "").lowercase()
+        cache.existingByCompactJellyfinId[compact]?.let { return it.externalUserId }
+        return compact
+    }
+
+    return rawExternalId
+}
+
+private fun validateTracearrRow(
+    row: TracearrSourceHistoryRow,
+    mediaType: String,
+    serverName: String,
+    warnings: MutableList<String>,
+): ValidatedTracearrRow? {
+    val chainId =
+        row.referenceId?.trim()?.takeIf { it.isNotEmpty() }
+            ?: row.id?.trim()?.takeIf { it.isNotEmpty() }
+    val title = row.mediaTitle?.trim()?.takeIf { it.isNotEmpty() }
+    if (chainId == null || title == null) {
+        warnings.addTracearrWarning(
+            "Skipped Tracearr row on '$serverName': missing chain ID or media title",
+        )
+        return null
+    }
+
+    val startedAtMs = parseIsoEpochMs(row.startedAt)
+    val stoppedAtMs = parseIsoEpochMs(row.stoppedAt)
+    if (startedAtMs <= 0L || stoppedAtMs <= 0L) {
+        warnings.addTracearrWarning(
+            "Skipped Tracearr play '$chainId' on '$serverName': invalid started_at or stopped_at timestamp",
+        )
+        return null
+    }
+    if (stoppedAtMs < startedAtMs) {
+        warnings.addTracearrWarning(
+            "Skipped Tracearr play '$chainId' on '$serverName': stopped_at precedes started_at",
+        )
+        return null
+    }
+
+    val ratingKey =
+        row.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
+            ?: run {
+                val fallbackKey = "tracearr-media:${row.mediaId?.trim()?.takeIf { it.isNotEmpty() } ?: chainId}"
+                warnings.addTracearrWarning(
+                    "Tracearr play '$chainId' ('$title') had no rating_key; imported with fallback '$fallbackKey'",
+                )
+                fallbackKey
+            }
+
+    return ValidatedTracearrRow(
+        row = row,
+        chainId = chainId,
+        mediaType = mediaType,
+        title = title,
+        ratingKey = ratingKey,
+        startedAtMs = startedAtMs,
+        stoppedAtMs = stoppedAtMs,
+    )
+}
+
+private fun buildCanonicalPlay(
+    validated: ValidatedTracearrRow,
+    userExternalId: String,
+    userName: String?,
+): CanonicalImportRecord.Play {
+    val raw = validated.row
+    val isEpisode = validated.mediaType == "episode"
+    val isTrack = validated.mediaType == "track"
+
+    val durationMs = (raw.totalDurationMs ?: 0L).coerceAtLeast(0L)
+    val viewOffsetMs = (raw.progressMs ?: 0L).coerceAtLeast(0L)
+    val watchedDurationSec =
+        if (raw.durationMs != null) {
+            (raw.durationMs.coerceAtLeast(0L) / MILLIS_PER_SECOND)
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+        } else {
+            (((validated.stoppedAtMs - validated.startedAtMs) / MILLIS_PER_SECOND).coerceAtLeast(0L))
+                .coerceAtMost(Int.MAX_VALUE.toLong())
+                .toInt()
+        }
+
+    val grandparentTitle =
+        when {
+            isEpisode -> raw.showTitle?.trim()?.takeIf { it.isNotEmpty() }
+            isTrack -> raw.artistName?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
+    val parentTitle =
+        when {
+            isTrack -> raw.albumName?.trim()?.takeIf { it.isNotEmpty() }
+            isEpisode -> raw.seasonNumber?.let { "Season $it" }
+            else -> null
+        }
+    val parentIndex = if (isEpisode) raw.seasonNumber else if (isTrack) raw.discNumber else null
+    val mediaIndex = if (isEpisode) raw.episodeNumber else if (isTrack) raw.trackNumber else null
+
+    val playerName =
+        raw.player?.trim()?.takeIf { it.isNotEmpty() }
+            ?: raw.device?.trim()?.takeIf { it.isNotEmpty() }
+    val playerProduct = raw.product?.trim()?.takeIf { it.isNotEmpty() }
+
+    return CanonicalImportRecord.Play(
+        sourcePlayId = validated.chainId,
+        userExternalId = userExternalId,
+        userName = userName,
+        media =
+            CanonicalImportMedia(
+                ratingKey = validated.ratingKey,
+                mediaType = validated.mediaType,
+                title = validated.title,
+                parentTitle = parentTitle,
+                grandparentTitle = grandparentTitle,
+                parentIndex = parentIndex,
+                mediaIndex = mediaIndex,
+                year = raw.year,
+                thumbPath = raw.thumbPath?.trim()?.takeIf { it.isNotEmpty() },
+                librarySectionKey = raw.libraryId?.trim()?.takeIf { it.isNotEmpty() },
+                durationMs = durationMs,
+            ),
+        player =
+            CanonicalImportPlayer(
+                playerName = playerName,
+                playerPlatform =
+                    PlayerPlatformNormalizer.resolvePlatform(
+                        platform = raw.platform,
+                        product = playerProduct,
+                        title = playerName,
+                    ),
+                playerProduct = playerProduct,
+            ),
+        streamTech = mapTracearrStreamTech(raw, validated.mediaType),
+        viewOffsetMs = viewOffsetMs,
+        watchedDurationSec = watchedDurationSec,
+        pausedDurationSec = 0,
+        reportedCompletionPercent = raw.percentComplete,
+        reportedWatched = if (raw.watched) true else null,
+        trackWatchedHint = raw.watched,
+        startedAtMs = validated.startedAtMs,
+        stoppedAtMs = validated.stoppedAtMs,
+    )
+}
+
+private fun mapTracearrStreamTech(
+    raw: TracearrSourceHistoryRow,
+    mediaType: String,
+): CanonicalImportStreamTech {
+    val isTrack = mediaType == "track"
+    val videoDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.videoDecision)
+    val audioDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.audioDecision)
+    val containerDecision = ImportPlayNormalizer.normalizeDecisionOrNull(raw.transcodeInfo?.containerDecision)
+    val streamDecision =
+        ImportPlayNormalizer.resolveStreamDecision(
+            videoDecision = videoDecision,
+            audioDecision = audioDecision,
+            containerDecision = containerDecision,
+            isTranscodeHint = raw.isTranscode,
+        )
+    val isVideoTranscode =
+        ImportPlayNormalizer.isVideoTranscode(
+            isTrack = isTrack,
+            streamDecision = streamDecision,
+            videoDecision = videoDecision,
+            audioDecision = audioDecision,
+        )
+    val hwTranscode =
+        isVideoTranscode &&
+            (
+                !raw.transcodeInfo?.hwDecoding.isNullOrBlank() ||
+                    !raw.transcodeInfo?.hwEncoding.isNullOrBlank()
+            )
+    val hdrToneMapped =
+        ImportPlayNormalizer.isHdrToneMapped(
+            isVideoTranscode = isVideoTranscode,
+            sourceDynamicRange = raw.sourceVideoDetails?.dynamicRange,
+            streamDynamicRange = raw.streamVideoDetails?.dynamicRange,
+        )
+    val sourceResolution =
+        ImportPlayNormalizer.classifyResolution(raw.sourceVideoWidth, raw.sourceVideoHeight)
+            ?: ImportPlayNormalizer.normalizeResolutionLabel(raw.resolution)
+    val transcodeResolution =
+        ImportPlayNormalizer
+            .classifyResolution(raw.streamVideoDetails?.width, raw.streamVideoDetails?.height)
+            ?.takeIf { videoDecision == "transcode" }
+    val serverTranscodeReasons =
+        raw.transcodeInfo
+            ?.reasons
+            ?.mapNotNull { it.trim().takeIf { token -> token.isNotEmpty() } }
+            .orEmpty()
+
+    return CanonicalImportStreamTech(
+        streamDecision = streamDecision,
+        videoDecision = videoDecision,
+        audioDecision = audioDecision,
+        hwTranscode = hwTranscode,
+        videoCodec = ImportPlayNormalizer.knownCodec(raw.sourceVideoCodec, lowercase = true),
+        audioCodec = ImportPlayNormalizer.knownCodec(raw.sourceAudioCodec, lowercase = true),
+        videoResolution = sourceResolution,
+        bandwidthKbps = raw.bitrate?.takeIf { it > 0 },
+        transcodeVideoCodec =
+            ImportPlayNormalizer.knownCodec(raw.streamVideoCodec, lowercase = true)?.takeIf { videoDecision == "transcode" },
+        transcodeAudioCodec =
+            ImportPlayNormalizer.knownCodec(raw.streamAudioCodec, lowercase = true)?.takeIf { audioDecision == "transcode" },
+        container = ImportPlayNormalizer.knownCodec(raw.transcodeInfo?.sourceContainer, lowercase = true),
+        transcodeContainer =
+            ImportPlayNormalizer
+                .knownCodec(raw.transcodeInfo?.streamContainer, lowercase = true)
+                ?.takeIf { streamDecision != "direct_play" },
+        subtitleDecision = raw.subtitleInfo?.decision?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+        subtitleCodec = TranscodeCauseClassifier.normalizeSubtitleCodec(raw.subtitleInfo?.codec),
+        transcodeVideoResolution = transcodeResolution,
+        audioChannels = raw.sourceAudioChannels?.takeIf { it > 0 },
+        transcodeAudioChannels =
+            raw.streamAudioDetails?.channels?.takeIf { it > 0 && audioDecision == "transcode" },
+        hdrToneMapped = hdrToneMapped,
+        serverTranscodeReasons = serverTranscodeReasons,
+    )
+}
+
+private fun isActiveSession(row: TracearrSourceHistoryRow): Boolean {
+    if (row.stoppedAt.isNullOrBlank()) return true
+    val state = row.state?.trim()?.lowercase()
+    return state != null && state in ACTIVE_SESSION_STATES
+}
+
+private fun parseIsoEpochMs(raw: String?): Long {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return 0L
+    return Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull() ?: 0L
 }

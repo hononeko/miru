@@ -196,6 +196,38 @@ class ArchitectureBoundaryTest :
             )
         }
 
+        test("canonical import DTOs/port and source-specific importers enforce ACL isolation from persistence and analytics") {
+            val canonicalContractFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.importer.core").filter { file ->
+                    file.nameWithExtension in
+                        setOf(
+                            "CanonicalImportModels.kt",
+                            "CanonicalImportNdjson.kt",
+                            "CanonicalHistoryImportPort.kt",
+                        )
+                }
+            assertNoForbiddenImports(
+                scopeLabel = "canonical import DTOs & inbound port",
+                files = canonicalContractFiles,
+                forbiddenPrefixes = listOf("$ROOT_PKG.persistence", "$ROOT_PKG.analytics"),
+            )
+
+            val sourceImporterFiles =
+                filesInExactPackage("$ROOT_PKG.importer") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.importer.tracearr")
+            val forbiddenForSourceImporters =
+                listOf(
+                    "$ROOT_PKG.persistence.model",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.repository",
+                    "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.session",
+                )
+            assertNoForbiddenImports("Tautulli & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
+            assertNoForbiddenFqns("Tautulli & Tracearr importers (ACL)", sourceImporterFiles, forbiddenForSourceImporters)
+        }
+
         test("persistence.model.. has zero Exposed, Ktor, HTTP, webhook, service, or analytics imports") {
             val files = filesInPackageOrSubpackages("$ROOT_PKG.persistence.model")
             val forbidden =

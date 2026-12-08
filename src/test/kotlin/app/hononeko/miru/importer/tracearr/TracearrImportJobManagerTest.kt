@@ -2,6 +2,7 @@ package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
@@ -70,9 +71,12 @@ class TracearrImportJobManagerTest :
             val service =
                 TracearrImporterService(
                     dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(blockingSource) },
-                    mediaServerRepository = ExposedMediaServerRepository(handle),
-                    userRepository = ExposedUserRepository(handle),
-                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                    importPort =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = ExposedMediaServerRepository(handle),
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                        ),
                 )
             val manager =
                 TracearrImportJobManager(
@@ -132,9 +136,12 @@ class TracearrImportJobManagerTest :
                         TracearrDataSourceFactory { _, _ ->
                             Either.Left(MiruError.UpstreamAuthError("tracearr", "bad token", detail = "Invalid Tracearr token"))
                         },
-                    mediaServerRepository = ExposedMediaServerRepository(handle),
-                    userRepository = ExposedUserRepository(handle),
-                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                    importPort =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = ExposedMediaServerRepository(handle),
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                        ),
                 )
             val manager =
                 TracearrImportJobManager(

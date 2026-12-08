@@ -24,6 +24,11 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.CanonicalImportMedia
+import app.hononeko.miru.importer.core.CanonicalImportOptions
+import app.hononeko.miru.importer.core.CanonicalImportRecord
+import app.hononeko.miru.importer.core.LegacyImportKeyResolver
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.ApiKeyRecord
@@ -269,6 +274,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         streamConversionTests { ctx }
         tinyPositivePercentTests { ctx }
         tautulliBatchAndImporterTests { ctx }
+        canonicalImportPortTests { ctx }
         userLibraryAccessTests { ctx }
         scheduledJobRepositoryTests { ctx.handle }
         guardrailAndAuditTests { ctx }
@@ -6621,9 +6627,12 @@ private fun FunSpecRootScope.tautulliBatchAndImporterTests(ctxProvider: () -> Co
                 val dbFile = createMinimalContractTautulliDb(tempDir.resolve("tautulli.db"))
                 val importer =
                     TautulliImporterService(
-                        mediaServerRepository = ctx.servers,
-                        userRepository = ctx.users,
-                        playbackHistoryRepository = ctx.history,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = ctx.servers,
+                                userRepository = ctx.users,
+                                playbackHistoryRepository = ctx.history,
+                            ),
                     )
 
                 val dryRun = importer.import(dbFile, TautulliImportOptions(dryRun = true)).shouldBeRight()
@@ -6647,6 +6656,158 @@ private fun FunSpecRootScope.tautulliBatchAndImporterTests(ctxProvider: () -> Co
             } finally {
                 tempDir.toFile().deleteRecursively()
             }
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.canonicalImportPortTests(ctxProvider: () -> ContractContext) {
+    context("CanonicalHistoryImportPort") {
+        test("enforces idempotency, dryRun parity, legacy keys, and fallback hashes on SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-canon-1", name = "Plex Primary", machineId = "mach-c1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-canon-2", name = "Plex Secondary", machineId = "mach-c2")).shouldBeRight()
+
+            // Seed a legacy Miru 1.x unscoped import key on srv-canon-1 only
+            val legacyUser =
+                ctx.users
+                    .upsert(sampleUser(id = "u-legacy", serverId = "srv-canon-1", externalUserId = "ext-1", username = "alice"))
+                    .shouldBeRight()
+            ctx.history
+                .insertBatchIfAbsentByImportKey(
+                    listOf(
+                        sampleHistory(
+                            id = "legacy-row-1",
+                            serverId = "srv-canon-1",
+                            userId = legacyUser.id,
+                            ratingKey = "rk-1",
+                            startedAtMs = 1_700_000_000_000L,
+                            stoppedAtMs = 1_700_003_600_000L,
+                        ).copy(externalImportKey = "tautulli:legacy-99"),
+                    ),
+                ).shouldBeRight() shouldBe 1
+
+            var invalidations = 0
+            val port =
+                MiruCanonicalHistoryImportPort(
+                    mediaServerRepository = ctx.servers,
+                    userRepository = ctx.users,
+                    playbackHistoryRepository = ctx.history,
+                    onHistoryImported = { invalidations++ },
+                )
+            val legacyResolver =
+                LegacyImportKeyResolver { serverId, scopedKey ->
+                    val prefix = "tautulli:$serverId:"
+                    if (scopedKey.startsWith(prefix)) "tautulli:${scopedKey.removePrefix(prefix)}" else null
+                }
+
+            val canonicalRecords =
+                listOf(
+                    CanonicalImportRecord.Manifest(source = "tautulli", exportedAtMs = 1_700_010_000_000L, sourceServerType = "plex"),
+                    CanonicalImportRecord.User(externalUserId = "ext-1", username = "alice", lastSeenAtMs = 1_700_005_000_000L),
+                    // Matches legacy Miru 1.x key on srv-canon-1, but must import cleanly on srv-canon-2
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = "legacy-99",
+                        userExternalId = "ext-1",
+                        media =
+                            CanonicalImportMedia(
+                                ratingKey = "rk-1",
+                                mediaType = "movie",
+                                title = "Legacy Movie",
+                                durationMs = 3_600_000L,
+                            ),
+                        watchedDurationSec = 3_500,
+                        startedAtMs = 1_700_000_000_000L,
+                        stoppedAtMs = 1_700_003_600_000L,
+                    ),
+                    // Native scoped ID play
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = "new-100",
+                        userExternalId = "ext-1",
+                        media =
+                            CanonicalImportMedia(
+                                ratingKey = "rk-2",
+                                mediaType = "movie",
+                                title = "Fresh Movie",
+                                durationMs = 3_600_000L,
+                            ),
+                        watchedDurationSec = 3_500,
+                        startedAtMs = 1_700_004_000_000L,
+                        stoppedAtMs = 1_700_007_600_000L,
+                    ),
+                    // ID-less play relying on deterministic fallback hash key
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = null,
+                        userExternalId = "ext-1",
+                        media =
+                            CanonicalImportMedia(
+                                ratingKey = "rk-3",
+                                mediaType = "movie",
+                                title = "Hash Movie",
+                                durationMs = 3_600_000L,
+                            ),
+                        watchedDurationSec = 3_500,
+                        startedAtMs = 1_700_008_000_000L,
+                        stoppedAtMs = 1_700_011_600_000L,
+                    ),
+                    // Malformed play (blank title) skipped with warning without failing stream
+                    CanonicalImportRecord.Play(
+                        sourcePlayId = "bad-1",
+                        userExternalId = "ext-1",
+                        media = CanonicalImportMedia(ratingKey = "rk-bad", mediaType = "movie", title = "   "),
+                        startedAtMs = 1_700_012_000_000L,
+                        stoppedAtMs = 1_700_013_000_000L,
+                    ),
+                )
+
+            // Dry-run matches live counts and triggers zero writes or invalidations
+            val dryRun =
+                port
+                    .importRecords(
+                        records = canonicalRecords.asSequence(),
+                        options = CanonicalImportOptions(serverId = "srv-canon-1", dryRun = true, legacyKeyResolver = legacyResolver),
+                    ).shouldBeRight()
+            dryRun.playsImported shouldBe 2
+            dryRun.playsSkippedDuplicate shouldBe 1
+            dryRun.malformedPlays shouldBe 1
+            invalidations shouldBe 0
+            ctx.history.query(HistoryFilter(serverId = "srv-canon-1")).shouldBeRight().totalCount shouldBe 1L
+
+            // First live run commits 2 new plays (new-100 + fallback-hash play), skips legacy-99, invalidates once
+            val firstLive =
+                port
+                    .importRecords(
+                        records = canonicalRecords.asSequence(),
+                        options = CanonicalImportOptions(serverId = "srv-canon-1", dryRun = false, legacyKeyResolver = legacyResolver),
+                    ).shouldBeRight()
+            firstLive.playsImported shouldBe 2
+            firstLive.playsSkippedDuplicate shouldBe 1
+            firstLive.malformedPlays shouldBe 1
+            invalidations shouldBe 1
+            ctx.history.query(HistoryFilter(serverId = "srv-canon-1")).shouldBeRight().totalCount shouldBe 3L
+
+            // Second live run is 100% idempotent (0 new, 3 skipped including fallback hash), no extra invalidation
+            val secondLive =
+                port
+                    .importRecords(
+                        records = canonicalRecords.asSequence(),
+                        options = CanonicalImportOptions(serverId = "srv-canon-1", dryRun = false, legacyKeyResolver = legacyResolver),
+                    ).shouldBeRight()
+            secondLive.playsImported shouldBe 0
+            secondLive.playsSkippedDuplicate shouldBe 3
+            invalidations shouldBe 1
+
+            // Importing the same canonical stream into srv-canon-2 does NOT collide with srv-canon-1's legacy or scoped keys
+            val secondServer =
+                port
+                    .importRecords(
+                        records = canonicalRecords.asSequence(),
+                        options = CanonicalImportOptions(serverId = "srv-canon-2", dryRun = false, legacyKeyResolver = legacyResolver),
+                    ).shouldBeRight()
+            secondServer.playsImported shouldBe 3
+            secondServer.playsSkippedDuplicate shouldBe 0
+            invalidations shouldBe 2
+            ctx.history.query(HistoryFilter(serverId = "srv-canon-2")).shouldBeRight().totalCount shouldBe 3L
         }
     }
 }

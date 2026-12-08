@@ -3,6 +3,7 @@ package app.hononeko.miru.importer
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -59,11 +60,14 @@ private fun createImporterHarness(): ImporterTestHarness {
     val renamedAccounts = mutableListOf<String>()
     val service =
         TautulliImporterService(
-            mediaServerRepository = serverRepo,
-            userRepository = userRepo,
-            playbackHistoryRepository = historyRepo,
-            authAccountRepository = accountRepo,
-            onAccountProfileChanged = { renamedAccounts += it },
+            importPort =
+                MiruCanonicalHistoryImportPort(
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    playbackHistoryRepository = historyRepo,
+                    authAccountRepository = accountRepo,
+                    onAccountProfileChanged = { renamedAccounts += it },
+                ),
         )
     return ImporterTestHarness(
         tempDir = dir,

@@ -1,6 +1,7 @@
 package app.hononeko.miru.importer
 
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -76,9 +77,12 @@ private fun createJobManagerHarness(): JobManagerHarness {
     val historyRepo = ExposedPlaybackHistoryRepository(handle)
     val importer =
         TautulliImporterService(
-            mediaServerRepository = serverRepo,
-            userRepository = userRepo,
-            playbackHistoryRepository = historyRepo,
+            importPort =
+                MiruCanonicalHistoryImportPort(
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    playbackHistoryRepository = historyRepo,
+                ),
         )
     return JobManagerHarness(
         tempDir = tempDir,

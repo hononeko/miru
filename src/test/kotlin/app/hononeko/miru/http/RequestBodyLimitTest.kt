@@ -21,6 +21,7 @@ import app.hononeko.miru.importer.CreateTautulliUploadResponse
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImportReport
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
@@ -177,9 +178,12 @@ private fun createBodyLimitHarness(): BodyLimitHarness {
         )
     val importerService =
         TautulliImporterService(
-            mediaServerRepository = serverRepo,
-            userRepository = userRepo,
-            playbackHistoryRepository = historyRepo,
+            importPort =
+                MiruCanonicalHistoryImportPort(
+                    mediaServerRepository = serverRepo,
+                    userRepository = userRepo,
+                    playbackHistoryRepository = historyRepo,
+                ),
         )
     return BodyLimitHarness(
         tempDir = dir,

@@ -35,6 +35,7 @@ import app.hononeko.miru.analytics.http.OverviewStatsResponse
 import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
@@ -513,7 +514,8 @@ class LeaderElectionCoordinatorTest :
             val registry = MediaServerRegistry(listOf(plex, jellyfin), mediaServerRepo)
             val importManager =
                 TautulliImportJobManager(
-                    tautulliImporterService = TautulliImporterService(mediaServerRepo, userRepo, historyRepo),
+                    tautulliImporterService =
+                        TautulliImporterService(MiruCanonicalHistoryImportPort(mediaServerRepo, userRepo, historyRepo)),
                     stagingDir = stagingDir,
                 )
 
@@ -683,7 +685,8 @@ class LeaderElectionCoordinatorTest :
                 val appRef = AtomicReference<Application?>(null)
                 val importManager =
                     TautulliImportJobManager(
-                        tautulliImporterService = TautulliImporterService(mediaServerRepo, userRepo, historyRepo),
+                        tautulliImporterService =
+                        TautulliImporterService(MiruCanonicalHistoryImportPort(mediaServerRepo, userRepo, historyRepo)),
                         stagingDir = dir.resolve("imports"),
                     )
                 val coordinator =
@@ -747,9 +750,11 @@ class LeaderElectionCoordinatorTest :
                     TautulliImportJobManager(
                         tautulliImporterService =
                             TautulliImporterService(
-                                ExposedMediaServerRepository(handle2),
-                                ExposedUserRepository(handle2),
-                                ExposedPlaybackHistoryRepository(handle2),
+                                MiruCanonicalHistoryImportPort(
+                                    ExposedMediaServerRepository(handle2),
+                                    ExposedUserRepository(handle2),
+                                    ExposedPlaybackHistoryRepository(handle2),
+                                ),
                             ),
                         stagingDir = dir.resolve("imports2"),
                     )

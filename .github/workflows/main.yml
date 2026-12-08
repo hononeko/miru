@@ -145,17 +145,17 @@ jobs:
                   run_helm=true
                   run_docs_check=true
                   ;;
-                src/main/resources/openapi/*)
+                miru-api/src/main/resources/openapi/*)
                   run_docs_check=true
                   run_backend=true
                   run_frontend=true
                   run_e2e=true
                   build_artifacts=true
                   ;;
-                src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
+                miru-*/src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
                   run_backend=true
                   ;;
-                src/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+                miru-*/*|build-logic/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
                   run_docs_check=true
                   run_backend=true
                   run_e2e=true

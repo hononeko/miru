@@ -91,4 +91,4 @@ GET /api/v1/history?decision=direct_stream&decision=transcode&mediaType=movie&pl
 - **`userId` resolution & RBAC:** accepts either a canonical Miru `accountId` or a media-server `users.id` and expands linked accounts across all linked profiles. Non-admin `USER` callers are restricted to their own linked profiles and receive `403 Forbidden` if requesting another user.
 - **`player` & `platform` matching:** deduplicated and matched case-insensitively against normalized player and platform names.
 
-See [`src/main/resources/openapi/openapi.yaml`](../src/main/resources/openapi/openapi.yaml) (`listPlaybackHistory`) for the full request and response schema.
+See [`miru-api/src/main/resources/openapi/openapi.yaml`](../miru-api/src/main/resources/openapi/openapi.yaml) (`listPlaybackHistory`) for the full request and response schema.

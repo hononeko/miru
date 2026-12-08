@@ -1,4 +1,5 @@
 pluginManagement {
+    includeBuild("build-logic")
     repositories {
         // Google's mirror of Maven Central first: Central rate-limits CI runners (HTTP 429), and Gradle moves to the
         // next repository only when one answers "not found", never on an error. Whatever the mirror lacks (plugins
@@ -10,3 +11,11 @@ pluginManagement {
 }
 
 rootProject.name = "miru"
+
+include(
+    ":miru-core",
+    ":miru-analytics",
+    ":miru-persistence",
+    ":miru-api",
+    ":miru-app",
+)

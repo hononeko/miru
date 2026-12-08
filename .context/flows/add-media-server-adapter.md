@@ -2,19 +2,19 @@
 
 Checklist for adding a new media server backend or extending Plex/Jellyfin capabilities.
 Domain map: `domains/media-servers-and-realtime.md`. Reference implementations:
-`src/main/kotlin/app/hononeko/miru/adapter/plex` and `src/main/kotlin/app/hononeko/miru/adapter/jellyfin`.
+`miru-app/src/main/kotlin/app/hononeko/miru/adapter/plex` and `miru-app/src/main/kotlin/app/hononeko/miru/adapter/jellyfin`.
 
 ## 1. Configuration & Packaging
 
 | Step | Files | Notes |
 |---|---|---|
-| Typed config | `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `src/main/resources/application.conf` | Add `<Server>Config` (redact token/API key in `toString()`), parse in `AppConfigLoader`, validate URL + credential pairs |
+| Typed config | `miru-core/src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `miru-app/src/main/resources/application.conf` | Add `<Server>Config` (redact token/API key in `toString()`), parse in `AppConfigLoader`, validate URL + credential pairs |
 | Docs & env example | `docs/environment-variables.md`, `.env.example` | Document every env var and default |
 | Helm chart | `charts/miru/values.yaml`, `charts/miru/values.schema.json`, `charts/miru/templates/configmap.yaml`, `charts/miru/templates/secret.yaml`, `charts/miru/templates/_helpers.tpl` | Wire env vars, secret keys, and `existingSecret` conflict guards |
 
 ## 2. Adapter, Realtime Listener & Runtime Manager
 
-Create a package under `src/main/kotlin/app/hononeko/miru/adapter/<type>/`:
+Create a package under `miru-app/src/main/kotlin/app/hononeko/miru/adapter/<type>/`:
 
 | Component | Contract / Reference |
 |---|---|
@@ -42,9 +42,9 @@ Create a package under `src/main/kotlin/app/hononeko/miru/adapter/<type>/`:
 
 | Test File | What to Add |
 |---|---|
-| `src/test/kotlin/app/hononeko/miru/adapter/MediaServerAdapterContractTest.kt` | Add a `MediaServerAdapterContractSpec.Harness` verifying health, sessions, users, libraries, details, artwork, termination, and token redaction |
-| `src/test/kotlin/app/hononeko/miru/adapter/MediaServerRegistryAndMultiServerTest.kt` | Multi-server routing, status, and event merging |
-| `src/test/kotlin/app/hononeko/miru/adapter/MediaServerDisconnectAndRemoveTest.kt` | Disconnect (keep history) vs permanent delete |
+| `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerAdapterContractTest.kt` | Add a `MediaServerAdapterContractSpec.Harness` verifying health, sessions, users, libraries, details, artwork, termination, and token redaction |
+| `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerRegistryAndMultiServerTest.kt` | Multi-server routing, status, and event merging |
+| `miru-app/src/test/kotlin/app/hononeko/miru/adapter/MediaServerDisconnectAndRemoveTest.kt` | Disconnect (keep history) vs permanent delete |
 | `web/e2e/helpers/` + `web/e2e/multi-server.spec.ts` | Mock upstream HTTP/WS server + E2E coverage if user-facing UI changed |
 
 ## 5. Keep Context in Sync

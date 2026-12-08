@@ -87,27 +87,27 @@ jobs:
                 helm=true
                 docs_check=true
                 ;;
-              src/main/resources/openapi/*)
+              miru-api/src/main/resources/openapi/*)
                 docs_check=true
                 backend=true
                 frontend=true
                 e2e=true
                 image=true
                 ;;
-              src/test/*)
+              miru-*/src/test/*)
                 backend=true
                 ;;
-              src/*)
-                docs_check=true
-                backend=true
-                e2e=true
-                image=true
-                ;;
-              build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+              miru-*/build.gradle.kts|build-logic/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
                 backend=true
                 e2e=true
                 image=true
                 multi_arch=true
+                ;;
+              miru-*/*)
+                docs_check=true
+                backend=true
+                e2e=true
+                image=true
                 ;;
               config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
                 backend=true

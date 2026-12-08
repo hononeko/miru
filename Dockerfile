@@ -22,15 +22,25 @@ WORKDIR /src
 # anything (Maven Central rate-limits CI runners that download on every build).
 COPY gradlew settings.gradle.kts build.gradle.kts gradle.properties .java-version ./
 COPY gradle/ gradle/
+COPY build-logic/ build-logic/
+COPY miru-core/build.gradle.kts miru-core/
+COPY miru-analytics/build.gradle.kts miru-analytics/
+COPY miru-persistence/build.gradle.kts miru-persistence/
+COPY miru-api/build.gradle.kts miru-api/
+COPY miru-app/build.gradle.kts miru-app/
 RUN ./gradlew --no-daemon --quiet downloadDependencies
 
 # Only main sources: test and detekt config changes keep this layer and the build cached
-COPY src/main/ src/main/
+COPY miru-core/src/main/ miru-core/src/main/
+COPY miru-analytics/src/main/ miru-analytics/src/main/
+COPY miru-persistence/src/main/ miru-persistence/src/main/
+COPY miru-api/src/main/ miru-api/src/main/
+COPY miru-app/src/main/ miru-app/src/main/
 # Keep only the jar: deleting the build output and the Gradle caches it filled in the same RUN keeps them out of the
 # layer, which the GitHub Actions layer cache exports on every source change
-RUN ./gradlew --no-daemon shadowJar \
-    && mv build/libs/miru-all.jar /miru-all.jar \
-    && rm -rf build /root/.gradle
+RUN ./gradlew --no-daemon :miru-app:shadowJar \
+    && mv miru-app/build/libs/miru-all.jar /miru-all.jar \
+    && rm -rf build miru-*/build build-logic/build /root/.gradle
 
 # Optional CI fast path: when CI has already built the platform-independent fat JAR and static PWA
 # once in an upstream job, it places them under .ci-prebuilt/ and passes WEB_STAGE=prebuilt-web

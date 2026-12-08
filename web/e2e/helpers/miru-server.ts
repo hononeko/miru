@@ -12,7 +12,7 @@ import type { MockPlexServer } from './mock-plex';
 const currentDir = path.dirname(fileURLToPath(import.meta.url));
 const webDir = path.resolve(currentDir, '../..');
 const repoRoot = path.resolve(webDir, '..');
-const defaultJarPath = path.join(repoRoot, 'build', 'libs', 'miru-all.jar');
+const defaultJarPath = path.join(repoRoot, 'miru-app', 'build', 'libs', 'miru-all.jar');
 const defaultStaticWebDir = path.join(webDir, 'build');
 
 export const E2E_ADMIN_USERNAME = 'admin';

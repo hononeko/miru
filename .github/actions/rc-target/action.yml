@@ -37,7 +37,17 @@ runs:
       run: |
         set -euo pipefail
         releasable_paths=(
-          src/main
+          miru-core/src/main
+          miru-analytics/src/main
+          miru-persistence/src/main
+          miru-api/src/main
+          miru-app/src/main
+          miru-core/build.gradle.kts
+          miru-analytics/build.gradle.kts
+          miru-persistence/build.gradle.kts
+          miru-api/build.gradle.kts
+          miru-app/build.gradle.kts
+          build-logic
           web
           Dockerfile
           .dockerignore

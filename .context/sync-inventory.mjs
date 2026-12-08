@@ -12,13 +12,14 @@ import process from 'node:process';
 
 const CONTEXT_DIR = '.context';
 const AGENTS_FILE = 'AGENTS.md';
-const KOTLIN_ROOT = 'src/main/kotlin/app/hononeko/miru';
-const HTTP_DIR = `${KOTLIN_ROOT}/http`;
-const SERVICE_DIR = `${KOTLIN_ROOT}/service`;
-const TABLE_DIR = `${KOTLIN_ROOT}/persistence/table`;
-const REPO_DIR = `${KOTLIN_ROOT}/persistence/repository`;
-const SQLITE_MIG_DIR = 'src/main/resources/db/migration/sqlite';
-const POSTGRES_MIG_DIR = 'src/main/resources/db/migration/postgres';
+const BACKEND_MODULES = ['miru-core', 'miru-analytics', 'miru-persistence', 'miru-api', 'miru-app'];
+const KOTLIN_ROOTS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru`);
+const HTTP_DIR = 'miru-api/src/main/kotlin/app/hononeko/miru/http';
+const SERVICE_DIRS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru/service`);
+const TABLE_DIR = 'miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/table';
+const REPO_DIRS = BACKEND_MODULES.map((m) => `${m}/src/main/kotlin/app/hononeko/miru/persistence/repository`);
+const SQLITE_MIG_DIR = 'miru-persistence/src/main/resources/db/migration/sqlite';
+const POSTGRES_MIG_DIR = 'miru-persistence/src/main/resources/db/migration/postgres';
 const WEB_ROUTES_DIR = 'web/src/routes';
 const WEB_STORES_DIR = 'web/src/lib/stores';
 const HELM_TEMPLATES_DIR = 'charts/miru/templates';
@@ -27,6 +28,12 @@ const MAX_LINES = 150;
 
 const PATH_PREFIXES = [
 	'src/',
+	'miru-core/',
+	'miru-analytics/',
+	'miru-persistence/',
+	'miru-api/',
+	'miru-app/',
+	'build-logic/',
 	'web/',
 	'charts/',
 	'docs/',
@@ -40,7 +47,7 @@ const PATH_PREFIXES = [
 const CONTEXT_REL_PREFIXES = ['domains/', 'flows/'];
 
 // Build outputs referenced in prose that do not exist on a clean checkout.
-const IGNORED_BUILD_PATHS = new Set(['web/build']);
+const IGNORED_BUILD_PATHS = new Set(['web/build', 'miru-app/build/libs/miru-all.jar']);
 
 const DIGEST_RE = /sha256:[0-9a-f]{12,}/i;
 const VERSION_TAG_RE = /[A-Za-z0-9_/-]:v?\d+\.\d+\.\d+/;
@@ -105,11 +112,11 @@ function walkFiles(dir, predicate = () => true) {
 }
 
 function discoverInventory() {
-	const ktFiles = walkFiles(KOTLIN_ROOT, (_rel, name) => name.endsWith('.kt'));
+	const ktFiles = KOTLIN_ROOTS.flatMap((root) => walkFiles(root, (_rel, name) => name.endsWith('.kt'))).sort();
 	const packages = [...new Set(ktFiles.map((f) => toPosix(path.dirname(f))))].sort();
 
 	const routes = walkFiles(HTTP_DIR, (_rel, name) => name.endsWith('Routes.kt'));
-	const services = walkFiles(SERVICE_DIR, (_rel, name) => name.endsWith('.kt'));
+	const services = SERVICE_DIRS.flatMap((dir) => walkFiles(dir, (_rel, name) => name.endsWith('.kt'))).sort();
 
 	const tables = [];
 	for (const tableFile of walkFiles(TABLE_DIR, (_rel, name) => name.endsWith('.kt'))) {
@@ -124,7 +131,7 @@ function discoverInventory() {
 	}
 	tables.sort((a, b) => a.sqlName.localeCompare(b.sqlName));
 
-	const repositories = walkFiles(REPO_DIR, (_rel, name) => name.endsWith('Repository.kt'));
+	const repositories = REPO_DIRS.flatMap((dir) => walkFiles(dir, (_rel, name) => name.endsWith('Repository.kt'))).sort();
 
 	const sqliteMigrations = walkFiles(SQLITE_MIG_DIR, (_rel, name) => name.endsWith('.sql')).map((f) =>
 		path.basename(f)
@@ -401,8 +408,9 @@ function runCheck(inv) {
 	return 0;
 }
 
-if (!fs.existsSync(KOTLIN_ROOT)) {
-	console.error(`ERROR: run from the repository root (missing ${KOTLIN_ROOT})`);
+const missingRoots = KOTLIN_ROOTS.filter((root) => !fs.existsSync(root));
+if (missingRoots.length > 0) {
+	console.error(`ERROR: run from the repository root (missing ${missingRoots.join(', ')})`);
 	process.exit(2);
 }
 

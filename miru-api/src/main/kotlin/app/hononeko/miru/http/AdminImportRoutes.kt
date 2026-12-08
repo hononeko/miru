@@ -1,0 +1,485 @@
+package app.hononeko.miru.http
+
+import app.hononeko.miru.auth.AdminProbeRateLimiter
+import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.CreateTautulliUploadRequest
+import app.hononeko.miru.importer.DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.importer.RunTautulliImportRequest
+import app.hononeko.miru.importer.TautulliDirectImporter
+import app.hononeko.miru.importer.TautulliImportJobPort
+import app.hononeko.miru.importer.TautulliImportOptions
+import app.hononeko.miru.importer.tracearr.InspectTracearrRequest
+import app.hononeko.miru.importer.tracearr.StartTracearrImportRequest
+import app.hononeko.miru.importer.tracearr.TracearrImportJobPort
+import app.hononeko.miru.leadership.LeadershipState
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import io.ktor.http.ContentType
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
+import io.ktor.http.content.MultiPartData
+import io.ktor.http.content.PartData
+import io.ktor.server.request.contentLength
+import io.ktor.server.request.contentType
+import io.ktor.server.request.receive
+import io.ktor.server.request.receiveChannel
+import io.ktor.server.request.receiveMultipart
+import io.ktor.server.response.respond
+import io.ktor.server.routing.Route
+import io.ktor.server.routing.delete
+import io.ktor.server.routing.get
+import io.ktor.server.routing.post
+import io.ktor.server.routing.put
+import io.ktor.server.routing.route
+import io.ktor.utils.io.readAvailable
+import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.util.Locale
+
+/** Largest Tautulli database the admin import endpoint accepts. */
+const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
+
+/**
+ * Headroom above the file limit for Ktor's own multipart limit. It covers boundaries, part headers,
+ * and the small form fields, and also the parser reading ahead of the file copy: Ktor's limit must
+ * never trip before Miru's own check, because its failure surfaces as an unhandled 500.
+ */
+const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
+private const val STREAM_BUFFER_SIZE = 16 * 1024
+private const val BYTES_PER_MIB = 1024.0 * 1024.0
+
+@Suppress("LongMethod", "LongParameterList")
+fun Route.adminImportRoutes(
+    tautulliImporterService: TautulliDirectImporter? = null,
+    watchedThresholdPercent: Int = DEFAULT_TAUTULLI_WATCHED_THRESHOLD_PERCENT,
+    maxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
+    tautulliImportJobManager: TautulliImportJobPort? = null,
+    tracearrImportJobManager: TracearrImportJobPort? = null,
+    probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    tempDir: Path? = null,
+) {
+    requireAdmin {
+        route("/api/v1/admin/imports") {
+            if (tautulliImporterService != null) {
+                post("/tautulli") {
+                val query = call.request.queryParameters
+                val queryDryRun =
+                    parseOptionalBoolean(query, "dryRun").fold(
+                        ifLeft = {
+                            call.respondError(it)
+                            return@post
+                        },
+                        ifRight = { it },
+                    )
+                val queryServerId = query["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+
+                if (!call.request.contentType().match(ContentType.MultiPart.FormData)) {
+                    call.respondError(
+                        MiruError.ValidationError("Request must be multipart/form-data with a 'file' part"),
+                    )
+                    return@post
+                }
+
+                // Ktor's multipart limit (50 MiB by default) must stay looser than Miru's file limit.
+                val requestLimit = maxUploadBytes + MULTIPART_OVERHEAD_BYTES
+                val declaredLength = call.request.contentLength()
+                if (declaredLength != null && declaredLength > requestLimit) {
+                    call.respondError(tautulliUploadTooLarge(maxUploadBytes, receivedBytes = declaredLength))
+                    return@post
+                }
+
+                var tempFile: Path? = null
+                try {
+                    val upload =
+                        readMultipartUpload(
+                            multipart = call.receiveMultipart(formFieldLimit = requestLimit),
+                            maxUploadBytes = maxUploadBytes,
+                        ) {
+                            val created =
+                                if (tempDir != null) {
+                                    Files.createDirectories(tempDir)
+                                    Files.createTempFile(tempDir, "miru-tautulli-", ".db")
+                                } else {
+                                    Files.createTempFile("miru-tautulli-", ".db")
+                                }
+                            created.also { tempFile = it }
+                        }
+                    val result =
+                        either {
+                            val parsedUpload = upload.bind()
+                            val effectiveDryRun = queryDryRun ?: parsedUpload.formDryRun ?: false
+                            val effectiveServerId = queryServerId ?: parsedUpload.formServerId
+                            tautulliImporterService
+                                .import(
+                                    file = parsedUpload.file,
+                                    options =
+                                        TautulliImportOptions(
+                                            dryRun = effectiveDryRun,
+                                            serverId = effectiveServerId,
+                                            watchedThresholdPercent = watchedThresholdPercent,
+                                        ),
+                                ).bind()
+                        }
+                    call.respondEither(result)
+                } finally {
+                    tempFile?.let { path ->
+                        runCatching { Files.deleteIfExists(path) }
+                    }
+                }
+            }
+            }
+
+            if (tautulliImportJobManager != null) {
+                leaderOnly(
+                    leadershipState = leadershipState,
+                    detail = "Staged Tautulli imports are temporarily unavailable while this instance is standing by " +
+                        "during a rolling update; please retry shortly.",
+                ) {
+                    tautulliChunkedImportRoutes(tautulliImportJobManager)
+                }
+            }
+
+            if (tracearrImportJobManager != null) {
+                tracearrImportRoutes(
+                    jobManager = tracearrImportJobManager,
+                    probeRateLimiter = probeRateLimiter,
+                    leadershipState = leadershipState,
+                )
+            }
+        }
+    }
+}
+
+private fun Route.tracearrImportRoutes(
+    jobManager: TracearrImportJobPort,
+    probeRateLimiter: AdminProbeRateLimiter,
+    leadershipState: LeadershipState,
+) {
+    route("/tracearr") {
+        post("/inspect") {
+            val request = call.receive<InspectTracearrRequest>()
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    probeRateLimiter.checkAndRecord("tracearr-inspect", principal.accountId).bind()
+                    jobManager.inspect(request).bind()
+                }
+            call.respondEither(result)
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Tracearr import jobs are temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            post("/jobs") {
+                val request = call.receive<StartTracearrImportRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        probeRateLimiter.checkAndRecord("tracearr-job", principal.accountId).bind()
+                        jobManager.startJob(request).bind()
+                    }
+                call.respondEither(result, HttpStatusCode.Accepted)
+            }
+
+            get("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@get
+                }
+                call.respondEither(jobManager.getJob(jobId))
+            }
+
+            delete("/jobs/{jobId}") {
+                val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+                if (jobId == null) {
+                    call.respondError(
+                        MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                    )
+                    return@delete
+                }
+                jobManager.cancelOrDeleteJob(jobId).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
+                )
+            }
+        }
+    }
+}
+
+private fun Route.tautulliChunkedImportRoutes(jobManager: TautulliImportJobPort) {
+    route("/tautulli") {
+        post("/uploads") {
+            val request = call.receive<CreateTautulliUploadRequest>()
+            val result =
+                jobManager.createUpload(
+                    fileName = request.fileName,
+                    contentEncoding = request.contentEncoding,
+                    totalSizeBytes = request.totalSizeBytes,
+                )
+            call.respondEither(result, HttpStatusCode.Created)
+        }
+
+        put("/uploads/{uploadId}/chunks/{index}") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@put
+            }
+            val chunkIndex = call.parameters["index"]?.toIntOrNull()
+            if (chunkIndex == null || chunkIndex < 0) {
+                call.respondError(
+                    MiruError.ValidationError(
+                        "Chunk index must be a non-negative integer",
+                        fieldErrors = mapOf("index" to "must be a non-negative integer"),
+                    ),
+                )
+                return@put
+            }
+            val result =
+                jobManager.appendChunk(
+                    uploadId = uploadId,
+                    chunkIndex = chunkIndex,
+                    channel = call.receiveChannel(),
+                    declaredLength = call.request.contentLength(),
+                )
+            call.respondEither(result)
+        }
+
+        post("/uploads/{uploadId}/finalize") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@post
+            }
+            call.respondEither(jobManager.finalizeUpload(uploadId))
+        }
+
+        delete("/uploads/{uploadId}") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@delete
+            }
+            jobManager.deleteUpload(uploadId).fold(
+                ifLeft = { call.respondError(it) },
+                ifRight = { call.respond(HttpStatusCode.NoContent) },
+            )
+        }
+
+        post("/uploads/{uploadId}/run") {
+            val uploadId = call.parameters["uploadId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (uploadId == null) {
+                call.respondError(
+                    MiruError.ValidationError("uploadId is required", fieldErrors = mapOf("uploadId" to "is required")),
+                )
+                return@post
+            }
+            val request = call.receive<RunTautulliImportRequest>()
+            val result =
+                jobManager.startJob(
+                    uploadId = uploadId,
+                    dryRun = request.dryRun,
+                    serverId = request.serverId,
+                )
+            call.respondEither(result, HttpStatusCode.Accepted)
+        }
+
+        get("/jobs/{jobId}") {
+            val jobId = call.parameters["jobId"]?.trim()?.takeIf { it.isNotEmpty() }
+            if (jobId == null) {
+                call.respondError(
+                    MiruError.ValidationError("jobId is required", fieldErrors = mapOf("jobId" to "is required")),
+                )
+                return@get
+            }
+            call.respondEither(jobManager.getJob(jobId))
+        }
+    }
+}
+
+/** The 413 returned when a Tautulli database is larger than [maxBytes]. */
+fun tautulliUploadTooLarge(
+    maxBytes: Long,
+    receivedBytes: Long? = null,
+): MiruError.PayloadTooLarge {
+    val limit = formatBinarySize(maxBytes)
+    val received =
+        if (receivedBytes != null) {
+            "is about ${formatMebibytes(receivedBytes)}"
+        } else {
+            "is larger than $limit"
+        }
+    return MiruError.PayloadTooLarge(
+        maxBytes = maxBytes,
+        field = "file",
+        message =
+            "The Tautulli database upload $received, which exceeds the maximum upload size of $limit. " +
+                "SQLite keeps the space of deleted rows until a VACUUM, so run VACUUM on a copy of " +
+                "tautulli.db (or prune its history) and upload the smaller copy.",
+    )
+}
+
+private fun formatMebibytes(bytes: Long): String = String.format(Locale.ROOT, "%.1f MiB", bytes / BYTES_PER_MIB)
+
+private data class ParsedMultipartUpload(
+    val file: Path,
+    val formDryRun: Boolean?,
+    val formServerId: String?,
+)
+
+/**
+ * Reads the multipart body part by part. It stops at a size error, so that an oversized file is not
+ * drained to its end before Miru answers.
+ */
+@Suppress("CyclomaticComplexMethod", "NestedBlockDepth", "LongMethod")
+private suspend fun readMultipartUpload(
+    multipart: MultiPartData,
+    maxUploadBytes: Long,
+    tempFileSupplier: () -> Path,
+): Either<MiruError, ParsedMultipartUpload> {
+    var tempFile: Path? = null
+    var bytesWritten = 0L
+    var hasFilePart = false
+    var formDryRun: Boolean? = null
+    var formServerId: String? = null
+    var uploadError: MiruError? = null
+
+    try {
+        // Other errors still read (and discard) the remaining parts, so the client can finish sending.
+        while (uploadError !is MiruError.PayloadTooLarge) {
+            val part = multipart.readPart() ?: break
+            try {
+                if (uploadError != null) continue
+                when (part) {
+                    is PartData.FileItem -> {
+                        if (part.name == "file" && !hasFilePart) {
+                            hasFilePart = true
+                            val target = tempFileSupplier()
+                            tempFile = target
+                            copyPartWithLimit(part, target, maxUploadBytes).fold(
+                                ifLeft = { uploadError = it },
+                                ifRight = { bytesWritten = it },
+                            )
+                        }
+                    }
+
+                    is PartData.FormItem -> {
+                        when (part.name) {
+                            "dryRun" -> {
+                                parseBooleanString(part.value, "dryRun").fold(
+                                    ifLeft = { uploadError = it },
+                                    ifRight = { formDryRun = it },
+                                )
+                            }
+
+                            "serverId" -> {
+                                formServerId = part.value.trim().takeIf { it.isNotEmpty() }
+                            }
+                        }
+                    }
+
+                    else -> Unit
+                }
+            } finally {
+                part.release()
+            }
+        }
+    } catch (e: IOException) {
+        uploadError = multipartLimitError(e, maxUploadBytes) ?: throw e
+    }
+
+    return either {
+        uploadError?.let { raise(it) }
+        val file = tempFile
+        ensure(hasFilePart && file != null && bytesWritten > 0L) {
+            MiruError.ValidationError(
+                message = "Missing or empty 'file' part in multipart upload",
+                fieldErrors = mapOf("file" to "is required and must not be empty"),
+            )
+        }
+        ParsedMultipartUpload(
+            file = file,
+            formDryRun = formDryRun,
+            formServerId = formServerId,
+        )
+    }
+}
+
+/**
+ * The 413 for an [IOException] that Ktor's multipart parser throws once a part exceeds
+ * `formFieldLimit`, or null for any other failure, which must stay a 500.
+ */
+fun multipartLimitError(
+    error: IOException,
+    maxUploadBytes: Long,
+): MiruError.PayloadTooLarge? {
+    val limitExceeded =
+        generateSequence<Throwable>(error) { it.cause }.any { cause ->
+            val message = cause.message.orEmpty()
+            message.contains("limit", ignoreCase = true) && message.contains("exceeded", ignoreCase = true)
+        }
+    return if (limitExceeded) tautulliUploadTooLarge(maxUploadBytes) else null
+}
+
+private suspend fun copyPartWithLimit(
+    part: PartData.FileItem,
+    target: Path,
+    maxUploadBytes: Long,
+): Either<MiruError, Long> =
+    either {
+        var totalBytes = 0L
+        val buffer = ByteArray(STREAM_BUFFER_SIZE)
+        val channel = part.provider()
+
+        Files.newOutputStream(target).use { output ->
+            while (!channel.isClosedForRead) {
+                val read = channel.readAvailable(buffer, 0, buffer.size)
+                if (read < 0) break
+                if (read == 0) continue
+                totalBytes += read
+                ensure(totalBytes <= maxUploadBytes) { tautulliUploadTooLarge(maxUploadBytes) }
+                output.write(buffer, 0, read)
+            }
+        }
+        totalBytes
+    }
+
+private fun parseOptionalBoolean(
+    params: Parameters,
+    name: String,
+): Either<MiruError.ValidationError, Boolean?> {
+    val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return Either.Right(null)
+    return parseBooleanString(raw, name).map { it }
+}
+
+private fun parseBooleanString(
+    raw: String,
+    name: String,
+): Either<MiruError.ValidationError, Boolean> =
+    when (raw.trim().lowercase()) {
+        "true" -> Either.Right(true)
+        "false" -> Either.Right(false)
+        else ->
+            Either.Left(
+                MiruError.ValidationError(
+                    message = "Invalid parameter '$name'",
+                    fieldErrors = mapOf(name to "must be 'true' or 'false'"),
+                ),
+            )
+    }

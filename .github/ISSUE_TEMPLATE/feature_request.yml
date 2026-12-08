@@ -1,0 +1,60 @@
+name: Feature request
+description: Suggest a new feature, integration, or improvement for Miru
+labels: ["enhancement"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for suggesting an improvement! Please search [existing issues](https://github.com/hononeko/miru/issues) first to see if this has already been proposed.
+
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      description: Which part(s) of Miru does this request relate to?
+      multiple: true
+      options:
+        - Live activity & real-time sync
+        - Playback history & filtering
+        - Statistics & library analytics
+        - Media server integration (Plex / Jellyfin)
+        - Auth, RBAC & security
+        - API, webhooks & Tautulli compatibility
+        - Web UI / PWA
+        - Deployment (Docker / Helm / Metrics)
+        - Other
+    validations:
+      required: false
+
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or use case
+      description: Describe the problem you are trying to solve or the workflow that is missing today.
+      placeholder: I'm trying to ... but currently ...
+    validations:
+      required: true
+
+  - type: textarea
+    id: solution
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, UI, API, or configuration you would like to see.
+    validations:
+      required: true
+
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Any workarounds or alternative designs you've considered.
+    validations:
+      required: false
+
+  - type: textarea
+    id: context
+    attributes:
+      label: Additional context
+      description: Screenshots, mockups, upstream API references, or integration notes (e.g., Kometa, Seerr, Grafana).
+    validations:
+      required: false

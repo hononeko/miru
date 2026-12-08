@@ -1,0 +1,953 @@
+package app.hononeko.miru.adapter.silo
+
+import app.hononeko.miru.adapter.ActiveStreamSnapshot
+import app.hononeko.miru.adapter.ArtworkData
+import app.hononeko.miru.adapter.ArtworkFetchOptions
+import app.hononeko.miru.adapter.LibraryItemInfo
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibraryItemsPage
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaType
+import app.hononeko.miru.adapter.MediaUser
+import app.hononeko.miru.adapter.MediaUserLibraryAccess
+import app.hononeko.miru.adapter.MediaUserRoster
+import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.http.MAX_ARTWORK_DIMENSION
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.ServerOriginGuard
+import app.hononeko.miru.adapter.http.ServerOriginViolationException
+import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
+import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.error.MiruError
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import arrow.core.right
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.HttpClientEngine
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.plugins.ResponseException
+import io.ktor.client.plugins.contentnegotiation.ContentNegotiation
+import io.ktor.client.request.HttpRequestBuilder
+import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.prepareRequest
+import io.ktor.client.request.request
+import io.ktor.client.request.setBody
+import io.ktor.client.statement.HttpResponse
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpMethod
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
+import io.ktor.http.isSuccess
+import io.ktor.serialization.kotlinx.json.json
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.serialization.SerializationException
+import org.slf4j.LoggerFactory
+import java.net.URLDecoder
+import java.net.URLEncoder
+import java.nio.charset.StandardCharsets
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+
+private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
+private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
+private const val SILO_MAX_PAGE_LIMIT = 200
+private const val MAX_CURSOR_PAGES = 500
+private const val MAX_CURSOR_CACHE_ENTRIES = 64
+private const val MAX_SESSION_ID_LENGTH = 256
+private const val MAX_TERMINATE_REASON_LENGTH = 500
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+private const val ARTWORK_ACCEPT_HEADER = "image/jpeg, image/png, image/webp, image/*;q=0.8"
+private const val ARTWORK_WEBP_ACCEPT_HEADER = "image/webp, image/jpeg, image/png, image/*;q=0.8"
+private const val DEFAULT_ARTWORK_CONTENT_TYPE = "image/jpeg"
+private const val ITEM_POSTERS_PREFIX = "/api/v2/item-posters/"
+
+internal fun siloAllowedRestOrigins(baseUrl: String): Set<ServerOrigin> =
+    setOfNotNull(ServerOrigin.fromHttpUrl(baseUrl))
+
+fun createSiloHttpClient(
+    engine: HttpClientEngine? = null,
+    requestTimeoutMs: Long = DEFAULT_REQUEST_TIMEOUT_MS,
+    connectTimeoutMs: Long = DEFAULT_CONNECT_TIMEOUT_MS,
+    allowedOrigins: Set<ServerOrigin>? = null,
+): HttpClient =
+    createHardenedMediaServerHttpClient(
+        engine = engine,
+        connectTimeoutMs = connectTimeoutMs,
+    ) {
+        expectSuccess = false
+        followRedirects = false
+        if (allowedOrigins != null) {
+            install(ServerOriginGuard) {
+                this.allowedOrigins = allowedOrigins
+            }
+        }
+        install(ContentNegotiation) {
+            json(MiruJson)
+        }
+        install(HttpTimeout) {
+            requestTimeoutMillis = requestTimeoutMs
+            connectTimeoutMillis = connectTimeoutMs
+        }
+    }
+
+private fun mapSiloErrorStatus(
+    status: HttpStatusCode,
+    operation: String,
+    notFoundResource: String,
+    notFoundId: String?,
+): MiruError =
+    when (status) {
+        HttpStatusCode.Unauthorized,
+        HttpStatusCode.Forbidden,
+        ->
+            MiruError.UpstreamAuthError(
+                provider = SiloMediaServerAdapter.PROVIDER_NAME,
+                message = "Silo rejected authentication during $operation (HTTP ${status.value})",
+            )
+
+        HttpStatusCode.NotFound ->
+            MiruError.NotFound(
+                resource = notFoundResource,
+                id = notFoundId,
+            )
+
+        else ->
+            MiruError.UpstreamUnavailable(
+                provider = SiloMediaServerAdapter.PROVIDER_NAME,
+                message = "Silo returned HTTP ${status.value} during $operation",
+            )
+    }
+
+/**
+ * [MediaServerAdapter] implementation targeting Silo's native `/api/v2` API contract.
+ *
+ * Compatible with both unscoped administrator API keys and least-privilege scoped monitoring keys
+ * (`admin:monitor:read`, plus optional `admin:sessions:control` for stream termination).
+ */
+@Suppress("TooManyFunctions")
+class SiloMediaServerAdapter(
+    private val config: SiloConfig,
+    private val httpClient: HttpClient = createSiloHttpClient(),
+    private val eventSource: Flow<MediaServerEvent> = emptyFlow(),
+) : MediaServerAdapter {
+    override val serverType: String = PROVIDER_NAME
+
+    private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
+    private val baseUrl: String = config.baseUrl.trimEnd('/')
+    private val allowedOrigins: Set<ServerOrigin> = siloAllowedRestOrigins(baseUrl)
+    private val authHeaderValue: String = "Bearer ${config.apiKey}"
+
+    private data class CursorCacheKey(
+        val sectionKey: String,
+        val siloType: String?,
+        val limit: Int,
+    )
+
+    private data class CursorCheckpoint(
+        val nextOffset: Int,
+        val cursor: String,
+    )
+
+    private val catalogCursors = ConcurrentHashMap<CursorCacheKey, CursorCheckpoint>()
+    private val sectionTitleById = ConcurrentHashMap<String, String>()
+
+    override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
+        either {
+            // Verify administrator / monitoring API key first so invalid credentials fail fast with 401/403.
+            executeJsonGet<SiloServerStatusDto>(
+                url = "$baseUrl/api/v2/admin/server/status",
+                operation = "check server health",
+                notFoundResource = "Silo server status",
+            ).bind()
+
+            val identity =
+                executeJsonGet<SiloServerIdentityDto>(
+                    url = "$baseUrl/api/v2/system/identity",
+                    operation = "fetch server identity",
+                    notFoundResource = "Silo server identity",
+                ).bind()
+
+            val info =
+                executeJsonGet<SiloSystemInfoDto>(
+                    url = "$baseUrl/api/v2/system/info",
+                    operation = "fetch system info",
+                    notFoundResource = "Silo system info",
+                ).bind()
+
+            val branding =
+                executeJsonGet<SiloBrandingDto>(
+                    url = "$baseUrl/api/v2/theme/branding",
+                    operation = "fetch server branding",
+                    notFoundResource = "Silo branding",
+                ).getOrNull()
+
+            SiloMapper.mapServerIdentity(identity = identity, info = info, branding = branding)
+        }
+
+    override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
+        either {
+            val all = mutableListOf<SiloAdminSessionDto>()
+            var cursor: String? = null
+            var pages = 0
+            while (pages < MAX_CURSOR_PAGES) {
+                pages++
+                val page =
+                    executeJsonGet<SiloSessionCollectionDto>(
+                        url = "$baseUrl/api/v2/admin/sessions",
+                        operation = "fetch active sessions",
+                        notFoundResource = "Silo sessions",
+                    ) {
+                        parameter("limit", SILO_MAX_PAGE_LIMIT)
+                        if (cursor != null) {
+                            parameter("cursor", cursor)
+                        }
+                    }.bind()
+                all += page.items
+                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
+                if (page.page?.hasMore != true || nextCursor == null || nextCursor == cursor) {
+                    break
+                }
+                cursor = nextCursor
+            }
+            SiloMapper.mapSessions(all)
+        }
+
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> =
+        either {
+            val (users, profilesByUserId) = fetchUsersWithProfiles().bind()
+            SiloMapper.mapUsersAndProfiles(users, profilesByUserId)
+        }
+
+    override suspend fun fetchUserRoster(): Either<MiruError, MediaUserRoster> =
+        fetchUsers().map { users -> MediaUserRoster(users = users, complete = true) }
+
+    override suspend fun fetchUserLibraryAccess(): Either<MiruError, List<MediaUserLibraryAccess>> =
+        either {
+            val (users, profilesByUserId) = fetchUsersWithProfiles().bind()
+            SiloMapper.mapUserLibraryAccess(users, profilesByUserId)
+        }
+
+    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
+        either {
+            val primary =
+                executeJsonGet<SiloLibraryCollectionDto>(
+                    url = "$baseUrl/api/v2/libraries",
+                    operation = "fetch library sections",
+                    notFoundResource = "Silo libraries",
+                )
+            val sections =
+                primary.fold(
+                    ifLeft = { err ->
+                        // Scoped `admin:monitor:read` keys cannot read `/api/v2/libraries`, so fall back to
+                        // `/api/v2/admin/insights/library`, which is admitted by `admin:monitor:read`.
+                        if (err is MiruError.UpstreamAuthError && err.message.contains("403")) {
+                            val insights =
+                                executeJsonGet<SiloLibraryInsightsDto>(
+                                    url = "$baseUrl/api/v2/admin/insights/library",
+                                    operation = "fetch library insights",
+                                    notFoundResource = "Silo library insights",
+                                ).bind()
+                            SiloMapper.mapLibrarySectionsFromInsights(insights)
+                        } else {
+                            raise(err)
+                        }
+                    },
+                    ifRight = { SiloMapper.mapLibrarySections(it.items) },
+                )
+            sections.forEach { sectionTitleById[it.sectionKey] = it.title }
+            sections
+        }
+
+    override suspend fun fetchLibraryCount(
+        sectionKey: String,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, Int> =
+        either {
+            validateId(sectionKey, "sectionKey").bind()
+            when (itemType) {
+                LibraryItemType.ARTIST,
+                LibraryItemType.ALBUM,
+                LibraryItemType.TRACK,
+                -> return@either 0
+
+                LibraryItemType.SEASON -> {
+                    val seasons = linkedSetOf<Pair<String, Int>>()
+                    forEachCatalogPage(sectionKey = sectionKey, siloType = SILO_TYPE_EPISODE, includePeople = false) { items ->
+                        for (item in items) {
+                            val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                            val seasonNum = item.seasonNumber ?: continue
+                            seasons += seriesId to seasonNum
+                        }
+                    }.bind()
+                    return@either seasons.size
+                }
+
+                else -> {
+                    val siloType = mapSiloCatalogType(itemType)
+                    var count = 0
+                    forEachCatalogPage(sectionKey = sectionKey, siloType = siloType, includePeople = false) { items ->
+                        count += items.size
+                    }.bind()
+                    count
+                }
+            }
+        }
+
+    override suspend fun fetchLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, LibraryItemsPage> =
+        either {
+            validateId(sectionKey, "sectionKey").bind()
+            ensure(start >= 0) {
+                MiruError.ValidationError(
+                    message = "Invalid pagination offset",
+                    fieldErrors = mapOf("start" to "must be greater than or equal to 0"),
+                )
+            }
+            ensure(size > 0) {
+                MiruError.ValidationError(
+                    message = "Invalid pagination size",
+                    fieldErrors = mapOf("size" to "must be greater than 0"),
+                )
+            }
+            if (isUnsupportedCatalogType(itemType)) {
+                return@either LibraryItemsPage(totalSize = 0, offset = start, items = emptyList())
+            }
+
+            val limit = size.coerceAtMost(SILO_MAX_PAGE_LIMIT)
+            val siloType = mapSiloCatalogType(itemType)
+            val includePeople = siloType != SILO_TYPE_EPISODE
+            val cacheKey = CursorCacheKey(sectionKey = sectionKey, siloType = siloType, limit = limit)
+
+            val checkpoint = if (start > 0) catalogCursors[cacheKey] else null
+            if (start == 0) {
+                catalogCursors.remove(cacheKey)
+            }
+
+            if (start == 0 || checkpoint?.nextOffset == start) {
+                val page =
+                    fetchAdminCatalogPage(
+                        sectionKey = sectionKey,
+                        siloType = siloType,
+                        limit = limit,
+                        cursor = checkpoint?.cursor,
+                        includePeople = includePeople,
+                    ).bind()
+                val mapped = page.items.mapNotNull { SiloMapper.mapLibraryItem(sectionKey, it) }
+                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
+                val hasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != checkpoint?.cursor
+                if (hasMore) {
+                    putCursorCheckpoint(cacheKey, CursorCheckpoint(nextOffset = start + page.items.size, cursor = nextCursor))
+                } else {
+                    catalogCursors.remove(cacheKey)
+                }
+                val reportedTotal = if (hasMore) start + page.items.size + 1 else start + page.items.size
+                return@either LibraryItemsPage(
+                    totalSize = reportedTotal,
+                    offset = start,
+                    items = mapped,
+                )
+            }
+
+            // Random offset without a matching cursor checkpoint: walk pages from 0 and slice cleanly.
+            val collected = mutableListOf<LibraryItemInfo>()
+            var seen = 0
+            var hasMoreAfterSlice = false
+            var cursor: String? = null
+            var pages = 0
+            while (pages < MAX_CURSOR_PAGES) {
+                pages++
+                val page =
+                    fetchAdminCatalogPage(
+                        sectionKey = sectionKey,
+                        siloType = siloType,
+                        limit = SILO_MAX_PAGE_LIMIT,
+                        cursor = cursor,
+                        includePeople = includePeople,
+                    ).bind()
+                for (dto in page.items) {
+                    if (seen >= start && collected.size < size) {
+                        SiloMapper.mapLibraryItem(sectionKey, dto)?.let { collected += it }
+                    }
+                    seen++
+                }
+                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
+                val pageHasMore = page.page?.hasMore == true && nextCursor != null && nextCursor != cursor
+                if (seen >= start + size) {
+                    hasMoreAfterSlice = pageHasMore || seen > start + size
+                    break
+                }
+                if (!pageHasMore) break
+                cursor = nextCursor
+            }
+            val reportedTotal = if (hasMoreAfterSlice) start + collected.size + 1 else seen
+            LibraryItemsPage(
+                totalSize = reportedTotal,
+                offset = start,
+                items = collected,
+            )
+        }
+
+    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
+        either {
+            validateId(ratingKey, "ratingKey").bind()
+            val normalizedKey = ratingKey.trim()
+            val item =
+                fetchCatalogItemById(normalizedKey, includePeople = true).bind()
+                    ?: raise(MiruError.NotFound(resource = "Media", id = normalizedKey))
+
+            val parentSeries =
+                if (SiloMapper.mapMediaType(item.type) == MediaType.EPISODE) {
+                    val seriesId = item.seriesId?.trim()?.takeIf { it.isNotEmpty() }
+                    if (seriesId != null) {
+                        fetchCatalogItemById(seriesId, includePeople = true).getOrNull()
+                    } else {
+                        null
+                    }
+                } else {
+                    null
+                }
+
+            val sectionId = item.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
+            val sectionTitle = sectionId?.let { sectionTitleById[it] }
+            SiloMapper.mapMediaItemDetails(
+                item = item,
+                parentSeries = parentSeries,
+                librarySectionTitle = sectionTitle,
+            )
+        }
+
+    override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
+        either {
+            validateId(ratingKey, "ratingKey").bind()
+            val normalizedKey = ratingKey.trim()
+            val item = fetchCatalogItemById(normalizedKey, includePeople = false).bind()
+            item?.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
+        }
+
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String {
+        val encoded = URLEncoder.encode(ratingKey.trim(), StandardCharsets.UTF_8)
+        return if (isBackdrop) {
+            "$ITEM_POSTERS_PREFIX$encoded?kind=backdrop"
+        } else {
+            "$ITEM_POSTERS_PREFIX$encoded"
+        }
+    }
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+    ): Either<MiruError, ArtworkData> =
+        fetchArtwork(path = path, width = width, height = height, options = ArtworkFetchOptions())
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+        options: ArtworkFetchOptions,
+    ): Either<MiruError, ArtworkData> =
+        either {
+            validateArtworkParams(path = path, width = width, height = height).bind()
+
+            val syntheticContentId = extractUnsignedPosterContentId(path)
+            val targetPath =
+                if (syntheticContentId != null) {
+                    resolveFreshPosterPath(syntheticContentId).bind()
+                        ?: raise(MiruError.NotFound(resource = "Artwork", id = path))
+                } else {
+                    path
+                }
+
+            val acceptHeader = if (options.preferWebp) ARTWORK_WEBP_ACCEPT_HEADER else ARTWORK_ACCEPT_HEADER
+            val primaryAttempt = fetchArtworkBytes(targetPath, acceptHeader)
+
+            if (primaryAttempt is Either.Left && primaryAttempt.value is MiruError.NotFound && syntheticContentId == null) {
+                val signedContentId = extractSignedPosterContentId(path)
+                if (signedContentId != null) {
+                    val refreshedPath = resolveFreshPosterPath(signedContentId).getOrNull()
+                    if (refreshedPath != null && refreshedPath != targetPath) {
+                        return@either fetchArtworkBytes(refreshedPath, acceptHeader).bind()
+                    }
+                }
+            }
+            primaryAttempt.bind()
+        }
+
+    override suspend fun terminateSession(
+        sessionId: String,
+        reason: String,
+    ): Either<MiruError, Unit> =
+        either {
+            val trimmedSessionId = sessionId.trim()
+            ensure(
+                trimmedSessionId.isNotEmpty() &&
+                    trimmedSessionId.length <= MAX_SESSION_ID_LENGTH &&
+                    !hasControlChars(sessionId) &&
+                    '/' !in trimmedSessionId &&
+                    '\\' !in trimmedSessionId &&
+                    ".." !in trimmedSessionId,
+            ) {
+                MiruError.ValidationError(
+                    message = "Invalid session identifier",
+                    fieldErrors = mapOf("sessionId" to "must be 1..$MAX_SESSION_ID_LENGTH safe characters"),
+                )
+            }
+            val trimmedReason = reason.trim()
+            ensure(trimmedReason.length <= MAX_TERMINATE_REASON_LENGTH && !hasControlChars(reason)) {
+                MiruError.ValidationError(
+                    message = "Invalid termination reason",
+                    fieldErrors = mapOf("reason" to "must be at most $MAX_TERMINATE_REASON_LENGTH characters without control characters"),
+                )
+            }
+
+            val encodedId = URLEncoder.encode(trimmedSessionId, StandardCharsets.UTF_8)
+            val url = "$baseUrl/api/v2/admin/sessions/$encodedId/terminate"
+            executeRequest(
+                method = HttpMethod.Post,
+                url = url,
+                operation = "terminate session",
+                notFoundResource = "Session",
+                notFoundId = trimmedSessionId,
+            ) {
+                contentType(ContentType.Application.Json)
+                setBody(SiloTerminateSessionRequestDto(reason = trimmedReason.takeIf { it.isNotEmpty() }))
+            }.bind()
+        }
+
+    override fun events(): Flow<MediaServerEvent> = eventSource
+
+    private suspend fun fetchUsersWithProfiles():
+        Either<MiruError, Pair<List<SiloAdminUserDto>, Map<String, List<SiloAccountProfileDto>>>> =
+        either {
+            val users = mutableListOf<SiloAdminUserDto>()
+            var cursor: String? = null
+            var pages = 0
+            while (pages < MAX_CURSOR_PAGES) {
+                pages++
+                val page =
+                    executeJsonGet<SiloUserCollectionDto>(
+                        url = "$baseUrl/api/v2/admin/users",
+                        operation = "fetch users",
+                        notFoundResource = "Silo users",
+                    ) {
+                        parameter("limit", SILO_MAX_PAGE_LIMIT)
+                        if (cursor != null) {
+                            parameter("cursor", cursor)
+                        }
+                    }.bind()
+                users += page.items
+                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
+                if (page.page?.hasMore != true || nextCursor == null || nextCursor == cursor) {
+                    break
+                }
+                cursor = nextCursor
+            }
+
+            val profilesByUserId = linkedMapOf<String, List<SiloAccountProfileDto>>()
+            for (user in users) {
+                if (!user.enabled) continue
+                val accountId = user.id.trim().takeIf { it.isNotEmpty() } ?: continue
+                val encodedId = URLEncoder.encode(accountId, StandardCharsets.UTF_8)
+                val profiles =
+                    executeJsonGet<SiloProfileCollectionDto>(
+                        url = "$baseUrl/api/v2/admin/users/$encodedId/profiles",
+                        operation = "fetch user profiles",
+                        notFoundResource = "User profiles",
+                        notFoundId = accountId,
+                    ).fold(
+                        ifLeft = { err ->
+                            logger.debug(
+                                "Unable to fetch Silo profiles for account {}: {}",
+                                accountId,
+                                sanitizeMessage(err.message),
+                            )
+                            emptyList()
+                        },
+                        ifRight = { it.items },
+                    )
+                if (profiles.isNotEmpty()) {
+                    profilesByUserId[accountId] = profiles
+                }
+            }
+            users to profilesByUserId
+        }
+
+    private suspend fun forEachCatalogPage(
+        sectionKey: String,
+        siloType: String?,
+        includePeople: Boolean,
+        onPage: (List<SiloAdminCatalogItemDto>) -> Unit,
+    ): Either<MiruError, Unit> =
+        either {
+            var cursor: String? = null
+            var pages = 0
+            while (pages < MAX_CURSOR_PAGES) {
+                pages++
+                val page =
+                    fetchAdminCatalogPage(
+                        sectionKey = sectionKey,
+                        siloType = siloType,
+                        limit = SILO_MAX_PAGE_LIMIT,
+                        cursor = cursor,
+                        includePeople = includePeople,
+                    ).bind()
+                onPage(page.items)
+                val nextCursor = page.page?.nextCursor?.trim()?.takeIf { it.isNotEmpty() }
+                if (page.page?.hasMore != true || nextCursor == null || nextCursor == cursor) {
+                    break
+                }
+                cursor = nextCursor
+            }
+        }
+
+    private suspend fun fetchAdminCatalogPage(
+        sectionKey: String,
+        siloType: String?,
+        limit: Int,
+        cursor: String?,
+        includePeople: Boolean,
+    ): Either<MiruError, SiloCatalogItemCollectionDto> =
+        executeJsonGet(
+            url = "$baseUrl/api/v2/admin/catalog/items",
+            operation = "fetch library items",
+            notFoundResource = "Library section",
+            notFoundId = sectionKey,
+        ) {
+            parameter("library_id", sectionKey)
+            parameter("limit", limit)
+            if (siloType != null) {
+                parameter("type", siloType)
+            }
+            if (includePeople) {
+                parameter("include_people", true)
+            }
+            if (cursor != null) {
+                parameter("cursor", cursor)
+            }
+        }
+
+    private suspend fun fetchCatalogItemById(
+        contentId: String,
+        includePeople: Boolean,
+    ): Either<MiruError, SiloAdminCatalogItemDto?> =
+        executeJsonGet<SiloCatalogItemCollectionDto>(
+            url = "$baseUrl/api/v2/admin/catalog/items",
+            operation = "fetch media item",
+            notFoundResource = "Media",
+            notFoundId = contentId,
+        ) {
+            parameter("content_ids", contentId)
+            parameter("limit", 1)
+            if (includePeople) {
+                parameter("include_people", true)
+            }
+        }.map { collection -> collection.items.firstOrNull { it.contentId == contentId } ?: collection.items.firstOrNull() }
+
+    private suspend fun resolveFreshPosterPath(contentId: String): Either<MiruError, String?> =
+        fetchCatalogItemById(contentId, includePeople = false).map { item ->
+            item?.posterUrl?.trim()?.takeIf { it.startsWith("/") && !it.startsWith("//") }
+        }
+
+    private suspend fun fetchArtworkBytes(
+        path: String,
+        acceptHeader: String,
+        redirectDepth: Int = 0,
+    ): Either<MiruError, ArtworkData> =
+        either {
+            val url = "$baseUrl$path"
+            ensure(
+                Either
+                    .catch { validateHttpOriginBeforeCredentials(url, allowedOrigins) }
+                    .isRight(),
+            ) {
+                MiruError.ValidationError(
+                    message = "Artwork URL target is outside the configured Silo origin",
+                    fieldErrors = mapOf("path" to "must stay on the configured server origin"),
+                )
+            }
+            val outcome =
+                Either
+                    .catch {
+                        httpClient
+                            .prepareRequest(url) {
+                                this.method = HttpMethod.Get
+                                header(HttpHeaders.Accept, acceptHeader)
+                                header(HttpHeaders.Authorization, authHeaderValue)
+                            }.execute { response ->
+                                handleArtworkResponse(response, path, acceptHeader, redirectDepth)
+                            }
+                    }.fold(
+                        ifLeft = { e -> mapCaughtException(e, "fetch artwork", "Artwork", path).left() },
+                        ifRight = { it },
+                    )
+            outcome.bind()
+        }
+
+    private suspend fun handleArtworkResponse(
+        response: HttpResponse,
+        path: String,
+        acceptHeader: String,
+        redirectDepth: Int,
+    ): Either<MiruError, ArtworkData> {
+        if (response.status == HttpStatusCode.Found && redirectDepth == 0) {
+            val location = response.headers[HttpHeaders.Location]?.trim()
+            if (location != null && validateArtworkPath(location).isRight()) {
+                return fetchArtworkBytes(location, acceptHeader, redirectDepth = 1)
+            }
+            return MiruError
+                .UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Silo returned an unsafe artwork redirect location",
+                ).left()
+        }
+        if (!response.status.isSuccess()) {
+            return mapSiloErrorStatus(response.status, "fetch artwork", "Artwork", path).left()
+        }
+        return either {
+            val bytes =
+                readBoundedArtworkBytes(
+                    response = response,
+                    provider = PROVIDER_NAME,
+                    sanitizeMessage = ::sanitizeMessage,
+                ).bind()
+            val contentType =
+                response.contentType()?.withoutParameters()?.toString() ?: DEFAULT_ARTWORK_CONTENT_TYPE
+            ArtworkData(bytes = bytes, contentType = contentType)
+        }
+    }
+
+    private suspend inline fun <reified T> executeJsonGet(
+        url: String,
+        operation: String,
+        notFoundResource: String,
+        notFoundId: String? = null,
+        crossinline configure: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, T> =
+        either {
+            val response =
+                executeRequest(
+                    method = HttpMethod.Get,
+                    url = url,
+                    operation = operation,
+                    notFoundResource = notFoundResource,
+                    notFoundId = notFoundId,
+                    configure = configure,
+                ).bind()
+            val bodyText =
+                Either
+                    .catch { response.bodyAsText() }
+                    .mapLeft { e ->
+                        MiruError.UpstreamUnavailable(
+                            provider = PROVIDER_NAME,
+                            message = "Failed to read Silo response during $operation: ${sanitizeMessage(e.message)}",
+                        )
+                    }.bind()
+            Either
+                .catch { MiruJson.decodeFromString<T>(bodyText) }
+                .mapLeft { e ->
+                    val prefix = if (e is SerializationException) "Invalid JSON" else "Invalid payload"
+                    MiruError.UpstreamUnavailable(
+                        provider = PROVIDER_NAME,
+                        message = "$prefix from Silo during $operation: ${sanitizeMessage(e.message)}",
+                    )
+                }.bind()
+        }
+
+    private suspend inline fun executeRequest(
+        method: HttpMethod,
+        url: String,
+        operation: String,
+        notFoundResource: String,
+        notFoundId: String? = null,
+        crossinline configure: HttpRequestBuilder.() -> Unit = {},
+    ): Either<MiruError, HttpResponse> {
+        val response =
+            Either
+                .catch {
+                    validateHttpOriginBeforeCredentials(url, allowedOrigins)
+                    httpClient.request(url) {
+                        this.method = method
+                        header(HttpHeaders.Accept, ContentType.Application.Json.toString())
+                        header(HttpHeaders.Authorization, authHeaderValue)
+                        configure()
+                    }
+                }.fold(
+                    ifLeft = { e -> return mapCaughtException(e, operation, notFoundResource, notFoundId).left() },
+                    ifRight = { it },
+                )
+
+        if (!response.status.isSuccess()) {
+            return mapSiloErrorStatus(response.status, operation, notFoundResource, notFoundId).left()
+        }
+        return response.right()
+    }
+
+    private fun mapCaughtException(
+        e: Throwable,
+        operation: String,
+        notFoundResource: String,
+        notFoundId: String?,
+    ): MiruError =
+        when (e) {
+            is ServerOriginViolationException ->
+                MiruError.UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = sanitizeMessage(e.message),
+                )
+
+            is ResponseException ->
+                mapSiloErrorStatus(e.response.status, operation, notFoundResource, notFoundId)
+
+            else ->
+                MiruError.UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = "Failed to $operation on Silo: ${sanitizeMessage(e.message ?: e::class.simpleName)}",
+                )
+        }
+
+    private fun putCursorCheckpoint(
+        key: CursorCacheKey,
+        checkpoint: CursorCheckpoint,
+    ) {
+        if (catalogCursors.size >= MAX_CURSOR_CACHE_ENTRIES) {
+            catalogCursors.clear()
+        }
+        catalogCursors[key] = checkpoint
+    }
+
+    private fun isUnsupportedCatalogType(itemType: LibraryItemType?): Boolean =
+        itemType in UNSUPPORTED_CATALOG_TYPES
+
+    private fun mapSiloCatalogType(itemType: LibraryItemType?): String? =
+        when (itemType) {
+            LibraryItemType.MOVIE -> SILO_TYPE_MOVIE
+            LibraryItemType.SHOW -> SILO_TYPE_SERIES
+            LibraryItemType.EPISODE -> SILO_TYPE_EPISODE
+            else -> null
+        }
+
+    private fun extractUnsignedPosterContentId(path: String): String? {
+        if (!path.startsWith(ITEM_POSTERS_PREFIX)) return null
+        val remainder = path.removePrefix(ITEM_POSTERS_PREFIX)
+        val query = remainder.substringAfter('?', missingDelimiterValue = "")
+        if (query.contains("sig=")) return null
+        val rawId = remainder.substringBefore('?').trim()
+        val decoded = Either.catch { URLDecoder.decode(rawId, StandardCharsets.UTF_8) }.getOrNull()?.trim() ?: return null
+        return decoded.takeIf { it.isNotEmpty() && '/' !in it }
+    }
+
+    private fun extractSignedPosterContentId(path: String): String? {
+        if (!path.startsWith(ITEM_POSTERS_PREFIX)) return null
+        val remainder = path.removePrefix(ITEM_POSTERS_PREFIX)
+        val rawId = remainder.substringBefore('?').trim()
+        val decoded = Either.catch { URLDecoder.decode(rawId, StandardCharsets.UTF_8) }.getOrNull()?.trim() ?: return null
+        return decoded.takeIf { it.isNotEmpty() && '/' !in it }
+    }
+
+    private fun validateId(
+        id: String,
+        fieldName: String,
+    ): Either<MiruError.ValidationError, String> =
+        either {
+            val trimmed = id.trim()
+            ensure(
+                trimmed.isNotEmpty() &&
+                    !hasControlChars(id) &&
+                    '/' !in trimmed &&
+                    '\\' !in trimmed &&
+                    ".." !in trimmed,
+            ) {
+                MiruError.ValidationError(
+                    message = "Invalid $fieldName",
+                    fieldErrors = mapOf(fieldName to "must be a non-empty identifier without path separators"),
+                )
+            }
+            trimmed
+        }
+
+    private fun validateArtworkParams(
+        path: String,
+        width: Int?,
+        height: Int?,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            validateArtworkPath(path).bind()
+            if (width != null) {
+                ensure(width in 1..MAX_ARTWORK_DIMENSION) {
+                    MiruError.ValidationError(
+                        message = "Invalid artwork width",
+                        fieldErrors = mapOf("width" to "must be between 1 and $MAX_ARTWORK_DIMENSION"),
+                    )
+                }
+            }
+            if (height != null) {
+                ensure(height in 1..MAX_ARTWORK_DIMENSION) {
+                    MiruError.ValidationError(
+                        message = "Invalid artwork height",
+                        fieldErrors = mapOf("height" to "must be between 1 and $MAX_ARTWORK_DIMENSION"),
+                    )
+                }
+            }
+        }
+
+    private fun validateArtworkPath(path: String): Either<MiruError.ValidationError, String> =
+        either {
+            val trimmed = path.trim()
+            val lower = trimmed.lowercase(Locale.ROOT)
+            val invalid =
+                trimmed.isEmpty() ||
+                    !trimmed.startsWith("/") ||
+                    trimmed.startsWith("//") ||
+                    '\\' in trimmed ||
+                    hasControlChars(trimmed) ||
+                    ".." in lower ||
+                    "%2e" in lower ||
+                    "%2f" in lower ||
+                    "%5c" in lower
+            ensure(!invalid) {
+                MiruError.ValidationError(
+                    message = "Invalid artwork path",
+                    fieldErrors = mapOf("path" to "must be a safe relative path starting with '/'"),
+                )
+            }
+            trimmed
+        }
+
+    private fun hasControlChars(value: String): Boolean =
+        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+
+    private fun sanitizeMessage(raw: String?): String = redactSiloSecrets(raw, config.apiKey)
+
+    companion object {
+        const val PROVIDER_NAME = "silo"
+        private const val SILO_TYPE_MOVIE = "movie"
+        private const val SILO_TYPE_SERIES = "series"
+        private const val SILO_TYPE_EPISODE = "episode"
+        private val UNSUPPORTED_CATALOG_TYPES =
+            setOf(
+                LibraryItemType.ARTIST,
+                LibraryItemType.ALBUM,
+                LibraryItemType.TRACK,
+                LibraryItemType.SEASON,
+            )
+    }
+}

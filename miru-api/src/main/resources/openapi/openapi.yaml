@@ -10152,7 +10152,7 @@ components:
       properties:
         serverType:
           type: string
-          enum: [plex, jellyfin]
+          enum: [plex, jellyfin, silo]
         baseUrl:
           type: string
           minLength: 1
@@ -10163,7 +10163,7 @@ components:
           format: password
           minLength: 1
           maxLength: 4096
-          description: Plex access token or Jellyfin API key (encrypted at rest; never logged or returned).
+          description: Plex access token, Jellyfin API key, or Silo API key (encrypted at rest; never logged or returned).
         externalUrl:
           type: string
           maxLength: 2048
@@ -10194,7 +10194,7 @@ components:
           type: string
         serverType:
           type: string
-          enum: [plex, jellyfin]
+          enum: [plex, jellyfin, silo]
         machineId:
           type: string
         baseUrl:

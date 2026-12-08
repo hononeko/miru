@@ -241,7 +241,8 @@ class MediaServerRegistry(
                                 when (it.value.serverType.lowercase(Locale.ROOT)) {
                                     "plex" -> 0
                                     "jellyfin" -> 1
-                                    else -> 2
+                                    "silo" -> 2
+                                    else -> 3
                                 }
                             },
                             { it.key },

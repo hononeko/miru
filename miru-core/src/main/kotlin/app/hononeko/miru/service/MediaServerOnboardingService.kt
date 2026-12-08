@@ -327,7 +327,7 @@ class MediaServerOnboardingService(
             val supportedTypes = mediaServerRegistry.supportedServerTypes()
             val normalizedType = request.serverType.trim().lowercase(Locale.ROOT)
             if (normalizedType.isEmpty() || normalizedType !in supportedTypes) {
-                val allowed = supportedTypes.ifEmpty { listOf("plex", "jellyfin") }.joinToString(", ")
+                val allowed = supportedTypes.ifEmpty { listOf("plex", "jellyfin", "silo") }.joinToString(", ")
                 errors["serverType"] = "must be one of: $allowed"
             }
 

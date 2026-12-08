@@ -651,4 +651,58 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(runRequestBody).toEqual({ dryRun: true, serverId: 'srv-plex-2' });
 		expect(screen.getByText('Server: Media Server (plex-studio)')).toBeTruthy();
 	});
+
+	it('allows adding a Silo server via AddServerModal API key flow', async () => {
+		const harness = setupAdminHarness({ servers: [] });
+		let connectBody: Record<string, unknown> | null = null;
+		vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { body?: Record<string, unknown> }) => {
+			if (url === '/api/v1/admin/servers/connect') {
+				connectBody = opts?.body ?? null;
+				const created = makeServer({
+					id: 'srv-silo-1',
+					slug: 'silo-home',
+					name: 'Home Silo',
+					serverType: 'silo',
+					baseUrl: 'http://silo.local:8080',
+					tautulliBasePath: null
+				});
+				harness.setServers([created]);
+				return {
+					data: {
+						serverId: created.id,
+						slug: created.slug,
+						serverName: created.name,
+						serverType: 'silo',
+						machineId: 'silo-uuid-1',
+						baseUrl: created.baseUrl,
+						externalUrl: null,
+						hotReloaded: true,
+						reachable: true
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(AdminPage);
+		const connectSiloBtn = await waitFor(() => screen.getByRole('button', { name: 'Connect Silo' }));
+		await fireEvent.click(connectSiloBtn);
+
+		const dialog = await waitFor(() => screen.getByRole('dialog'));
+		expect(within(dialog).getByText('Connect Silo Manually')).toBeTruthy();
+
+		const urlInput = within(dialog).getByLabelText(/Silo Server URL/i) as HTMLInputElement;
+		const keyInput = within(dialog).getByLabelText(/Silo API Key/i) as HTMLInputElement;
+		await fireEvent.input(urlInput, { target: { value: 'http://silo.local:8080' } });
+		await fireEvent.input(keyInput, { target: { value: 'sa_test_silo_key' } });
+
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		await waitFor(() => expect(connectBody).not.toBeNull());
+		expect(connectBody).toMatchObject({
+			serverType: 'silo',
+			baseUrl: 'http://silo.local:8080',
+			token: 'sa_test_silo_key'
+		});
+	});
 });

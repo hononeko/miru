@@ -391,6 +391,7 @@
 		const type = data?.serverType?.trim().toLowerCase();
 		if (type === 'plex') return 'Open in Plex';
 		if (type === 'jellyfin') return 'Open in Jellyfin';
+		if (type === 'silo') return 'Open in Silo';
 		return 'Open on server';
 	});
 

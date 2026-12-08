@@ -324,6 +324,7 @@ export function serverTypeLabel(serverType: string): string {
 	const lower = serverType.toLowerCase();
 	if (lower === 'plex') return 'Plex';
 	if (lower === 'jellyfin') return 'Jellyfin';
+	if (lower === 'silo') return 'Silo';
 	return serverType;
 }
 

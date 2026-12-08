@@ -13,7 +13,7 @@ private const val ASCII_DEL = 0x7F
 private const val UPGRADE_GUIDE_REF = "See docs/upgrading/2.0.md"
 
 private val VALID_SERVER_KEY_REGEX = Regex("^[A-Z0-9]+(?:_[A-Z0-9]+)*$")
-private val SUPPORTED_SERVER_TYPES = setOf("plex", "jellyfin")
+private val SUPPORTED_SERVER_TYPES = setOf("plex", "jellyfin", "silo")
 
 private enum class DeclaredServerField(
     val suffix: String,

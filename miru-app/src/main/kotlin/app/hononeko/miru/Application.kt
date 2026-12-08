@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.JellyfinQuickConnectClient
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
+import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.plex.PlexOAuthClient
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.artwork.ArtworkCacheTier
@@ -876,10 +877,15 @@ private fun createMediaServerRegistry(
             defaultDeviceId = "miru",
             sharedHttpEngine = mediaServerHttpEngine,
         )
+    val siloProvider =
+        SiloMediaServerProvider(
+            sharedHttpEngine = mediaServerHttpEngine,
+        )
     val providers =
         mapOf(
             plexProvider.serverType to plexProvider,
             jellyfinProvider.serverType to jellyfinProvider,
+            siloProvider.serverType to siloProvider,
         )
     val runtimeFactory =
         ServerRuntimeFactory { provider, runtimeKey, options, targetServerId, onServerIdResolved ->

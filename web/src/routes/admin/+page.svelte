@@ -542,7 +542,7 @@
 	}
 
 	function openAddServerModal(
-		initialProvider?: 'plex' | 'jellyfin',
+		initialProvider?: 'plex' | 'jellyfin' | 'silo',
 		initialMethod?: 'oauth' | 'quick-connect' | 'manual'
 	) {
 		addServerMode = { kind: 'add', initialProvider, initialMethod };
@@ -1302,7 +1302,7 @@
 								<div class="flex shrink-0 items-center gap-1.5">
 									{#if envManaged}
 										<Tag tone="cyan">Environment</Tag>
-									{:else if srv.serverType === 'plex' || srv.serverType === 'jellyfin'}
+									{:else if srv.serverType === 'plex' || srv.serverType === 'jellyfin' || srv.serverType === 'silo'}
 										<Button
 											variant={srv.configured ? 'outline' : 'secondary'}
 											size="sm"
@@ -1319,9 +1319,13 @@
 												? srv.configured
 													? 'Reconnect Plex'
 													: 'Connect with Plex'
-												: srv.configured
-													? 'Reconnect Jellyfin'
-													: 'Connect Jellyfin'}
+												: srv.serverType === 'silo'
+													? srv.configured
+														? 'Reconnect Silo'
+														: 'Connect Silo'
+													: srv.configured
+														? 'Reconnect Jellyfin'
+														: 'Connect Jellyfin'}
 										</Button>
 									{:else if srv.canRemove && srv.id}
 										<Button
@@ -1349,7 +1353,7 @@
 							compact
 							icon={Server}
 							title="No media servers connected yet"
-							description="Connect a Plex or Jellyfin server using OAuth, Quick Connect, or a manual token/API key."
+							description="Connect a Plex, Jellyfin, or Silo server using OAuth, Quick Connect, or an API key / token."
 							class="pb-1"
 						/>
 						<div class="flex flex-wrap items-center justify-center gap-2 pb-2">
@@ -1370,6 +1374,15 @@
 							>
 								<Link2 class="h-3.5 w-3.5" />
 								Connect Jellyfin
+							</Button>
+							<Button
+								variant="secondary"
+								size="sm"
+								disabled={!encryptionKeyConfigured || atServerLimit}
+								onclick={() => openAddServerModal('silo', 'manual')}
+							>
+								<Link2 class="h-3.5 w-3.5" />
+								Connect Silo
 							</Button>
 						</div>
 					</div>
@@ -2277,6 +2290,8 @@
 				<li>
 					{#if disconnectTarget.serverType === 'jellyfin'}
 						Miru will also revoke its API key on Jellyfin (or show manual cleanup instructions if unreachable).
+					{:else if disconnectTarget.serverType === 'silo'}
+						Stored credentials are deleted from Miru; to revoke the API key on Silo, delete it under Admin → API Keys in Silo.
 					{:else}
 						Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.
 					{/if}

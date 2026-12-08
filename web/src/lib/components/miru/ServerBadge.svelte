@@ -73,6 +73,18 @@
 					fill-rule="evenodd"
 				/>
 			</svg>
+		{:else if resolvedType === 'silo'}
+			<svg
+				viewBox="0 0 16 16"
+				aria-hidden="true"
+				data-server-glyph="silo"
+				class="h-3 w-3 shrink-0 text-fg-secondary"
+			>
+				<path
+					d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
+					fill="currentColor"
+				/>
+			</svg>
 		{:else}
 			<svg
 				viewBox="0 0 16 16"

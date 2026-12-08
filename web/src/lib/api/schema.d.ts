@@ -3648,12 +3648,12 @@ export interface components {
         };
         ConnectMediaServerRequest: {
             /** @enum {string} */
-            serverType: "plex" | "jellyfin";
+            serverType: "plex" | "jellyfin" | "silo";
             /** @description Internal http:// or https:// base URL of the media server (validated against SSRF metadata/link-local targets). */
             baseUrl: string;
             /**
              * Format: password
-             * @description Plex access token or Jellyfin API key (encrypted at rest; never logged or returned).
+             * @description Plex access token, Jellyfin API key, or Silo API key (encrypted at rest; never logged or returned).
              */
             token: string;
             /** @description Optional public/external web URL used for viewer links. */
@@ -3668,7 +3668,7 @@ export interface components {
             slug: string;
             serverName: string;
             /** @enum {string} */
-            serverType: "plex" | "jellyfin";
+            serverType: "plex" | "jellyfin" | "silo";
             machineId: string;
             baseUrl: string;
             externalUrl?: string | null;

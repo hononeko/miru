@@ -202,7 +202,6 @@
 		apiKeys: ApiKeyResponse[];
 		health: HealthResponse | null;
 		readiness: ReadinessResponse | null;
-		adminServersResponse: AdminServersResponse | null;
 		guardrails: GuardrailRuleDto[];
 		guardrailError: string | null;
 	}
@@ -262,12 +261,11 @@
 		enabled: !legacyAccountsRedirect,
 		fallbackError: 'Failed to load admin console',
 		fetcher: async (signal) => {
-			const [keyRes, healthRes, readyRes, srvRes, guardrailsRes] =
+			const [keyRes, healthRes, readyRes, guardrailsRes] =
 				await Promise.all([
 					api.GET('/api/v1/admin/api-keys', { signal }),
 					api.GET('/healthz', { signal }),
 					api.GET('/readyz', { signal }),
-					api.GET('/api/v1/admin/servers', { signal }),
 					api.GET('/api/v1/admin/guardrails', { signal })
 				]);
 			let nextGuardrailError: string | null = null;
@@ -281,11 +279,18 @@
 				apiKeys: unwrap(keyRes).apiKeys,
 				health: healthRes.data ?? null,
 				readiness: readyRes.data ?? null,
-				adminServersResponse: srvRes.data ?? null,
 				guardrails: nextGuardrails,
 				guardrailError: nextGuardrailError
 			};
 		}
+	}));
+
+	const adminServersQuery = createMiruQuery<AdminServersResponse | null>(() => ({
+		key: queryKeys.adminServers(),
+		enabled: !legacyAccountsRedirect,
+		fallbackError: 'Failed to load media servers',
+		fetcher: (signal) =>
+			api.GET('/api/v1/admin/servers', { signal }).then((res) => res.data ?? null)
 	}));
 
 	const auditQuery = createMiruQuery<AdminAuditSnapshot>(() => {
@@ -368,8 +373,36 @@
 	const releaseGitHubHref = $derived(
 		safeHttpUrl(latestRelease?.htmlUrl) ?? 'https://github.com/hononeko/miru/releases'
 	);
-	const adminServersResponse = $derived(adminConsoleQuery.data?.adminServersResponse ?? null);
+	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
+	const adminServersLoading = $derived(adminServersQuery.loading);
+	let lastLiveServerSyncSignature = '';
+
+	$effect(() => {
+		if (!serversStore.loaded || serversStore.stale || !adminServersQuery.hasLoaded || adminServersQuery.fetching) {
+			return;
+		}
+		const liveServers = serversStore.servers;
+		if (liveServers.length === 0) return;
+		const liveSignature = liveServers
+			.map((s) => `${s.id}:${s.configured}:${s.reachable}:${s.websocketState}`)
+			.join('|');
+		if (liveSignature === lastLiveServerSyncSignature) return;
+		const adminById = new Map(adminServers.filter((s) => Boolean(s.id)).map((s) => [s.id!, s]));
+		const drifted = liveServers.some((live) => {
+			const current = adminById.get(live.id);
+			if (!current) return false;
+			return (
+				current.configured !== live.configured ||
+				current.reachable !== live.reachable ||
+				current.websocketState !== live.websocketState
+			);
+		});
+		if (drifted) {
+			lastLiveServerSyncSignature = liveSignature;
+			void adminServersQuery.refetch();
+		}
+	});
 	const maxServers = $derived(adminServersResponse?.maxServers ?? 10);
 	const activeServerCount = $derived(
 		adminServersResponse?.activeCount ?? adminServers.filter((srv) => srv.configured).length
@@ -576,7 +609,11 @@
 	});
 
 	async function loadAll() {
-		await Promise.all([adminConsoleQuery.refetch(), auditQuery.refetch()]);
+		await Promise.all([
+			adminConsoleQuery.refetch(),
+			adminServersQuery.refetch(),
+			auditQuery.refetch()
+		]);
 	}
 
 	function loadAudit(
@@ -811,13 +848,40 @@
 	}
 
 	function serverConnectionBadge(server: AdminServerStatusDto): {
-		tone: 'success' | 'warning' | 'neutral';
+		tone: 'success' | 'warning' | 'cyan' | 'neutral';
 		label: string;
 	} {
 		if (server.reachable) return { tone: 'success', label: 'Connected' };
+		if (server.configured && server.lastCheckedAtMs == null) return { tone: 'cyan', label: 'Checking…' };
 		if (server.configured) return { tone: 'warning', label: 'Unreachable' };
 		if (server.id !== null && server.id !== undefined) return { tone: 'neutral', label: 'Disconnected' };
 		return { tone: 'neutral', label: 'Not configured' };
+	}
+
+	function serverConnectingState(server: AdminServerStatusDto): {
+		label: string;
+		ariaLabel: string;
+		barTone: 'cyan' | 'warning';
+	} | null {
+		if (!server.configured) return null;
+		if (!server.reachable && server.lastCheckedAtMs == null) {
+			return {
+				label: server.statusMessage?.trim() || 'Checking connectivity…',
+				ariaLabel: `Checking connection to ${server.name}`,
+				barTone: 'cyan'
+			};
+		}
+		const ws = server.websocketState.toUpperCase();
+		if (server.websocketEnabled && (ws === 'CONNECTING' || ws === 'RECONNECTING')) {
+			return {
+				label: server.reachable
+					? 'Connecting realtime socket…'
+					: server.statusMessage?.trim() || 'Attempting to reconnect…',
+				ariaLabel: `Connecting to ${server.name}`,
+				barTone: server.reachable ? 'cyan' : 'warning'
+			};
+		}
+		return null;
 	}
 
 	function isEnvManagedServer(server: AdminServerStatusDto): boolean {
@@ -1212,6 +1276,7 @@
 						{#each adminServers as srv (srv.id ?? `${srv.serverType}:${srv.envKey ?? srv.name}`)}
 							{@const wsBadge = websocketReadinessBadge(srv)}
 							{@const connBadge = serverConnectionBadge(srv)}
+							{@const connectingState = serverConnectingState(srv)}
 							{@const envManaged = isEnvManagedServer(srv)}
 							{@const overflowItems = serverOverflowItems(srv, envManaged)}
 							{@const reconnectBlockedByLimit = !srv.configured && atServerLimit}
@@ -1295,7 +1360,26 @@
 											Read-only — configured via environment variables.
 										</p>
 									{/if}
-									{#if srv.statusMessage && !srv.reachable}
+									{#if connectingState}
+										<div
+											data-testid="server-connecting-indicator"
+											class="mt-2 flex flex-col gap-1.5"
+										>
+											<p class="text-xs text-fg-secondary">{connectingState.label}</p>
+											<div
+												role="progressbar"
+												aria-label={connectingState.ariaLabel}
+												class="relative h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-subtle"
+											>
+												<div
+													class={cn(
+														'h-full w-2/5 rounded-full animate-indeterminate motion-reduce:w-full motion-reduce:opacity-60',
+														connectingState.barTone === 'warning' ? 'bg-warning' : 'bg-cyan'
+													)}
+												></div>
+											</div>
+										</div>
+									{:else if srv.statusMessage && !srv.reachable}
 										<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
 									{/if}
 								</div>
@@ -1386,8 +1470,46 @@
 							</Button>
 						</div>
 					</div>
-				{:else if loading}
-					<p class="px-4 py-6 text-center text-xs text-fg-muted">Checking media server connections…</p>
+				{:else if adminServersLoading}
+					{@const skeletonRowCount = Math.min(Math.max(serversStore.servers.length, 2), 4)}
+					<div
+						role="status"
+						aria-busy="true"
+						data-testid="admin-servers-skeleton"
+						class="divide-y divide-border"
+					>
+						<span class="sr-only">Checking media server connections…</span>
+						{#each Array.from({ length: skeletonRowCount }, (_, idx) => idx) as idx (idx)}
+							{@const nameWidthClass = idx % 3 === 0 ? 'w-28' : idx % 3 === 1 ? 'w-36' : 'w-24'}
+							{@const urlWidthClass = idx % 3 === 0 ? 'w-60' : idx % 3 === 1 ? 'w-44' : 'w-52'}
+							<div
+								aria-hidden="true"
+								data-testid="admin-server-skeleton-row"
+								class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+							>
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<div class={cn('h-4 animate-pulse rounded bg-subtle motion-reduce:animate-none', nameWidthClass)}></div>
+										<div class="h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+										<div class="h-5 w-14 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+										<div class="h-5 w-20 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+										<div class="h-5 w-24 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+									</div>
+									<div class={cn('mt-2 h-3.5 max-w-full animate-pulse rounded bg-subtle/80 motion-reduce:animate-none', urlWidthClass)}></div>
+									<div class="mt-2.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-subtle">
+										<div
+											class="h-full w-2/5 rounded-full bg-cyan/80 animate-indeterminate motion-reduce:w-full motion-reduce:opacity-60"
+											style:animation-delay={`${idx * 180}ms`}
+										></div>
+									</div>
+								</div>
+								<div class="flex shrink-0 items-center gap-1.5">
+									<div class="h-8 w-28 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
+									<div class="h-8 w-8 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
+								</div>
+							</div>
+						{/each}
+					</div>
 				{/if}
 			</section>
 

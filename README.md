@@ -1,8 +1,31 @@
 # Miru (見る)
 
-Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex and Jellyfin.
+Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
 
-Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite / PostgreSQL** persistence — bundling a decoupled SvelteKit 3 + Svelte 5 PWA and OpenAPI 3.1 API into a **76.9 MiB** shell-less Distroless container.
+Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and dual **SQLite / PostgreSQL** persistence — bundling an installable **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into a **79.5 MiB** shell-less Distroless container.
+
+[Website](https://miru.hononeko.app/) · [API Reference](https://miru.hononeko.app/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md)
+
+## Supported Media Servers
+
+Miru monitors multiple media servers concurrently in a single instance (`MIRU_MAX_MEDIA_SERVERS`, default `10`, up to `50`), uniting streams, history, libraries, and cross-server viewer profiles side by side.
+
+| Media Server | Onboarding & Config | Real-Time Transport | Capabilities |
+| :--- | :--- | :--- | :--- |
+| **Plex** | Plex PIN OAuth, manual `X-Plex-Token`, or declarative `MEDIA_SERVER_<KEY>_*` / Helm | Native WebSocket + polling fallback | Live activity, history, users & library-section RBAC, library sync, artwork proxy, stream termination & guardrails, opt-in Tautulli `/api/v2` compat |
+| **Jellyfin** | Jellyfin Quick Connect, manual API key, or declarative `MEDIA_SERVER_<KEY>_*` / Helm | Native WebSocket + polling fallback | Live activity, history, users & library-section RBAC, library sync, artwork proxy, stream termination & guardrails |
+| **Silo** | Manual Silo API key or declarative `MEDIA_SERVER_<KEY>_*` / Helm | Native WebSocket (`/api/v2/events/ws`) + polling fallback | Live activity, history, users & library-section RBAC, library sync, artwork proxy, stream termination & guardrails |
+
+## Key Features
+
+- **Real-time multi-server Live Activity:** Pushes active streams, LAN/WAN bandwidth, and Direct Play / Direct Stream / HW & SW Transcode decisions to browsers over SSE in ~`0.5 s` (with polling fallback and explicit connection/server health), plus manual stream termination with a custom viewer message.
+- **Playback history, analytics & Year in Review:** Searchable history with multi-select facet pills, `key:value` shorthand, keyset pagination, and resume-window merging; daily activity charts, 7d/30d hourly heatmaps with drill-down, transcode root-cause breakdowns, seasonal Year in Review ("Wrapped"), and Timely Personal Highlights.
+- **Libraries, Stale Media & Storage ROI:** Inspect Movies, TV, and Music sections by resolution, video/audio codec, and growth snapshots; surface unwatched content with the Stale Media cleanup report (CSV export) and Storage ROI insights.
+- **Automated stream guardrails:** Built-in 4K transcode, paused-timeout, and per-user concurrent-stream policies running in dry-run **Warn** or **Enforce** mode with a full termination audit log.
+- **Scoped accounts, unified users & OIDC:** Local Argon2id accounts, native OIDC (`PKCE S256` with group-to-role sync and verified-email linking), SHA-256 API keys, or `AUTH_MODE=none`; link Plex, Jellyfin, and Silo profiles per viewer with fail-closed per-user and library-section RBAC.
+- **History migration (Tautulli & Tracearr):** Idempotent **Tautulli** SQLite importer (browser-gzipped chunked UI uploads up to `1 GiB` or CLI) and **Tracearr** Public API v2 importer (Plex & Jellyfin servers, UI or CLI) with dry-run previews and safe re-runs.
+- **Ecosystem integrations & observability:** Opt-in per-Plex-server Tautulli `/tautulli/<slug>/api/v2` compatibility for **Kometa**, **Seerr**, **Maintainerr**, **Homepage**, **Homarr**, and **Home Assistant**; 28+ HMAC-SHA256 signed outbound webhook events with cooldowns and delivery logs; versioned OpenAPI 3.1 REST API; and opt-in Prometheus `/metrics` with a bundled Grafana dashboard.
+- **Small & ops-native:** Zero-dependency SQLite out of the box or PostgreSQL (with advisory-lock leader election for zero-downtime Kubernetes rolling updates), local Rust/FFM WebP/JPEG artwork transcoding with L1/L2 LRU caching, multi-arch (`amd64`/`arm64`) Distroless image, and official OCI Helm chart.
 
 ## Screenshots
 
@@ -17,44 +40,13 @@ Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, and dual **SQLite 
   <img src="docs/screenshots/dashboard_mobile_light.png" alt="Miru mobile PWA light theme showing Live Activity summary cards and active Plex and Jellyfin streams" width="280" />
 </p>
 
-## Performance
-
-Benchmarked side-by-side against **Tautulli v2.19.1** and **Tracearr v3.3.0** (TimescaleDB + Redis) on a shared **10,000-play / 10-user** dataset (`2 vCPU / 512 MiB` app containers, Mock Plex HTTP + WebSocket + SSE server):
-
-| Metric | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) | Tracearr (TS + Redis) |
-| :--- | :---: | :---: | :---: | :---: |
-| **Stack image (`amd64`, comp. / unpacked)** | `76.9` / **`194.8 MiB`** | `188.8` / `599.2 MiB` | **`72.8`** / `296.1 MiB` | `1,444.5` / `4,927.1 MiB` |
-| **Idle RAM — app / full stack (median)** | `199.3 MiB` | `184.0` / `255.1 MiB` | **`109.4 MiB`** | `243.6` / `883.3 MiB` |
-| **Cold start / 10k Tautulli import** | **`1.09 s`** / **`1.41 s`** | `1.20 s` / `2.74 s` | `1.29 s` / — | `1.78 s` / `8.29 s` |
-| **Live UI latency** *(start / pause / stop)* | `527` / **`516`** / `516 ms` | — | `9.5 s` *(10s poll)* | **`34 ms`** / `2.03 s` / **`31 ms`** |
-| **Cold-load wire / JS** *(browser, uncached)* | **`453.5`** / **`171.7 KiB`** | — | `499.4` / `183.8 KiB` | `1,360.1` / `1,184.8 KiB` |
-| **History p.1 (`c=10`, uncached)** | **`4.1 ms`** (`2,223 req/s`) | `5.0 ms` (`1,752 req/s`) | `45.4 ms` (`175 req/s`) | `23.0 ms` (`416 req/s`) |
-| **History deep p.20 (`c=10`, uncached)** | **`3.6 ms`** (`2,516 req/s`) | `4.2 ms` (`1,957 req/s`) | `92.8 ms` (`97 req/s`) | `21.2 ms` (`461 req/s`) |
-| **History filtered (`c=10`, uncached)** | `9.4 ms` (`1,026 req/s`) | **`7.5 ms`** (`1,219 req/s`) | `378.5 ms` (`27 req/s`) | `22.4 ms` (`430 req/s`) |
-| **All-time stats (uncached `c=1` / warm `c=10`)** | **`2.2`** / **`1.2 ms`** (`7,062 req/s`) | `3.0` / `1.3 ms` (`7,120 req/s`) | `78.1` / `996.7 ms` (`10 req/s`) | `17.0` / `21.9 ms` (`434 req/s`) |
-| **User stats (uncached `c=1` / warm `c=10`)** | **`4.0`** / `1.4 ms` (`5,813 req/s`) | `4.8` / **`1.3 ms`** (`6,876 req/s`) | `1.9` / `6.2 ms` (`198 req/s`) | `9.2` / `22.6 ms` (`382 req/s`) |
-| **Cached artwork (`c=10`, p50)** | `0.78 ms` (`12,079 req/s`) | — | `5.31 ms` (`191 req/s`) | **`0.72 ms`** (`12,260 req/s`) |
-
-Compared to Tautulli and Tracearr on the same 10,000-play dataset, Miru delivers **5×–26× higher concurrent uncached history throughput**, **7.8×–35.8× faster uncached all-time analytics**, and **3×–6× faster Tautulli imports**, while shipping an **18.8× smaller compressed stack image**, **3.2×–4.4× less stack RAM**, and a **3.0× lighter cold-loaded UI** than Tracearr. The main trade-offs are ~`90 MiB` more app RAM than Tautulli's Python runtime and Miru's intentional `500 ms` live-event debounce window compared to Tracearr's undebounced Socket.io start/stop pushes — see [`docs/benchmarks.md`](docs/benchmarks.md) for full methodology, uncached vs. warm breakdowns, and reproducible harness commands.
-
-## Security
-
-Miru isolates media server credentials, sessions, and outbound fetches behind a hardened Ktor API boundary:
-
-- **Auth, rate limiting & RBAC:** BouncyCastle **Argon2id** (`Semaphore(4)` concurrency cap, zeroized `CharArray`, constant-time timing parity), bounded per-IP/per-account rate limiting (`429` + `Retry-After`), proxy-aware `Secure` + `HttpOnly; SameSite=Lax` HMAC-SHA256 session cookies, native **OIDC (PKCE `S256`)** with asymmetric JWS allowlists and verified-email linking, SHA-256 hashed API keys, and fail-closed per-user & library-section RBAC across history, stats, SSE, metadata, and artwork.
-- **Zero credential exposure:** Stored Plex tokens, Jellyfin API keys, and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); declarative `MEDIA_SERVER_<KEY>_TOKEN` values stay server-side in memory, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
-- **Headers, SSRF & parser hardening:** Global HTTP security headers (`nosniff`, `DENY`, strict API/SPA **CSP** with startup SHA-256 script hashes), DNS public-IP validation + socket-pinned HTTPS avatar proxy (blocking private/metadata IPs & DNS rebinding), SSRF-filtered **HMAC-SHA256** outbound webhooks, XXE-disabled XML parsers, and read-only Tautulli SQLite imports (chunked/compressed up to 1 GiB by default, plus 256 MiB legacy single-request cap).
-- **Distroless & supply-chain gates:** Digest-pinned shell-less **`distroless/base-nossl-debian13:nonroot`** + 14-module `jlink` JRE (`UID 10001`), read-only rootfs with `--tmpfs /tmp:noexec,nosuid,nodev`, Kubernetes `restricted` PSS + `NetworkPolicy`, blocking **Trivy** `CRITICAL,HIGH` CVE gate, CodeQL `security-extended`, SHA-pinned Actions, and **GitHub Artifact Attestations**.
-
-See [`docs/security.md`](docs/security.md) for the complete source-verified security profile.
-
 ## Quick Deployment
 
-Multi-arch (`amd64`, `arm64`) images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) with exact (`X.Y.Z`), floating SemVer (`X`, `X.Y`), and `latest` tags (port `8080`, SQLite in `/data` or PostgreSQL via `DB_ENGINE=postgres`).
+Multi-arch (`amd64`, `arm64`) container images are published at [`ghcr.io/hononeko/miru`](https://github.com/hononeko/miru/pkgs/container/miru) with exact (`X.Y.Z`), floating SemVer (`X`, `X.Y`), and `latest` tags (port `8080`, SQLite in `/data` or PostgreSQL via `DB_ENGINE=postgres`).
 
 ### Docker Compose
 
-Download the version-pinned `docker-compose.yml` from the [latest GitHub Release](https://github.com/hononeko/miru/releases/latest) (or copy [`docs/docker-compose.yml`](docs/docker-compose.yml) to track compatible `2.x` releases via `:2`), generate two 32+ char secrets, and start:
+Download the version-pinned `docker-compose.yml` from the [latest GitHub Release](https://github.com/hononeko/miru/releases/latest) (or copy [`docs/docker-compose.yml`](docs/docker-compose.yml) to track compatible `2.x` releases via `:2`), generate two 32+ character secrets, and start:
 
 ```sh
 curl -fsSLO https://github.com/hononeko/miru/releases/latest/download/docker-compose.yml
@@ -65,21 +57,75 @@ EOF
 docker compose up -d
 ```
 
-Open <http://localhost:8080>, complete first-run admin setup, and connect one or more Plex or Jellyfin servers from **Admin** (or declare them via `MEDIA_SERVER_<KEY>_TYPE`, `MEDIA_SERVER_<KEY>_URL`, and `MEDIA_SERVER_<KEY>_TOKEN`).
+Open <http://localhost:8080>, complete first-run admin setup, and connect one or more **Plex**, **Jellyfin**, or **Silo** servers from **Admin → Servers** — or declare them via `MEDIA_SERVER_<KEY>_TYPE` (`plex`, `jellyfin`, or `silo`), `MEDIA_SERVER_<KEY>_URL`, and `MEDIA_SERVER_<KEY>_TOKEN`.
 
 > [!IMPORTANT]
-> **Upgrading from Miru 1.x to 2.0?** Read [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) first — Miru 2.0 removes legacy `PLEX_*`/`JELLYFIN_*` env vars, Helm `plex.*`/`jellyfin.*` values, bare `/api/v2` Tautulli routes (now `/tautulli/<slug>/api/v2`), and `/api/v1/admin/{plex,jellyfin}/status`.
+> **Upgrading from Miru 1.x to 2.0+?** Read [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) first — Miru 2.0 removes legacy `PLEX_*`/`JELLYFIN_*` env vars, Helm `plex.*`/`jellyfin.*` values, bare `/api/v2` Tautulli routes (now `/tautulli/<slug>/api/v2`), and `/api/v1/admin/{plex,jellyfin}/status`.
 
-### Kubernetes & Configuration
+### Kubernetes (Helm)
 
-- **Kubernetes:** `helm install miru oci://ghcr.io/hononeko/charts/miru` installs the [Helm chart](charts/miru/README.md), published with every release, with `restricted` PSS defaults and optional Gateway API `HTTPRoute`, Ingress, `NetworkPolicy`, `ServiceMonitor`, and Grafana dashboard.
-- **Configuration:** Every setting is documented with defaults and validation rules in [`docs/environment-variables.md`](docs/environment-variables.md).
-- **Real-time media server sync:** Subscribes to Plex and Jellyfin WebSocket streams (`MEDIA_SERVERS_WEBSOCKET_ENABLED=true`) with debounced updates, jittered reconnect backoff, and a fallback reconciler (`20s` default poll), pushing live updates to browsers over SSE.
-- **API & webhooks:** [`docs/compatibility.md`](docs/compatibility.md) lists what stays compatible between releases, and [`docs/webhooks.md`](docs/webhooks.md) describes the webhook payloads and signature.
-- **Playback History filtering:** [`docs/history-filtering.md`](docs/history-filtering.md) documents multi-select facet pills, search-bar `key:value` shorthand, and repeated `/api/v1/history` query parameters.
-- **Kometa, Seerr & Tautulli API:** Kometa, Seerr and similar tools can read from Miru instead of Tautulli, see [`docs/tautulli-api.md`](docs/tautulli-api.md).
-- **Prometheus & Grafana:** Set `METRICS_ENABLED=true` to expose Prometheus metrics at `GET /metrics` (default port `9090`); see [`charts/miru/templates/servicemonitor.yaml`](charts/miru/templates/servicemonitor.yaml) and [`docs/grafana/miru-dashboard.json`](docs/grafana/miru-dashboard.json).
-- **System endpoints:** `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (opt-in Prometheus metrics), `GET /api/v1/openapi.yaml` (OpenAPI 3.1 contract).
+Install the official OCI Helm chart (`restricted` Pod Security Standard defaults, optional Gateway API `HTTPRoute`, Ingress, `NetworkPolicy`, `ServiceMonitor`, and Grafana dashboard):
+
+```sh
+kubectl create namespace miru
+kubectl label namespace miru pod-security.kubernetes.io/enforce=restricted
+helm install miru oci://ghcr.io/hononeko/charts/miru \
+  --namespace miru \
+  --set auth.sessionSecret="$(openssl rand -base64 48)" \
+  --set security.encryptionKey="$(openssl rand -base64 48)"
+```
+
+See [`charts/miru/README.md`](charts/miru/README.md) for PostgreSQL, `existingSecret`, declarative `mediaServers.servers[]`, OIDC, and zero-downtime `leaderElection` values.
+
+## Performance
+
+Benchmarked side-by-side against **Tautulli v2.19.1** and **Tracearr v3.3.0** (TimescaleDB + Redis) across shared **10,000-** and **100,000-play** datasets (`2 vCPU / 512 MiB` app container limits, Mock Plex HTTP + WebSocket + SSE server). Table shows **100,000-play** results (`10k → 100k` where dataset size affects footprint):
+
+| Metric | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) | Tracearr (TS + Redis) |
+| :--- | :---: | :---: | :---: | :---: |
+| **Stack image (`amd64`, comp. / unpacked)** | `79.5` / **`202.3 MiB`** | `191.4` / `606.7 MiB` | **`72.8`** / `296.1 MiB` | `1,444.5` / `4,927.1 MiB` |
+| **Idle stack RAM (`10k` / `100k`)** | `205.5` / **`226.8 MiB`** | `274.4` / `408.3 MiB` | **`109.3`** / `470.0 MiB` | `871.3` / `1,007.9 MiB` |
+| **Cold start (`100k`) / `100k` Tautulli import** | **`1.15 s`** / `13.8–15.3 s` | `1.24 s` / **`13.8–16.2 s`** | `1.39 s` / — | `1.82 s` / `46.5–50.1 s` |
+| **Live UI latency** *(start / pause / stop)* | `517` / **`531`** / `518 ms` | — | `9.5 s` *(10s poll)* | **`64 ms`** / `2.04 s` / **`43 ms`** |
+| **Cold-load wire / JS / LCP** *(uncached, `100k`)* | **`369.5`** / **`177.0 KiB`** / **`132 ms`** | — | `500.0` / `183.8 KiB` / `1.17 s` | `1,360.1` / `1,184.8 KiB` / `328 ms` |
+| **History p.1 (`c=10`, uncached)** | **`3.46 ms`** (`2,439 req/s`) | `4.72 ms` (`1,907 req/s`) | `38.6 ms` (`183 req/s`) | `50.6 ms` (`190 req/s`) |
+| **History deep p.20 (`c=10`, uncached)** | **`3.60 ms`** (`2,563 req/s`) | `4.99 ms` (`1,775 req/s`) | `143.3 ms` (`70.3 req/s`) | `49.9 ms` (`193 req/s`) |
+| **History filtered (`c=10`, uncached)** | `34.0 ms` (`264 req/s`) | **`11.3 ms`** (`822 req/s`) | `4,199 ms` (`2.3 req/s`) | `60.5 ms` (`159 req/s`) |
+| **All-time stats (uncached `c=1` / warm `c=10`)** | `4.21` / `0.53 ms` (`16,113 req/s`) | **`2.82`** / **`0.45 ms`** (`18,411 req/s`) | `1,330 ms` / `>30 s` *(timeout)* | `160.3` / `204.4 ms` (`46.3 req/s`) |
+| **Artwork proxy (miss `c=1` / hit `c=10`)** | **`4.25 ms`** *(Rust)* / `0.61 ms` (`13,919 req/s`) | — | *—* | `8.53 ms` *(sharp)* / **`0.59 ms`** (`15,176 req/s`) |
+
+At **100k plays**, Miru delivers **13×–36× higher concurrent uncached history throughput**, **57×–472× faster uncached all-time analytics**, and **2.1×–4.4× lower full-stack RAM** than Tautulli and Tracearr, while shipping an **18× smaller** compressed stack image and **3.7× lighter** cold-loaded UI than Tracearr. On **1,000,000 plays**, Miru on PostgreSQL 17 keeps cold starts at `1.36 s`, imports 1M plays in `2.8 min`, serves uncached history at `2,042–2,393 req/s`, and computes uncached all-time analytics in `3.72 ms`.
+
+**Trade-offs:** At 10k plays Tautulli uses less RAM (`109 MiB` vs. Miru SQLite `206 MiB`), Miru's intentional `500 ms` burst debounce trades Tracearr's `43–64 ms` undebounced start/stop pushes for smooth burst coalescing (`pause` is `531 ms` vs. Tracearr's `2.04 s`), uncached 30-day overview stats (`270 ms` PG / `397 ms` SQLite at 100k) remain Miru's heaviest cold query, and PostgreSQL is recommended above ~200k plays — see [`docs/benchmarks.md`](docs/benchmarks.md) for full 10k, 100k, and 1M results, methodology, and reproducible harness commands.
+
+## Security
+
+Miru isolates media server credentials, sessions, and outbound fetches behind a hardened Ktor API boundary:
+
+- **Auth, rate limiting & RBAC:** BouncyCastle **Argon2id** (`Semaphore(4)` concurrency cap, zeroized `CharArray`, constant-time timing parity), bounded per-IP/per-account rate limiting (`429` + `Retry-After`), proxy-aware `Secure` + `HttpOnly; SameSite=Lax` HMAC-SHA256 session cookies, native **OIDC (PKCE `S256`)** with asymmetric JWS allowlists and verified-email linking, SHA-256 hashed API keys, and fail-closed per-user & library-section RBAC across history, stats, SSE, metadata, and artwork.
+- **Zero credential exposure:** Stored Plex tokens, Jellyfin API keys, Silo API keys, and outbound webhook secrets are encrypted at rest with **AES-256-GCM** (`MIRU_ENCRYPTION_KEY`); declarative `MEDIA_SERVER_<KEY>_TOKEN` values stay server-side in memory, secrets are redacted in logs/`toString()`, and errors return RFC 7807 Problem Details without stack traces.
+- **Headers, SSRF & parser hardening:** Global HTTP security headers (`nosniff`, `DENY`, strict API/SPA **CSP** with startup SHA-256 script hashes), DNS public-IP validation + socket-pinned HTTPS avatar proxy (blocking private/metadata IPs & DNS rebinding), SSRF-filtered **HMAC-SHA256** outbound webhooks, XXE-disabled XML parsers, and read-only Tautulli SQLite imports (chunked/compressed up to `1 GiB` by default) plus origin-pinned Tracearr Public API v2 imports.
+- **Distroless & supply-chain gates:** Digest-pinned shell-less **`distroless/base-nossl-debian13:nonroot`** + 14-module `jlink` JRE + native Rust `libmiru_img.so` (`UID 10001`), read-only rootfs with `--tmpfs /tmp:noexec,nosuid,nodev`, Kubernetes `restricted` PSS + `NetworkPolicy`, blocking **Trivy** `CRITICAL,HIGH` CVE gate, CodeQL `security-extended`, SHA-pinned Actions, and **GitHub Artifact Attestations**.
+
+See [`docs/security.md`](docs/security.md) for the complete source-verified security profile.
+
+## Documentation
+
+| Guide | Description |
+| :--- | :--- |
+| [`docs/environment-variables.md`](docs/environment-variables.md) | Every environment variable with defaults and validation rules |
+| [`docs/docker-compose.yml`](docs/docker-compose.yml) | Annotated Docker Compose template (SQLite, PostgreSQL, OIDC) |
+| [`charts/miru/README.md`](charts/miru/README.md) | Official Kubernetes Helm chart (`restricted` PSS, HTTPRoute, metrics) |
+| [`docs/tautulli-api.md`](docs/tautulli-api.md) | Setup for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
+| [`docs/webhooks.md`](docs/webhooks.md) | Outbound webhook events, JSON payloads, and HMAC-SHA256 verification |
+| [`docs/history-filtering.md`](docs/history-filtering.md) | Multi-select facet pills, `key:value` shorthand, and `/api/v1/history` query params |
+| [`docs/compatibility.md`](docs/compatibility.md) | SemVer stability guarantees for `/api/v1`, SSE, webhooks, and config |
+| [`docs/security.md`](docs/security.md) | Full source-verified security architecture and threat model |
+| [`docs/benchmarks.md`](docs/benchmarks.md) | Reproducible 10k / 100k / 1M performance benchmarks and methodology |
+| [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) | Migration guide from Miru 1.x to 2.0+ |
+| [`docs/grafana/miru-dashboard.json`](docs/grafana/miru-dashboard.json) | Bundled Grafana dashboard for Prometheus `GET /metrics` (`METRICS_ENABLED=true`, default port `9090`) |
+
+System endpoints: `GET /healthz` (liveness), `GET /readyz` (readiness), `GET /metrics` (opt-in Prometheus metrics), `GET /api/v1/openapi.yaml` (OpenAPI 3.1 contract).
 
 ## Development
 
@@ -89,7 +135,7 @@ cp .env.example .env                  # configure local environment
 ./gradlew check && ./gradlew run      # backend checks & server on :8080
 ```
 
-The SvelteKit 2 + Svelte 5 PWA lives in [`web/`](web/):
+The SvelteKit 3 + Svelte 5 PWA lives in [`web/`](web/):
 
 ```sh
 cd web

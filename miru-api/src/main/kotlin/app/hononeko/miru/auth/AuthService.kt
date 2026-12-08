@@ -2459,7 +2459,7 @@ class AuthService(
         const val DEFAULT_RELATIVE_TIMESTAMPS = true
         const val DEFAULT_ANALYTICS_METRIC = "plays"
         const val DEFAULT_MOTION_PREFERENCE = "system"
-        const val DEFAULT_SMOOTH_LIVE_PROGRESS = false
+        const val DEFAULT_SMOOTH_LIVE_PROGRESS = true
         const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
         val ALLOWED_THEMES = listOf("system", "dark", "light")
         val ALLOWED_TIME_FORMATS = listOf("24h", "12h")

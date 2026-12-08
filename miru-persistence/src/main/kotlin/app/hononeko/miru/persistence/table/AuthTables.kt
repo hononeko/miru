@@ -79,7 +79,7 @@ object UserPreferencesTable : Table("user_preferences") {
     val relativeTimestamps = bool("relative_timestamps").default(true)
     val analyticsMetric = text("analytics_metric").default("plays")
     val motionPreference = text("motion_preference").default("system")
-    val smoothLiveProgress = bool("smooth_live_progress").default(false)
+    val smoothLiveProgress = bool("smooth_live_progress").default(true)
     val showDashboardHighlights = bool("show_dashboard_highlights").default(true)
     val timeZone = text("time_zone").nullable()
     val updatedAtMs = long("updated_at_ms")

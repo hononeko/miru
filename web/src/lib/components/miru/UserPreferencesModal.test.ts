@@ -136,14 +136,14 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 
 		const smoothSwitch = screen.getByRole('switch', { name: 'Smooth Live Progress' });
 		expect(screen.queryByText('Unsaved changes')).toBeNull();
-		expect(smoothSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
 
 		await fireEvent.click(smoothSwitch);
-		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('false');
 		expect(screen.getByText('Unsaved changes')).toBeTruthy();
 
 		await fireEvent.click(smoothSwitch);
-		expect(smoothSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
 		expect(screen.queryByText('Unsaved changes')).toBeNull();
 	});
 
@@ -201,7 +201,7 @@ describe('UserPreferencesModal (Quick Preferences)', () => {
 					relativeTimestamps: false,
 					analyticsMetric: 'duration',
 					motionPreference: 'full',
-					smoothLiveProgress: true,
+					smoothLiveProgress: false,
 					showDashboardHighlights: true
 				}
 			});

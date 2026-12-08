@@ -398,7 +398,7 @@ describe('Profile page (/profile)', () => {
 		// 1-tap Appearance & Motion launcher sits outside the form, displays live active summary, and opens Quick Preferences
 		const launcher = within(section).getByRole('button', { name: /Appearance & Motion/ });
 		expect(launcher.closest('form')).toBeNull();
-		expect(launcher.textContent).toContain(`System (${themeStore.systemTheme}) · System motion`);
+		expect(launcher.textContent).toContain(`System (${themeStore.systemTheme}) · System motion · Smooth progress`);
 		await fireEvent.click(launcher);
 		expect(preferencesStore.modalOpen).toBe(true);
 		expect(putSpy).not.toHaveBeenCalled();

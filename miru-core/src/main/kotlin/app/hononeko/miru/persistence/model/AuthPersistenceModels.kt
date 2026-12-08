@@ -226,7 +226,7 @@ data class UserPreferencesRecord(
     val relativeTimestamps: Boolean = true,
     val analyticsMetric: String = "plays",
     val motionPreference: String = "system",
-    val smoothLiveProgress: Boolean = false,
+    val smoothLiveProgress: Boolean = true,
     val showDashboardHighlights: Boolean = true,
     val timeZone: String? = null,
     val updatedAtMs: Long,

@@ -231,7 +231,7 @@ describe('StreamCard layout with a long server name', () => {
 		vi.stubGlobal('cancelAnimationFrame', cancelSpy);
 		vi.spyOn(performance, 'now').mockReturnValue(1_000);
 
-		// Default (smoothLiveProgress=false): uses scaleX from server progressPercent without scheduling rAF
+		// Disabled (smoothLiveProgress=false): uses scaleX from server progressPercent without scheduling rAF
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, smoothLiveProgress: false };
 		const { container, unmount } = render(StreamCard, { props: { stream: makeStream('playing') } });
 		const bar = container.querySelector<HTMLElement>('[data-progress-bar]');
@@ -239,7 +239,7 @@ describe('StreamCard layout with a long server name', () => {
 		expect(rafCallbacks).toHaveLength(0);
 		unmount();
 
-		// Enabled (smoothLiveProgress=true): advances scaleX smoothly via rAF on playing streams
+		// Default/Enabled (smoothLiveProgress=true): advances scaleX smoothly via rAF on playing streams
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, smoothLiveProgress: true, motionPreference: 'full' };
 		const rendered = render(StreamCard, { props: { stream: makeStream('playing') } });
 		const smoothBar = rendered.container.querySelector<HTMLElement>('[data-progress-bar]');

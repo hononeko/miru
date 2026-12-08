@@ -2,6 +2,7 @@ package app.hononeko.miru.webhook
 
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.UrlRedactor
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.raise.either
@@ -253,35 +254,7 @@ object WebhookUrlSafety {
         return NormalizedOrigin(scheme = scheme, host = normalizedHost, port = effectivePort)
     }
 
-    fun redactUrl(raw: String): String {
-        val trimmed = raw.trim()
-        if (trimmed.isEmpty()) return ""
-        return try {
-            val uri = URI(trimmed)
-            val scheme = uri.scheme
-            val host = uri.host
-            if (scheme.isNullOrBlank() || host.isNullOrBlank()) {
-                return redactFallbackUrl(trimmed)
-            }
-            val sb = StringBuilder()
-            sb.append(scheme).append("://")
-            if (!uri.rawUserInfo.isNullOrEmpty()) {
-                sb.append("***@")
-            }
-            sb.append(host)
-            if (uri.port != -1) {
-                sb.append(':').append(uri.port)
-            }
-            val path = uri.rawPath.orEmpty()
-            sb.append(path)
-            if (!uri.rawQuery.isNullOrEmpty()) {
-                sb.append("?***")
-            }
-            sb.toString()
-        } catch (_: Exception) {
-            redactFallbackUrl(trimmed)
-        }
-    }
+    fun redactUrl(raw: String): String = UrlRedactor.redactUrl(raw)
 
     fun signPayload(
         secret: String,
@@ -419,14 +392,6 @@ object WebhookUrlSafety {
         val looksLikeIpv4 = unbracketed.all { it.isDigit() || it == '.' } && unbracketed.contains('.')
         if (!looksLikeIpv6 && !looksLikeIpv4) return null
         return Either.catch { InetAddress.getByName(unbracketed) }.getOrNull()
-    }
-
-    private fun redactFallbackUrl(raw: String): String {
-        val noFragment = raw.substringBefore('#')
-        val queryIdx = noFragment.indexOf('?')
-        val beforeQuery = if (queryIdx >= 0) noFragment.substring(0, queryIdx) else noFragment
-        val redactedAuthority = beforeQuery.replace(Regex("""(https?://)([^/@]+)@"""), "$1***@")
-        return if (queryIdx >= 0) "$redactedAuthority?***" else redactedAuthority
     }
 
     private fun urlError(detail: String): MiruError.ValidationError =

@@ -7,6 +7,7 @@ ktor = "3.6.2"
 logback = "1.6.8"
 slf4j = "2.0.20"
 kotest = "6.2.7"
+konsist = "1.0.0-beta.1"
 mockk = "1.14.12"
 hikaricp = "7.1.0"
 sqlite-jdbc = "3.54.1.0"
@@ -77,6 +78,7 @@ kotest-runner-junit5 = { module = "io.kotest:kotest-runner-junit5", version.ref 
 kotest-assertions-core = { module = "io.kotest:kotest-assertions-core", version.ref = "kotest" }
 kotest-assertions-arrow = { module = "io.kotest:kotest-assertions-arrow", version.ref = "kotest" }
 kotest-property = { module = "io.kotest:kotest-property", version.ref = "kotest" }
+konsist = { module = "com.lemonappdev:konsist", version.ref = "konsist" }
 mockk = { module = "io.mockk:mockk", version.ref = "mockk" }
 testcontainers = { module = "org.testcontainers:testcontainers", version.ref = "testcontainers" }
 testcontainers-postgresql = { module = "org.testcontainers:testcontainers-postgresql", version.ref = "testcontainers" }

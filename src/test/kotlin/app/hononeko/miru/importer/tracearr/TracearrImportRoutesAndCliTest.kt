@@ -13,7 +13,7 @@ import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.ImportCli
+import app.hononeko.miru.ImportCli
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory

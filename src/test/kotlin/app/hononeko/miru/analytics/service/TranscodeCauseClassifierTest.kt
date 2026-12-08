@@ -1,8 +1,13 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.domain.TranscodeCause
+import app.hononeko.miru.domain.TranscodeCauseClassification
+import app.hononeko.miru.domain.TranscodeCauseClassifier
+import app.hononeko.miru.domain.TranscodeCauseInput
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
+import app.hononeko.miru.persistence.model.classify
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly

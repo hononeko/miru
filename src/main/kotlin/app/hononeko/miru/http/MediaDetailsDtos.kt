@@ -3,7 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.SeasonDetailsInfo
 import app.hononeko.miru.adapter.SeriesOverviewInfo
 import app.hononeko.miru.analytics.http.HistoryPlayerDto

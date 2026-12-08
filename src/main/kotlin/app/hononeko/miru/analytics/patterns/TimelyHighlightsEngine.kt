@@ -4,8 +4,8 @@ package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.persistence.model.MovieImportDayBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow

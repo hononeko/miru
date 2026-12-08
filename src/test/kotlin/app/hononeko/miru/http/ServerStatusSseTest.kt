@@ -2,9 +2,9 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.ConnectionState
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerIdentity
-import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider

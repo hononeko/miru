@@ -3,7 +3,7 @@ package app.hononeko.miru.service
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
-import app.hononeko.miru.adapter.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig

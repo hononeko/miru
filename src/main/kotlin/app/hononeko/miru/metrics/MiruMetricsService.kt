@@ -3,8 +3,8 @@ package app.hononeko.miru.metrics
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.RealtimeLifecycle
-import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
-import app.hononeko.miru.adapter.ServerWebsocketStateEvent
+import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
+import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.adapter.StreamDecision
 import app.hononeko.miru.adapter.StreamLocation
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
@@ -14,9 +14,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.library.LibrarySyncSummary
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import io.micrometer.core.instrument.Counter

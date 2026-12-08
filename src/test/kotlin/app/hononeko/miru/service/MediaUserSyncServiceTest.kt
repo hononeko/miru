@@ -12,8 +12,8 @@ import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
-import app.hononeko.miru.adapter.MediaServerRegistry
-import app.hononeko.miru.adapter.ServerInstanceRuntime
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.toRuntimeOptions
 import app.hononeko.miru.adapter.plex.createPlexHttpClient

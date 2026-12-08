@@ -2,8 +2,8 @@ package app.hononeko.miru.analytics.patterns
 
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.analytics.rollup.effectiveCompletions
-import app.hononeko.miru.analytics.rollup.normalizeMovieKey
-import app.hononeko.miru.analytics.rollup.normalizeShowTitle
+import app.hononeko.miru.domain.normalizeMovieKey
+import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.analytics.rollup.watchRatioToBp
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieImportDayBucket

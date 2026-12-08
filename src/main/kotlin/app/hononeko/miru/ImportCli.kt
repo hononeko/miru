@@ -1,5 +1,6 @@
-package app.hononeko.miru.importer
+package app.hononeko.miru
 
+import app.hononeko.miru.importer.TautulliCli
 import app.hononeko.miru.importer.tracearr.TracearrCli
 import io.ktor.server.config.ApplicationConfig
 import java.io.PrintStream

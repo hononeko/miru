@@ -49,6 +49,7 @@ dependencies {
 
     // Testing
     testImplementation(libs.bundles.kotest)
+    testImplementation(libs.konsist)
     testImplementation(libs.mockk)
     testImplementation(libs.kotlinx.coroutines.test)
     testImplementation(libs.ktor.server.test.host)

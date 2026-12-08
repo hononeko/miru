@@ -1,5 +1,6 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe

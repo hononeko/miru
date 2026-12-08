@@ -37,8 +37,8 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
-import app.hononeko.miru.analytics.rollup.STATS_ROLLUP_VERSION
-import app.hononeko.miru.analytics.rollup.reconcileStatsRollupsInTransaction
+import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.rollup.reconcileStatsRollupsInTransaction
 import app.hononeko.miru.analytics.rollup.rollupUtcDay
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import app.hononeko.miru.analytics.service.WrappedPatternsService

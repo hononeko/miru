@@ -1,5 +1,7 @@
 package app.hononeko.miru.adapter
 
+import app.hononeko.miru.domain.MediaProviderGuid
+import app.hononeko.miru.domain.foldTitleForGraph
 import app.hononeko.miru.adapter.jellyfin.JellyfinBaseItemDto
 import app.hononeko.miru.adapter.jellyfin.JellyfinMapper
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter

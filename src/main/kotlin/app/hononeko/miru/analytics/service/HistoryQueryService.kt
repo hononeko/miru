@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.analytics.http.HistoryDetailResponse
 import app.hononeko.miru.analytics.http.HistoryFilterOptionsResponse
 import app.hononeko.miru.analytics.http.HistoryListResponse

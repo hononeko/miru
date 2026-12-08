@@ -2,9 +2,6 @@ package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
-import app.hononeko.miru.importer.TautulliImportJobManager
-import app.hononeko.miru.importer.TautulliImporterService
-import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
 import org.slf4j.Logger
 
 /**
@@ -17,22 +14,6 @@ interface ImportJobLifecycle {
     fun start()
 
     suspend fun stop()
-}
-
-/**
- * Unified runtime bundle of configured admin importers passed through application startup,
- * leader election, shutdown coordination, and HTTP route mounting.
- */
-data class AdminImportRuntime(
-    val tautulliImporterService: TautulliImporterService? = null,
-    val tautulliImportJobManager: TautulliImportJobManager? = null,
-    val tracearrImportJobManager: TracearrImportJobManager? = null,
-) {
-    val jobLifecycles: List<ImportJobLifecycle>
-        get() = listOfNotNull(tautulliImportJobManager, tracearrImportJobManager)
-
-    val hasAnyRoutes: Boolean
-        get() = tautulliImporterService != null || tautulliImportJobManager != null || tracearrImportJobManager != null
 }
 
 /**

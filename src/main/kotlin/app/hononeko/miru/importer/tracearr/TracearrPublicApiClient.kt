@@ -2,10 +2,10 @@ package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerUrlSafety
-import app.hononeko.miru.adapter.ServerOrigin
-import app.hononeko.miru.adapter.ServerOriginGuard
-import app.hononeko.miru.adapter.ServerOriginViolationException
-import app.hononeko.miru.adapter.createHardenedMediaServerHttpClient
+import app.hononeko.miru.adapter.http.ServerOrigin
+import app.hononeko.miru.adapter.http.ServerOriginGuard
+import app.hononeko.miru.adapter.http.ServerOriginViolationException
+import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.domain.error.MiruError

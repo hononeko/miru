@@ -13,8 +13,8 @@ import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.ServerIdentity
-import app.hononeko.miru.adapter.ServerWebsocketReconnectEvent
-import app.hononeko.miru.adapter.ServerWebsocketStateEvent
+import app.hononeko.miru.adapter.runtime.ServerWebsocketReconnectEvent
+import app.hononeko.miru.adapter.runtime.ServerWebsocketStateEvent
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats

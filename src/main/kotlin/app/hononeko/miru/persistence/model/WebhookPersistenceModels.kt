@@ -1,6 +1,6 @@
 package app.hononeko.miru.persistence.model
 
-import app.hononeko.miru.webhook.WebhookUrlSafety
+import app.hononeko.miru.domain.UrlRedactor
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 
@@ -148,7 +148,7 @@ data class WebhookTargetRecord(
         }
 
     override fun toString(): String =
-        "WebhookTargetRecord(id=$id, name=$name, url=${WebhookUrlSafety.redactUrl(url)}, enabled=$enabled, " +
+        "WebhookTargetRecord(id=$id, name=$name, url=${UrlRedactor.redactUrl(url)}, enabled=$enabled, " +
             "subscribedEvents=${subscribedEvents.map { it.eventKey }}, " +
             "hasSigningSecret=${encryptedSigningSecret != null}, authHeaderName=$authHeaderName, " +
             "hasAuthHeader=${encryptedAuthHeaderValue != null}, cooldownSeconds=$cooldownSeconds, " +

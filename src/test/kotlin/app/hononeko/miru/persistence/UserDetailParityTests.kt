@@ -1,13 +1,13 @@
 package app.hononeko.miru.persistence
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
-import app.hononeko.miru.analytics.rollup.normalizePlatformKey
+import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.http.UserDetailResponse
 import app.hononeko.miru.http.UserRecentPlayDto
@@ -15,7 +15,7 @@ import app.hononeko.miru.http.UserUsageStatDto
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.AuthAccountRecord
-import app.hononeko.miru.persistence.model.EffectiveStreamDecision
+import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
@@ -24,7 +24,7 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.model.classifyStreamDecision
+import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository

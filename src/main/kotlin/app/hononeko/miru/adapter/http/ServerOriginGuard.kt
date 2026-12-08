@@ -1,4 +1,4 @@
-package app.hononeko.miru.adapter
+package app.hononeko.miru.adapter.http
 
 import arrow.core.Either
 import io.ktor.client.plugins.api.Send

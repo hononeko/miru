@@ -1,7 +1,8 @@
 package app.hononeko.miru.analytics.http
 
-import app.hononeko.miru.adapter.PlayerPlatformNormalizer
-import app.hononeko.miru.analytics.service.TranscodeCauseClassifier
+import app.hononeko.miru.persistence.model.classify
+import app.hononeko.miru.domain.PlayerPlatformNormalizer
+import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.http.normalizedDisplayName
 import app.hononeko.miru.persistence.model.MediaServerRecord

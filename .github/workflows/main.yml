@@ -27,7 +27,10 @@ jobs:
       run_docker_lint: ${{ steps.scope.outputs.run_docker_lint }}
       run_helm: ${{ steps.scope.outputs.run_helm }}
       run_docs_check: ${{ steps.scope.outputs.run_docs_check }}
-      run_backend: ${{ steps.scope.outputs.run_backend }}
+      run_detekt_main: ${{ steps.scope.outputs.run_detekt_main }}
+      run_detekt_test: ${{ steps.scope.outputs.run_detekt_test }}
+      run_unit_tests: ${{ steps.scope.outputs.run_unit_tests }}
+      run_integration: ${{ steps.scope.outputs.run_integration }}
       run_frontend: ${{ steps.scope.outputs.run_frontend }}
       run_e2e: ${{ steps.scope.outputs.run_e2e }}
       build_artifacts: ${{ steps.scope.outputs.build_artifacts }}
@@ -90,7 +93,10 @@ jobs:
           run_docker_lint=false
           run_helm=false
           run_docs_check=false
-          run_backend=false
+          run_detekt_main=false
+          run_detekt_test=false
+          run_unit_tests=false
+          run_integration=false
           run_frontend=false
           run_e2e=false
           build_artifacts=false
@@ -100,7 +106,10 @@ jobs:
             run_docker_lint=true
             run_helm=true
             run_docs_check=true
-            run_backend=true
+            run_detekt_main=true
+            run_detekt_test=true
+            run_unit_tests=true
+            run_integration=true
             run_frontend=true
             run_e2e=true
             build_artifacts=true
@@ -111,7 +120,10 @@ jobs:
             run_docker_lint=true
             run_helm=true
             run_docs_check=true
-            run_backend=true
+            run_detekt_main=true
+            run_detekt_test=true
+            run_unit_tests=true
+            run_integration=true
             run_frontend=true
             run_e2e=true
             build_artifacts=true
@@ -139,7 +151,7 @@ jobs:
                 charts/miru/files/*)
                   run_helm=true
                   run_docs_check=true
-                  run_backend=true
+                  run_unit_tests=true
                   ;;
                 charts/miru/*)
                   run_helm=true
@@ -147,17 +159,37 @@ jobs:
                   ;;
                 miru-api/src/main/resources/openapi/*)
                   run_docs_check=true
-                  run_backend=true
+                  run_unit_tests=true
                   run_frontend=true
                   run_e2e=true
                   build_artifacts=true
                   ;;
-                miru-*/src/test/*|config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
-                  run_backend=true
+                miru-*/src/test/*IntegrationTest.kt|miru-*/src/test/*IT.kt)
+                  run_detekt_test=true
+                  run_integration=true
+                  ;;
+                miru-*/src/test/*Test.kt)
+                  run_detekt_test=true
+                  run_unit_tests=true
+                  ;;
+                miru-*/src/test/*)
+                  run_detekt_test=true
+                  run_unit_tests=true
+                  run_integration=true
+                  ;;
+                config/detekt/*)
+                  run_detekt_main=true
+                  run_detekt_test=true
+                  ;;
+                docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
+                  run_unit_tests=true
                   ;;
                 miru-*/*|build-logic/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
                   run_docs_check=true
-                  run_backend=true
+                  run_detekt_main=true
+                  run_detekt_test=true
+                  run_unit_tests=true
+                  run_integration=true
                   run_e2e=true
                   build_artifacts=true
                   ;;
@@ -173,7 +205,8 @@ jobs:
 
           run_validate=false
           if [ "$run_lint" = "true" ] || [ "$run_docker_lint" = "true" ] || [ "$run_helm" = "true" ] \
-            || [ "$run_docs_check" = "true" ] || [ "$run_backend" = "true" ] || [ "$run_frontend" = "true" ]; then
+            || [ "$run_docs_check" = "true" ] || [ "$run_detekt_main" = "true" ] || [ "$run_detekt_test" = "true" ] \
+            || [ "$run_unit_tests" = "true" ] || [ "$run_integration" = "true" ] || [ "$run_frontend" = "true" ]; then
             run_validate=true
           fi
 
@@ -183,7 +216,10 @@ jobs:
             echo "run_docker_lint=$run_docker_lint"
             echo "run_helm=$run_helm"
             echo "run_docs_check=$run_docs_check"
-            echo "run_backend=$run_backend"
+            echo "run_detekt_main=$run_detekt_main"
+            echo "run_detekt_test=$run_detekt_test"
+            echo "run_unit_tests=$run_unit_tests"
+            echo "run_integration=$run_integration"
             echo "run_frontend=$run_frontend"
             echo "run_e2e=$run_e2e"
             echo "build_artifacts=$build_artifacts"
@@ -209,7 +245,10 @@ jobs:
       run-docker-lint: ${{ needs.plan.outputs.run_docker_lint == 'true' }}
       run-helm: ${{ needs.plan.outputs.run_helm == 'true' }}
       run-docs-check: ${{ needs.plan.outputs.run_docs_check == 'true' }}
-      run-backend: ${{ needs.plan.outputs.run_backend == 'true' }}
+      run-detekt-main: ${{ needs.plan.outputs.run_detekt_main == 'true' }}
+      run-detekt-test: ${{ needs.plan.outputs.run_detekt_test == 'true' }}
+      run-unit-tests: ${{ needs.plan.outputs.run_unit_tests == 'true' }}
+      run-integration: ${{ needs.plan.outputs.run_integration == 'true' }}
       run-frontend: ${{ needs.plan.outputs.run_frontend == 'true' }}
     permissions:
       contents: read

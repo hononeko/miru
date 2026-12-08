@@ -1,7 +1,6 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerRegistry
 import app.hononeko.miru.adapter.ServerInstanceRuntime
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
@@ -38,13 +37,11 @@ import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.MediaServerManagementService
-import ch.qos.logback.classic.Level
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
 import ch.qos.logback.core.read.ListAppender
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
-import io.kotest.matchers.collections.shouldContain
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldContainKey
 import io.kotest.matchers.nulls.shouldBeNull

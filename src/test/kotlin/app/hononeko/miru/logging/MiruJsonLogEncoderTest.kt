@@ -74,6 +74,7 @@ class MiruJsonLogEncoderTest :
 
         test("escapes quotes, backslashes, whitespace, and control characters safely") {
             val encoder = MiruJsonLogEncoder().apply { start() }
+            @Suppress("StringShouldBeRawString")
             val tricky = "a\"b\\c\nd\re\tf\b\u000C\u0001\u001F"
             val event = LoggingEvent(Logger.FQCN, logger, Level.WARN, tricky, null, null)
             event.timeStamp = 0L

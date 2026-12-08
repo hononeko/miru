@@ -41,7 +41,6 @@ import app.hononeko.miru.logging.kv
 import org.slf4j.LoggerFactory
 import java.net.URI
 import kotlin.random.Random
-import kotlin.time.Duration
 import kotlin.time.TimeMark
 import kotlin.time.TimeSource
 
@@ -296,6 +295,6 @@ class PlexNotificationListener(
 
     private companion object {
         val AUTH_STATUS_REGEX =
-            Regex("(?:status(?:\\s+code)?|HTTP(?:/\\d(?:\\.\\d)?)?|was)\\s+(401|403)\\b", RegexOption.IGNORE_CASE)
+            Regex("""(?:status(?:\s+code)?|HTTP(?:/\d(?:\.\d)?)?|was)\s+(401|403)\b""", RegexOption.IGNORE_CASE)
     }
 }

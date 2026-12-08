@@ -27,7 +27,6 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.http.AdminServersResponse
 import app.hononeko.miru.http.DisconnectServerResponse
 import app.hononeko.miru.http.MediaServersResponse
-import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.http.RemoveServerResponse
 import app.hononeko.miru.metrics.MiruMetricsService
@@ -68,7 +67,6 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactly
-import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe

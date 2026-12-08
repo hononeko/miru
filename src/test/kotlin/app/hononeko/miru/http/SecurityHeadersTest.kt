@@ -39,6 +39,7 @@ class SecurityHeadersTest :
         }
 
         test("extractInlineScriptSha256Hashes hashes inline scripts with CRLF normalization and skips external src scripts") {
+            @Suppress("StringShouldBeRawString")
             val inlineOne = "\n\tconsole.log('boot');\n"
             val inlineTwoCrlf = "\r\nwindow.__x = 1;\r\n"
             val html =

@@ -488,7 +488,8 @@ class RequestBodyLimitTest :
                 val largeDbBytes = createLargeTautulliDbBytes(harness.tempDir, minBytes = 96 * 1024)
                 val fileHeaders =
                     Headers.build {
-                        append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
+                        val disposition = listOf("form-data", "name=\"file\"", "filename=\"tautulli.db\"").joinToString("; ")
+                        append(HttpHeaders.ContentDisposition, disposition)
                     }
 
                 // > 64 KiB upload succeeds under default limits

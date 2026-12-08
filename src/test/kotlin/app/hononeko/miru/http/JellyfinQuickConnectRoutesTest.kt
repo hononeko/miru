@@ -69,7 +69,6 @@ import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 import java.net.InetAddress
 import java.nio.file.Files

@@ -14,7 +14,6 @@ import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.shareIn
-import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 
 private const val SERVER_STATUS_BUFFER_CAPACITY = 16

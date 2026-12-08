@@ -1,6 +1,8 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.MiruJson
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.MiruJson
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
@@ -21,6 +23,8 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -92,7 +96,7 @@ class StaticWebRoutesTest :
 
                     val healthRes = client.get("/healthz")
                     healthRes.status shouldBe HttpStatusCode.OK
-                    healthRes.bodyAsText() shouldContain "\"status\":\"ok\""
+                    MiruJson.parseToJsonElement(healthRes.bodyAsText()).jsonObject["status"]?.jsonPrimitive?.content shouldBe "ok"
                 }
 
                 Files.deleteIfExists(secretOutside)

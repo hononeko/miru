@@ -42,7 +42,6 @@ import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
-import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.nulls.shouldBeNull

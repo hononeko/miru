@@ -4,7 +4,6 @@ import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.KtorJellyfinNotificationConnector
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
-import app.hononeko.miru.adapter.jellyfin.createJellyfinWebSocketClient
 import app.hononeko.miru.adapter.jellyfin.jellyfinAllowedRestOrigins
 import app.hononeko.miru.adapter.plex.KtorPlexNotificationConnector
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter

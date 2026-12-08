@@ -41,7 +41,6 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.encodeToString
 import app.hononeko.miru.logging.kv
 import org.slf4j.LoggerFactory
 import java.util.UUID

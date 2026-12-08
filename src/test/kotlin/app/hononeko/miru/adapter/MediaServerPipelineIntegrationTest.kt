@@ -3,7 +3,6 @@ package app.hononeko.miru.adapter
 import app.hononeko.miru.CoreServiceWiring
 import app.hononeko.miru.MetricsRuntime
 import app.hononeko.miru.MiruJson
-import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -62,9 +61,7 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
-import kotlinx.coroutines.flow.merge
 import kotlinx.coroutines.withTimeout
-import kotlinx.serialization.encodeToString
 import java.nio.file.Files
 
 private const val IT_SESSION_SECRET = "miru-integration-session-secret-32c!"

@@ -29,7 +29,6 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.time.Month
 import java.time.ZoneId

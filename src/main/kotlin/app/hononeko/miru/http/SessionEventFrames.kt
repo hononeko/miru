@@ -13,7 +13,6 @@ import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.buffer
 import kotlinx.coroutines.flow.mapNotNull
 import kotlinx.coroutines.flow.shareIn
-import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 
 // Matches the session event flows upstream: a slow SSE client skips its oldest frames rather than stalling the rest.

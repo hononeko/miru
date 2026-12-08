@@ -13,6 +13,8 @@ private val LIBRARY_ARTWORK_PATH =
     Regex("^/library/metadata/([A-Za-z0-9_-]+)/(thumb|art)(?:/([^/?#]+))?/?(?:\\?.*)?$")
 private val JELLYFIN_ARTWORK_PATH =
     Regex("^/Items/([A-Za-z0-9_-]+)/Images/(Primary|Backdrop)(?:/[^/?#]+)?/?(?:\\?(.*))?$")
+private val SILO_ARTWORK_PATH =
+    Regex("^/api/v2/item-posters/([A-Za-z0-9_-]+)/?(?:\\?(.*))?$")
 
 private val sha256ThreadLocal: ThreadLocal<MessageDigest> =
     ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
@@ -69,7 +71,19 @@ fun buildMediaArtworkUrl(
                 }
                 jfMatch.groupValues[1]
             } else {
-                ratingKey
+                val siloMatch = SILO_ARTWORK_PATH.matchEntire(path)
+                val siloQuery = siloMatch?.groupValues?.getOrNull(2)
+                val siloKind =
+                    if (extractQueryParam(siloQuery, "kind").equals("backdrop", ignoreCase = true)) "art" else "thumb"
+                if (siloMatch != null && siloKind == kind) {
+                    val stableRevision = extractQueryParam(siloQuery, "v") ?: extractQueryParam(siloQuery, "tag")
+                    if (stableRevision != null) {
+                        versionTag = shortArtworkVersionHash(stableRevision)
+                    }
+                    siloMatch.groupValues[1]
+                } else {
+                    ratingKey
+                }
             }
         }
     return buildDirectMediaArtworkUrl(

@@ -31,6 +31,12 @@ object MediaServerAdapterContractSpec {
         val seasonRatingKey: String
         val showRatingKey: String
         val terminateSessionId: String
+        val supportsPlatformIdentity: Boolean get() = true
+        val supportsSingleRequestHealthCheck: Boolean get() = true
+        val supportsMusicHierarchy: Boolean get() = true
+        val supportsExactTotalCount: Boolean get() = true
+        val supportsStandaloneSeasons: Boolean get() = true
+        val supportsShowCounts: Boolean get() = true
 
         fun assertAuthHeader(request: HttpRequestData)
 
@@ -71,12 +77,20 @@ object MediaServerAdapterContractSpec {
             identity.machineIdentifier.isNotBlank() shouldBe true
             identity.friendlyName.isNotBlank() shouldBe true
             identity.version.isNotBlank() shouldBe true
-            identity.platform shouldBe "Linux"
+            if (harness.supportsPlatformIdentity) {
+                identity.platform shouldBe "Linux"
+            }
 
             val requests = recorded()
-            requests shouldHaveSize 1
-            harness.assertAuthHeader(requests.single())
-            requests.single().url.toString() shouldNotContain harness.secretToken
+            if (harness.supportsSingleRequestHealthCheck) {
+                requests shouldHaveSize 1
+            } else {
+                (requests.isNotEmpty()) shouldBe true
+            }
+            requests.forEach { req ->
+                harness.assertAuthHeader(req)
+                req.url.toString() shouldNotContain harness.secretToken
+            }
         }
 
         test("[$label] fetchActiveSessions maps direct play, HW transcode, direct stream, music track, and live TV") {
@@ -116,8 +130,10 @@ object MediaServerAdapterContractSpec {
 
             val track = sessions.first { it.media.mediaType == MediaType.TRACK }
             track.media.title shouldBe "Time"
-            track.media.parentTitle shouldBe "Inception OST"
-            track.media.grandparentTitle shouldBe "Hans Zimmer"
+            if (harness.supportsMusicHierarchy) {
+                track.media.parentTitle shouldBe "Inception OST"
+                track.media.grandparentTitle shouldBe "Hans Zimmer"
+            }
 
             val liveTv = sessions.first { it.media.mediaType == MediaType.LIVE_TV }
             liveTv.media.title shouldBe "Evening News"
@@ -168,12 +184,18 @@ object MediaServerAdapterContractSpec {
                 adapter
                     .fetchLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
                     .shouldBeRight()
-            page.totalSize shouldBe 25
+            if (harness.supportsExactTotalCount) {
+                page.totalSize shouldBe 25
+                page.items shouldHaveSize 1
+            } else {
+                (page.totalSize >= 6) shouldBe true
+                page.items shouldHaveSize 2
+            }
             page.offset shouldBe 5
-            page.items shouldHaveSize 1
-            page.items.single().mediaType shouldBe MediaType.EPISODE
-            page.items.single().grandparentTitle shouldBe "Severance"
-            page.items.single().fileSizeBytes shouldBe 500_000_000L
+            val firstItem = page.items.first()
+            firstItem.mediaType shouldBe MediaType.EPISODE
+            firstItem.grandparentTitle shouldBe "Severance"
+            firstItem.fileSizeBytes shouldBe 500_000_000L
 
             val callsBeforeValidation = recorded().size
             adapter.fetchLibraryCount("", itemType = null).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
@@ -192,10 +214,15 @@ object MediaServerAdapterContractSpec {
                 adapter
                     .fetchRecentLibraryItems(harness.showsSectionKey, start = 5, size = 2, itemType = LibraryItemType.EPISODE)
                     .shouldBeRight()
-            recentPage.totalSize shouldBe 25
+            if (harness.supportsExactTotalCount) {
+                recentPage.totalSize shouldBe 25
+                recentPage.items shouldHaveSize 1
+            } else {
+                (recentPage.totalSize >= 6) shouldBe true
+                recentPage.items shouldHaveSize 2
+            }
             recentPage.offset shouldBe 5
-            recentPage.items shouldHaveSize 1
-            recentPage.items.single().mediaType shouldBe MediaType.EPISODE
+            recentPage.items.first().mediaType shouldBe MediaType.EPISODE
 
             val request = recorded().last()
             harness.assertAuthHeader(request)
@@ -235,15 +262,20 @@ object MediaServerAdapterContractSpec {
             episodeSeason.seasonIndex shouldBe 1
             episodeSeason.currentEpisodeIndex shouldBe 1
 
-            val season = adapter.fetchMediaDetails(harness.seasonRatingKey).shouldBeRight()
-            season.mediaType shouldBe MediaType.SEASON
-            season.series.shouldNotBeNull().title shouldBe "Severance"
-            season.season.shouldNotBeNull().currentEpisodeIndex.shouldBeNull()
+            if (harness.supportsStandaloneSeasons) {
+                val season = adapter.fetchMediaDetails(harness.seasonRatingKey).shouldBeRight()
+                season.mediaType shouldBe MediaType.SEASON
+                season.series.shouldNotBeNull().title shouldBe "Severance"
+                season.season.shouldNotBeNull().currentEpisodeIndex.shouldBeNull()
+            }
 
             val show = adapter.fetchMediaDetails(harness.showRatingKey).shouldBeRight()
             show.mediaType shouldBe MediaType.SHOW
-            show.series.shouldNotBeNull().seasonCount shouldBe 2
-            show.viewedLeafCount shouldBe 15
+            val showSeries = show.series.shouldNotBeNull()
+            if (harness.supportsShowCounts) {
+                showSeries.seasonCount shouldBe 2
+                show.viewedLeafCount shouldBe 15
+            }
 
             adapter.fetchMediaSectionKey(harness.episodeRatingKey).shouldBeRight() shouldBe harness.showsSectionKey
             adapter.fetchMediaDetails("../escape").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()

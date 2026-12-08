@@ -455,6 +455,14 @@ class SiloNotificationListener(
                         accessChanged = true
                     }
 
+                    is SiloWsParseResult.ServerError -> {
+                        logger.warn(
+                            "Silo WebSocket server error {} {}",
+                            kv("code", result.code ?: "unknown"),
+                            kv("reason", redactSiloSecrets(result.message ?: "unknown error", secretToRedact)),
+                        )
+                    }
+
                     SiloWsParseResult.Ignored -> Unit
                 }
             },

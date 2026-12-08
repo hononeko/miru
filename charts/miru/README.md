@@ -183,7 +183,7 @@ httpRoute:
 
 ### 4. `NetworkPolicy`
 
-Enable `networkPolicy.enabled=true` to restrict inbound traffic to the `http` port (and `metrics` port when `metrics.enabled=true`) and outbound traffic to DNS (`53`), Plex (`32400`), Jellyfin (`8096`), HTTPS (`443`), plus PostgreSQL (`5432`) when `database.engine=postgres`. Plex and Jellyfin are allowed by default so a server connected from the Admin UI is reachable; turn off the one you don't use with `networkPolicy.egress.plex.enabled=false` or `networkPolicy.egress.jellyfin.enabled=false`, change `networkPolicy.egress.*.port` if your server listens elsewhere, and optionally restrict destinations with `networkPolicy.egress.<target>.to`:
+Enable `networkPolicy.enabled=true` to restrict inbound traffic to the `http` port (and `metrics` port when `metrics.enabled=true`) and outbound traffic to DNS (`53`), Plex (`32400`), Jellyfin (`8096`), Silo (`8080`), HTTPS (`443`), plus PostgreSQL (`5432`) when `database.engine=postgres`. Plex, Jellyfin, and Silo are allowed by default so servers connected from the Admin UI are reachable; turn off any you don't use with `networkPolicy.egress.<provider>.enabled=false`, change `networkPolicy.egress.*.port` if your server listens elsewhere, and optionally restrict destinations with `networkPolicy.egress.<target>.to`:
 
 ```yaml
 networkPolicy:

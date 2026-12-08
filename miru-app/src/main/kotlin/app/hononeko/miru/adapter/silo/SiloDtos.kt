@@ -87,7 +87,7 @@ data class SiloAdminSessionDto(
     @SerialName("target_bitrate_kbps") val targetBitrateKbps: Int? = null,
     @SerialName("source_bitrate_kbps") val sourceBitrateKbps: Int? = null,
     val subtitle: SiloSessionSubtitleDto? = null,
-    @SerialName("file_duration") val fileDuration: Long? = null,
+    @SerialName("file_duration") val fileDuration: Double? = null,
     @SerialName("position_seconds") val positionSeconds: Double = 0.0,
     @SerialName("is_paused") val isPaused: Boolean = false,
     @SerialName("stream_location") val streamLocation: String = "",

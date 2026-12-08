@@ -38,6 +38,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
@@ -494,6 +495,52 @@ class SiloNotificationListenerTest :
                 listener.stop()
             } finally {
                 wsClient.close()
+                scope.cancel()
+            }
+        }
+
+        test("SiloNotificationParser surfaces server error frames and listener handles them without crashing") {
+            val parsed =
+                SiloNotificationParser
+                    .parse("""{"type":"error","code":"invalid_channel","message":"unknown channel: foo"}""")
+                    .shouldBeRight()
+                    .shouldBeInstanceOf<SiloWsParseResult.ServerError>()
+            parsed.code shouldBe "invalid_channel"
+            parsed.message shouldBe "unknown channel: foo"
+
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val receivedEvent = CompletableDeferred<MediaServerEvent>()
+            val connector =
+                SiloNotificationConnector { onConnected, onFrame ->
+                    val sendText: suspend (String) -> Unit = {}
+                    onConnected(sendText)
+                    onFrame(
+                        """{"type":"error","code":"channel_denied","message":"denied for Bearer sa_secret_tok"}""",
+                        sendText,
+                    )
+                    onFrame(
+                        """{"type":"event","channel":"sessions","event":"session.started",""" +
+                            """"data":{"session_id":"s-after-err","state":"playing",""" +
+                            """"session":{"session_id":"s-after-err","media_item_id":"m-1","position_seconds":1}}}""",
+                        sendText,
+                    )
+                    delay(5.seconds)
+                    SiloWsSessionClose()
+                }
+            val listener =
+                SiloNotificationListener(
+                    connector = connector,
+                    scope = scope,
+                    secretToRedact = "sa_secret_tok",
+                )
+            val collector = scope.launch { receivedEvent.complete(listener.events.first()) }
+            try {
+                listener.start()
+                val evt = withTimeout(2.seconds) { receivedEvent.await() }
+                evt.shouldBeInstanceOf<MediaServerEvent.PlayingEvent>().sessionKey shouldBe "s-after-err"
+                listener.stop()
+            } finally {
+                collector.cancel()
                 scope.cancel()
             }
         }

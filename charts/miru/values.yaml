@@ -196,6 +196,12 @@ networkPolicy:
       port: 8096
       # -- Optional destination selectors; empty allows all destinations on jellyfin.port.
       to: []
+    silo:
+      # -- On by default, like Plex and Jellyfin, so a Silo server connected from the Admin UI is reachable. Set to false if you do not use Silo.
+      enabled: true
+      port: 8080
+      # -- Optional destination selectors; empty allows all destinations on silo.port.
+      to: []
     https:
       enabled: true
       port: 443

@@ -3,6 +3,7 @@ package app.hononeko.miru.adapter.silo
 import app.hononeko.miru.adapter.ArtworkFetchOptions
 import app.hononeko.miru.adapter.LibraryItemType
 import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.StreamDecision
@@ -11,6 +12,9 @@ import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.TranscodeCauseInput
 import app.hononeko.miru.domain.error.MiruError
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -657,8 +661,12 @@ class SiloMediaServerAdapterTest :
             episode.mediaType shouldBe MediaType.EPISODE
             episode.series.shouldNotBeNull().title shouldBe "Severance"
             episode.series?.studio shouldBe "Apple TV+"
-            episode.season.shouldNotBeNull().seasonIndex shouldBe 1
-            episode.season?.currentEpisodeIndex shouldBe 1
+            episode.parentRatingKey.shouldBeNull()
+            val episodeSeason = episode.season.shouldNotBeNull()
+            episodeSeason.seasonIndex shouldBe 1
+            episodeSeason.currentEpisodeIndex shouldBe 1
+            episodeSeason.ratingKey shouldBe ""
+            episodeSeason.hasThumb shouldBe false
             episode.thumbPath shouldBe "/api/v2/artwork/severance.webp"
 
             adapter.fetchMediaSectionKey("ep-1").shouldBeRight() shouldBe "lib-2"
@@ -979,5 +987,324 @@ class SiloMediaServerAdapterTest :
             page2.items shouldHaveSize 1
             page2.items.single().ratingKey shouldBe "movie-2"
             cursorsSeen shouldContainExactly listOf(null, "cur-page-2")
+        }
+
+        test("retries artwork 429s, refreshes expired posters on 401/403/410, and follows 301/307 redirects") {
+            val sleeps = mutableListOf<Long>()
+            var nowMs = 10_000L
+            var artwork429Calls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/artwork/rate-limited.webp" -> {
+                            artwork429Calls++
+                            if (artwork429Calls == 1) {
+                                respond(
+                                    content = """{"status":429}""",
+                                    status = HttpStatusCode.TooManyRequests,
+                                    headers =
+                                        headersOf(
+                                            HttpHeaders.ContentType to listOf("application/json"),
+                                            HttpHeaders.RetryAfter to listOf("2"),
+                                        ),
+                                )
+                            } else {
+                                respond(
+                                    content = byteArrayOf(9, 8, 7),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                                )
+                            }
+                        }
+
+                        "/api/v2/item-posters/exp-401" -> respond("", status = HttpStatusCode.Unauthorized)
+                        "/api/v2/item-posters/exp-403" -> respond("", status = HttpStatusCode.Forbidden)
+                        "/api/v2/item-posters/exp-410" -> respond("", status = HttpStatusCode.Gone)
+                        "/api/v2/admin/catalog/items" -> {
+                            val id = req.url.parameters["content_ids"]
+                            respondJson(
+                                """{"items":[{"content_id":"$id","type":"movie","title":"T",""" +
+                                    """"poster_url":"/api/v2/artwork/refreshed.webp"}]}""",
+                            )
+                        }
+
+                        "/api/v2/artwork/redir-307" ->
+                            respond(
+                                content = "",
+                                status = HttpStatusCode.TemporaryRedirect,
+                                headers = headersOf(HttpHeaders.Location, "/api/v2/artwork/refreshed.webp"),
+                            )
+
+                        "/api/v2/artwork/redir-301" ->
+                            respond(
+                                content = "",
+                                status = HttpStatusCode.MovedPermanently,
+                                headers = headersOf(HttpHeaders.Location, "/api/v2/artwork/refreshed.webp"),
+                            )
+
+                        "/api/v2/artwork/refreshed.webp" ->
+                            respond(
+                                content = byteArrayOf(5, 4, 3),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                    sleepMs = { ms ->
+                        sleeps += ms
+                        nowMs += ms
+                    },
+                )
+
+            adapter.fetchArtwork("/api/v2/artwork/rate-limited.webp").shouldBeRight().bytes shouldBe
+                byteArrayOf(9, 8, 7)
+            sleeps shouldContainExactly listOf(2_000L)
+
+            // Expired signed links refresh cleanly on 401, 403, and 410
+            adapter.fetchArtwork("/api/v2/item-posters/exp-401?exp=1&sig=old").shouldBeRight().bytes shouldBe
+                byteArrayOf(5, 4, 3)
+            adapter.fetchArtwork("/api/v2/item-posters/exp-403?exp=1&sig=old").shouldBeRight().bytes shouldBe
+                byteArrayOf(5, 4, 3)
+            adapter.fetchArtwork("/api/v2/item-posters/exp-410?exp=1&sig=old").shouldBeRight().bytes shouldBe
+                byteArrayOf(5, 4, 3)
+
+            // 301 and 307 redirects are followed safely
+            adapter.fetchArtwork("/api/v2/artwork/redir-307").shouldBeRight().bytes shouldBe byteArrayOf(5, 4, 3)
+            adapter.fetchArtwork("/api/v2/artwork/redir-301").shouldBeRight().bytes shouldBe byteArrayOf(5, 4, 3)
+        }
+
+        test("falls back to parent series poster when episode has no direct poster_url during fetchArtwork") {
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/catalog/items" ->
+                            when (req.url.parameters["content_ids"]) {
+                                "ep-no-poster" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"ep-no-poster","type":"episode","title":"Ep",""" +
+                                            """"series_id":"series-with-poster"}]}""",
+                                    )
+
+                                "series-with-poster" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"series-with-poster","type":"series",""" +
+                                            """"title":"Show","poster_url":"/api/v2/artwork/show-poster.webp"}]}""",
+                                    )
+
+                                "ep-orphan" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"ep-orphan","type":"episode","title":"Orphan"}]}""",
+                                    )
+
+                                else -> respondJson("""{"items":[]}""")
+                            }
+
+                        "/api/v2/artwork/show-poster.webp" ->
+                            respond(
+                                content = byteArrayOf(7, 7, 7),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val art = adapter.fetchArtwork(adapter.mediaArtworkPath("ep-no-poster", isBackdrop = false)).shouldBeRight()
+            art.bytes shouldBe byteArrayOf(7, 7, 7)
+
+            adapter
+                .fetchArtwork(adapter.mediaArtworkPath("ep-orphan", isBackdrop = false))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+        }
+
+        test("marks roster incomplete and skips fallback on transient profile failure, and paginates profiles") {
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/users" ->
+                            respondJson(
+                                """{"items":[""" +
+                                    """{"id":"1","username":"alice","role":"admin","enabled":true},""" +
+                                    """{"id":"2","username":"bob","role":"user","enabled":true},""" +
+                                    """{"id":"3","username":"carol","role":"user","enabled":true}""" +
+                                    """],"page":{"has_more":false}}""",
+                            )
+
+                        "/api/v2/admin/users/1/profiles" ->
+                            when (req.url.parameters["cursor"]) {
+                                null ->
+                                    respondJson(
+                                        """{"items":[{"id":"p-1","name":"Alice","is_primary":true}],""" +
+                                            """"page":{"has_more":true,"next_cursor":"p-cur-2"}}""",
+                                    )
+
+                                "p-cur-2" ->
+                                    respondJson(
+                                        """{"items":[{"id":"p-2","name":"Kids","is_primary":false}],""" +
+                                            """"page":{"has_more":false}}""",
+                                    )
+
+                                else -> respondJson("""{"items":[]}""")
+                            }
+
+                        // 503 transient failure -> must mark roster incomplete and NOT emit bogus account "2"
+                        "/api/v2/admin/users/2/profiles" -> respond("", status = HttpStatusCode.ServiceUnavailable)
+
+                        // 404 -> account genuinely has no profiles, safe to fall back to account "3"
+                        "/api/v2/admin/users/3/profiles" -> respond("", status = HttpStatusCode.NotFound)
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            val roster = adapter.fetchUserRoster().shouldBeRight()
+            roster.complete shouldBe false
+            roster.users.map { it.externalId } shouldContainExactly listOf("p-1", "p-2", "3")
+
+            val access = adapter.fetchUserLibraryAccess().shouldBeRight()
+            access.map { it.externalUserId } shouldContainExactly listOf("p-1", "p-2", "3")
+        }
+
+        test("infers section type from catalog sample on insights fallback and caches 403 cooldown") {
+            var nowMs = 1_000L
+            var librariesEndpointCalls = 0
+            var catalogPeekCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/libraries" -> {
+                            librariesEndpointCalls++
+                            respond("", status = HttpStatusCode.Forbidden)
+                        }
+
+                        "/api/v2/admin/insights/library" ->
+                            respondJson(
+                                """{"libraries":[""" +
+                                    """{"library_id":"10","name":"4K","titles":12},""" +
+                                    """{"library_id":"11","name":"Serien","titles":25},""" +
+                                    """{"library_id":"12","name":"Empty Custom","titles":0}""" +
+                                    """]}""",
+                            )
+
+                        "/api/v2/admin/catalog/items" -> {
+                            catalogPeekCalls++
+                            when (req.url.parameters["library_id"]) {
+                                "10" -> respondJson("""{"items":[{"content_id":"m-1","type":"movie","title":"M"}]}""")
+                                "11" -> respondJson("""{"items":[{"content_id":"s-1","type":"series","title":"S"}]}""")
+                                else -> respondJson("""{"items":[]}""")
+                            }
+                        }
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                )
+
+            val first = adapter.fetchLibrarySections().shouldBeRight()
+            first.map { it.sectionKey to it.type } shouldContainExactly
+                listOf(
+                    "10" to LibrarySectionType.MOVIE,
+                    "11" to LibrarySectionType.SHOW,
+                    "12" to LibrarySectionType.OTHER,
+                )
+            librariesEndpointCalls shouldBe 1
+            catalogPeekCalls shouldBe 3
+
+            // Within cooldown, /api/v2/libraries is skipped and cached types for 10 & 11 avoid extra peeks
+            nowMs += 30_000L
+            val second = adapter.fetchLibrarySections().shouldBeRight()
+            second.map { it.sectionKey to it.type } shouldContainExactly
+                listOf(
+                    "10" to LibrarySectionType.MOVIE,
+                    "11" to LibrarySectionType.SHOW,
+                    "12" to LibrarySectionType.OTHER,
+                )
+            librariesEndpointCalls shouldBe 1
+            catalogPeekCalls shouldBe 4
+        }
+
+        test("prioritizes WS catalog.item.changed items in fetchRecentLibraryItems and validates inputs") {
+            val eventBus = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 8)
+            val recorded = mutableListOf<HttpRequestData>()
+            val engine =
+                MockEngine { req ->
+                    recorded += req
+                    val contentIds = req.url.parameters["content_ids"]
+                    if (contentIds != null) {
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"ep-new","type":"episode","title":"New Ep","series_id":"s-1"},""" +
+                                """{"content_id":"s-1","type":"series","title":"Show"}""" +
+                                """]}""",
+                        )
+                    } else {
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"ep-old","type":"episode","title":"Old Ep","series_id":"s-1"}""" +
+                                """],"page":{"has_more":false}}""",
+                        )
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    eventSource = eventBus,
+                )
+
+            val collector = launch { adapter.events().first() }
+            // Wait until subscription is active and emit timeline events
+            while (eventBus.subscriptionCount.value == 0) {
+                kotlinx.coroutines.yield()
+            }
+            eventBus.tryEmit(
+                MediaServerEvent.TimelineEvent(itemId = "ep-new", sectionId = "2", metadataState = "created"),
+            )
+            collector.join()
+
+            val recent =
+                adapter
+                    .fetchRecentLibraryItems("2", start = 0, size = 10, itemType = LibraryItemType.EPISODE)
+                    .shouldBeRight()
+            recent.items.map { it.ratingKey } shouldContainExactly listOf("ep-new", "ep-old")
+
+            // Invalid inputs fail without HTTP calls
+            val countBeforeBad = recorded.size
+            adapter.fetchRecentLibraryItems("", start = 0, size = 10).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItems("2", start = -1, size = 10).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            adapter.fetchRecentLibraryItems("2", start = 0, size = 0).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+            recorded.size shouldBe countBeforeBad
+        }
+
+        test("parses fractional file_duration in active sessions cleanly") {
+            val (adapter, _) =
+                buildAdapter { _ ->
+                    respondJson(
+                        """{"items":[{"session_id":"s-frac","user_id":"1","username":"alice",""" +
+                            """"profile_id":"p-1","media_item_id":"m-1","media_title":"Float Dur",""" +
+                            """"media_type":"movie","file_duration":3400.75,"position_seconds":12.5,""" +
+                            """"play_method":"direct","stream_location":"lan"}],"page":{"has_more":false}}""",
+                    )
+                }
+            val session = adapter.fetchActiveSessions().shouldBeRight().single()
+            session.media.durationMs shouldBe 3_400_750L
+            session.viewOffsetMs shouldBe 12_500L
         }
     })

@@ -78,7 +78,7 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 | --- | --- | --- |
 | `MEDIA_SERVER_<KEY>_TYPE` | *(required)* | Server provider type: `plex`, `jellyfin`, or `silo`. |
 | `MEDIA_SERVER_<KEY>_URL` | *(required)* | Base URL of the media server, for example `http://plex:32400`, `http://jellyfin:8096`, or `http://silo:8080`. Must be an `http://` or `https://` URL. |
-| `MEDIA_SERVER_<KEY>_TOKEN` 🔒 | *(required)* | Authentication token (Plex `X-Plex-Token` or Jellyfin API key). Kept in memory only and never persisted to the database. |
+| `MEDIA_SERVER_<KEY>_TOKEN` 🔒 | *(required)* | Authentication token (Plex `X-Plex-Token`, Jellyfin API key, or Silo API key). Kept in memory only and never persisted to the database. |
 | `MEDIA_SERVER_<KEY>_NAME` | *(upstream name)* | Optional display name override (max 128 characters). Defaults to the server's friendly name. |
 | `MEDIA_SERVER_<KEY>_SLUG` | *(auto-generated)* | Optional persistent URL-safe slug (`^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$`) for external integrations. Must be unique across servers. |
 | `MEDIA_SERVER_<KEY>_EXTERNAL_URL` | *(none)* | Optional public `http://` or `https://` URL shown in deep links and webhook payloads. |

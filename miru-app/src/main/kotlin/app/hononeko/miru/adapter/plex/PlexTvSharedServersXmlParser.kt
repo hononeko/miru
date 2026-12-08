@@ -76,7 +76,9 @@ internal object PlexTvSharedServersXmlParser {
             return null
         }
 
-        val allLibraries = isTruthy(element.attrOrNull("allLibraries")) || isTruthy(element.attrOrNull("owned"))
+        // plex.tv sets owned="1" on every SharedServer entry returned for a server owned by the caller;
+        // it indicates server ownership, not that the share grants access to every library.
+        val allLibraries = isTruthy(element.attrOrNull("allLibraries"))
         val sectionKeys =
             if (allLibraries) {
                 emptySet()

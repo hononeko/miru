@@ -64,15 +64,15 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 ## Frontend & E2E Tests
 
 - **Unit/component tests:** Vitest (`happy-dom`) colocated as `*.test.ts` beside stores, helpers, components, and routes (`cd web && bun run test`).
-- **Playwright E2E (`web/e2e/`, `web/playwright.config.ts`):** Includes `web/e2e/accessibility.spec.ts` (WCAG 2.2 AA). Boots the real `build/libs/miru-all.jar` serving `web/build` via `web/e2e/helpers/miru-server.ts` against mock Plex (`mock-plex.ts`), Jellyfin (`mock-jellyfin.ts`), OIDC (`mock-oidc.ts`), and Tautulli SQLite fixtures (`tautulli-fixture.ts`).
+- **Playwright E2E (`web/e2e/`, `web/playwright.config.ts`):** Includes `web/e2e/accessibility.spec.ts` (WCAG 2.2 AA). Boots the real `miru-app/build/libs/miru-all.jar` serving `web/build` via `web/e2e/helpers/miru-server.ts` against mock Plex (`mock-plex.ts`), Jellyfin (`mock-jellyfin.ts`), OIDC (`mock-oidc.ts`), and Tautulli SQLite fixtures (`tautulli-fixture.ts`).
 
 ## Local Dev Server
 
 When asked to start a local dev server:
 
-1. Rebuild `build/libs/miru-all.jar` (`./gradlew shadowJar`) if missing or stale after backend changes.
-2. Copy `build/libs/miru-all.jar` to `/tmp/miru-dev.jar` (so subsequent Gradle rebuilds cannot overwrite the running JAR and trigger `NoClassDefFoundError`) and start the backend daemon on `http://127.0.0.1:8080` with `AUTH_MODE=none`, a `>= 32`-char dev `MIRU_ENCRYPTION_KEY`, and an isolated SQLite DB so existing databases in `data/` stay untouched:
-   `cp build/libs/miru-all.jar /tmp/miru-dev.jar && AUTH_MODE=none MIRU_ENCRYPTION_KEY=dev-local-encryption-key-32-chars-min DB_SQLITE_PATH=./data/dev-miru.db java -jar /tmp/miru-dev.jar`
+1. Rebuild `miru-app/build/libs/miru-all.jar` (`./gradlew shadowJar`) if missing or stale after backend changes.
+2. Copy `miru-app/build/libs/miru-all.jar` to `/tmp/miru-dev.jar` (so subsequent Gradle rebuilds cannot overwrite the running JAR and trigger `NoClassDefFoundError`) and start the backend daemon on `http://127.0.0.1:8080` with `AUTH_MODE=none`, a `>= 32`-char dev `MIRU_ENCRYPTION_KEY`, and an isolated SQLite DB so existing databases in `data/` stay untouched:
+   `cp miru-app/build/libs/miru-all.jar /tmp/miru-dev.jar && AUTH_MODE=none MIRU_ENCRYPTION_KEY=dev-local-encryption-key-32-chars-min DB_SQLITE_PATH=./data/dev-miru.db java -jar /tmp/miru-dev.jar`
 3. Start the Vite HMR dev server daemon on `http://127.0.0.1:5173` (proxies `/api` to `MIRU_API_URL`, default `http://localhost:8080`):
    `cd web && bun run dev -- --host 127.0.0.1 --port 5173`
 4. Verify `http://127.0.0.1:8080/healthz` and `http://127.0.0.1:5173/` respond before reporting URLs.

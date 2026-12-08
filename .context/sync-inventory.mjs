@@ -47,7 +47,7 @@ const PATH_PREFIXES = [
 const CONTEXT_REL_PREFIXES = ['domains/', 'flows/'];
 
 // Build outputs referenced in prose that do not exist on a clean checkout.
-const IGNORED_BUILD_PATHS = new Set(['web/build']);
+const IGNORED_BUILD_PATHS = new Set(['web/build', 'miru-app/build/libs/miru-all.jar']);
 
 const DIGEST_RE = /sha256:[0-9a-f]{12,}/i;
 const VERSION_TAG_RE = /[A-Za-z0-9_/-]:v?\d+\.\d+\.\d+/;

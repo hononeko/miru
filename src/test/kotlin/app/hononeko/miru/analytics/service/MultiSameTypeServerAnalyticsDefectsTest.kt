@@ -7,6 +7,7 @@ import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.importer.TautulliImportOptions
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
@@ -605,9 +606,12 @@ class MultiSameTypeServerAnalyticsDefectsTest :
 
                 val importer =
                     TautulliImporterService(
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                            ),
                     )
 
                 val resultA = importer.import(dbA, TautulliImportOptions(serverId = "srv-plex-a")).shouldBeRight()
@@ -663,7 +667,10 @@ class MultiSameTypeServerAnalyticsDefectsTest :
 
                 val dbA = createMinimalTautulliDb(dir.resolve("tautulli-a.db"), movieTitle = "The Matrix", ratingKey = 100)
                 val dbB = createMinimalTautulliDb(dir.resolve("tautulli-b.db"), movieTitle = "Spirited Away", ratingKey = 100)
-                val importer = TautulliImporterService(serverRepo, userRepo, historyRepo)
+                val importer =
+                    TautulliImporterService(
+                        MiruCanonicalHistoryImportPort(serverRepo, userRepo, historyRepo),
+                    )
 
                 // Re-importing Plex A skips the legacy "tautulli:1" row (both dry-run and real import).
                 val dryA = importer.import(dbA, TautulliImportOptions(dryRun = true, serverId = "srv-plex-a")).shouldBeRight()

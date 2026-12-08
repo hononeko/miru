@@ -22,6 +22,7 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -238,9 +239,12 @@ class ApplicationShutdownTest :
                     TautulliImportJobManager(
                         tautulliImporterService =
                             TautulliImporterService(
-                                mediaServerRepository = mediaServerRepo,
-                                userRepository = userRepo,
-                                playbackHistoryRepository = historyRepo,
+                                importPort =
+                                    MiruCanonicalHistoryImportPort(
+                                        mediaServerRepository = mediaServerRepo,
+                                        userRepository = userRepo,
+                                        playbackHistoryRepository = historyRepo,
+                                    ),
                             ),
                         stagingDir = stagingDir,
                     )

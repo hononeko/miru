@@ -14,6 +14,7 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.ImportCli
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
@@ -112,9 +113,12 @@ class TracearrImportRoutesAndCliTest :
             val importer =
                 TracearrImporterService(
                     dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(fakeDataSource()) },
-                    mediaServerRepository = serverRepo,
-                    userRepository = userRepo,
-                    playbackHistoryRepository = historyRepo,
+                    importPort =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = serverRepo,
+                            userRepository = userRepo,
+                            playbackHistoryRepository = historyRepo,
+                        ),
                 )
             val jobManager = TracearrImportJobManager(tracearrImporterService = importer)
 

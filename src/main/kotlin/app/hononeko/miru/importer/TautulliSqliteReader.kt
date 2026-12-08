@@ -450,17 +450,22 @@ object TautulliSqliteReader : TautulliDataSource {
         either {
             validateSqliteHeader(file).bind()
 
+            val useImmutable = !hasCompanionJournalFiles(file)
             val config =
                 SQLiteConfig().apply {
                     setReadOnly(true)
                     setOpenMode(SQLiteOpenMode.READONLY)
-                    setTempStore(SQLiteConfig.TempStore.MEMORY)
+                    if (useImmutable) {
+                        setOpenMode(SQLiteOpenMode.OPEN_URI)
+                    }
+                    setTempStore(SQLiteConfig.TempStore.FILE)
                     setCacheSize(TAUTULLI_READER_CACHE_SIZE_KIB)
                 }
 
+            val jdbcUrl = buildJdbcUrl(file, immutable = useImmutable)
             var conn: Connection? = null
             try {
-                conn = DriverManager.getConnection("jdbc:sqlite:${file.toAbsolutePath()}", config.toProperties())
+                conn = DriverManager.getConnection(jdbcUrl, config.toProperties())
                 runCatching {
                     conn.createStatement().use { stmt ->
                         stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
@@ -480,6 +485,25 @@ object TautulliSqliteReader : TautulliDataSource {
                 throw ex
             }
         }
+
+    internal fun hasCompanionJournalFiles(file: Path): Boolean {
+        val abs = file.toAbsolutePath()
+        val walPath = Path.of("$abs-wal")
+        val journalPath = Path.of("$abs-journal")
+        return Files.exists(walPath) || Files.exists(journalPath)
+    }
+
+    internal fun buildJdbcUrl(
+        file: Path,
+        immutable: Boolean,
+    ): String {
+        val abs = file.toAbsolutePath()
+        return if (immutable) {
+            "jdbc:sqlite:${abs.toUri()}?mode=ro&immutable=1"
+        } else {
+            "jdbc:sqlite:$abs"
+        }
+    }
 
     internal fun validateSqliteHeader(file: Path): Either<MiruError.ValidationError, Unit> =
         either {

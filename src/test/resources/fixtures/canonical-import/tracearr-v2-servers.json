@@ -1,0 +1,14 @@
+{
+  "tracearr_version": "2.5.1",
+  "extra_root_field": "ignored_safely",
+  "data": [
+    {
+      "server_id": "srv-plex-1",
+      "server_name": "Home Plex",
+      "server_type": "plex",
+      "historical": false,
+      "version": "1.41.5",
+      "unknown_nested_object": { "flag": true }
+    }
+  ]
+}

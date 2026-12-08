@@ -2,6 +2,7 @@ package app.hononeko.miru.importer.tracearr
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -121,10 +122,13 @@ class TracearrImporterServiceTest :
                 val service =
                     TracearrImporterService(
                         dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        authAccountRepository = accountRepo,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                                authAccountRepository = accountRepo,
+                            ),
                     )
 
                 val response = service.inspect("http://tracearr:3000", "trr_pub_ok").shouldBeRight()
@@ -421,12 +425,15 @@ class TracearrImporterServiceTest :
                 val service =
                     TracearrImporterService(
                         dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        authAccountRepository = accountRepo,
-                        onAccountProfileChanged = { profileChangedAccounts += it },
-                        onHistoryImported = { historyImportedHookCalls++ },
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                                authAccountRepository = accountRepo,
+                                onAccountProfileChanged = { profileChangedAccounts += it },
+                                onHistoryImported = { historyImportedHookCalls++ },
+                            ),
                     )
 
                 val mappings =
@@ -544,10 +551,13 @@ class TracearrImporterServiceTest :
                 val service =
                     TracearrImporterService(
                         dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        authAccountRepository = accountRepo,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                                authAccountRepository = accountRepo,
+                            ),
                     )
                 val mapping = listOf(TracearrServerMappingRequest("t-hist", TracearrServerTargetMode.CREATE_PLACEHOLDER))
 
@@ -600,10 +610,13 @@ class TracearrImporterServiceTest :
                 val service =
                     TracearrImporterService(
                         dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
-                        mediaServerRepository = serverRepo,
-                        userRepository = userRepo,
-                        playbackHistoryRepository = historyRepo,
-                        authAccountRepository = accountRepo,
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                                authAccountRepository = accountRepo,
+                            ),
                     )
 
                 // Empty mappings

@@ -1,15 +1,9 @@
 package app.hononeko.miru.importer.tracearr
 
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.config.AppConfigLoader
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import arrow.core.Either
 import io.ktor.server.config.ApplicationConfig
 import kotlinx.coroutines.runBlocking
@@ -85,22 +79,11 @@ object TracearrCli {
                 )
 
         return dbHandle.use { handle ->
-            val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
-            val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
             val importer =
                 TracearrImporterService(
                     dataSourceFactory = dataSourceFactory,
-                    mediaServerRepository = ExposedMediaServerRepository(handle),
-                    userRepository = ExposedUserRepository(handle),
-                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                    importPort = createCanonicalHistoryImportPort(handle, includeAuthAccounts = true),
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
-                    authAccountRepository = ExposedAuthAccountRepository(handle),
-                    onHistoryImported =
-                        createPostImportInvalidator(
-                            wrappedSnapshotRepository = wrappedSnapshotRepository,
-                            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-                            onHistoryOptimized = { handle.optimizeQueryPlanner() },
-                        ),
                 )
 
             if (parsed.listServers) {

@@ -1,13 +1,8 @@
 package app.hononeko.miru.importer
 
-import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
-import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.config.AppConfigLoader
-import app.hononeko.miru.importer.core.createPostImportInvalidator
+import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
-import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
-import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import io.ktor.server.config.ApplicationConfig
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
@@ -80,20 +75,10 @@ object TautulliCli {
                 )
 
         return dbHandle.use { handle ->
-            val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(handle)
-            val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(handle)
             val importer =
                 TautulliImporterService(
-                    mediaServerRepository = ExposedMediaServerRepository(handle),
-                    userRepository = ExposedUserRepository(handle),
-                    playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                    importPort = createCanonicalHistoryImportPort(handle),
                     defaultWatchedThresholdPercent = config.session.watchedThresholdPercent,
-                    onHistoryImported =
-                        createPostImportInvalidator(
-                            wrappedSnapshotRepository = wrappedSnapshotRepository,
-                            personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-                            onHistoryOptimized = { handle.optimizeQueryPlanner() },
-                        ),
                 )
 
             val reportResult =

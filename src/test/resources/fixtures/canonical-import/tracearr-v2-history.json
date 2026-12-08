@@ -1,0 +1,100 @@
+{
+  "data": [
+    {
+      "id": "row-active-skip",
+      "reference_id": "chain-active",
+      "server_id": "srv-plex-1",
+      "server_type": "plex",
+      "state": "playing",
+      "media_type": "movie",
+      "media_title": "Still Playing",
+      "started_at": "2026-01-10T20:00:00Z",
+      "stopped_at": null
+    },
+    {
+      "id": "row-livetv-skip",
+      "reference_id": "chain-livetv",
+      "server_id": "srv-plex-1",
+      "server_type": "plex",
+      "state": "stopped",
+      "media_type": "livetv",
+      "media_title": "News Channel",
+      "started_at": "2026-01-10T19:00:00Z",
+      "stopped_at": "2026-01-10T19:30:00Z"
+    },
+    {
+      "id": "row-1",
+      "reference_id": "chain-movie-42",
+      "server_id": "srv-plex-1",
+      "server_type": "plex",
+      "state": "stopped",
+      "media_type": "movie",
+      "media_title": "Dune: Part Two",
+      "year": 2024,
+      "thumb_path": "/library/metadata/42/thumb",
+      "duration_ms": 9600000,
+      "progress_ms": 9500000,
+      "total_duration_ms": 9960000,
+      "percent_complete": 95.4,
+      "started_at": "2026-01-10T20:00:00Z",
+      "stopped_at": "2026-01-10T22:40:00Z",
+      "watched": true,
+      "device": "NVIDIA Shield",
+      "player": "Shield TV",
+      "product": "Plex for Android (TV)",
+      "platform": "Android",
+      "is_transcode": true,
+      "video_decision": "transcode",
+      "audio_decision": "copy",
+      "bitrate": 14000,
+      "source_video_codec": "HEVC",
+      "source_audio_codec": "EAC3",
+      "source_audio_channels": 6,
+      "source_video_width": 3840,
+      "source_video_height": 2160,
+      "source_video_details": { "dynamicRange": "HDR10", "extraField": "ignored" },
+      "stream_video_codec": "H264",
+      "stream_video_details": { "width": 1920, "height": 1080, "dynamicRange": "SDR" },
+      "transcode_info": {
+        "containerDecision": "transcode",
+        "sourceContainer": "MKV",
+        "streamContainer": "MPEGTS",
+        "hwDecoding": "vaapi",
+        "hwEncoding": "vaapi",
+        "reasons": ["SubtitleCodecNotSupported", "VideoResolutionNotSupported"]
+      },
+      "subtitle_info": { "decision": "burn", "codec": "pgssub", "forced": false },
+      "rating_key": "42",
+      "library_id": "1",
+      "user": {
+        "id": "uid-owner",
+        "server_user_id": "su-owner",
+        "username": "alex",
+        "thumb_url": "https://plex.tv/users/990011/avatar"
+      },
+      "unexpected_future_field": ["safe", "to", "ignore"]
+    },
+    {
+      "id": "row-sparse-2",
+      "server_id": "srv-plex-1",
+      "server_type": "plex",
+      "media_type": "episode",
+      "media_title": "Pilot",
+      "show_title": "Andor",
+      "season_number": 1,
+      "episode_number": 1,
+      "started_at": "2026-01-11T01:00:00Z",
+      "stopped_at": "2026-01-11T01:40:00Z",
+      "watched": false,
+      "rating_key": "ep-77",
+      "user": {
+        "server_user_id": "su-owner",
+        "username": "alex"
+      }
+    }
+  ],
+  "meta": {
+    "nextCursor": null,
+    "pageSize": 100
+  }
+}

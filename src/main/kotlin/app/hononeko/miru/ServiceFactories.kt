@@ -18,6 +18,7 @@ import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.ImportJobLifecycle
+import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
 import app.hononeko.miru.importer.core.createPostImportInvalidator
 import app.hononeko.miru.importer.tracearr.TracearrDataSourceFactory
 import app.hononeko.miru.importer.tracearr.TracearrImportJobManager
@@ -169,19 +170,22 @@ internal fun createTautulliImporterService(
     onAccountProfileChanged: (String) -> Unit,
 ): TautulliImporterService =
     TautulliImporterService(
-        mediaServerRepository = mediaServerRepository,
-        userRepository = userRepository,
-        playbackHistoryRepository = playbackHistoryRepository,
-        defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-        authAccountRepository = authAccountRepository,
-        onAccountProfileChanged = onAccountProfileChanged,
-        onHistoryImported =
-            createPostImportInvalidator(
-                wrappedSnapshotRepository = wrappedSnapshotRepository,
-                personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
-                onHistoryOptimized = onHistoryOptimized,
-                logger = serviceFactoryLogger,
+        importPort =
+            MiruCanonicalHistoryImportPort(
+                mediaServerRepository = mediaServerRepository,
+                userRepository = userRepository,
+                playbackHistoryRepository = playbackHistoryRepository,
+                authAccountRepository = authAccountRepository,
+                onAccountProfileChanged = onAccountProfileChanged,
+                onHistoryImported =
+                    createPostImportInvalidator(
+                        wrappedSnapshotRepository = wrappedSnapshotRepository,
+                        personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+                        onHistoryOptimized = onHistoryOptimized,
+                        logger = serviceFactoryLogger,
+                    ),
             ),
+        defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
     )
 
 @Suppress("LongParameterList")
@@ -213,15 +217,19 @@ internal fun createAdminImportRuntime(
             onHistoryOptimized = onHistoryOptimized,
             logger = serviceFactoryLogger,
         )
-    val tautulliImporterService =
-        TautulliImporterService(
+    val importPort =
+        MiruCanonicalHistoryImportPort(
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
             playbackHistoryRepository = playbackHistoryRepository,
-            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             authAccountRepository = authAccountRepository,
             onAccountProfileChanged = onAccountProfileChanged,
             onHistoryImported = onHistoryImported,
+        )
+    val tautulliImporterService =
+        TautulliImporterService(
+            importPort = importPort,
+            defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
         )
     val tautulliImportJobManager =
         TautulliImportJobManager(
@@ -241,13 +249,8 @@ internal fun createAdminImportRuntime(
                         engine = mediaServerHttpEngine.engine,
                     )
                 },
-            mediaServerRepository = mediaServerRepository,
-            userRepository = userRepository,
-            playbackHistoryRepository = playbackHistoryRepository,
+            importPort = importPort,
             defaultWatchedThresholdPercent = appConfig.session.watchedThresholdPercent,
-            authAccountRepository = authAccountRepository,
-            onAccountProfileChanged = onAccountProfileChanged,
-            onHistoryImported = onHistoryImported,
         )
     val tracearrImportJobManager =
         TracearrImportJobManager(

@@ -329,21 +329,20 @@ internal fun mergeHistoryCandidate(
         }
     val wasPreviouslyWatched = candidate.isWatched
     val mergedStreamTech = moreConvertedStreamTech(candidate.streamTech, request.peakStreamTech)
-    val classification = TranscodeCauseClassifier.classify(mergedStreamTech, mergedMedia.mediaType)
     val merged =
-        candidate.copy(
-            media = mergedMedia,
-            viewOffsetMs = mergedViewOffsetMs,
-            watchedDurationSec = candidate.watchedDurationSec + request.watchedDurationSec,
-            pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
-            completionPercent = mergedCompletion,
-            isWatched = wasPreviouslyWatched || mergedCompletion >= request.watchedThresholdPercent.toDouble(),
-            streamTech = mergedStreamTech,
-            player = record.player,
-            startedAtMs = candidate.startedAtMs,
-            stoppedAtMs = maxOf(candidate.stoppedAtMs, request.stoppedAtMs),
-            primaryTranscodeCause = classification.primaryCode,
-            transcodeCauses = classification.serializedCauses,
+        PlaybackWriteEnricher.enrich(
+            candidate.copy(
+                media = mergedMedia,
+                viewOffsetMs = mergedViewOffsetMs,
+                watchedDurationSec = candidate.watchedDurationSec + request.watchedDurationSec,
+                pausedDurationSec = candidate.pausedDurationSec + request.pausedDurationSec,
+                completionPercent = mergedCompletion,
+                isWatched = wasPreviouslyWatched || mergedCompletion >= request.watchedThresholdPercent.toDouble(),
+                streamTech = mergedStreamTech,
+                player = record.player,
+                startedAtMs = candidate.startedAtMs,
+                stoppedAtMs = maxOf(candidate.stoppedAtMs, request.stoppedAtMs),
+            ),
         )
     return merged to wasPreviouslyWatched
 }
@@ -353,25 +352,24 @@ internal fun buildFinalizedHistoryRecord(
     historyId: String,
 ): PlaybackHistoryRecord {
     val record = request.session
-    val classification = TranscodeCauseClassifier.classify(request.peakStreamTech, record.media.mediaType)
-    return PlaybackHistoryRecord(
-        id = historyId,
-        serverId = record.serverId,
-        userId = record.userId,
-        externalImportKey = null,
-        media = record.media,
-        viewOffsetMs = record.viewOffsetMs,
-        watchedDurationSec = request.watchedDurationSec,
-        pausedDurationSec = request.pausedDurationSec,
-        completionPercent = request.completionPercent,
-        isWatched = request.isWatched,
-        streamTech = request.peakStreamTech,
-        player = record.player,
-        startedAtMs = record.startedAtMs,
-        stoppedAtMs = request.stoppedAtMs,
-        liveSessionKey = record.sessionKey,
-        primaryTranscodeCause = classification.primaryCode,
-        transcodeCauses = classification.serializedCauses,
+    return PlaybackWriteEnricher.enrich(
+        PlaybackHistoryRecord(
+            id = historyId,
+            serverId = record.serverId,
+            userId = record.userId,
+            externalImportKey = null,
+            media = record.media,
+            viewOffsetMs = record.viewOffsetMs,
+            watchedDurationSec = request.watchedDurationSec,
+            pausedDurationSec = request.pausedDurationSec,
+            completionPercent = request.completionPercent,
+            isWatched = request.isWatched,
+            streamTech = request.peakStreamTech,
+            player = record.player,
+            startedAtMs = record.startedAtMs,
+            stoppedAtMs = request.stoppedAtMs,
+            liveSessionKey = record.sessionKey,
+        ),
     )
 }
 

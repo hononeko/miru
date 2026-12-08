@@ -292,6 +292,64 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenFqns("analytics.patterns.. & analytics.service..", files, forbidden)
         }
 
+        test("CQRS read-only analytics and read services never import PlaybackWriteRepository or composite PlaybackHistoryRepository") {
+            val forbiddenWriteAndCompositePorts =
+                listOf(
+                    "$ROOT_PKG.persistence.repository.PlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.repository.ExposedPlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.repository.PlaybackHistoryRepository",
+                    "$ROOT_PKG.persistence.repository.ExposedPlaybackHistoryRepository",
+                )
+            val analyticsReadFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.analytics.service") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.patterns") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.http")
+            assertNoForbiddenImports(
+                "analytics (service/patterns/http) CQRS read-only boundary",
+                analyticsReadFiles,
+                forbiddenWriteAndCompositePorts,
+            )
+            assertNoForbiddenFqns(
+                "analytics (service/patterns/http) CQRS read-only boundary",
+                analyticsReadFiles,
+                forbiddenWriteAndCompositePorts,
+            )
+
+            val readOnlyServiceFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.service").filter { file ->
+                    file.nameWithExtension in
+                        setOf(
+                            "StreamsAndUsersService.kt",
+                            "MediaDetailsService.kt",
+                            "TautulliCompatService.kt",
+                        )
+                }
+            assertNoForbiddenImports(
+                "read-only services (StreamsAndUsers/MediaDetails/TautulliCompat) CQRS boundary",
+                readOnlyServiceFiles,
+                forbiddenWriteAndCompositePorts,
+            )
+            assertNoForbiddenFqns(
+                "read-only services (StreamsAndUsers/MediaDetails/TautulliCompat) CQRS boundary",
+                readOnlyServiceFiles,
+                forbiddenWriteAndCompositePorts,
+            )
+
+            val historyReadRepoFiles =
+                filesInPackageOrSubpackages("$ROOT_PKG.persistence.repository").filter { file ->
+                    file.nameWithExtension == "HistoryReadRepository.kt"
+                }
+            assertNoForbiddenImports(
+                "HistoryReadRepository CQRS read-only isolation",
+                historyReadRepoFiles,
+                listOf(
+                    "$ROOT_PKG.persistence.repository.PlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.repository.ExposedPlaybackWriteRepository",
+                    "$ROOT_PKG.persistence.exposedQuery",
+                ),
+            )
+        }
+
         test("service.. and analytics.service.. HTTP DTO imports are strictly confined to the temporary MRU-237 Phase 2 allowlist") {
             // Temporary Phase 1 allowlist: these services currently return wire DTOs from http/*Dtos.kt
             // or analytics/http/*Dtos.kt and will be decoupled before extracting :miru-api in MRU-237.

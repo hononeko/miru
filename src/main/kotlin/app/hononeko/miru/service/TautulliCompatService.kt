@@ -19,9 +19,9 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
@@ -220,7 +220,7 @@ data class TautulliItemUserStat(
  */
 @Suppress("LongParameterList")
 class TautulliCompatService(
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: HistoryReadRepository,
     private val userRepository: UserRepository,
     private val libraryRepository: LibraryRepository,
     private val mediaServerRepository: MediaServerRepository,

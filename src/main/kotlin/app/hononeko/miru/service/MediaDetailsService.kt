@@ -17,9 +17,9 @@ import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
 import arrow.core.Either
@@ -33,7 +33,7 @@ import arrow.core.raise.ensure
 @Suppress("LongParameterList")
 class MediaDetailsService(
     private val adapterResolver: ServerAdapterResolver,
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: HistoryReadRepository,
     private val libraryRepository: LibraryRepository,
     private val sectionAccessChecker: MediaSectionAccessChecker =
         MediaSectionAccessChecker(libraryRepository = libraryRepository, adapterResolver = adapterResolver),
@@ -45,7 +45,7 @@ class MediaDetailsService(
     @Suppress("LongParameterList")
     constructor(
         mediaServerAdapter: MediaServerAdapter,
-        playbackHistoryRepository: PlaybackHistoryRepository,
+        playbackHistoryRepository: HistoryReadRepository,
         libraryRepository: LibraryRepository,
         sectionAccessChecker: MediaSectionAccessChecker =
             MediaSectionAccessChecker(libraryRepository = libraryRepository, adapter = mediaServerAdapter),

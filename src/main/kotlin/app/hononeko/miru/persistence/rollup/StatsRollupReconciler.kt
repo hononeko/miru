@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.exposedQuery
+import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
@@ -30,7 +31,7 @@ import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 
-internal const val CURRENT_ENRICHMENT_VERSION = 1
+internal const val CURRENT_ENRICHMENT_VERSION = PlaybackWriteEnricher.CURRENT_ENRICHMENT_VERSION
 internal const val DEFAULT_REBUILD_CHUNK_ROWS = 5_000
 private const val WAL_CHECKPOINT_INTERVAL_CHUNKS = 10
 private const val MAX_REBUILD_ATTEMPTS = 2

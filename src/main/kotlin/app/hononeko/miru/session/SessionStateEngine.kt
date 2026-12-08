@@ -22,7 +22,7 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.calculateCompletionPercent
 import app.hononeko.miru.persistence.model.moreConvertedStreamTech
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.Raise
@@ -64,7 +64,7 @@ class SessionStateEngine(
     private val serverIdProvider: suspend () -> Either<MiruError, String>,
     private val userRepository: UserRepository,
     private val activeSessionRepository: ActiveSessionRepository,
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: PlaybackWriteRepository,
     private val config: SessionConfig = SessionConfig(),
     private val missedPollsThreshold: Int = DEFAULT_MISSED_POLLS_THRESHOLD,
     private val clock: () -> Long = System::currentTimeMillis,

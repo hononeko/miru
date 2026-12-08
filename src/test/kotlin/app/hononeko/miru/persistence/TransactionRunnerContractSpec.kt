@@ -771,7 +771,8 @@ private fun FunSpecRootScope.registerStreamsAndHistoryTransactionTests(handlePro
             )
         val historyService =
             HistoryQueryService(
-                playbackHistoryRepository = history,
+                historyReadRepository = history,
+                analyticsQueryRepository = history,
                 userRepository = users,
                 mediaServerRepository = servers,
                 authAccountRepository = accounts,

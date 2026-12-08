@@ -28,9 +28,11 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
@@ -62,7 +64,7 @@ data class AdminImportRuntime(
  */
 
 internal fun createTautulliCompatService(
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: HistoryReadRepository,
     userRepository: UserRepository,
     libraryRepository: LibraryRepository,
     mediaServerRepository: MediaServerRepository,
@@ -83,7 +85,8 @@ internal fun createTautulliCompatService(
 
 @Suppress("LongParameterList")
 internal fun createAnalyticsServices(
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    historyReadRepository: HistoryReadRepository,
+    analyticsQueryRepository: AnalyticsQueryRepository,
     userRepository: UserRepository,
     mediaServerRepository: MediaServerRepository? = null,
     accountRepository: AuthAccountRepository? = null,
@@ -92,7 +95,6 @@ internal fun createAnalyticsServices(
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     userPreferencesRepository: UserPreferencesRepository? = null,
-    analyticsQueryRepository: AnalyticsQueryRepository = playbackHistoryRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     wrappedPatternsService: WrappedPatternsService? = null,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
@@ -103,7 +105,8 @@ internal fun createAnalyticsServices(
     AnalyticsServices(
         history =
             HistoryQueryService(
-                playbackHistoryRepository = playbackHistoryRepository,
+                historyReadRepository = historyReadRepository,
+                analyticsQueryRepository = analyticsQueryRepository,
                 userRepository = userRepository,
                 mediaServerRepository = mediaServerRepository,
                 authAccountRepository = accountRepository,
@@ -158,10 +161,48 @@ internal fun createAnalyticsServices(
     )
 
 @Suppress("LongParameterList")
+internal fun createAnalyticsServices(
+    playbackHistoryRepository: PlaybackHistoryRepository,
+    userRepository: UserRepository,
+    mediaServerRepository: MediaServerRepository? = null,
+    accountRepository: AuthAccountRepository? = null,
+    statsCache: StatsResultCache? = null,
+    libraryRepository: LibraryRepository? = null,
+    transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    userPreferencesRepository: UserPreferencesRepository? = null,
+    analyticsQueryRepository: AnalyticsQueryRepository = playbackHistoryRepository,
+    wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
+    wrappedPatternsService: WrappedPatternsService? = null,
+    personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository? = null,
+    personalHighlightsService: PersonalHighlightsService? = null,
+    identityCache: MediaUserIdentityCache? = null,
+    clock: () -> Long = System::currentTimeMillis,
+): AnalyticsServices =
+    createAnalyticsServices(
+        historyReadRepository = playbackHistoryRepository,
+        analyticsQueryRepository = analyticsQueryRepository,
+        userRepository = userRepository,
+        mediaServerRepository = mediaServerRepository,
+        accountRepository = accountRepository,
+        statsCache = statsCache,
+        libraryRepository = libraryRepository,
+        transactionRunner = transactionRunner,
+        watchedThresholdPercent = watchedThresholdPercent,
+        userPreferencesRepository = userPreferencesRepository,
+        wrappedSnapshotRepository = wrappedSnapshotRepository,
+        wrappedPatternsService = wrappedPatternsService,
+        personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+        personalHighlightsService = personalHighlightsService,
+        identityCache = identityCache,
+        clock = clock,
+    )
+
+@Suppress("LongParameterList")
 internal fun createTautulliImporterService(
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: PlaybackWriteRepository,
     appConfig: AppConfig,
     authAccountRepository: AuthAccountRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
@@ -195,7 +236,7 @@ internal fun createAdminImportRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: PlaybackWriteRepository,
     authAccountRepository: AuthAccountRepository,
     wrappedSnapshotRepository: WrappedSnapshotRepository,
     personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,

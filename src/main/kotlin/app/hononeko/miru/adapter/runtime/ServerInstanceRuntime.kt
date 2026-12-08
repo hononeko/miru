@@ -30,10 +30,10 @@ import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.ActiveSessionsSink
@@ -238,7 +238,7 @@ class ServerInstanceRuntime(
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     // Injected so the caller can wrap them, for example to invalidate cached stats when a play is recorded
     userRepository: UserRepository = ExposedUserRepository(databaseHandle),
-    playbackHistoryRepository: PlaybackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle),
+    playbackHistoryRepository: PlaybackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle),
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
     private val targetServerId: String? = null,
     override val runtimeKey: String =

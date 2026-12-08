@@ -33,9 +33,9 @@ import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -53,7 +53,7 @@ private const val UNKNOWN_LABEL = "Unknown"
 class StreamsAndUsersService(
     private val activeSessionRepository: ActiveSessionRepository,
     private val userRepository: UserRepository,
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: HistoryReadRepository,
     private val liveTechnicalProvider: suspend () -> Map<ActiveSessionKey, StreamTechnicalInfo> = { emptyMap() },
     private val serverNameProvider: suspend () -> String? = { null },
     private val mediaServerRepository: MediaServerRepository? = null,

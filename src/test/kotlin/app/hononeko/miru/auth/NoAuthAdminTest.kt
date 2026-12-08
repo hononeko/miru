@@ -249,7 +249,8 @@ private class NoAuthTestHarness(
         AnalyticsServices(
             history =
                 HistoryQueryService(
-                    playbackHistoryRepository = historyRepo,
+                    historyReadRepository = historyRepo,
+                    analyticsQueryRepository = historyRepo,
                     userRepository = userRepo,
                     mediaServerRepository = serverRepo,
                     authAccountRepository = rawAccountRepo,

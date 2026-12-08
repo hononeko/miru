@@ -2,7 +2,7 @@ package app.hononeko.miru.importer.core
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.currentCoroutineContext
@@ -29,11 +29,11 @@ data class BatchFlushDelta(
 
 /**
  * Bounded-memory outbound sink that buffers [PlaybackHistoryRecord] entries and flushes them
- * idempotently via [PlaybackHistoryRepository.insertBatchIfAbsentByImportKey] (or counts new vs.
+ * idempotently via [PlaybackWriteRepository.insertBatchIfAbsentByImportKey] (or counts new vs.
  * duplicate rows in `dryRun` mode without writing).
  */
 class HistoryBatchImportSink(
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: PlaybackWriteRepository,
     private val dryRun: Boolean,
     private val batchSize: Int,
     private val legacyKeyResolver: LegacyImportKeyResolver? = null,

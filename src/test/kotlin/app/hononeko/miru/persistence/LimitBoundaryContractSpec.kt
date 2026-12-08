@@ -127,7 +127,12 @@ private fun FunSpecRootScope.historyPagingLimitTests(ctxProvider: () -> LimitCon
         test("pages history at the smallest and largest page sizes and offsets the API accepts") {
             val ctx = ctxProvider()
             ctx.seedPlays()
-            val service = HistoryQueryService(playbackHistoryRepository = ctx.history, userRepository = ctx.users)
+            val service =
+                HistoryQueryService(
+                    historyReadRepository = ctx.history,
+                    analyticsQueryRepository = ctx.history,
+                    userRepository = ctx.users,
+                )
             val admin = MiruPrincipal(accountId = "acc-admin", username = "admin", role = MiruRole.ADMIN)
 
             suspend fun page(

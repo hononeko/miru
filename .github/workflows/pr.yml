@@ -19,7 +19,10 @@ jobs:
       docker_lint: ${{ steps.filter.outputs.docker_lint }}
       helm: ${{ steps.filter.outputs.helm }}
       docs_check: ${{ steps.filter.outputs.docs_check }}
-      backend: ${{ steps.filter.outputs.backend }}
+      detekt_main: ${{ steps.filter.outputs.detekt_main }}
+      detekt_test: ${{ steps.filter.outputs.detekt_test }}
+      unit_tests: ${{ steps.filter.outputs.unit_tests }}
+      integration: ${{ steps.filter.outputs.integration }}
       frontend: ${{ steps.filter.outputs.frontend }}
       e2e: ${{ steps.filter.outputs.e2e }}
       image: ${{ steps.filter.outputs.image }}
@@ -47,7 +50,10 @@ jobs:
           docker_lint=false
           helm=false
           docs_check=false
-          backend=false
+          detekt_main=false
+          detekt_test=false
+          unit_tests=false
+          integration=false
           frontend=false
           e2e=false
           image=false
@@ -81,7 +87,7 @@ jobs:
               charts/miru/files/*)
                 helm=true
                 docs_check=true
-                backend=true
+                unit_tests=true
                 ;;
               charts/miru/*)
                 helm=true
@@ -89,28 +95,48 @@ jobs:
                 ;;
               miru-api/src/main/resources/openapi/*)
                 docs_check=true
-                backend=true
+                unit_tests=true
                 frontend=true
                 e2e=true
                 image=true
                 ;;
+              miru-*/src/test/*IntegrationTest.kt|miru-*/src/test/*IT.kt)
+                detekt_test=true
+                integration=true
+                ;;
+              miru-*/src/test/*Test.kt)
+                detekt_test=true
+                unit_tests=true
+                ;;
               miru-*/src/test/*)
-                backend=true
+                detekt_test=true
+                unit_tests=true
+                integration=true
                 ;;
               miru-*/build.gradle.kts|build-logic/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
-                backend=true
+                detekt_main=true
+                detekt_test=true
+                unit_tests=true
+                integration=true
                 e2e=true
                 image=true
                 multi_arch=true
                 ;;
               miru-*/*)
                 docs_check=true
-                backend=true
+                detekt_main=true
+                detekt_test=true
+                unit_tests=true
+                integration=true
                 e2e=true
                 image=true
                 ;;
-              config/detekt/*|docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
-                backend=true
+              config/detekt/*)
+                detekt_main=true
+                detekt_test=true
+                ;;
+              docs/webhooks.md|docs/grafana/*|docs/environment-variables.md|.env.example)
+                unit_tests=true
                 ;;
               web/*)
                 docs_check=true
@@ -127,7 +153,10 @@ jobs:
             docker_lint=true
             helm=true
             docs_check=true
-            backend=true
+            detekt_main=true
+            detekt_test=true
+            unit_tests=true
+            integration=true
             frontend=true
             e2e=true
             image=true
@@ -149,7 +178,10 @@ jobs:
             echo "docker_lint=$docker_lint"
             echo "helm=$helm"
             echo "docs_check=$docs_check"
-            echo "backend=$backend"
+            echo "detekt_main=$detekt_main"
+            echo "detekt_test=$detekt_test"
+            echo "unit_tests=$unit_tests"
+            echo "integration=$integration"
             echo "frontend=$frontend"
             echo "e2e=$e2e"
             echo "image=$image"
@@ -174,7 +206,10 @@ jobs:
       || needs.changes.outputs.docker_lint == 'true'
       || needs.changes.outputs.helm == 'true'
       || needs.changes.outputs.docs_check == 'true'
-      || needs.changes.outputs.backend == 'true'
+      || needs.changes.outputs.detekt_main == 'true'
+      || needs.changes.outputs.detekt_test == 'true'
+      || needs.changes.outputs.unit_tests == 'true'
+      || needs.changes.outputs.integration == 'true'
       || needs.changes.outputs.frontend == 'true'
     uses: ./.github/workflows/validate.yml
     with:
@@ -182,7 +217,10 @@ jobs:
       run-docker-lint: ${{ needs.changes.outputs.docker_lint == 'true' }}
       run-helm: ${{ needs.changes.outputs.helm == 'true' }}
       run-docs-check: ${{ needs.changes.outputs.docs_check == 'true' }}
-      run-backend: ${{ needs.changes.outputs.backend == 'true' }}
+      run-detekt-main: ${{ needs.changes.outputs.detekt_main == 'true' }}
+      run-detekt-test: ${{ needs.changes.outputs.detekt_test == 'true' }}
+      run-unit-tests: ${{ needs.changes.outputs.unit_tests == 'true' }}
+      run-integration: ${{ needs.changes.outputs.integration == 'true' }}
       run-frontend: ${{ needs.changes.outputs.frontend == 'true' }}
     permissions:
       contents: read

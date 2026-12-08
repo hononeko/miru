@@ -22,8 +22,20 @@ on:
         description: Verify .context inventory parity and validate docs/docker-compose.yml
         type: boolean
         default: true
-      run-backend:
-        description: Run Kotlin unit tests, Detekt, Kover, and PostgreSQL integration tests
+      run-detekt-main:
+        description: Run Detekt static analysis on main sources (detektMain)
+        type: boolean
+        default: true
+      run-detekt-test:
+        description: Run Detekt static analysis on test sources (detektTest)
+        type: boolean
+        default: true
+      run-unit-tests:
+        description: Run Kotlin unit tests and Kover coverage
+        type: boolean
+        default: true
+      run-integration:
+        description: Run PostgreSQL Testcontainers integration tests
         type: boolean
         default: true
       run-frontend:
@@ -329,16 +341,12 @@ jobs:
       - name: Run frontend unit tests
         run: bun run test
 
-  detekt:
-    name: Detekt (${{ matrix.task }})
-    if: inputs.run-backend
+  detekt-main:
+    name: Detekt (detektMain)
+    if: inputs.run-detekt-main
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        task: [detektMain, detektTest]
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -356,9 +364,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-detekt-${{ matrix.task }}-v2-${{ runner.os }}-${{ matrix.task == 'detektMain' && hashFiles('miru-*/src/main/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') || hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          key: gradle-detekt-detektMain-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/main/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
           restore-keys: |
-            gradle-detekt-${{ matrix.task }}-v2-${{ runner.os }}-
+            gradle-detekt-detektMain-v3-${{ runner.os }}-
 
       - name: Restore Detekt Gradle build cache
         id: detekt-cache-read
@@ -366,23 +374,21 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-detekt-${{ matrix.task }}-v2-${{ runner.os }}-${{ matrix.task == 'detektMain' && hashFiles('miru-*/src/main/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') || hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          key: gradle-detekt-detektMain-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/main/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
           restore-keys: |
-            gradle-detekt-${{ matrix.task }}-v2-${{ runner.os }}-
+            gradle-detekt-detektMain-v3-${{ runner.os }}-
 
       - name: Restore shared Gradle compile cache on miss
         if: steps.detekt-cache-write.outputs.cache-hit != 'true' && steps.detekt-cache-read.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v3-${{ runner.os }}-
+            gradle-build-cache-v4-${{ runner.os }}-
 
-      - name: Run Detekt
-        env:
-          DETEKT_TASK: ${{ matrix.task }}
-        run: ./gradlew "$DETEKT_TASK" --no-daemon
+      - name: Run Detekt (main)
+        run: ./gradlew detektMain --no-daemon
 
       - name: Prune stale Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detekt-cache-write.outputs.cache-hit != 'true'
@@ -392,14 +398,76 @@ jobs:
           if [ -d "$cache_dir" ]; then
             find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
               | sort -rn \
-              | tail -n +16 \
+              | tail -n +81 \
+              | cut -d' ' -f2- \
+              | xargs -r rm -f
+          fi
+
+  detekt-test:
+    name: Detekt (detektTest)
+    if: inputs.run-detekt-test
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Gradle & JDK
+        uses: hononeko/actions/gradle-setup@v1
+        with:
+          cache-read-only: "true"
+
+      - name: Cache Detekt Gradle build cache (write on main)
+        id: detekt-cache-write
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-detekt-detektTest-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          restore-keys: |
+            gradle-detekt-detektTest-v3-${{ runner.os }}-
+
+      - name: Restore Detekt Gradle build cache
+        id: detekt-cache-read
+        if: github.event_name != 'push' || github.ref != 'refs/heads/main'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-detekt-detektTest-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'config/detekt/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          restore-keys: |
+            gradle-detekt-detektTest-v3-${{ runner.os }}-
+
+      - name: Restore shared Gradle compile cache on miss
+        if: steps.detekt-cache-write.outputs.cache-hit != 'true' && steps.detekt-cache-read.outputs.cache-hit != 'true'
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.gradle/caches/build-cache-1
+          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v4-${{ runner.os }}-
+
+      - name: Run Detekt (test)
+        run: ./gradlew detektTest --no-daemon
+
+      - name: Prune stale Gradle build-cache entries
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.detekt-cache-write.outputs.cache-hit != 'true'
+        run: |
+          set -euo pipefail
+          cache_dir="$HOME/.gradle/caches/build-cache-1"
+          if [ -d "$cache_dir" ]; then
+            find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
+              | sort -rn \
+              | tail -n +81 \
               | cut -d' ' -f2- \
               | xargs -r rm -f
           fi
 
   backend:
     name: Backend (Unit Tests & Kover)
-    if: inputs.run-backend
+    if: inputs.run-unit-tests
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -419,21 +487,21 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v3-${{ runner.os }}-
+            gradle-build-cache-v4-${{ runner.os }}-
 
       - name: Restore Gradle build cache
         if: github.event_name != 'push' || github.ref != 'refs/heads/main'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v3-${{ runner.os }}-
+            gradle-build-cache-v4-${{ runner.os }}-
 
       - name: Run unit tests and Kover
-        run: ./gradlew test koverXmlReport koverVerify --no-daemon
+        run: ./gradlew test :koverXmlReport :koverVerify --no-daemon
 
       - name: Prune stale Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache-write.outputs.cache-hit != 'true'
@@ -443,7 +511,7 @@ jobs:
           if [ -d "$cache_dir" ]; then
             find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
               | sort -rn \
-              | tail -n +21 \
+              | tail -n +101 \
               | cut -d' ' -f2- \
               | xargs -r rm -f
           fi
@@ -479,7 +547,7 @@ jobs:
 
   integration:
     name: Backend (PostgreSQL Integration)
-    if: inputs.run-backend
+    if: inputs.run-integration
     runs-on: ubuntu-26.04
     permissions:
       contents: read
@@ -500,9 +568,9 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-integration-v2-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          key: gradle-integration-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
           restore-keys: |
-            gradle-integration-v2-${{ runner.os }}-
+            gradle-integration-v3-${{ runner.os }}-
 
       - name: Restore integration Gradle build cache
         id: integration-cache-read
@@ -510,21 +578,33 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-integration-v2-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
+          key: gradle-integration-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**') }}
           restore-keys: |
-            gradle-integration-v2-${{ runner.os }}-
+            gradle-integration-v3-${{ runner.os }}-
 
       - name: Restore shared Gradle compile cache on miss
         if: steps.integration-cache-write.outputs.cache-hit != 'true' && steps.integration-cache-read.outputs.cache-hit != 'true'
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v3-${{ runner.os }}-
+            gradle-build-cache-v4-${{ runner.os }}-
 
       - name: Run PostgreSQL integration tests
-        run: ./gradlew integrationTest --no-daemon
+        run: |
+          set -euo pipefail
+          tasks=()
+          for dir in miru-*; do
+            if [ -d "$dir/src/test" ] && [ -n "$(find "$dir/src/test" -type f \( -name '*IntegrationTest.kt' -o -name '*IT.kt' \) -print -quit)" ]; then
+              tasks+=(":${dir}:integrationTest")
+            fi
+          done
+          if [ "${#tasks[@]}" -eq 0 ]; then
+            echo "No integration tests found in any module."
+            exit 0
+          fi
+          ./gradlew "${tasks[@]}" --no-daemon
 
       - name: Prune stale Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.integration-cache-write.outputs.cache-hit != 'true'
@@ -534,7 +614,7 @@ jobs:
           if [ -d "$cache_dir" ]; then
             find "$cache_dir" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %p\n' \
               | sort -rn \
-              | tail -n +16 \
+              | tail -n +61 \
               | cut -d' ' -f2- \
               | xargs -r rm -f
           fi

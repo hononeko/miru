@@ -6,8 +6,8 @@ Dual-DB parity checklist for SQLite and PostgreSQL. Domain map: `domains/persist
 
 Create matching versioned scripts with the **exact same filename** (`V<next>__<snake_case>.sql`) in
 both directories:
-- `src/main/resources/db/migration/sqlite`
-- `src/main/resources/db/migration/postgres`
+- `miru-persistence/src/main/resources/db/migration/sqlite`
+- `miru-persistence/src/main/resources/db/migration/postgres`
 
 Never modify an already-shipped migration file (Flyway checksum validation fails on existing
 installs).
@@ -32,20 +32,20 @@ indexes, use `CREATE INDEX CONCURRENTLY` with Flyway `executeInTransaction=false
 
 | Step | Where | Contract |
 |---|---|---|
-| Table object | `src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt` (or `AuthTables.kt` / `WebhookTables.kt`) | Mirror column names, nullability, defaults, PKs, FKs, and indexes exactly |
-| Persistence model | `src/main/kotlin/app/hononeko/miru/persistence/model/` | Pure Kotlin data classes; redact secrets in `toString()` if storing credentials |
-| Row mapper | `src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Map `ResultRow` cleanly without swallowing nullability |
-| Repository | `src/main/kotlin/app/hononeko/miru/persistence/repository/*Repository.kt` | Define interface + `Exposed*Repository(handle: DatabaseHandle)` returning `Either<MiruError, T>` via `handle.database.exposedQuery("op_name") { ... }` |
+| Table object | `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/table/Tables.kt` (or `AuthTables.kt` / `WebhookTables.kt`) | Mirror column names, nullability, defaults, PKs, FKs, and indexes exactly |
+| Persistence model | `miru-core/src/main/kotlin/app/hononeko/miru/persistence/model/` | Pure Kotlin data classes; redact secrets in `toString()` if storing credentials |
+| Row mapper | `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/repository/RowMappers.kt` | Map `ResultRow` cleanly without swallowing nullability |
+| Repository | `miru-core/src/main/kotlin/app/hononeko/miru/persistence/repository/*Repository.kt` & `miru-persistence/src/main/kotlin/app/hononeko/miru/persistence/repository/Exposed*Repository.kt` | Define pure port interface in `:miru-core` + `Exposed*Repository(handle: DatabaseHandle)` in `:miru-persistence` returning `Either<MiruError, T>` via `handle.database.exposedQuery("op_name") { ... }` |
 
 ## 3. Dual-DB Verification & Tests
 
 1. Add test cases to the shared Kotest contract spec:
-   `src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`
+   `miru-app/src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`
    — this automatically runs every new test against **both**:
-   - `src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt` (`./gradlew test`)
-   - `src/test/kotlin/app/hononeko/miru/persistence/PostgresRepositoryIntegrationTest.kt` (`./gradlew integrationTest`, requires Docker/Testcontainers)
+   - `miru-app/src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt` (`./gradlew test`)
+   - `miru-app/src/test/kotlin/app/hononeko/miru/persistence/PostgresRepositoryIntegrationTest.kt` (`./gradlew integrationTest`, requires Docker/Testcontainers)
 2. If the migration backfills or transforms existing rows, add an upgrade-path test (see reference
-   `src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`).
+   `miru-app/src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`).
 3. Run both suites before committing:
    ```bash
    ./gradlew test

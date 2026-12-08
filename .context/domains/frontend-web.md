@@ -16,7 +16,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 
 | File | Role |
 |---|---|
-| `web/src/lib/api/schema.d.ts` | Generated from `src/main/resources/openapi/openapi.yaml` via `bun run api:gen`; CI enforces sync with `bun run api:check` |
+| `web/src/lib/api/schema.d.ts` | Generated from `miru-api/src/main/resources/openapi/openapi.yaml` via `bun run api:gen`; CI enforces sync with `bun run api:check` |
 | `web/src/lib/api/client.ts` | Typed `openapi-fetch` `api` client (`credentials: 'include'`), `unwrap()`, `MiruApiError` (parses RFC 7807 `ProblemDetails`) |
 | `web/src/lib/api/types.ts` | Convenient domain type aliases re-exported from `schema.d.ts` |
 

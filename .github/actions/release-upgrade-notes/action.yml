@@ -125,7 +125,7 @@ runs:
           migrations=()
           while IFS= read -r path; do
             [ -n "$path" ] && migrations+=("${path##*/}")
-          done < <(git diff --name-only --diff-filter=A "$LAST_TAG..$REF" -- src/main/resources/db/migration/sqlite/ | sort -V)
+          done < <(git diff --name-only --diff-filter=A "$LAST_TAG..$REF" -- miru-persistence/src/main/resources/db/migration/sqlite/ | sort -V)
 
           if [ "${#migrations[@]}" -gt 0 ]; then
             mig_list=""

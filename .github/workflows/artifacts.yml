@@ -70,17 +70,17 @@ jobs:
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v2-${{ runner.os }}-${{ hashFiles('src/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          key: gradle-build-cache-v3-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v2-${{ runner.os }}-
+            gradle-build-cache-v3-${{ runner.os }}-
 
       - name: Build backend fat JAR
-        run: ./gradlew shadowJar --no-daemon
+        run: ./gradlew :miru-app:shadowJar --no-daemon
 
       - name: Upload backend fat JAR
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: miru-jar
-          path: build/libs/miru-all.jar
+          path: miru-app/build/libs/miru-all.jar
           retention-days: 1
           if-no-files-found: error

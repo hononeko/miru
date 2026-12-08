@@ -7,26 +7,26 @@ End-to-end checklist for any `/api/v1` endpoint change. Domain maps: `domains/ht
 
 | Step | Where | Contract |
 |---|---|---|
-| Business logic | `src/main/kotlin/app/hononeko/miru/service/` | Return `Either<MiruError, T>` using `either { ... }` (`Raise<MiruError>`); never throw domain exceptions |
-| RBAC scoping | `src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | Use `principal.requireAdmin()`, `principal.scopedMediaUserIds()`, or `principal.requireMediaUserAccess(...)` |
-| Library/media access | `src/main/kotlin/app/hononeko/miru/service/MediaSectionAccessChecker.kt` | Enforce section-level access for `USER` principals on any direct media metadata or artwork lookup (fail closed) |
+| Business logic | `miru-core/src/main/kotlin/app/hononeko/miru/service/` (or `miru-analytics/src/main/kotlin/app/hononeko/miru/service/`) | Return `Either<MiruError, T>` using `either { ... }` (`Raise<MiruError>`); never throw domain exceptions |
+| RBAC scoping | `miru-core/src/main/kotlin/app/hononeko/miru/auth/MiruPrincipal.kt` | Use `principal.requireAdmin()`, `principal.scopedMediaUserIds()`, or `principal.requireMediaUserAccess(...)` |
+| Library/media access | `miru-core/src/main/kotlin/app/hononeko/miru/service/MediaSectionAccessChecker.kt` | Enforce section-level access for `USER` principals on any direct media metadata or artwork lookup (fail closed) |
 | Multi-server filtering | `serverId` query param | Support optional `serverId` where queries span servers; resolve per-server adapters through `MediaServerRegistry.adapterForServer(serverId)` |
 
 ## 2. Route, DTOs & Wiring
 
 | Step | Where | Contract |
 |---|---|---|
-| Request/Response DTOs | `src/main/kotlin/app/hononeko/miru/http/*Dtos.kt` | `@Serializable` classes using `MiruJson` (`explicitNulls = false`, `encodeDefaults = true`); never serialize secrets or tokens |
-| Route handler | `src/main/kotlin/app/hononeko/miru/http/*Routes.kt` | Wrap every `/api` handler in exactly one declarative policy (`publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, or `requireApiKey(...)` from `AuthMiddleware.kt`, adding `AuthCapability` preconditions where mode-gated); do not thread `authService`/`authMode` unless handlers call `authService` directly; extract principal with `call.requireMiruPrincipal().bind()`; respond with `call.respondEither(result)` |
-| Mount route | `src/main/kotlin/app/hononeko/miru/Application.kt` | Wire new route function in `miruModule()` or `registerAuthenticatedRoutes()` (and constructor/wiring in `createCoreServiceWiring()` if adding a service); `verifyApiRouteAuthPolicies(this)` runs at startup to fail fast on any unannotated or nested-policy `/api` route |
+| Request/Response DTOs | `miru-api/src/main/kotlin/app/hononeko/miru/http/*Dtos.kt` | `@Serializable` classes using `MiruJson` (`explicitNulls = false`, `encodeDefaults = true`); never serialize secrets or tokens |
+| Route handler | `miru-api/src/main/kotlin/app/hononeko/miru/http/*Routes.kt` | Wrap every `/api` handler in exactly one declarative policy (`publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, or `requireApiKey(...)` from `AuthMiddleware.kt`, adding `AuthCapability` preconditions where mode-gated); do not thread `authService`/`authMode` unless handlers call `authService` directly; extract principal with `call.requireMiruPrincipal().bind()`; respond with `call.respondEither(result)` |
+| Mount route | `miru-app/src/main/kotlin/app/hononeko/miru/Application.kt` | Wire new route function in `miruModule()` or `registerAuthenticatedRoutes()` (and constructor/wiring in `createCoreServiceWiring()` if adding a service); `verifyApiRouteAuthPolicies(this)` runs at startup to fail fast on any unannotated or nested-policy `/api` route |
 
 Reference route modules:
-- Scoped user/admin read + SSE: `src/main/kotlin/app/hononeko/miru/http/StreamsAndUsersRoutes.kt`
-- Admin CRUD + validation: `src/main/kotlin/app/hononeko/miru/http/WebhookRoutes.kt`
+- Scoped user/admin read + SSE: `miru-api/src/main/kotlin/app/hononeko/miru/http/StreamsAndUsersRoutes.kt`
+- Admin CRUD + validation: `miru-api/src/main/kotlin/app/hononeko/miru/http/WebhookRoutes.kt`
 
 ## 3. OpenAPI & Frontend Contract
 
-1. Update `src/main/resources/openapi/openapi.yaml` (path, parameters, request/response schemas, Problem Details errors, security requirements). Check `docs/compatibility.md` before renaming or removing fields.
+1. Update `miru-api/src/main/resources/openapi/openapi.yaml` (path, parameters, request/response schemas, Problem Details errors, security requirements). Check `docs/compatibility.md` before renaming or removing fields.
 2. Regenerate the TypeScript OpenAPI types:
    ```bash
    cd web && bun run api:gen
@@ -38,7 +38,7 @@ Reference route modules:
 
 | Layer | Where | What to Cover |
 |---|---|---|
-| Backend route tests | `src/test/kotlin/app/hononeko/miru/http/*RoutesTest.kt` | Kotest `FunSpec` with `testApplication`: 2xx happy path, `400` validation errors, `401` unauthenticated, `403` `USER` vs `ADMIN` / unlinked scope, RFC 7807 `application/problem+json` body |
+| Backend route tests | `miru-app/src/test/kotlin/app/hononeko/miru/http/*RoutesTest.kt` | Kotest `FunSpec` with `testApplication`: 2xx happy path, `400` validation errors, `401` unauthenticated, `403` `USER` vs `ADMIN` / unlinked scope, RFC 7807 `application/problem+json` body |
 | Frontend unit tests | Colocated `*.test.ts` under `web/src/` | Store/component behavior and `MiruApiError` handling (`cd web && bun run test`) |
 | E2E (if user-visible flow) | `web/e2e/*.spec.ts` | End-to-end journey against the real fat JAR (`cd web && bun run test:e2e`) |
 

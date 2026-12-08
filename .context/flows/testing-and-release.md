@@ -10,7 +10,7 @@ Run the subsets matching what you changed (and all backend gates in `AGENTS.md` 
 | Scope | Command | Mirrors CI Job |
 |---|---|---|
 | Context map drift | `bun .context/sync-inventory.mjs --check` (or `node ...`) | `validate.yml` (`lint`) |
-| Backend quality, tests, coverage & JAR | `./gradlew check test koverXmlReport koverVerify shadowJar` (`integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`detekt` matrix, `backend` incl. >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `src/` or Gradle scripts), `artifacts.yml` (`build-jar`) |
+| Backend quality, tests, coverage & JAR | `./gradlew check test koverXmlReport koverVerify shadowJar` (`integrationTest` is excluded from Kover instrumentation) | `validate.yml` (`detekt` matrix, `backend` incl. >= 80% changed-line unit-test coverage on `build/reports/kover/report.xml` for PRs touching `miru-*/` or Gradle scripts), `artifacts.yml` (`build-jar`) |
 | PostgreSQL integration tests | `./gradlew integrationTest` (needs Docker for Testcontainers) | `validate.yml` (`integration`) |
 | Frontend schema, types, tests, build | `cd web && bun run api:check && bun run check && bun run test && bun run build` | `validate.yml` (`frontend`), `artifacts.yml` (`build-web`) |
 | Playwright E2E | `./gradlew shadowJar && (cd web && bun run build && bun run test:e2e)` | `e2e.yml` (`e2e`: 3 balanced shards) |
@@ -22,11 +22,11 @@ These pairs are enforced by tests or CI — changing one without the other break
 
 | Source of Truth | Must Stay In Sync With | Enforced By |
 |---|---|---|
-| `src/main/resources/openapi/openapi.yaml` | `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`) | `validate.yml` (`bun run api:check`) |
-| `src/main/resources/db/migration/sqlite/` | `src/main/resources/db/migration/postgres/` | `SqliteRepositoryTest` + `PostgresRepositoryIntegrationTest` + `sync-inventory.mjs --check` |
+| `miru-api/src/main/resources/openapi/openapi.yaml` | `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`) | `validate.yml` (`bun run api:check`) |
+| `miru-persistence/src/main/resources/db/migration/sqlite/` | `miru-persistence/src/main/resources/db/migration/postgres/` | `SqliteRepositoryTest` + `PostgresRepositoryIntegrationTest` + `sync-inventory.mjs --check` |
 | `docs/grafana/miru-dashboard.json` | `charts/miru/files/miru-dashboard.json` & `MiruMetricsService.kt` | `MiruMetricsServiceTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| `src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` & `logback.xml` | `docs/environment-variables.md` & `.env.example` | `AppConfigLoaderTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| `src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
+| `miru-core/src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` & `logback.xml` | `docs/environment-variables.md` & `.env.example` | `AppConfigLoaderTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
+| `miru-core/src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
 | Repo structure & `.context/` | `.context/domains/*.md`, `.context/flows/*.md`, `AGENTS.md` | `validate.yml` (`lint`: `node .context/sync-inventory.mjs --check`) |
 
 ## 3. Commits, Snapshots & Release Flow

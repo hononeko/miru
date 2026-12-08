@@ -6,7 +6,7 @@
 
 `.context/` indexes where every subsystem, package, route, service, table, store, Helm template, and workflow lives, plus its contracts. Never store versions, tags, digests, or line numbers in `.context/`.
 
-1. **No blind grepping.** Before searching `src/`, `web/`, or `charts/`, read the matching file below to get paths and contracts in one hop, then open target files directly.
+1. **No blind grepping.** Before searching `miru-*/`, `web/`, or `charts/`, read the matching file below to get paths and contracts in one hop, then open target files directly.
 2. **Keep it in sync.** When adding, removing, or renaming a backend package, `*Routes.kt`, `service/*.kt`, DB table/repository/migration, web route/store, Helm template, or workflow, update `.context/domains/*.md` in the same change and run `bun .context/sync-inventory.mjs --check` (or `node`) until it prints `OK`.
 
 | Read | When |
@@ -31,7 +31,7 @@ Run checks matching your changes against CI (`.github/workflows/validate.yml`) b
 * **Backend pre-PR gate:** `./gradlew check koverXmlReport koverVerify` (add `shadowJar` when changing packaging, `Dockerfile`, or running Playwright E2E; run `./gradlew integrationTest` with Docker for persistence, migration, or leader-election changes).
 * **Frontend / API pre-PR gate:** `cd web && bun run api:check && bun run check && bun run test && bun run build` (plus Playwright E2E for UI flow or accessibility changes).
 
-PRs touching `src/` or Gradle scripts must meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For Helm (`lint`/`helm-unittest`/`kubeconform`), Playwright E2E setup, and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
+PRs touching `miru-*/` or Gradle scripts must meet CI's **>= 80% changed-line unit-test coverage** gate (`build/reports/kover/report.xml`; `integrationTest` is excluded from Kover). For Helm (`lint`/`helm-unittest`/`kubeconform`), Playwright E2E setup, and `.context/sync-inventory.mjs --check`, see `.context/flows/testing-and-release.md`.
 
 ## 2. Rules
 
@@ -40,7 +40,7 @@ PRs touching `src/` or Gradle scripts must meet CI's **>= 80% changed-line unit-
 * **Dual-DB parity:** All persistence changes must ship matching migrations and passing tests for both **SQLite** and **PostgreSQL**.
 * **Expand/contract migrations:** Keep migrations backward-compatible with the previous release's code (additive nullable/defaulted columns first; defer drops/renames to a later release so rolling-update pods stay safe). Build large PostgreSQL indexes with `CREATE INDEX CONCURRENTLY` and Flyway `executeInTransaction=false` (`<script>.sql.conf`).
 * **No secrets in code or logs:** Credentials come from env vars or encrypted DB storage, must be redacted in `toString()`, and are never logged or returned in API responses.
-* **Keep OpenAPI in sync:** Any HTTP endpoint change updates `src/main/resources/openapi/openapi.yaml` and regenerates `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`); never hand-edit `schema.d.ts`.
+* **Keep OpenAPI in sync:** Any HTTP endpoint change updates `miru-api/src/main/resources/openapi/openapi.yaml` and regenerates `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`); never hand-edit `schema.d.ts`.
 * **Frontend (`web/`):** Follow `web/AGENTS.md` and `.context/domains/frontend-web.md` whenever reading or modifying files under `web/`.
 * **Pinned dependencies:** Pin third-party GitHub Actions by commit SHA with a version comment.
 

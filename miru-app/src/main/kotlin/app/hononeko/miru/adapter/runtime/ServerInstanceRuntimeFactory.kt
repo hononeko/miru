@@ -1,0 +1,64 @@
+package app.hononeko.miru.adapter.runtime
+
+import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.SecretDecryptor
+import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import arrow.core.Either
+import java.util.UUID
+
+/**
+ * Convenience composition-root factory constructing a [ServerInstanceRuntime] backed by Exposed
+ * repositories and [DatabaseHandle] telemetry.
+ */
+@Suppress("LongParameterList")
+fun ServerInstanceRuntime(
+    provider: MediaServerProvider,
+    options: ServerRuntimeOptions = ServerRuntimeOptions(),
+    databaseHandle: DatabaseHandle,
+    sessionConfig: SessionConfig = SessionConfig(),
+    mediaServerRepository: MediaServerRepository = ExposedMediaServerRepository(databaseHandle),
+    secretDecryptor: SecretDecryptor =
+        SecretDecryptor { _, _ ->
+            Either.Left(MiruError.ValidationError("MIRU_ENCRYPTION_KEY is not configured"))
+        },
+    clock: () -> Long = System::currentTimeMillis,
+    idGenerator: () -> String = { UUID.randomUUID().toString() },
+    userRepository: UserRepository = ExposedUserRepository(databaseHandle),
+    playbackHistoryRepository: PlaybackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle),
+    transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
+    targetServerId: String? = null,
+    runtimeKey: String =
+        options.staticConfig?.envKey?.let { "env:$it" } ?: targetServerId ?: provider.serverType,
+    onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
+): ServerInstanceRuntime =
+    ServerInstanceRuntime(
+        provider = provider,
+        options = options,
+        sessionConfig = sessionConfig,
+        mediaServerRepository = mediaServerRepository,
+        secretDecryptor = secretDecryptor,
+        clock = clock,
+        idGenerator = idGenerator,
+        userRepository = userRepository,
+        activeSessionRepository = ExposedActiveSessionRepository(databaseHandle),
+        playbackHistoryRepository = playbackHistoryRepository,
+        transactionRunner = transactionRunner,
+        targetServerId = targetServerId,
+        runtimeKey = runtimeKey,
+        onServerIdResolved = onServerIdResolved,
+        onReconcileCompleted = { trigger, durationNanos ->
+            databaseHandle.telemetry.recordSessionReconcile(trigger.name.lowercase(), durationNanos)
+        },
+    )

@@ -70,7 +70,7 @@ flowchart LR
 
 ### Package & File Plan
 
-**Backend (`src/main/kotlin/app/hononeko/miru/`):**
+**Backend (`miru-*/src/main/kotlin/app/hononeko/miru/`):**
 - `importer/ImportCli.kt` — Unified CLI dispatcher (`miru import tautulli ...` | `miru import tracearr ...`), invoked from `Application.kt` `main()`. Keeps `TautulliCli` backwards-compatible.
 - `importer/tracearr/TracearrImportModels.kt` — HTTP DTOs, job state/progress/report models, `TracearrImportOptions`, and internal source models (`TracearrServerInfo`, `TracearrUserIdentity`, `TracearrServerAccount`, `TracearrHistoryItem`).
 - `importer/tracearr/TracearrDataSource.kt` — Port interface (`inspect()`, `fetchUsers()`, `streamHistory(serverId, sinceMs, onItem)`), decoupled from HTTP so Phase 2 JDBC can implement it later.
@@ -81,7 +81,7 @@ flowchart LR
 - `http/AdminImportRoutes.kt` — Mount `/api/v1/admin/imports/tracearr/*` alongside existing `/tautulli/*` routes.
 - `webhook/WebhookEvent.kt` & `docs/webhooks.md` — Add additive `source: String = "tautulli"` field to `ImportCompleted` and `ImportFailed` details JSON.
 - `Application.kt` — Wire `TracearrImporterService` and `TracearrImportJobManager` into `ServerRuntime`, lifecycle start/stop (leadership handoff), and `registerAuthenticatedRoutes`.
-- `src/main/resources/openapi/openapi.yaml` — Add `/api/v1/admin/imports/tracearr/*` paths and schemas.
+- `miru-api/src/main/resources/openapi/openapi.yaml` — Add `/api/v1/admin/imports/tracearr/*` paths and schemas.
 
 **Frontend (`web/`):**
 - `web/src/lib/api/schema.d.ts` (generated via `bun run api:gen`) & `web/src/lib/api/types.ts` (type aliases).

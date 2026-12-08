@@ -1,0 +1,52 @@
+plugins {
+    id("miru.kotlin-conventions")
+    alias(libs.plugins.shadow)
+    application
+}
+
+dependencies {
+    implementation(project(":miru-core"))
+    implementation(project(":miru-analytics"))
+    implementation(project(":miru-persistence"))
+    implementation(project(":miru-api"))
+
+    implementation(libs.kotlinx.coroutines.core)
+    implementation(libs.kotlinx.serialization.json)
+    implementation(libs.arrow.core)
+    implementation(libs.arrow.fx.coroutines)
+    implementation(libs.bundles.ktor.server)
+    implementation(libs.bundles.ktor.client)
+    implementation(libs.bundles.logging)
+    implementation(libs.bundles.persistence)
+    implementation(libs.bouncycastle.bcprov)
+    implementation(libs.micrometer.registry.prometheus)
+
+    testImplementation(libs.konsist)
+    testImplementation(libs.ktor.server.test.host)
+    testImplementation(libs.ktor.server.websockets)
+    testImplementation(libs.ktor.client.mock)
+    testImplementation(libs.testcontainers)
+    testImplementation(libs.testcontainers.postgresql)
+}
+
+application {
+    mainClass.set("app.hononeko.miru.ApplicationKt")
+}
+
+tasks.named<Test>("test") {
+    // Checked against the payloads by WebhookRailTest
+    inputs.file(rootProject.layout.projectDirectory.file("docs/webhooks.md")).withPathSensitivity(PathSensitivity.RELATIVE)
+    // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest
+    inputs.file(rootProject.layout.projectDirectory.file("docs/grafana/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
+    inputs.file(rootProject.layout.projectDirectory.file("charts/miru/files/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
+}
+
+tasks.shadowJar {
+    archiveFileName.set("miru-all.jar")
+    duplicatesStrategy = DuplicatesStrategy.INCLUDE
+    mergeServiceFiles()
+    exclude("META-INF/*.SF", "META-INF/*.DSA", "META-INF/*.RSA")
+    manifest {
+        attributes["Implementation-Version"] = project.version.toString()
+    }
+}

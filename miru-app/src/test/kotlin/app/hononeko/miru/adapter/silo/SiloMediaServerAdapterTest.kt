@@ -790,4 +790,194 @@ class SiloMediaServerAdapterTest :
             err.provider shouldBe "silo"
             err.message shouldNotContain SILO_API_KEY
         }
+
+        test("retries HTTP 429 honoring Retry-After and fallback backoff, and fails cleanly when exhausted") {
+            val sleeps = mutableListOf<Long>()
+            var nowMs = 10_000L
+            var calls = 0
+            val engine =
+                MockEngine { _ ->
+                    calls++
+                    when (calls) {
+                        1 ->
+                            respond(
+                                content = """{"status":429,"detail":"rate limited"}""",
+                                status = HttpStatusCode.TooManyRequests,
+                                headers =
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf("application/problem+json"),
+                                        HttpHeaders.RetryAfter to listOf("2"),
+                                    ),
+                            )
+
+                        2 ->
+                            respond(
+                                content = """{"status":429,"detail":"rate limited"}""",
+                                status = HttpStatusCode.TooManyRequests,
+                                headers = jsonHeaders(),
+                            )
+
+                        else -> respondJson("""{"items":[],"page":{"has_more":false}}""")
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                    sleepMs = { ms ->
+                        sleeps += ms
+                        nowMs += ms
+                    },
+                )
+
+            adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
+            calls shouldBe 3
+            sleeps shouldContainExactly listOf(2_000L, 1_000L)
+
+            // Exhausted 429 retries return UpstreamUnavailable
+            val exhaustedSleeps = mutableListOf<Long>()
+            var exhaustedNowMs = 1_000L
+            val always429 =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient =
+                        createSiloHttpClient(
+                            engine =
+                                MockEngine {
+                                    respond(
+                                        content = """{"status":429}""",
+                                        status = HttpStatusCode.TooManyRequests,
+                                        headers = jsonHeaders(),
+                                    )
+                                },
+                        ),
+                    clockMs = { exhaustedNowMs },
+                    sleepMs = { ms ->
+                        exhaustedSleeps += ms
+                        exhaustedNowMs += ms
+                    },
+                )
+            val err =
+                always429
+                    .fetchActiveSessions()
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            err.message shouldContain "HTTP 429"
+            exhaustedSleeps shouldContainExactly listOf(500L, 1_000L, 2_000L, 4_000L, 8_000L, 8_000L)
+
+            // Shared cooldown gate waits remaining time when clock has not yet passed cooldown
+            val cooldownSleeps = mutableListOf<Long>()
+            var cooldownNowMs = 20_000L
+            var cooldownCalls = 0
+            val cooldownAdapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient =
+                        createSiloHttpClient(
+                            engine =
+                                MockEngine {
+                                    cooldownCalls++
+                                    if (cooldownCalls == 1) {
+                                        respond(
+                                            content = """{"status":429}""",
+                                            status = HttpStatusCode.TooManyRequests,
+                                            headers =
+                                                headersOf(
+                                                    HttpHeaders.ContentType to listOf("application/json"),
+                                                    HttpHeaders.RetryAfter to listOf("2"),
+                                                ),
+                                        )
+                                    } else {
+                                        respondJson("""{"items":[],"page":{"has_more":false}}""")
+                                    }
+                                },
+                        ),
+                    clockMs = { cooldownNowMs },
+                    sleepMs = { ms ->
+                        cooldownSleeps += ms
+                        // Simulate waking 250ms early on first sleep so awaitRateLimitCooldown() enforces remainder
+                        cooldownNowMs += if (cooldownSleeps.size == 1) ms - 250L else ms
+                    },
+                )
+            cooldownAdapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
+            cooldownSleeps shouldContainExactly listOf(2_000L, 250L)
+        }
+
+        test("reuses episode count from SEASON scan for the subsequent EPISODE count without extra HTTP calls") {
+            val recorded = mutableListOf<HttpRequestData>()
+            var nowMs = 50_000L
+            val engine =
+                MockEngine { req ->
+                    recorded += req
+                    respondJson(
+                        """{"items":[""" +
+                            """{"content_id":"ep-1","type":"episode","title":"E1",""" +
+                            """"series_id":"s-1","season_number":1},""" +
+                            """{"content_id":"ep-2","type":"episode","title":"E2",""" +
+                            """"series_id":"s-1","season_number":1},""" +
+                            """{"content_id":"ep-3","type":"episode","title":"E3",""" +
+                            """"series_id":"s-1","season_number":2}""" +
+                            """],"page":{"has_more":false}}""",
+                    )
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                )
+
+            adapter.fetchLibraryCount("2", LibraryItemType.SEASON).shouldBeRight() shouldBe 2
+            recorded shouldHaveSize 1
+
+            // Immediate EPISODE count consumes the cached snapshot with 0 additional HTTP requests
+            adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
+            recorded shouldHaveSize 1
+
+            // Next EPISODE count fetches fresh once snapshot is consumed
+            nowMs += 1_000L
+            adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
+            recorded shouldHaveSize 2
+
+            // Expired SEASON snapshot is ignored after TTL elapses
+            adapter.fetchLibraryCount("2", LibraryItemType.SEASON).shouldBeRight() shouldBe 2
+            recorded shouldHaveSize 3
+            nowMs += 61_000L
+            adapter.fetchLibraryCount("2", LibraryItemType.EPISODE).shouldBeRight() shouldBe 3
+            recorded shouldHaveSize 4
+        }
+
+        test("advances cursor checkpoint by mapped item count when an unmappable DTO is skipped") {
+            val cursorsSeen = mutableListOf<String?>()
+            val (adapter, _) =
+                buildAdapter { req ->
+                    val cursor = req.url.parameters["cursor"]
+                    cursorsSeen += cursor
+                    if (cursor == null) {
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"","type":"movie","title":"Broken"},""" +
+                                """{"content_id":"movie-1","type":"movie","title":"Valid 1"}""" +
+                                """],"page":{"has_more":true,"next_cursor":"cur-page-2"}}""",
+                        )
+                    } else {
+                        respondJson(
+                            """{"items":[{"content_id":"movie-2","type":"movie","title":"Valid 2"}],""" +
+                                """"page":{"has_more":false}}""",
+                        )
+                    }
+                }
+
+            val page1 =
+                adapter.fetchLibraryItems("1", start = 0, size = 2, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            page1.items shouldHaveSize 1
+            page1.totalSize shouldBe 2
+
+            val page2 =
+                adapter.fetchLibraryItems("1", start = 1, size = 2, itemType = LibraryItemType.MOVIE).shouldBeRight()
+            page2.items shouldHaveSize 1
+            page2.items.single().ratingKey shouldBe "movie-2"
+            cursorsSeen shouldContainExactly listOf(null, "cur-page-2")
+        }
     })

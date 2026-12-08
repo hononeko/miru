@@ -10,7 +10,7 @@ import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.repository.LibraryRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.ReleaseCheckService
@@ -455,7 +455,7 @@ private fun StaleMediaItemRecord.toStaleMediaWebhookItem(nowMs: Long): StaleMedi
     )
 
 internal suspend fun runStatsRollupMaintenance(
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: PlaybackWriteRepository,
     optimizeQueryPlanner: suspend () -> Either<MiruError, Unit>,
     interChunkDelayMs: Long = BACKGROUND_ROLLUP_INTER_CHUNK_DELAY_MS,
 ): Either<MiruError, String> =

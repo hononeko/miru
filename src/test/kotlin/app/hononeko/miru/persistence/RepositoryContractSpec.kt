@@ -60,6 +60,7 @@ import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
@@ -101,9 +102,11 @@ import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
@@ -111,6 +114,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.GuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -119,6 +123,7 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
@@ -262,6 +267,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         historyMediaDimensionWriteAndCascadeTests { ctx }
         historyMediaDimensionSearchAndLookupParityTests { ctx }
         historyLegacyColumnsWipedParityTests { ctx }
+        cqrsPlaybackWriteReadParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
@@ -7592,7 +7598,8 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
 
             val history =
                 HistoryQueryService(
-                    playbackHistoryRepository = ctx.history,
+                    historyReadRepository = ctx.history,
+                    analyticsQueryRepository = ctx.history,
                     userRepository = ctx.users,
                     mediaServerRepository = ctx.servers,
                     authAccountRepository = ctx.authAccounts,
@@ -9120,6 +9127,129 @@ private fun FunSpecRootScope.historyLegacyColumnsWipedParityTests(ctxProvider: (
                     moviesFull[movieKeys[0]]?.thumbPath shouldBe "/thumb/amelie"
                     moviesFull[movieKeys[1]]?.thumbPath shouldBe "/thumb/inception"
                 }.shouldBeRight()
+        }
+    }
+}
+
+private fun FunSpecRootScope.cqrsPlaybackWriteReadParityTests(ctxProvider: () -> ContractContext) {
+    context("MRU-239 CQRS PlaybackWriteRepository / HistoryReadRepository / AnalyticsQueryRepository dual-DB parity") {
+        test("standalone CQRS write, read, and analytics ports share dimensions and unify live + import enrichment") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-cqrs")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-cqrs", serverId = "srv-cqrs", externalUserId = "ext-cqrs")).shouldBeRight()
+
+            val dimStore = HistoryDimensionStore()
+            val writeRepo = ExposedPlaybackWriteRepository(ctx.handle, dimStore)
+            val readRepo = ExposedHistoryReadRepository(ctx.handle, dimStore)
+            val analyticsRepo = ExposedAnalyticsQueryRepository(ctx.handle.readDatabase, dimStore)
+
+            val activeSession =
+                ActiveSessionRecord(
+                    serverId = "srv-cqrs",
+                    sessionKey = "sess-cqrs-1",
+                    userId = "u-cqrs",
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = "rk-cqrs-1",
+                            mediaType = "EPISODE",
+                            title = "  The Pilot  ",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Andor",
+                            year = 2022,
+                            librarySectionKey = "2",
+                            durationMs = 2_700_000L,
+                            providerGuid = "plex://episode/ep1",
+                        ),
+                    player =
+                        PlayerRecord(
+                            playerName = "Shield TV",
+                            playerPlatform = null,
+                            playerProduct = "Plex for Android (TV)",
+                            playerMachineId = "shield-cqrs",
+                            location = "lan",
+                        ),
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                            audioDecision = "copy",
+                            hwTranscode = true,
+                            videoCodec = "hevc",
+                            audioCodec = "eac3",
+                            videoResolution = "4k",
+                            container = "mkv",
+                            transcodeVideoCodec = "h264",
+                            transcodeContainer = "mp4",
+                        ),
+                    state = "playing",
+                    viewOffsetMs = 2_600_000L,
+                    startedAtMs = 1_751_000_000_000L,
+                    lastSeenAtMs = 1_751_002_600_000L,
+                )
+            ctx.sessions.upsert(activeSession).shouldBeRight()
+            val outcome =
+                writeRepo
+                    .finalizeActiveSession(
+                        request =
+                            SessionFinalizationRequest(
+                                session = activeSession,
+                                stoppedAtMs = 1_751_002_600_000L,
+                                watchedDurationSec = 2_600,
+                                pausedDurationSec = 0,
+                                completionPercent = 96.3,
+                                isWatched = true,
+                                peakStreamTech = activeSession.streamTech,
+                                minPlayDurationSeconds = 30,
+                                resumeMergeWindowSeconds = 0,
+                                watchedThresholdPercent = 85,
+                            ),
+                        historyIdGenerator = { "cqrs-live-1" },
+                    ).shouldBeRight()
+            outcome.shouldBeInstanceOf<SessionFinalizationOutcome.Inserted>()
+
+            val importedRecord =
+                PlaybackWriteEnricher.enrich(
+                    PlaybackHistoryRecord(
+                        id = "cqrs-imp-1",
+                        serverId = "srv-cqrs",
+                        userId = "u-cqrs",
+                        externalImportKey = "cqrs-ext-1",
+                        media = activeSession.media,
+                        player = activeSession.player,
+                        streamTech = activeSession.streamTech,
+                        viewOffsetMs = 2_600_000L,
+                        watchedDurationSec = 2_600,
+                        completionPercent = 96.3,
+                        isWatched = true,
+                        startedAtMs = 1_751_100_000_000L,
+                        stoppedAtMs = 1_751_102_600_000L,
+                    ),
+                )
+            writeRepo.insertBatchIfAbsentByImportKey(listOf(importedRecord)).shouldBeRight() shouldBe 1
+
+            val liveRow = readRepo.findById("cqrs-live-1").shouldBeRight().shouldNotBeNull()
+            val impRow = readRepo.findById("cqrs-imp-1").shouldBeRight().shouldNotBeNull()
+            liveRow.media.mediaType shouldBe "episode"
+            liveRow.media.title shouldBe "The Pilot"
+            liveRow.player.playerPlatform shouldBe "Android TV"
+            impRow.media shouldBe liveRow.media
+            impRow.player.playerPlatform shouldBe liveRow.player.playerPlatform
+            impRow.primaryTranscodeCause shouldBe liveRow.primaryTranscodeCause
+            impRow.transcodeCauses shouldBe liveRow.transcodeCauses
+
+            readRepo.query(HistoryFilter(serverId = "srv-cqrs")).shouldBeRight().totalCount shouldBe 2L
+            readRepo.hasUserSeenDevice("u-cqrs", "shield-cqrs").shouldBeRight() shouldBe true
+            readRepo.summarizeByUser(setOf("u-cqrs"), serverId = "srv-cqrs").shouldBeRight()["u-cqrs"]?.totalPlays shouldBe 2L
+
+            val dims =
+                analyticsRepo
+                    .aggregateDailyDimensionStats(
+                        serverId = "srv-cqrs",
+                        userIds = null,
+                        fromMs = 1_750_999_000_000L,
+                        toMs = 1_751_200_000_000L,
+                    ).shouldBeRight()
+            dims.platforms["Android TV"]?.playCount shouldBe 2L
         }
     }
 }

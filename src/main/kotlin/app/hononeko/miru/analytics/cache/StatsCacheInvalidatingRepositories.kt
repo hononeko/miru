@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.cache
 
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -16,9 +17,11 @@ import app.hononeko.miru.persistence.model.SessionFinalizationRequest
 import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.persistence.runAfterTransactionCommit
@@ -30,11 +33,11 @@ import arrow.core.Either
  * viewers in them. Reads and the other writes pass straight through.
  */
 
-/** Plays: finalized sessions, resume merges and Tautulli imports. */
-class StatsInvalidatingPlaybackHistoryRepository(
-    private val delegate: PlaybackHistoryRepository,
+/** Plays: finalized sessions, resume merges, bulk imports, and rollup reconciliations. */
+class StatsInvalidatingPlaybackWriteRepository(
+    private val delegate: PlaybackWriteRepository,
     private val invalidate: () -> Unit,
-) : PlaybackHistoryRepository by delegate {
+) : PlaybackWriteRepository by delegate {
     override suspend fun insert(record: PlaybackHistoryRecord): Either<MiruError.PersistenceError, PlaybackHistoryRecord> =
         invalidatingAfter(invalidate) { delegate.insert(record) }
 
@@ -69,6 +72,7 @@ class StatsInvalidatingPlaybackHistoryRepository(
             invalidate()
             throw t
         }
+
     override suspend fun reconcileStatsRollupsIfNeeded(nowMs: Long): Either<MiruError.PersistenceError, Boolean> =
         try {
             val result = delegate.reconcileStatsRollupsIfNeeded(nowMs)
@@ -98,6 +102,25 @@ class StatsInvalidatingPlaybackHistoryRepository(
             invalidate()
             throw t
         }
+}
+
+/** Composite playback repository decorator delegating write invalidation to [StatsInvalidatingPlaybackWriteRepository]. */
+class StatsInvalidatingPlaybackHistoryRepository private constructor(
+    private val writeDelegate: PlaybackWriteRepository,
+    private val readDelegate: HistoryReadRepository,
+    private val analyticsDelegate: AnalyticsQueryRepository,
+) : PlaybackHistoryRepository,
+    PlaybackWriteRepository by writeDelegate,
+    HistoryReadRepository by readDelegate,
+    AnalyticsQueryRepository by analyticsDelegate {
+    constructor(
+        delegate: PlaybackHistoryRepository,
+        invalidate: () -> Unit,
+    ) : this(
+        writeDelegate = StatsInvalidatingPlaybackWriteRepository(delegate, invalidate),
+        readDelegate = delegate,
+        analyticsDelegate = delegate,
+    )
 }
 
 /**
@@ -352,6 +375,9 @@ class StatsInvalidatingLibraryRepository(
             delegate.deleteItemsNotIn(serverId, sectionKey, activeRatingKeys)
         }
 }
+
+fun PlaybackWriteRepository.invalidatingStats(cache: StatsResultCache): PlaybackWriteRepository =
+    StatsInvalidatingPlaybackWriteRepository(this, cache::invalidate)
 
 fun PlaybackHistoryRepository.invalidatingStats(cache: StatsResultCache): PlaybackHistoryRepository =
     StatsInvalidatingPlaybackHistoryRepository(this, cache::invalidate)

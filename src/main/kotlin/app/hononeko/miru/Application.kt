@@ -54,6 +54,7 @@ import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
+import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.analytics.service.AnalyticsServices
@@ -105,9 +106,10 @@ import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
@@ -115,9 +117,12 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -367,9 +372,12 @@ internal fun createServerRuntime(
             cache = statsCache,
             onMutated = { identityCache.invalidate() },
         )
-    val playbackHistoryRepository = ExposedPlaybackHistoryRepository(databaseHandle).invalidatingStats(statsCache)
+    val dimensionStore = HistoryDimensionStore()
+    val playbackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle, dimensionStore).invalidatingStats(statsCache)
+    val historyReadRepository = ExposedHistoryReadRepository(databaseHandle, dimensionStore)
+    val analyticsQueryRepository = ExposedAnalyticsQueryRepository(databaseHandle.readDatabase, dimensionStore)
     val reconcileRollups: suspend (String) -> Unit = { phase ->
-        playbackHistoryRepository.reconcileStatsRollupsChunked().fold(
+        playbackWriteRepository.reconcileStatsRollupsChunked().fold(
             ifLeft = { error ->
                 logger.warn("Failed to reconcile playback stats rollups during {}: {}", phase, error.message)
             },
@@ -415,7 +423,7 @@ internal fun createServerRuntime(
     val libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache)
     val wrappedPatternsService =
         WrappedPatternsService(
-            analyticsQueryRepository = playbackHistoryRepository,
+            analyticsQueryRepository = analyticsQueryRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             authAccountRepository = accountRepository,
             userPreferencesRepository = userPreferencesRepository,
@@ -424,7 +432,7 @@ internal fun createServerRuntime(
         )
     val personalHighlightsService =
         PersonalHighlightsService(
-            analyticsQueryRepository = playbackHistoryRepository,
+            analyticsQueryRepository = analyticsQueryRepository,
             snapshotRepository = personalHighlightsSnapshotRepository,
             authAccountRepository = accountRepository,
             userPreferencesRepository = userPreferencesRepository,
@@ -453,7 +461,8 @@ internal fun createServerRuntime(
             databaseHandle = databaseHandle,
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
-            playbackHistoryRepository = playbackHistoryRepository,
+            playbackWriteRepository = playbackWriteRepository,
+            historyReadRepository = historyReadRepository,
             sessionRepository = sessionRepository,
             emailLinker = emailLinker,
             accountRepository = accountRepository,
@@ -479,7 +488,7 @@ internal fun createServerRuntime(
             mediaServerHttpEngine = wiring.mediaServerHttpEngine,
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
-            playbackHistoryRepository = playbackHistoryRepository,
+            playbackHistoryRepository = playbackWriteRepository,
             authAccountRepository = accountRepository,
             wrappedSnapshotRepository = wrappedSnapshotRepository,
             personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
@@ -488,7 +497,8 @@ internal fun createServerRuntime(
         )
     val analyticsServices =
         createAnalyticsServices(
-            playbackHistoryRepository = playbackHistoryRepository,
+            historyReadRepository = historyReadRepository,
+            analyticsQueryRepository = analyticsQueryRepository,
             userRepository = userRepository,
             mediaServerRepository = mediaServerRepository,
             accountRepository = accountRepository,
@@ -689,7 +699,11 @@ internal fun createCoreServiceWiring(
     databaseHandle: DatabaseHandle,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: PlaybackHistoryRepository? = null,
+    playbackWriteRepository: PlaybackWriteRepository =
+        requireNotNull(playbackHistoryRepository) { "Either playbackWriteRepository or playbackHistoryRepository is required" },
+    historyReadRepository: HistoryReadRepository =
+        requireNotNull(playbackHistoryRepository) { "Either historyReadRepository or playbackHistoryRepository is required" },
     sessionRepository: ExposedAuthSessionRepository,
     emailLinker: EmailMediaUserLinker,
     accountRepository: AuthAccountRepository? = null,
@@ -716,7 +730,7 @@ internal fun createCoreServiceWiring(
             databaseHandle = databaseHandle,
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
-            playbackHistoryRepository = playbackHistoryRepository,
+            playbackHistoryRepository = playbackWriteRepository,
             jellyfinQuickConnectClient = jellyfinQuickConnectClient,
             mediaServerHttpEngine = mediaServerHttpEngine,
             transactionRunner = transactionRunner,
@@ -782,7 +796,7 @@ internal fun createCoreServiceWiring(
         createStreamsAndUsersService(
             liveActiveSessionRepository,
             userRepository,
-            playbackHistoryRepository,
+            historyReadRepository,
             mediaServerRepository,
             mediaServerRegistry,
             accountRepository,
@@ -794,7 +808,7 @@ internal fun createCoreServiceWiring(
     val webhookBundle =
         createWebhookServices(
             databaseHandle, mediaServerRegistry, mediaServerRepository, userRepository,
-            playbackHistoryRepository, appConfig, appVersion, accountRepository, isCacheActive,
+            historyReadRepository, appConfig, appVersion, accountRepository, isCacheActive,
         )
     val streamControlService =
         createStreamControlService(
@@ -815,7 +829,7 @@ internal fun createCoreServiceWiring(
     val mediaDetailsService =
         createMediaDetailsService(
             adapterResolver = mediaServerRegistry,
-            playbackHistoryRepository = playbackHistoryRepository,
+            playbackHistoryRepository = historyReadRepository,
             libraryRepository = libraryRepository,
             sectionAccessChecker = sectionAccessChecker,
             mediaServerRepository = mediaServerRepository,
@@ -824,7 +838,7 @@ internal fun createCoreServiceWiring(
         )
     val tautulliCompatService =
         createTautulliCompatService(
-            playbackHistoryRepository = playbackHistoryRepository,
+            playbackHistoryRepository = historyReadRepository,
             userRepository = userRepository,
             libraryRepository = libraryRepository,
             mediaServerRepository = mediaServerRepository,
@@ -852,7 +866,7 @@ internal fun createCoreServiceWiring(
             refreshPersonalHighlights = refreshPersonalHighlights,
             runRollupMaintenance = {
                 runStatsRollupMaintenance(
-                    playbackHistoryRepository = playbackHistoryRepository,
+                    playbackHistoryRepository = playbackWriteRepository,
                     optimizeQueryPlanner = databaseHandle::optimizeQueryPlanner,
                 )
             },
@@ -937,7 +951,7 @@ private fun createMediaServerRegistry(
     databaseHandle: DatabaseHandle,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: PlaybackWriteRepository,
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
@@ -989,7 +1003,7 @@ private fun createMediaServerRegistry(
 @Suppress("LongParameterList")
 private fun createMediaDetailsService(
     adapterResolver: ServerAdapterResolver,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: HistoryReadRepository,
     libraryRepository: LibraryRepository,
     sectionAccessChecker: MediaSectionAccessChecker,
     mediaServerRepository: MediaServerRepository,
@@ -1045,7 +1059,7 @@ private fun createWebhookServices(
     mediaServerRegistry: MediaServerRegistry,
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: HistoryReadRepository,
     appConfig: AppConfig,
     appVersion: String,
     authAccountRepository: AuthAccountRepository?,
@@ -1229,7 +1243,7 @@ internal fun createLeaderElectionCoordinator(
 private fun createStreamsAndUsersService(
     activeSessionRepository: ActiveSessionRepository,
     userRepository: UserRepository,
-    playbackHistoryRepository: PlaybackHistoryRepository,
+    playbackHistoryRepository: HistoryReadRepository,
     mediaServerRepository: MediaServerRepository,
     mediaServerRegistry: MediaServerRegistry,
     authAccountRepository: AuthAccountRepository? = null,

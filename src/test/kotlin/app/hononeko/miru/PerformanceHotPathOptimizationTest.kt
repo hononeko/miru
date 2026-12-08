@@ -485,7 +485,8 @@ class PerformanceHotPathOptimizationTest :
 
                 val service =
                     HistoryQueryService(
-                        playbackHistoryRepository = history,
+                        historyReadRepository = history,
+                        analyticsQueryRepository = history,
                         userRepository = users,
                         mediaServerRepository = servers,
                         libraryRepository = libraries,

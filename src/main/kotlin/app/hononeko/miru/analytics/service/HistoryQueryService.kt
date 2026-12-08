@@ -15,10 +15,11 @@ import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.ViewerIdentityResolver
@@ -85,7 +86,8 @@ private data class ValidatedHistoryQuery(
 )
 
 class HistoryQueryService(
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val historyReadRepository: HistoryReadRepository,
+    private val analyticsQueryRepository: AnalyticsQueryRepository,
     private val userRepository: UserRepository,
     private val mediaServerRepository: MediaServerRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
@@ -138,7 +140,7 @@ class HistoryQueryService(
                             includeTotal = validated.includeTotal,
                         )
 
-                    val resultPage = playbackHistoryRepository.query(filter).bind()
+                    val resultPage = historyReadRepository.query(filter).bind()
                     val usersById = resolveUsers(resultPage.items.map { it.userId }.distinct()).bind()
                     val serversById = loadServersById()
                     val mediaAvailability =
@@ -185,7 +187,7 @@ class HistoryQueryService(
                 return@either HistoryFilterOptionsResponse(players = emptyList(), platforms = emptyList())
             }
             val dimensions =
-                playbackHistoryRepository
+                analyticsQueryRepository
                     .aggregateDailyDimensionStats(
                         serverId = normalizedServerId,
                         userIds = scopedUserIds,
@@ -229,7 +231,7 @@ class HistoryQueryService(
             transactionRunner
                 .withReadTransaction("history_detail") {
                     val record =
-                        playbackHistoryRepository.findById(trimmedId).bind()
+                        historyReadRepository.findById(trimmedId).bind()
                             ?: raise(MiruError.NotFound(resource = "Playback history", id = trimmedId))
 
                     principal.requireMediaUserAccess(record.userId).bind()

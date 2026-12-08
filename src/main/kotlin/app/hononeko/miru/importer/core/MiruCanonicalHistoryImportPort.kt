@@ -3,24 +3,23 @@ package app.hononeko.miru.importer.core
 import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
 import app.hononeko.miru.domain.MediaProviderGuid
-import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
-import app.hononeko.miru.persistence.model.classify
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
-import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
-import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -40,7 +39,7 @@ import java.util.UUID
 class MiruCanonicalHistoryImportPort(
     private val mediaServerRepository: MediaServerRepository,
     private val userRepository: UserRepository,
-    private val playbackHistoryRepository: PlaybackHistoryRepository,
+    private val playbackHistoryRepository: PlaybackWriteRepository,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     authAccountRepository: AuthAccountRepository? = null,
@@ -351,59 +350,52 @@ class MiruCanonicalHistoryImportPort(
                 (isTrack && play.trackWatchedHint)
 
         val streamTech = play.streamTech.toPersistenceStreamTech()
-        val classification = TranscodeCauseClassifier.classify(streamTech, mediaType)
         val importKey = CanonicalImportKeyBuilder.resolveImportKey(source, serverId, play)
 
-        val resolvedPlatform =
-            PlayerPlatformNormalizer.resolvePlatform(
-                platform = play.player.playerPlatform,
-                platformVersion = play.player.playerPlatformVersion,
-                product = play.player.playerProduct,
-                title = play.player.playerName,
-            )
-
-        return PlaybackHistoryRecord(
-            id = idGenerator(),
-            serverId = serverId,
-            userId = miruUserId,
-            externalImportKey = importKey,
-            media =
-                MediaMetadataRecord(
-                    ratingKey = play.media.ratingKey.trim(),
-                    mediaType = mediaType,
-                    title = play.media.title.trim(),
-                    parentTitle = play.media.parentTitle?.trim()?.takeIf { it.isNotEmpty() },
-                    grandparentTitle = play.media.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() },
-                    parentIndex = play.media.parentIndex,
-                    mediaIndex = play.media.mediaIndex,
-                    year = play.media.year,
-                    thumbPath = play.media.thumbPath?.trim()?.takeIf { it.isNotEmpty() },
-                    librarySectionKey = play.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() },
-                    durationMs = durationMs,
-                    providerGuid =
-                        play.media.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
-                            ?: MediaProviderGuid.selectPrimary(MediaProviderGuid.normalizeAll(play.media.externalGuids)),
-                    grandparentProviderGuid = play.media.grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() },
+        return PlaybackWriteEnricher.enrich(
+            record =
+                PlaybackHistoryRecord(
+                    id = idGenerator(),
+                    serverId = serverId,
+                    userId = miruUserId,
+                    externalImportKey = importKey,
+                    media =
+                        MediaMetadataRecord(
+                            ratingKey = play.media.ratingKey,
+                            mediaType = mediaType,
+                            title = play.media.title,
+                            parentTitle = play.media.parentTitle,
+                            grandparentTitle = play.media.grandparentTitle,
+                            parentIndex = play.media.parentIndex,
+                            mediaIndex = play.media.mediaIndex,
+                            year = play.media.year,
+                            thumbPath = play.media.thumbPath,
+                            librarySectionKey = play.media.librarySectionKey,
+                            durationMs = durationMs,
+                            providerGuid =
+                                play.media.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: MediaProviderGuid.selectPrimary(MediaProviderGuid.normalizeAll(play.media.externalGuids)),
+                            grandparentProviderGuid = play.media.grandparentProviderGuid,
+                        ),
+                    viewOffsetMs = viewOffsetMs,
+                    watchedDurationSec = watchedDurationSec,
+                    pausedDurationSec = pausedDurationSec,
+                    completionPercent = completionPercent,
+                    isWatched = isWatched,
+                    streamTech = streamTech,
+                    player =
+                        PlayerRecord(
+                            playerName = play.player.playerName,
+                            playerPlatform = play.player.playerPlatform,
+                            playerProduct = play.player.playerProduct,
+                            playerMachineId = play.player.playerMachineId,
+                            ipAddress = play.player.ipAddress,
+                            location = play.player.location,
+                        ),
+                    startedAtMs = play.startedAtMs,
+                    stoppedAtMs = play.stoppedAtMs,
                 ),
-            viewOffsetMs = viewOffsetMs,
-            watchedDurationSec = watchedDurationSec,
-            pausedDurationSec = pausedDurationSec,
-            completionPercent = completionPercent,
-            isWatched = isWatched,
-            streamTech = streamTech,
-            player =
-                PlayerRecord(
-                    playerName = play.player.playerName?.trim()?.takeIf { it.isNotEmpty() },
-                    playerPlatform = resolvedPlatform,
-                    playerProduct = play.player.playerProduct?.trim()?.takeIf { it.isNotEmpty() },
-                    playerMachineId = play.player.playerMachineId?.trim()?.takeIf { it.isNotEmpty() },
-                    ipAddress = play.player.ipAddress?.trim()?.takeIf { it.isNotEmpty() },
-                    location = play.player.location?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
-                ),
-            startedAtMs = play.startedAtMs,
-            stoppedAtMs = play.stoppedAtMs,
-            primaryTranscodeCause = classification.primaryCode,
-            transcodeCauses = classification.serializedCauses,
+            playerPlatformVersion = play.player.playerPlatformVersion,
         )
     }
 
@@ -445,7 +437,7 @@ fun createCanonicalHistoryImportPort(
     return MiruCanonicalHistoryImportPort(
         mediaServerRepository = ExposedMediaServerRepository(handle),
         userRepository = ExposedUserRepository(handle),
-        playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+        playbackHistoryRepository = ExposedPlaybackWriteRepository(handle),
         authAccountRepository = if (includeAuthAccounts) ExposedAuthAccountRepository(handle) else null,
         onHistoryImported =
             createPostImportInvalidator(

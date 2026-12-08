@@ -10,9 +10,12 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.table.MediaServersTable
 import com.zaxxer.hikari.HikariDataSource
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -416,6 +419,82 @@ class SqliteReadPoolTest :
                                 }.awaitAll()
                         }
                     readResults shouldBe listOf(1, 1, 1)
+                }
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("standalone CQRS write and read repositories share dimension cache across read/write pools") {
+            val dir = Files.createTempDirectory("miru-sqlite-cqrs-pools-")
+            try {
+                val dbPath = dir.resolve("miru.db").toString()
+                DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath, readPoolSize = 2)).shouldBeRight().use { handle ->
+                    val servers = ExposedMediaServerRepository(handle)
+                    val users = ExposedUserRepository(handle)
+                    servers
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-cqrs",
+                                name = "CQRS Plex",
+                                serverType = "PLEX",
+                                machineId = "mach-cqrs",
+                                baseUrl = "http://cqrs.local:32400",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+                    users
+                        .upsert(
+                            UserRecord(
+                                id = "u-cqrs",
+                                serverId = "srv-cqrs",
+                                externalUserId = "ext-cqrs",
+                                username = "cqrsuser",
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    val dimensionStore = HistoryDimensionStore()
+                    val writer = ExposedPlaybackWriteRepository(handle, dimensionStore)
+                    val reader = ExposedHistoryReadRepository(handle, dimensionStore)
+
+                    val record =
+                        PlaybackHistoryRecord(
+                            id = "play-cqrs-1",
+                            serverId = "srv-cqrs",
+                            userId = "u-cqrs",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-cqrs-1",
+                                    mediaType = "movie",
+                                    title = "Dune",
+                                    year = 2021,
+                                    durationMs = 9_300_000L,
+                                ),
+                            player =
+                                PlayerRecord(
+                                    playerName = "Apple TV",
+                                    playerPlatform = "tvOS",
+                                    playerProduct = "Plex for Apple TV",
+                                    playerMachineId = "atv-cqrs",
+                                ),
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            viewOffsetMs = 9_000_000L,
+                            watchedDurationSec = 9_000,
+                            completionPercent = 96.77,
+                            isWatched = true,
+                            startedAtMs = 1_750_000_000_000L,
+                            stoppedAtMs = 1_750_009_000_000L,
+                        )
+                    writer.insert(record).shouldBeRight()
+
+                    val fetched = reader.findById("play-cqrs-1").shouldBeRight()
+                    fetched?.media?.title shouldBe "Dune"
+                    fetched?.player?.playerPlatform shouldBe "tvOS"
+                    reader.query(HistoryFilter(serverId = "srv-cqrs")).shouldBeRight().totalCount shouldBe 1L
+                    reader.hasUserSeenDevice("u-cqrs", "atv-cqrs").shouldBeRight() shouldBe true
                 }
             } finally {
                 dir.toFile().deleteRecursively()

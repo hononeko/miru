@@ -257,8 +257,8 @@
 	</span>
 	<span class="flex shrink-0 items-center gap-2">
 		{#if !selectedServer}
-			<span class="font-mono text-xs font-medium text-fg-muted tabular-nums">
-				{serversStore.servers.length} servers
+			<span class="text-xs font-medium text-fg-muted">
+				<span class="font-mono tabular-nums">{serversStore.servers.length}</span> servers
 			</span>
 		{/if}
 		<ChevronDown

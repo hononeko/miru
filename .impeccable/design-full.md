@@ -32,6 +32,10 @@ colors:
   direct-stream: "#0369a1"
   hw-transcode: "#6b35b5"
   sw-transcode: "#9e1071"
+  success: "#166534"
+  success-dusk: "#4ade80"
+  success-wash: "#f0fdf4"
+  success-wash-dusk: "#0c2617"
   warning-amber: "#694e00"
   danger-rose: "#d4174a"
   danger-wash: "#fff1f2"
@@ -202,6 +206,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 
 ### Status (semantic, never decorative)
 - **Direct Play** (`direct-play`), **Direct Stream** (`direct-stream`), **HW Transcode** (`hw-transcode`), **SW Transcode** (`sw-transcode`): how a stream is delivered. Each has a soft background variant and a lighter dark-theme value in `app.css`.
+- **Success** (`success`, `success-dusk` in dark) and **Success Wash** (`success-wash`, `success-wash-dusk` in dark): operational health, connectivity, and confirmation states (`Connected`, `Enabled`, `Delivered`, `Active`, `Live`, save notices, checkmarks) — separate from `direct-play`.
 - **Warning Amber** (`warning-amber`) and **Danger Rose** (`danger-rose`): reconnecting, stale or failing states; destructive actions. **Danger Wash** (`danger-wash`, `danger-wash-dusk` in dark) backs soft destructive controls and degraded server pills; in dark theme solid destructive hover fills use dark ink (`#1a0508`) over bright rose (`5.35:1`).
 
 ### Data
@@ -218,7 +223,7 @@ In code the pine family is still named `--accent-cyan` / `cyan`; it is pine gree
 - **Field Edge** (`field-edge`, `field-edge-dusk` in dark): the border of inputs and other form controls, at least 3:1 against cards and the page.
 
 ### Named Rules
-**The Status Is Sacred Rule.** The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. No decorative use, no chart series in green or teal.
+**The Status Is Sacred Rule.** The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. Use the separate `success` semantic token (`--success` / `--success-soft`) for operational health, connectivity, and confirmation states (`Connected`, `Enabled`, `Delivered`, `Active`, `Live`, save notices, checkmarks), and never reuse `direct-play` outside stream delivery.
 
 **The Glow Means Live Rule.** The orange glow and breathing border belong to a stream that is playing *and* whose data is current. A paused stream, or any card while live updates have stopped, loses the glow.
 

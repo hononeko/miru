@@ -36,7 +36,8 @@ describe('RecentlyWatchedPanel', () => {
 		cleanup();
 	});
 
-	it('renders loading, empty, and error states cleanly', () => {
+	it('renders loading, empty, and error states cleanly with retry recovery', async () => {
+		const onRetry = vi.fn();
 		const { rerender } = render(RecentlyWatchedPanel, {
 			props: { items: [], loading: true, analyticsHref: '/history' }
 		});
@@ -47,8 +48,16 @@ describe('RecentlyWatchedPanel', () => {
 		rerender({ items: [], loading: false, analyticsHref: '/history' });
 		expect(screen.getByText('No plays recorded yet')).toBeTruthy();
 
-		rerender({ items: [], loading: false, error: 'Database unavailable', analyticsHref: '/history?serverId=srv-jf' });
-		expect(screen.getByText('Database unavailable')).toBeTruthy();
+		rerender({
+			items: [],
+			loading: false,
+			error: 'Database unavailable',
+			onRetry,
+			analyticsHref: '/history?serverId=srv-jf'
+		});
+		expect(screen.getByRole('alert').textContent).toContain('Database unavailable');
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(onRetry).toHaveBeenCalledTimes(1);
 		expect(screen.getByRole('link', { name: 'Analytics & History →' }).getAttribute('href')).toBe(
 			'/history?serverId=srv-jf'
 		);

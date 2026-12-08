@@ -222,7 +222,7 @@
 		if (activeFlow === 'jellyfin-qc') {
 			return isReconnecting ? 'Reconnect Jellyfin Server' : 'Connect Jellyfin Server';
 		}
-		const label = selectedProvider === 'plex' ? 'Plex' : selectedProvider === 'jellyfin' ? 'Jellyfin' : 'Silo';
+		const label = providerLabel(selectedProvider);
 		return isReconnecting ? `Reconnect ${label} Manually` : `Connect ${label} Manually`;
 	});
 
@@ -255,6 +255,12 @@
 	});
 
 	const modalSubmitHandler = $derived.by<((e: SubmitEvent) => void | Promise<void>) | undefined>(() => {
+		if (activeFlow === 'plex-oauth' && plexStep === 'select' && availableDiscoveredServers.length > 0) {
+			return (e: SubmitEvent) => {
+				e.preventDefault();
+				void handleConfirmPlexSelection();
+			};
+		}
 		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'url') {
 			return startJellyfinQuickConnect;
 		}
@@ -270,11 +276,35 @@
 		return undefined;
 	});
 
+	function providerLabel(provider: string): string {
+		const normalized = provider.toLowerCase();
+		if (normalized === 'plex') return 'Plex';
+		if (normalized === 'silo') return 'Silo';
+		return 'Jellyfin';
+	}
+
 	function isAlreadyConnectedPlex(machineId: string): boolean {
 		return !isReconnecting && connectedMachineIds.has(machineId);
 	}
 
 	let plexFlowToken = 0;
+	let jellyfinFlowToken = 0;
+	let copyResetTimerId: ReturnType<typeof setTimeout> | null = null;
+
+	function clearCopyResetTimer() {
+		if (copyResetTimerId !== null) {
+			clearTimeout(copyResetTimerId);
+			copyResetTimerId = null;
+		}
+	}
+
+	function scheduleCopyReset(reset: () => void) {
+		clearCopyResetTimer();
+		copyResetTimerId = setTimeout(() => {
+			copyResetTimerId = null;
+			reset();
+		}, 2500);
+	}
 
 	function stopOAuthTimers() {
 		if (plexPollTimerId !== null) {
@@ -303,9 +333,15 @@
 		}
 	}
 
+	function invalidateJellyfinFlow() {
+		jellyfinFlowToken += 1;
+		stopJellyfinTimers();
+	}
+
 	function stopAllTimers() {
 		invalidatePlexFlow();
-		stopJellyfinTimers();
+		invalidateJellyfinFlow();
+		clearCopyResetTimer();
 	}
 
 	function resetManualState(server?: AdminServerStatusDto | null) {
@@ -321,7 +357,7 @@
 	}
 
 	function resetJellyfinState(server?: AdminServerStatusDto | null) {
-		stopJellyfinTimers();
+		invalidateJellyfinFlow();
 		jellyfinStep = 'url';
 		jellyfinUrlInput = server?.baseUrl ?? '';
 		jellyfinExternalUrlInput = server?.externalUrl ?? '';
@@ -411,15 +447,51 @@
 		manualTokenInput = '';
 	});
 
+	const PROVIDERS: ReadonlyArray<ServerProviderType> = ['plex', 'jellyfin', 'silo'];
+	const availableMethods = $derived<ReadonlyArray<ServerOnboardingMethod>>(
+		selectedProvider === 'plex'
+			? ['oauth', 'manual']
+			: selectedProvider === 'jellyfin'
+				? ['quick-connect', 'manual']
+				: ['manual']
+	);
+
 	function selectProvider(provider: ServerProviderType) {
+		const previousProvider = selectedProvider;
 		selectedProvider = provider;
 		if (provider === 'silo') {
 			selectedMethod = 'manual';
-		} else if (provider === 'plex' && selectedMethod === 'quick-connect') {
+		} else if (provider === 'plex' && (selectedMethod === 'quick-connect' || previousProvider === 'silo')) {
 			selectedMethod = 'oauth';
-		} else if (provider === 'jellyfin' && selectedMethod === 'oauth') {
+		} else if (provider === 'jellyfin' && (selectedMethod === 'oauth' || previousProvider === 'silo')) {
 			selectedMethod = 'quick-connect';
 		}
+	}
+
+	function moveRadioSelection<T>(
+		event: KeyboardEvent,
+		options: ReadonlyArray<T>,
+		current: T,
+		onSelect: (next: T) => void
+	) {
+		if (options.length <= 1) return;
+		const idx = options.indexOf(current);
+		let nextIdx: number | null = null;
+		if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+			nextIdx = (idx + 1) % options.length;
+		} else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+			nextIdx = (idx - 1 + options.length) % options.length;
+		} else if (event.key === 'Home') {
+			nextIdx = 0;
+		} else if (event.key === 'End') {
+			nextIdx = options.length - 1;
+		}
+		if (nextIdx === null || nextIdx === idx) return;
+		event.preventDefault();
+		onSelect(options[nextIdx]);
+		const group = (event.currentTarget as HTMLElement | null)?.closest('[role="radiogroup"]');
+		const radios = group?.querySelectorAll<HTMLButtonElement>('[role="radio"]:not(:disabled)');
+		radios?.[nextIdx]?.focus();
 	}
 
 	function proceedFromChoice() {
@@ -620,6 +692,9 @@
 		try {
 			await navigator.clipboard.writeText(oauthAuthUrl);
 			authUrlCopied = true;
+			scheduleCopyReset(() => {
+				authUrlCopied = false;
+			});
 		} catch {
 			// ignore clipboard permission issues
 		}
@@ -632,6 +707,10 @@
 	}
 
 	// --- Jellyfin Quick Connect flow ---
+
+	function isActiveJellyfinFlow(token: number): boolean {
+		return token === jellyfinFlowToken && open && activeFlow === 'jellyfin-qc';
+	}
 
 	async function startJellyfinQuickConnect(e?: SubmitEvent) {
 		e?.preventDefault();
@@ -646,7 +725,8 @@
 			jellyfinError = jellyfinSlugError;
 			return;
 		}
-		stopJellyfinTimers();
+		invalidateJellyfinFlow();
+		const token = jellyfinFlowToken;
 		jellyfinStep = 'starting';
 		jellyfinError = null;
 		jellyfinCodeCopied = false;
@@ -672,6 +752,10 @@
 					}
 				})
 			);
+			if (!isActiveJellyfinFlow(token)) {
+				codeFailed(new Error('Flow cancelled'));
+				return;
+			}
 			codeReady(started.code);
 			jellyfinAttemptId = started.attemptId;
 			jellyfinCode = started.code;
@@ -685,10 +769,16 @@
 			jellyfinStep = 'waiting';
 
 			void copied.then((ok) => {
-				if (ok && jellyfinCode === started.code) jellyfinCodeCopied = true;
+				if (ok && isActiveJellyfinFlow(token) && jellyfinCode === started.code) {
+					jellyfinCodeCopied = true;
+				}
 			});
 
 			jellyfinCountdownTimerId = setInterval(() => {
+				if (!isActiveJellyfinFlow(token)) {
+					stopJellyfinTimers();
+					return;
+				}
 				jellyfinNowTickMs = Date.now();
 				if (jellyfinNowTickMs >= jellyfinExpiresAtMs && jellyfinStep === 'waiting') {
 					stopJellyfinTimers();
@@ -698,10 +788,11 @@
 			}, 1000);
 
 			jellyfinPollTimerId = setInterval(() => {
-				void pollJellyfinOnce();
+				void pollJellyfinOnce(token);
 			}, 1500);
 		} catch (err) {
 			codeFailed(err);
+			if (!isActiveJellyfinFlow(token)) return;
 			if (err instanceof MiruApiError) {
 				jellyfinError =
 					err.status === 502 && err.detail === "Upstream provider 'jellyfin' is currently unavailable"
@@ -714,14 +805,15 @@
 		}
 	}
 
-	async function pollJellyfinOnce() {
-		if (!jellyfinAttemptId || jellyfinStep !== 'waiting') return;
+	async function pollJellyfinOnce(token: number) {
+		if (!isActiveJellyfinFlow(token) || !jellyfinAttemptId || jellyfinStep !== 'waiting') return;
 		try {
 			const poll = unwrap(
 				await api.GET('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
 					params: { path: { attemptId: jellyfinAttemptId } }
 				})
 			);
+			if (!isActiveJellyfinFlow(token) || jellyfinStep !== 'waiting') return;
 			jellyfinExpiresAtMs = poll.expiresAtMs;
 			if (poll.status === 'AUTHORIZED') {
 				stopJellyfinTimers();
@@ -729,6 +821,7 @@
 				const name = poll.serverName ?? jellyfinServerName;
 				const slugSuffix = poll.slug ? ` (${poll.slug})` : '';
 				await onConnected(`Connected Jellyfin server '${name}'${slugSuffix}.`);
+				if (!isActiveJellyfinFlow(token)) return;
 				jellyfinStep = 'done';
 			} else if (poll.status === 'EXPIRED') {
 				stopJellyfinTimers();
@@ -741,6 +834,7 @@
 				jellyfinStep = 'error';
 			}
 		} catch (err) {
+			if (!isActiveJellyfinFlow(token)) return;
 			stopJellyfinTimers();
 			jellyfinError = formatApiError(err, 'Failed to poll Jellyfin Quick Connect');
 			jellyfinStep = 'error';
@@ -752,6 +846,9 @@
 		try {
 			await navigator.clipboard.writeText(jellyfinCode);
 			jellyfinCodeCopied = true;
+			scheduleCopyReset(() => {
+				jellyfinCodeCopied = false;
+			});
 		} catch {
 			// ignore clipboard permission issues
 		}
@@ -768,14 +865,14 @@
 		const name = manualNameInput.trim();
 
 		if (!baseUrl) {
-			manualError = `Enter your ${selectedProvider === 'plex' ? 'Plex' : 'Jellyfin'} server URL.`;
+			manualError = `Enter your ${providerLabel(selectedProvider)} server URL.`;
 			return;
 		}
 		if (!token) {
 			manualError =
 				selectedProvider === 'plex'
 					? 'Enter your X-Plex-Token.'
-					: 'Enter your Jellyfin API key.';
+					: `Enter your ${providerLabel(selectedProvider)} API key.`;
 			return;
 		}
 		if (manualSlugError) {
@@ -800,7 +897,7 @@
 			);
 			manualResult = res;
 			manualTokenInput = '';
-			await onConnected(`Connected ${res.serverType === 'plex' ? 'Plex' : 'Jellyfin'} server '${res.serverName}' (${res.slug}).`);
+			await onConnected(`Connected ${providerLabel(res.serverType)} server '${res.serverName}' (${res.slug}).`);
 			manualStep = 'done';
 		} catch (err) {
 			manualError = formatApiError(err, 'Failed to connect media server');
@@ -808,6 +905,20 @@
 		}
 	}
 </script>
+
+{#snippet radioIndicator(checked: boolean)}
+	<span
+		aria-hidden="true"
+		class={cn(
+			'mt-0.5 inline-flex h-4 w-4 shrink-0 items-center justify-center rounded-full border transition-colors duration-150',
+			checked ? 'border-cyan bg-cyan text-cyan-fg' : 'border-input-border bg-surface'
+		)}
+	>
+		{#if checked}
+			<Check class="h-2.5 w-2.5 stroke-[3]" />
+		{/if}
+	</span>
+{/snippet}
 
 {#snippet wizardStepBar(
 	steps: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }>,
@@ -821,7 +932,7 @@
 			<li
 				aria-current={active ? 'step' : undefined}
 				class={cn(
-					'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2 py-1 font-heading text-xs font-semibold',
+					'inline-flex shrink-0 items-center gap-1.5 whitespace-nowrap rounded-lg px-2.5 py-1 font-heading text-xs font-semibold',
 					active
 						? 'bg-elevated text-fg-primary ring-1 ring-border-strong'
 						: completed
@@ -849,7 +960,10 @@
 				<span class="hidden sm:inline">{item.label}</span>
 			</li>
 			{#if idx < steps.length - 1}
-				<li aria-hidden="true" class="h-px flex-1 bg-border"></li>
+				<li
+					aria-hidden="true"
+					class={cn('h-px flex-1 transition-colors duration-200', completed ? 'bg-success/45' : 'bg-border')}
+				></li>
 			{/if}
 		{/each}
 	</ol>
@@ -894,26 +1008,31 @@
 						type="button"
 						role="radio"
 						aria-checked={selectedProvider === 'plex'}
+						tabindex={selectedProvider === 'plex' ? 0 : -1}
 						onclick={() => selectProvider('plex')}
+						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'plex'
-								? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-								: 'border-border bg-elevated/50 hover:border-border-strong'
+								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
-						<svg
-							viewBox="0 0 16 16"
-							aria-hidden="true"
-							class="mt-0.5 h-4 w-4 shrink-0 text-fg-primary"
-						>
-							<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
-						</svg>
-						<span class="min-w-0">
-							<span class="block font-heading text-sm font-semibold text-fg-primary">Plex</span>
-							<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
-								Plex Media Server via plex.tv OAuth or a manual X-Plex-Token.
+						<span class="flex w-full items-center justify-between gap-2">
+							<span class="flex min-w-0 items-center gap-2">
+								<svg
+									viewBox="0 0 16 16"
+									aria-hidden="true"
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'plex' ? 'text-cyan-hi' : 'text-fg-secondary')}
+								>
+									<path d="M5 2.5h3.2L12.5 8l-4.3 5.5H5L9.3 8 5 2.5Z" fill="currentColor" />
+								</svg>
+								<span class="font-heading text-sm font-semibold text-fg-primary">Plex</span>
 							</span>
+							{@render radioIndicator(selectedProvider === 'plex')}
+						</span>
+						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
+							Plex Media Server via plex.tv OAuth or a manual X-Plex-Token.
 						</span>
 					</button>
 
@@ -921,30 +1040,35 @@
 						type="button"
 						role="radio"
 						aria-checked={selectedProvider === 'jellyfin'}
+						tabindex={selectedProvider === 'jellyfin' ? 0 : -1}
 						onclick={() => selectProvider('jellyfin')}
+						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'jellyfin'
-								? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-								: 'border-border bg-elevated/50 hover:border-border-strong'
+								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
-						<svg
-							viewBox="0 0 16 16"
-							aria-hidden="true"
-							class="mt-0.5 h-4 w-4 shrink-0 text-fg-primary"
-						>
-							<path
-								d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
-								fill="currentColor"
-								fill-rule="evenodd"
-							/>
-						</svg>
-						<span class="min-w-0">
-							<span class="block font-heading text-sm font-semibold text-fg-primary">Jellyfin</span>
-							<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
-								Jellyfin server via Quick Connect (admin) or a manual API key.
+						<span class="flex w-full items-center justify-between gap-2">
+							<span class="flex min-w-0 items-center gap-2">
+								<svg
+									viewBox="0 0 16 16"
+									aria-hidden="true"
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'jellyfin' ? 'text-cyan-hi' : 'text-fg-secondary')}
+								>
+									<path
+										d="M8 2.2c-1.5 0-5.4 7.1-4.7 8.6.7 1.5 8.7 1.5 9.4 0 .7-1.5-3.2-8.6-4.7-8.6Zm0 3.3c.7 0 2.5 3.3 2.2 4-.3.7-4.1.7-4.4 0-.3-.7 1.5-4 2.2-4Z"
+										fill="currentColor"
+										fill-rule="evenodd"
+									/>
+								</svg>
+								<span class="font-heading text-sm font-semibold text-fg-primary">Jellyfin</span>
 							</span>
+							{@render radioIndicator(selectedProvider === 'jellyfin')}
+						</span>
+						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
+							Jellyfin server via Quick Connect (admin) or a manual API key.
 						</span>
 					</button>
 
@@ -952,29 +1076,34 @@
 						type="button"
 						role="radio"
 						aria-checked={selectedProvider === 'silo'}
+						tabindex={selectedProvider === 'silo' ? 0 : -1}
 						onclick={() => selectProvider('silo')}
+						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer items-start gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'silo'
-								? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-								: 'border-border bg-elevated/50 hover:border-border-strong'
+								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
-						<svg
-							viewBox="0 0 16 16"
-							aria-hidden="true"
-							class="mt-0.5 h-4 w-4 shrink-0 text-fg-primary"
-						>
-							<path
-								d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
-								fill="currentColor"
-							/>
-						</svg>
-						<span class="min-w-0">
-							<span class="block font-heading text-sm font-semibold text-fg-primary">Silo</span>
-							<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
-								Silo server via native API v2 key with live WebSocket updates.
+						<span class="flex w-full items-center justify-between gap-2">
+							<span class="flex min-w-0 items-center gap-2">
+								<svg
+									viewBox="0 0 16 16"
+									aria-hidden="true"
+									class={cn('h-4 w-4 shrink-0', selectedProvider === 'silo' ? 'text-cyan-hi' : 'text-fg-secondary')}
+								>
+									<path
+										d="M8 2.2c2.9 0 5 1 5 2.3v7c0 1.3-2.1 2.3-5 2.3s-5-1-5-2.3v-7c0-1.3 2.1-2.3 5-2.3Zm0 1.4c-2.2 0-3.6.6-3.6.9s1.4.9 3.6.9 3.6-.6 3.6-.9-1.4-.9-3.6-.9Zm-3.6 3v1.6c.9.5 2.2.8 3.6.8s2.7-.3 3.6-.8V6.6c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Zm0 3.2v1.7c0 .3 1.4.9 3.6.9s3.6-.6 3.6-.9V9.8c-.9.5-2.2.8-3.6.8s-2.7-.3-3.6-.8Z"
+										fill="currentColor"
+									/>
+								</svg>
+								<span class="font-heading text-sm font-semibold text-fg-primary">Silo</span>
 							</span>
+							{@render radioIndicator(selectedProvider === 'silo')}
+						</span>
+						<span class="block text-xs leading-relaxed text-fg-secondary text-pretty">
+							Silo server via native API v2 key with live WebSocket updates.
 						</span>
 					</button>
 				</div>
@@ -988,52 +1117,58 @@
 							type="button"
 							role="radio"
 							aria-checked={selectedMethod === 'oauth'}
+							tabindex={selectedMethod === 'oauth' ? 0 : -1}
 							onclick={() => (selectedMethod = 'oauth')}
+							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'oauth'
-									? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-									: 'border-border bg-elevated/50 hover:border-border-strong'
+									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<span class="flex min-w-0 items-start gap-2.5">
-								<Link2 class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
+								<Link2 class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'oauth' ? 'text-cyan-hi' : 'text-fg-secondary')} />
 								<span class="min-w-0">
 									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 										Plex OAuth
 										<Tag tone="cyan">Recommended</Tag>
 									</span>
-									<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
+									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
 										Sign in with plex.tv and choose from every Plex Media Server on your account.
 									</span>
 								</span>
 							</span>
+							{@render radioIndicator(selectedMethod === 'oauth')}
 						</button>
 					{:else if selectedProvider === 'jellyfin'}
 						<button
 							type="button"
 							role="radio"
 							aria-checked={selectedMethod === 'quick-connect'}
+							tabindex={selectedMethod === 'quick-connect' ? 0 : -1}
 							onclick={() => (selectedMethod = 'quick-connect')}
+							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'quick-connect'
-									? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-									: 'border-border bg-elevated/50 hover:border-border-strong'
+									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<span class="flex min-w-0 items-start gap-2.5">
-								<QrCode class="mt-0.5 h-4 w-4 shrink-0 text-cyan-hi" />
+								<QrCode class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'quick-connect' ? 'text-cyan-hi' : 'text-fg-secondary')} />
 								<span class="min-w-0">
 									<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 										Quick Connect
 										<Tag tone="cyan">Recommended</Tag>
 									</span>
-									<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
+									<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
 										Pair with a one-time code approved by a Jellyfin administrator account.
 									</span>
 								</span>
 							</span>
+							{@render radioIndicator(selectedMethod === 'quick-connect')}
 						</button>
 					{/if}
 
@@ -1041,16 +1176,18 @@
 						type="button"
 						role="radio"
 						aria-checked={selectedMethod === 'manual'}
+						tabindex={selectedMethod === 'manual' ? 0 : -1}
 						onclick={() => (selectedMethod = 'manual')}
+						onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 						class={cn(
-							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedMethod === 'manual'
-								? 'border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-								: 'border-border bg-elevated/50 hover:border-border-strong'
+								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
 						)}
 					>
 						<span class="flex min-w-0 items-start gap-2.5">
-							<KeyRound class="mt-0.5 h-4 w-4 shrink-0 text-fg-secondary" />
+							<KeyRound class={cn('mt-0.5 h-4 w-4 shrink-0', selectedMethod === 'manual' ? 'text-cyan-hi' : 'text-fg-secondary')} />
 							<span class="min-w-0">
 								<span class="flex flex-wrap items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
 									{selectedProvider === 'plex'
@@ -1062,15 +1199,21 @@
 										<Tag tone="cyan">Recommended</Tag>
 									{/if}
 								</span>
-								<span class="mt-0.5 block text-xs text-fg-muted text-pretty">
-									{selectedProvider === 'plex'
-										? 'Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.'
-										: selectedProvider === 'silo'
-											? 'Enter your Silo server URL and an admin API key (unscoped or admin:monitor:read + admin:sessions:control).'
-											: 'Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.'}
+								<span class="mt-1 block text-xs leading-relaxed text-fg-secondary text-pretty">
+									{#if selectedProvider === 'plex'}
+										Enter your Plex server URL and X-Plex-Token directly — encrypted at rest.
+									{:else if selectedProvider === 'silo'}
+										Enter your Silo server URL and an admin API key (unscoped or
+										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:monitor:read</code>
+										+
+										<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-primary">admin:sessions:control</code>).
+									{:else}
+										Enter your Jellyfin server URL and an administrator API key directly — encrypted at rest.
+									{/if}
 								</span>
 							</span>
 						</span>
+						{@render radioIndicator(selectedMethod === 'manual')}
 					</button>
 				</div>
 			</div>
@@ -1164,45 +1307,53 @@
 								Every Plex server on this account is already connected to Miru. Use Reconnect on an existing server row to rotate credentials, or try another Plex account.
 							</div>
 						{/if}
-						{#each discoveredServers as srv (srv.machineId)}
-							{@const alreadyConnected = isAlreadyConnectedPlex(srv.machineId)}
-							{@const active = !alreadyConnected && srv.machineId === selectedMachineId}
-							<button
-								type="button"
-								disabled={alreadyConnected}
-								aria-disabled={alreadyConnected}
-								data-already-connected={alreadyConnected ? 'true' : undefined}
-								onclick={() => choosePlexServer(srv)}
-								class={cn(
-									'flex flex-col gap-1 rounded-xl border p-3 text-left transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-									alreadyConnected
-										? 'cursor-not-allowed border-border/60 bg-elevated/45 opacity-60'
-										: active
-											? 'cursor-pointer border-cyan bg-cyan-soft/70 ring-1 ring-cyan'
-											: 'cursor-pointer border-transparent bg-elevated hover:border-border-strong'
-								)}
-							>
-								<div class="flex items-center justify-between gap-2">
-									<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
-									<div class="flex flex-wrap items-center gap-1">
-										{#if alreadyConnected}
-											<Tag tone="cyan">Already connected</Tag>
-										{/if}
-										{#if srv.owned}
-											<Tag tone="neutral">Owned</Tag>
-										{/if}
-										<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
-											{srv.presence ? 'Online' : 'Offline'}
-										</StatusBadge>
-									</div>
-								</div>
-								<p class="font-mono text-xs text-fg-muted">
-									{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
-										.filter(Boolean)
-										.join(' · ')}
-								</p>
-							</button>
-						{/each}
+						<div role="group" aria-label="Discovered Plex servers" class="flex flex-col gap-2">
+							{#each discoveredServers as srv (srv.machineId)}
+								{@const alreadyConnected = isAlreadyConnectedPlex(srv.machineId)}
+								{@const active = !alreadyConnected && srv.machineId === selectedMachineId}
+								<button
+									type="button"
+									aria-pressed={active}
+									disabled={alreadyConnected}
+									aria-disabled={alreadyConnected}
+									data-already-connected={alreadyConnected ? 'true' : undefined}
+									onclick={() => choosePlexServer(srv)}
+									class={cn(
+										'flex items-start justify-between gap-3 rounded-xl border p-3 text-left transition-[border-color,background-color] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										alreadyConnected
+											? 'cursor-not-allowed border-border/60 bg-elevated/45 opacity-60'
+											: active
+												? 'cursor-pointer border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
+												: 'cursor-pointer border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
+									)}
+								>
+									<span class="flex min-w-0 flex-1 flex-col gap-1">
+										<span class="flex flex-wrap items-center justify-between gap-2">
+											<span class="font-heading text-sm font-semibold text-fg-primary">{srv.name}</span>
+											<span class="flex flex-wrap items-center gap-1">
+												{#if alreadyConnected}
+													<Tag tone="cyan">Already connected</Tag>
+												{/if}
+												{#if srv.owned}
+													<Tag tone="neutral">Owned</Tag>
+												{/if}
+												<StatusBadge tone={srv.presence ? 'success' : 'neutral'}>
+													{srv.presence ? 'Online' : 'Offline'}
+												</StatusBadge>
+											</span>
+										</span>
+										<span class="font-mono text-xs text-fg-muted">
+											{[srv.platform, srv.productVersion ? `v${srv.productVersion}` : null, srv.machineId]
+												.filter(Boolean)
+												.join(' · ')}
+										</span>
+									</span>
+									{#if !alreadyConnected}
+										{@render radioIndicator(active)}
+									{/if}
+								</button>
+							{/each}
+						</div>
 					</div>
 
 					{#if selectedPlexServer}
@@ -1246,53 +1397,57 @@
 									type="url"
 									bind:value={selectedConnectionUri}
 									placeholder="http://192.168.1.50:32400"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 								/>
 							</label>
 
-							{#if !isReconnecting}
-								<label class="mt-1 flex flex-col gap-1">
+							<div class="mt-1 flex flex-col gap-3 border-t border-border pt-4">
+								<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
+								{#if !isReconnecting}
+									<label class="flex flex-col gap-1">
+										<span class="font-heading text-xs font-semibold text-fg-primary">
+											Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
+										</span>
+										<input
+											id="plex-oauth-slug-input"
+											type="text"
+											bind:value={plexSlugInput}
+											placeholder="e.g. plex-main"
+											aria-invalid={plexSlugError ? 'true' : undefined}
+											aria-describedby="plex-oauth-slug-hint"
+											class={cn(
+												'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+												plexSlugError
+													? 'border-danger focus:border-danger focus:ring-danger/40'
+													: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+											)}
+										/>
+										{#if plexSlugError}
+											<span id="plex-oauth-slug-hint" role="alert" class="text-xs text-danger">{plexSlugError}</span>
+										{:else}
+											<span id="plex-oauth-slug-hint" class="text-xs text-fg-muted text-pretty">
+												URL-safe identifier used in <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">/tautulli/&lt;slug&gt;</code> and duplicate-name labels. Auto-generated if left blank.
+											</span>
+										{/if}
+									</label>
+								{/if}
+
+								<label class="flex flex-col gap-1">
 									<span class="font-heading text-xs font-semibold text-fg-primary">
-										Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
+										External URL <span class="font-normal text-fg-muted">(optional)</span>
 									</span>
 									<input
-										id="plex-oauth-slug-input"
-										type="text"
-										bind:value={plexSlugInput}
-										placeholder="e.g. plex-main"
-										aria-invalid={plexSlugError ? 'true' : undefined}
-										class={cn(
-											'rounded-lg border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:outline-none focus:ring-2',
-											plexSlugError
-												? 'border-danger focus:border-danger focus:ring-danger/40'
-												: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-										)}
+										id="plex-oauth-external-url-input"
+										type="url"
+										bind:value={plexExternalUrlInput}
+										placeholder="https://plex.example.com"
+										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 									/>
-									{#if plexSlugError}
-										<span class="text-xs text-danger">{plexSlugError}</span>
-									{:else}
-										<span class="text-xs text-fg-muted text-pretty">
-											URL-safe identifier used in <code class="font-mono">/tautulli/&lt;slug&gt;</code> and duplicate-name labels. Auto-generated if left blank.
-										</span>
-									{/if}
+									<span class="text-xs text-fg-muted text-pretty">
+										Browser-reachable URL (e.g. <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://plex.example.com</code> or <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks.
+									</span>
 								</label>
-							{/if}
-
-							<label class="mt-1 flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									External URL <span class="font-normal text-fg-muted">(optional)</span>
-								</span>
-								<input
-									id="plex-oauth-external-url-input"
-									type="url"
-									bind:value={plexExternalUrlInput}
-									placeholder="https://plex.example.com"
-									class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-								<span class="text-xs text-fg-muted text-pretty">
-									Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>) for &ldquo;Open in Plex&rdquo; links and webhooks.
-								</span>
-							</label>
+							</div>
 						</div>
 					{/if}
 				</div>
@@ -1328,54 +1483,59 @@
 						required
 						placeholder="http://192.168.1.50:8096"
 						bind:value={jellyfinUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-xs text-fg-muted text-pretty">
-						Enter the base URL Miru should use to reach your Jellyfin server (<code class="font-mono">http://</code> or <code class="font-mono">https://</code>).
+						Enter the base URL Miru should use to reach your Jellyfin server (<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">http://</code> or <code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">https://</code>).
 					</span>
 				</label>
-				{#if !isReconnecting}
+
+				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
+					{#if !isReconnecting}
+						<label class="flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
+							</span>
+							<input
+								id="jellyfin-qc-slug-input"
+								type="text"
+								placeholder="e.g. jellyfin-studio"
+								bind:value={jellyfinSlugInput}
+								aria-invalid={jellyfinSlugError ? 'true' : undefined}
+								aria-describedby="jellyfin-qc-slug-hint"
+								class={cn(
+									'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+									jellyfinSlugError
+										? 'border-danger focus:border-danger focus:ring-danger/40'
+										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+								)}
+							/>
+							{#if jellyfinSlugError}
+								<span id="jellyfin-qc-slug-hint" role="alert" class="text-xs text-danger">{jellyfinSlugError}</span>
+							{:else}
+								<span id="jellyfin-qc-slug-hint" class="text-xs text-fg-muted text-pretty">
+									Persistent URL-safe identifier (auto-generated from server name if left blank).
+								</span>
+							{/if}
+						</label>
+					{/if}
 					<label class="flex flex-col gap-1">
 						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
+							External URL <span class="font-normal text-fg-muted">(optional)</span>
 						</span>
 						<input
-							id="jellyfin-qc-slug-input"
-							type="text"
-							placeholder="e.g. jellyfin-studio"
-							bind:value={jellyfinSlugInput}
-							aria-invalid={jellyfinSlugError ? 'true' : undefined}
-							class={cn(
-								'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:outline-none focus:ring-2',
-								jellyfinSlugError
-									? 'border-danger focus:border-danger focus:ring-danger/40'
-									: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-							)}
+							id="jellyfin-qc-external-url-input"
+							type="url"
+							placeholder="https://jellyfin.example.com"
+							bind:value={jellyfinExternalUrlInput}
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
-						{#if jellyfinSlugError}
-							<span class="text-xs text-danger">{jellyfinSlugError}</span>
-						{:else}
-							<span class="text-xs text-fg-muted text-pretty">
-								Persistent URL-safe identifier (auto-generated from server name if left blank).
-							</span>
-						{/if}
+						<span class="text-xs text-fg-muted text-pretty">
+							Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
+						</span>
 					</label>
-				{/if}
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						External URL <span class="font-normal text-fg-muted">(optional)</span>
-					</span>
-					<input
-						id="jellyfin-qc-external-url-input"
-						type="url"
-						placeholder="https://jellyfin.example.com"
-						bind:value={jellyfinExternalUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted text-pretty">
-						Optional browser-reachable URL for Docker or Kubernetes setups where Miru connects via an internal address. Used for the Quick Connect link, &ldquo;Open in Jellyfin&rdquo; links, and webhooks.
-					</span>
-				</label>
+				</div>
 			</div>
 		{:else if jellyfinStep === 'starting'}
 			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
@@ -1494,7 +1654,7 @@
 				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
 				<div class="space-y-1">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
-						Verifying {selectedProvider === 'plex' ? 'Plex' : 'Jellyfin'} server credentials…
+						Verifying {providerLabel(selectedProvider)} server credentials…
 					</p>
 					<p class="text-xs text-fg-muted">
 						Probing upstream server health, encrypting credentials, and activating live monitoring.
@@ -1513,7 +1673,7 @@
 					</p>
 					<p class="mt-2 text-xs text-fg-secondary text-pretty">
 						{#if manualResult.hotReloaded}
-							Miru hot-reloaded the live {manualResult.serverType === 'plex' ? 'Plex' : 'Jellyfin'} pipeline without restarting.
+							Miru hot-reloaded the live {providerLabel(manualResult.serverType)} pipeline without restarting.
 						{:else}
 							Credentials saved encrypted at rest.
 						{/if}
@@ -1524,11 +1684,7 @@
 			<div class="flex flex-col gap-4">
 				<label class="flex flex-col gap-1">
 					<span class="font-heading text-xs font-semibold text-fg-primary">
-						{selectedProvider === 'plex'
-							? 'Plex Server URL'
-							: selectedProvider === 'silo'
-								? 'Silo Server URL'
-								: 'Jellyfin Server URL'}
+						{providerLabel(selectedProvider)} Server URL
 					</span>
 					<input
 						id="manual-server-url-input"
@@ -1540,7 +1696,7 @@
 								? 'http://192.168.1.50:8080'
 								: 'http://192.168.1.50:8096'}
 						bind:value={manualUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					<span class="text-xs text-fg-muted text-pretty">
 						Direct HTTP/HTTPS address Miru uses to reach the server.
@@ -1567,13 +1723,14 @@
 									? 'Paste Silo API key (sa_…)'
 									: 'Paste Jellyfin administrator API key'}
 							bind:value={manualTokenInput}
-							class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
 						<button
 							type="button"
 							aria-label={manualShowToken ? 'Hide credential' : 'Show credential'}
+							aria-pressed={manualShowToken}
 							onclick={() => (manualShowToken = !manualShowToken)}
-							class="absolute top-1/2 right-2 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							{#if manualShowToken}
 								<EyeOff class="h-4 w-4" />
@@ -1585,77 +1742,81 @@
 					<span class="text-xs text-fg-muted text-pretty">
 						{#if selectedProvider === 'silo'}
 							Create under Silo Admin → API Keys (unscoped admin key, or scoped with
-							<code class="font-mono">admin:monitor:read</code> and optionally
-							<code class="font-mono">admin:sessions:control</code>). Encrypted with AES-256-GCM at rest.
+							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:monitor:read</code> and optionally
+							<code class="rounded bg-elevated px-1 py-0.5 font-mono text-fg-secondary">admin:sessions:control</code>). Encrypted with AES-256-GCM at rest.
 						{:else}
 							Encrypted with AES-256-GCM before saving and never logged or returned in API responses.
 						{/if}
 					</span>
 				</div>
 
-				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-					<label class="flex flex-col gap-1">
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
-						</span>
-						<input
-							id="manual-server-slug-input"
-							type="text"
-							placeholder={selectedProvider === 'plex'
-								? 'e.g. plex-4k'
-								: selectedProvider === 'silo'
-									? 'e.g. silo-home'
-									: 'e.g. jellyfin-studio'}
-							bind:value={manualSlugInput}
-							aria-invalid={manualSlugError ? 'true' : undefined}
-							class={cn(
-								'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:outline-none focus:ring-2',
-								manualSlugError
-									? 'border-danger focus:border-danger focus:ring-danger/40'
-									: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
-							)}
-						/>
-						{#if manualSlugError}
-							<span class="text-xs text-danger">{manualSlugError}</span>
-						{:else}
-							<span class="text-xs text-fg-muted">Auto-generated if left blank.</span>
-						{/if}
-					</label>
+				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">Optional settings</span>
+					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+						<label class="flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								Custom Slug <span class="font-normal text-fg-muted">(optional)</span>
+							</span>
+							<input
+								id="manual-server-slug-input"
+								type="text"
+								placeholder={selectedProvider === 'plex'
+									? 'e.g. plex-4k'
+									: selectedProvider === 'silo'
+										? 'e.g. silo-home'
+										: 'e.g. jellyfin-studio'}
+								bind:value={manualSlugInput}
+								aria-invalid={manualSlugError ? 'true' : undefined}
+								aria-describedby="manual-server-slug-hint"
+								class={cn(
+									'rounded-lg border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:outline-none focus:ring-2',
+									manualSlugError
+										? 'border-danger focus:border-danger focus:ring-danger/40'
+										: 'border-input-border focus:border-focus-ring focus:ring-focus-ring'
+								)}
+							/>
+							{#if manualSlugError}
+								<span id="manual-server-slug-hint" role="alert" class="text-xs text-danger">{manualSlugError}</span>
+							{:else}
+								<span id="manual-server-slug-hint" class="text-xs text-fg-muted">Auto-generated if left blank.</span>
+							{/if}
+						</label>
+
+						<label class="flex flex-col gap-1">
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								Display Name <span class="font-normal text-fg-muted">(optional)</span>
+							</span>
+							<input
+								id="manual-server-name-input"
+								type="text"
+								placeholder="Defaults to server name"
+								bind:value={manualNameInput}
+								class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							/>
+							<span class="text-xs text-fg-muted">Overrides upstream server name.</span>
+						</label>
+					</div>
 
 					<label class="flex flex-col gap-1">
 						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Display Name <span class="font-normal text-fg-muted">(optional)</span>
+							External URL <span class="font-normal text-fg-muted">(optional)</span>
 						</span>
 						<input
-							id="manual-server-name-input"
-							type="text"
-							placeholder="Defaults to server name"
-							bind:value={manualNameInput}
-							class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							id="manual-server-external-url-input"
+							type="url"
+							placeholder={selectedProvider === 'plex'
+								? 'https://plex.example.com'
+								: selectedProvider === 'silo'
+									? 'https://silo.example.com'
+									: 'https://jellyfin.example.com'}
+							bind:value={manualExternalUrlInput}
+							class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 						/>
-						<span class="text-xs text-fg-muted">Overrides upstream server name.</span>
+						<span class="text-xs text-fg-muted text-pretty">
+							Browser-reachable URL used for media links and outbound webhooks.
+						</span>
 					</label>
 				</div>
-
-				<label class="flex flex-col gap-1">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						External URL <span class="font-normal text-fg-muted">(optional)</span>
-					</span>
-					<input
-						id="manual-server-external-url-input"
-						type="url"
-						placeholder={selectedProvider === 'plex'
-							? 'https://plex.example.com'
-							: selectedProvider === 'silo'
-								? 'https://silo.example.com'
-								: 'https://jellyfin.example.com'}
-						bind:value={manualExternalUrlInput}
-						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-					/>
-					<span class="text-xs text-fg-muted text-pretty">
-						Browser-reachable URL used for media links and outbound webhooks.
-					</span>
-				</label>
 			</div>
 		{/if}
 	{/if}
@@ -1719,11 +1880,10 @@
 							Cancel
 						</Button>
 						<Button
-							type="button"
+							type="submit"
 							variant="primary"
 							size="sm"
 							disabled={!selectedMachineId || !selectedConnectionUri.trim() || Boolean(plexSlugError)}
-							onclick={handleConfirmPlexSelection}
 						>
 							Save &amp; Connect Server
 						</Button>
@@ -1772,7 +1932,7 @@
 					variant="outline"
 					size="sm"
 					onclick={() => {
-						stopJellyfinTimers();
+						invalidateJellyfinFlow();
 						jellyfinError = null;
 						jellyfinStep = 'url';
 					}}

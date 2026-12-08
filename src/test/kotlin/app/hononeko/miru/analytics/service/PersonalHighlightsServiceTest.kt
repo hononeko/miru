@@ -301,7 +301,7 @@ class PersonalHighlightsServiceTest :
                         refreshPersonalHighlights = { service.refreshCurrentSnapshots() },
                     )
                 definitions.map { it.id } shouldBe listOf(BuiltInScheduledJobs.PERSONAL_HIGHLIGHTS_REFRESH)
-                definitions.first().defaultCron shouldBe "15 3 * * *"
+                definitions.first().defaultCron shouldBe "15 5 * * *"
 
                 val scheduler = ScheduledJobService(repository = jobsRepo, definitions = definitions, scope = scope, clock = { fixedNow })
                 val run = scheduler.triggerManualRun(BuiltInScheduledJobs.PERSONAL_HIGHLIGHTS_REFRESH).shouldBeRight()
@@ -311,7 +311,7 @@ class PersonalHighlightsServiceTest :
                 val saved = snapshots.find("account:acc-alice", "2026:halloween", "America/New_York").shouldBeRight().shouldNotBeNull()
                 saved.computedAtMs shouldBe fixedNow
                 saved.detectorVersion shouldBe CURRENT_HIGHLIGHTS_DETECTOR_VERSION
-                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 7
+                CURRENT_HIGHLIGHTS_DETECTOR_VERSION shouldBe 8
 
                 val alice =
                     MiruPrincipal(
@@ -705,5 +705,185 @@ class PersonalHighlightsServiceTest :
                 resp.patterns.first().kind shouldBe "timely_halloween_last_year"
                 resp.patterns.none { it.kind == "night_owl" } shouldBe true
             }
+        }
+
+        test("Festive window resolves show-level and media-graph fallback metadata for TV-only and upgraded/imported history") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Cache live episodes with show-level genres/studio + one live upgraded movie under a new ratingKey
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-live-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Ted Lasso",
+                            grandparentRatingKey = "show-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Comedy"),
+                            studio = "Apple TV+",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-live-2",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Gravity Falls",
+                            grandparentRatingKey = "show-2",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Animation", "Family"),
+                            studio = "Disney",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "mov-live-new",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Paddington",
+                            year = 2014,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            genres = listOf("Family", "Comedy"),
+                            studio = "StudioCanal",
+                            metadataSyncedAtMs = 2_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // History references:
+            // 1. Live cached episode (direct hit via propagated show genres)
+            // 2. Imported/replaced episode with old ratingKey (resolved via Canonical Media Graph -> live show -> findShowEnrichedMetadata)
+            // 3. Imported/upgraded movie with old ratingKey (resolved via Canonical Media Graph -> live movie -> findEnrichedMetadata)
+            val epPlay1 =
+                seedHighlightPlay("p-ep1", "srv-1", "u-1", "ep-live-1", "Pilot", "2026-06-10T20:00:00Z", 2020)
+                    .let {
+                        it.copy(
+                            media = it.media.copy(mediaType = "episode", grandparentTitle = "Ted Lasso", parentIndex = 1, mediaIndex = 1),
+                        )
+                    }
+            val epPlay2 =
+                seedHighlightPlay("p-ep2", "srv-1", "u-1", "ep-old-imported", "Tourist Trapped", "2026-07-10T20:00:00Z", 2012)
+                    .let {
+                        it.copy(
+                            media =
+                                it.media.copy(
+                                    mediaType = "episode",
+                                    grandparentTitle = "Gravity Falls",
+                                    parentIndex = 1,
+                                    mediaIndex = 1,
+                                ),
+                        )
+                    }
+            val movPlay =
+                seedHighlightPlay("p-mov1", "srv-1", "u-1", "mov-old-imported", "Paddington", "2026-08-10T20:00:00Z", 2014)
+
+            history.insert(epPlay1).shouldBeRight()
+            history.insert(epPlay2).shouldBeRight()
+            history.insert(movPlay).shouldBeRight()
+
+            val fixedNow = Instant.parse("2026-12-08T10:00:00Z").toEpochMilli()
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = ExposedAuthAccountRepository(h),
+                    userPreferencesRepository = ExposedUserPreferencesRepository(h),
+                    libraryRepository = library,
+                    clock = { fixedNow },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            val resp = service.getCurrentHighlights(alice, tzRaw = "Europe/Chisinau").shouldBeRight()
+            resp.window shouldBe "festive"
+            resp.title shouldBe "Festive Season"
+            resp.theme shouldBe "festive"
+            resp.patterns.any { it.kind == "timely_festive_cozy_genre" } shouldBe true
+        }
+
+        test("refreshCurrentSnapshots clears stale browser-timezone snapshots for Auto-timezone accounts") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val snapshots = ExposedPersonalHighlightsSnapshotRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+            val library = ExposedLibraryRepository(h)
+
+            // Leave Alice on Auto timezone (timeZone = null)
+            prefs
+                .upsert(
+                    UserPreferencesRecord(
+                        accountId = "acc-alice",
+                        timeZone = null,
+                        updatedAtMs = 2_000L,
+                    ),
+                ).shouldBeRight()
+
+            history.insert(seedHighlightPlay("p-f1", "srv-1", "u-1", "rk-f1", "Elf", "2025-12-24T20:00:00Z", 2003)).shouldBeRight()
+
+            val fixedNow = Instant.parse("2026-12-08T05:15:00Z").toEpochMilli()
+            // Pre-seed a stale evergreen snapshot under browser-supplied ?tz=Europe/Chisinau
+            val stalePayload =
+                PersonalHighlightsSnapshotPayload(
+                    window = "evergreen",
+                    title = "Highlights & Patterns",
+                    theme = null,
+                )
+            snapshots
+                .upsert(
+                    PersonalHighlightsSnapshotRecord(
+                        viewerScopeKey = "account:acc-alice",
+                        windowKey = "2026:festive",
+                        timeZoneId = "Europe/Chisinau",
+                        detectorVersion = CURRENT_HIGHLIGHTS_DETECTOR_VERSION,
+                        payloadJson = MiruJson.encodeToString(stalePayload),
+                        computedAtMs = fixedNow - 60_000L,
+                        sourcePlayCount = 1L,
+                        sourceMaxStoppedAtMs = null,
+                    ),
+                ).shouldBeRight()
+
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = snapshots,
+                    authAccountRepository = accounts,
+                    userPreferencesRepository = prefs,
+                    libraryRepository = library,
+                    clock = { fixedNow },
+                )
+
+            service.refreshCurrentSnapshots().shouldBeRight() shouldContain "Refreshed 1 personal highlights snapshot"
+
+            // Stale browser-timezone snapshot was cleared so next request recomputes Festive Season
+            snapshots.find("account:acc-alice", "2026:festive", "Europe/Chisinau").shouldBeRight() shouldBe null
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+            val fresh = service.getCurrentHighlights(alice, tzRaw = "Europe/Chisinau").shouldBeRight()
+            fresh.window shouldBe "festive"
+            fresh.title shouldBe "Festive Season"
         }
     })

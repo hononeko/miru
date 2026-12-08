@@ -25,7 +25,7 @@ import kotlin.math.roundToInt
 import kotlin.random.Random
 
 /** Increment whenever Timely Personal Highlights detector logic or payload semantics change. */
-const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 7
+const val CURRENT_HIGHLIGHTS_DETECTOR_VERSION = 8
 
 private const val MAX_HIGHLIGHT_CARDS = 3
 private const val EVERGREEN_MAX_PER_FAMILY = 1
@@ -54,7 +54,6 @@ private const val WINTER_EPIC_MIN_DURATION_MS = 135L * 60L * 1_000L
 private const val WINTER_EPIC_MIN_COUNT = 2
 private const val DEC_BINGE_MIN_HOURS = 4.0
 private const val DEC_BINGE_MIN_PLAYS = 3
-private const val FESTIVE_STUDIO_MIN_TITLES = 3
 private const val HALLOWEEN_MIDNIGHT_MAX_HOUR = 5
 private const val HALLOWEEN_WEEK_START_DAY = 25
 private const val HALLOWEEN_WEEK_MIN_MOVIES = 3
@@ -62,13 +61,18 @@ private const val NY_MARATHON_DEC_START = 26
 private const val CLOSING_YEAR_DEC_START = 15
 private const val EVERGREEN_SEASON_FINISHER_MIN = 2
 
-private const val FESTIVE_RITUAL_START_DAY = 10
+private const val FESTIVE_RITUAL_START_DAY = 1
 private const val FESTIVE_RITUAL_END_DAY = 26
 private const val CHRISTMAS_EVE_DAY = 24
 private const val CHRISTMAS_DAY = 25
 private const val FESTIVE_LIFT_MIN_DEC_HOURS = 5.0
 private const val FESTIVE_LIFT_MIN_MULTIPLIER = 1.25
-private const val NON_DEC_MONTHS = 11.0
+private const val FESTIVE_LIFT_MIN_OTHER_MONTHS = 3
+private const val FESTIVE_COZY_WEEK_DEC_START = 23
+private const val FESTIVE_COZY_WEEK_MIN_HOURS = 8.0
+private const val FESTIVE_COZY_WEEK_MIN_PLAYS = 4
+private const val FESTIVE_TRAVEL_DEC_START = 20
+private const val FESTIVE_TRAVEL_MIN_HOURS = 2.0
 
 private const val HALLOWEEN_LAST_START_DAY = 30
 private const val VALENTINES_RITUAL_START_DAY = 13
@@ -592,6 +596,7 @@ private fun resolvePlayEnrichedMetadata(
     return enrichedMetadata[MediaItemKey(play.serverId, play.ratingKey)]
 }
 
+@Suppress("LongParameterList")
 private fun detectRecurringWindowRitual(
     datedPlays: List<DatedPlay>,
     idPrefix: String,
@@ -601,6 +606,7 @@ private fun detectRecurringWindowRitual(
     periodLabel: String,
     yearBucketOf: (LocalDate) -> Int?,
     currentYearBucket: Int,
+    allowCurrentYear: Boolean = false,
 ): WrappedPatternCandidate? {
     val yearsByKey = LinkedHashMap<String, MutableSet<Int>>()
     val latestPlayByKey = HashMap<String, PersonalPatternPlayRow>()
@@ -616,8 +622,13 @@ private fun detectRecurringWindowRitual(
     val best =
         yearsByKey.entries
             .mapNotNull { (key, years) ->
-                val priorYears = years.filter { it < currentYearBucket }
-                if (priorYears.size < MIN_RITUAL_PRIOR_YEARS) return@mapNotNull null
+                val qualifies =
+                    if (allowCurrentYear) {
+                        years.size >= MIN_RITUAL_PRIOR_YEARS && years.any { it < currentYearBucket }
+                    } else {
+                        years.count { it < currentYearBucket } >= MIN_RITUAL_PRIOR_YEARS
+                    }
+                if (!qualifies) return@mapNotNull null
                 val latest = latestPlayByKey[key] ?: return@mapNotNull null
                 Triple(key, years.sorted(), latest)
             }.maxWithOrNull(
@@ -818,42 +829,54 @@ private fun detectFestive(ctx: TimelyHighlightsContext): List<WrappedPatternCand
             if (d.month == Month.DECEMBER && d.dayOfMonth in FESTIVE_RITUAL_START_DAY..FESTIVE_RITUAL_END_DAY) d.year else null
         },
         currentYearBucket = ctx.today.year,
+        allowCurrentYear = true,
     )?.let { candidates += it }
 
     detectDecemberWatchTimeLift(dated, ctx.today.year)?.let { candidates += it }
-
-    val pastChristmasPlay =
-        dated
-            .lastOrNull { (play, d) ->
-                play.isWatched &&
-                    d.year < ctx.today.year &&
-                    d.month == Month.DECEMBER &&
-                    d.dayOfMonth in CHRISTMAS_EVE_DAY..CHRISTMAS_DAY
-            }
-    if (pastChristmasPlay != null) {
-        val title = displayTitleOf(pastChristmasPlay.play)
-        val dayLabel = if (pastChristmasPlay.localDate.dayOfMonth == CHRISTMAS_EVE_DAY) "Christmas Eve" else "Christmas Day"
-        val year = pastChristmasPlay.localDate.year
-        candidates +=
-            WrappedPatternCandidate(
-                id = "timely_festive_christmas:$year",
-                kind = "timely_festive_christmas",
-                family = PatternFamily.SEASONAL,
-                theme = SeasonTheme.FESTIVE,
-                eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
-                surpriseScore = SCORE_LAST_YEAR_WATCH,
-                headline = "$dayLabel Watch: $title",
-                subtitle = "On $dayLabel $year you settled in with $title",
-                metricLabel = "$dayLabel $year",
-                mediaRef = pastChristmasPlay.play.toMediaRef(),
-                dedupeKey = canonicalTitleKey(pastChristmasPlay.play),
-            )
-    }
-
-    detectFestiveFavorites(ctx)?.let { candidates += it }
-    detectDecemberBingeDay(dated, ctx.today.year, ctx.effectiveZone)?.let { candidates += it }
+    detectPastChristmasWatch(dated, ctx.today.year)?.let { candidates += it }
+    detectHolidayCozyWeekRecord(dated, ctx.today.year, ctx.effectiveZone)?.let { candidates += it }
+    detectFestiveFavorites(ctx, dated)?.let { candidates += it }
+    detectDecemberBingeDay(dated, ctx.today, ctx.effectiveZone)?.let { candidates += it }
+    detectFestiveHolidayTravel(ctx, ctx.allMediaDatedPlays())?.let { candidates += it }
 
     return candidates
+}
+
+private fun detectPastChristmasWatch(
+    dated: List<DatedPlay>,
+    currentYear: Int,
+): WrappedPatternCandidate? {
+    val christmasPlays =
+        dated.filter { (play, d) ->
+            play.isWatched &&
+                d.year < currentYear &&
+                d.month == Month.DECEMBER &&
+                d.dayOfMonth in CHRISTMAS_EVE_DAY..CHRISTMAS_DAY
+        }
+    val latestYear = christmasPlays.maxOfOrNull { it.localDate.year } ?: return null
+    val best =
+        christmasPlays
+            .filter { it.localDate.year == latestYear }
+            .maxWithOrNull(
+                compareBy<DatedPlay> { it.play.mediaType.equals("movie", ignoreCase = true) }
+                    .thenBy { sanitizedWatchedDurationSec(it.play.watchedDurationSec, it.play.durationMs) }
+                    .thenBy { it.play.stoppedAtMs },
+            ) ?: return null
+    val title = displayTitleOf(best.play)
+    val dayLabel = if (best.localDate.dayOfMonth == CHRISTMAS_EVE_DAY) "Christmas Eve" else "Christmas Day"
+    return WrappedPatternCandidate(
+        id = "timely_festive_christmas:$latestYear",
+        kind = "timely_festive_christmas",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.FESTIVE,
+        eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
+        surpriseScore = SCORE_LAST_YEAR_WATCH,
+        headline = "$dayLabel Watch: $title",
+        subtitle = "On $dayLabel $latestYear you settled in with $title",
+        metricLabel = "$dayLabel $latestYear",
+        mediaRef = best.play.toMediaRef(),
+        dedupeKey = canonicalTitleKey(best.play),
+    )
 }
 
 private fun detectDecemberWatchTimeLift(
@@ -862,6 +885,7 @@ private fun detectDecemberWatchTimeLift(
 ): WrappedPatternCandidate? {
     val decSecByYear = HashMap<Int, Long>()
     val otherSecByYear = HashMap<Int, Long>()
+    val otherMonthsByYear = HashMap<Int, MutableSet<Month>>()
     for ((play, d) in dated) {
         if (d.year >= currentYear) continue
         val sec = sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
@@ -870,14 +894,20 @@ private fun detectDecemberWatchTimeLift(
             decSecByYear[d.year] = (decSecByYear[d.year] ?: 0L) + sec
         } else {
             otherSecByYear[d.year] = (otherSecByYear[d.year] ?: 0L) + sec
+            otherMonthsByYear.getOrPut(d.year) { HashSet() } += d.month
         }
     }
-    val qualifyingYears = decSecByYear.keys.filter { (otherSecByYear[it] ?: 0L) > 0L }
+    val qualifyingYears =
+        decSecByYear.keys.filter { year ->
+            (otherSecByYear[year] ?: 0L) > 0L &&
+                (otherMonthsByYear[year]?.size ?: 0) >= FESTIVE_LIFT_MIN_OTHER_MONTHS
+        }
     if (qualifyingYears.isEmpty()) return null
 
     val avgDecHours = qualifyingYears.sumOf { decSecByYear[it] ?: 0L }.toDouble() / qualifyingYears.size / SECONDS_PER_HOUR
+    val totalOtherMonths = qualifyingYears.sumOf { otherMonthsByYear[it]?.size ?: 0 }
     val avgOtherMonthHours =
-        qualifyingYears.sumOf { otherSecByYear[it] ?: 0L }.toDouble() / qualifyingYears.size / NON_DEC_MONTHS / SECONDS_PER_HOUR
+        qualifyingYears.sumOf { otherSecByYear[it] ?: 0L }.toDouble() / totalOtherMonths / SECONDS_PER_HOUR
     if (avgDecHours < FESTIVE_LIFT_MIN_DEC_HOURS || avgOtherMonthHours <= 0.0) return null
 
     val multiplier = avgDecHours / avgOtherMonthHours
@@ -1789,60 +1819,164 @@ private fun detectWinterLongNightEpics(
     return null
 }
 
-private fun detectFestiveFavorites(ctx: TimelyHighlightsContext): WrappedPatternCandidate? {
-    detectSingleGenreTrackRecord(
-        ctx = ctx,
-        targetGenres = FESTIVE_COZY_GENRES,
-        theme = SeasonTheme.FESTIVE,
-        id = "timely_festive_cozy_genre",
-        headline = "Festive Cozy Favorites",
-        descriptor = "Family, Animation & Comedy",
+private fun detectFestiveFavorites(
+    ctx: TimelyHighlightsContext,
+    dated: List<DatedPlay>,
+): WrappedPatternCandidate? {
+    if (ctx.enrichedMetadata.isEmpty()) return null
+    val decPlays = dated.filter { it.localDate.month == Month.DECEMBER && !it.localDate.isAfter(ctx.today) }.map { it.play }
+    detectCozyGenreCandidate(
+        plays = decPlays,
+        enrichedMetadata = ctx.enrichedMetadata,
+        subtitlePrefix = "Across Decembers you've finished",
     )?.let { return it }
 
-    if (ctx.enrichedMetadata.isEmpty()) return null
-    val byStudio = LinkedHashMap<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>()
-    for (play in ctx.orderedPlays) {
+    return detectCozyGenreCandidate(
+        plays = ctx.watchedOrderedPlays,
+        enrichedMetadata = ctx.enrichedMetadata,
+        subtitlePrefix = "You've finished",
+    )
+}
+
+private fun detectCozyGenreCandidate(
+    plays: List<PersonalPatternPlayRow>,
+    enrichedMetadata: Map<MediaItemKey, EnrichedMediaMetadata>,
+    subtitlePrefix: String,
+): WrappedPatternCandidate? {
+    val countByTitle = HashMap<String, Int>()
+    val latestByTitle = LinkedHashMap<String, PersonalPatternPlayRow>()
+    for (play in plays) {
         if (!play.isWatched) continue
-        val meta = resolvePlayEnrichedMetadata(play, ctx.enrichedMetadata) ?: continue
-        val studio = meta.studio?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-        val titleKey = canonicalTitleKey(play) ?: continue
-        val (_, map) = byStudio.getOrPut(studio.lowercase()) { studio to LinkedHashMap() }
-        map[titleKey] = play
+        val meta = resolvePlayEnrichedMetadata(play, enrichedMetadata) ?: continue
+        if (meta.genres.none { it.trim().lowercase() in FESTIVE_COZY_GENRES }) continue
+        val key = canonicalTitleKey(play) ?: continue
+        countByTitle[key] = (countByTitle[key] ?: 0) + 1
+        latestByTitle[key] = play
     }
-    val topStudio =
-        byStudio.entries
-            .filter { it.value.second.size >= FESTIVE_STUDIO_MIN_TITLES }
-            .maxWithOrNull(
-                compareBy<Map.Entry<String, Pair<String, MutableMap<String, PersonalPatternPlayRow>>>> { it.value.second.size }
-                    .thenByDescending { it.key },
-            ) ?: return null
-    val (studioName, titlesMap) = topStudio.value
-    val count = titlesMap.size
-    val sample = titlesMap.values.map { displayTitleOf(it) }.distinct().take(MAX_SAMPLE_TITLES)
-    val rep = titlesMap.values.last()
+    if (latestByTitle.size < MIN_GENRE_TITLES) return null
+
+    val ranked =
+        latestByTitle.entries.sortedWith(
+            compareByDescending<Map.Entry<String, PersonalPatternPlayRow>> { countByTitle[it.key] ?: 0 }
+                .thenByDescending { it.value.stoppedAtMs }
+                .thenBy { displayTitleOf(it.value).lowercase() },
+        )
+    val count = ranked.size
+    val sample = ranked.map { displayTitleOf(it.value) }.distinct().take(MAX_SAMPLE_TITLES)
+    val rep = ranked.first().value
+    val score = (SCORE_GENRE_BASE + (count - MIN_GENRE_TITLES) * SCORE_GENRE_TITLE_BONUS).coerceAtMost(SCORE_GENRE_MAX)
     return WrappedPatternCandidate(
-        id = "timely_festive_studio:${topStudio.key}",
-        kind = "timely_festive_studio",
+        id = "timely_festive_cozy_genre",
+        kind = "timely_festive_cozy_genre",
         family = PatternFamily.SEASONAL,
         theme = SeasonTheme.FESTIVE,
         eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
-        surpriseScore = SCORE_GENRE_BASE,
-        headline = "Cozy Studio Pick: $studioName",
-        subtitle = "Watched $count $studioName titles including ${sample.joinToString(", ")}",
+        surpriseScore = score,
+        headline = "Festive Cozy Favorites",
+        subtitle = "$subtitlePrefix $count Family, Animation & Comedy titles including ${sample.joinToString(", ")}",
         metricLabel = "$count titles",
         mediaRef = rep.toMediaRef(),
-        dedupeKey = "studio:${topStudio.key}",
+        dedupeKey = "genre:timely_festive_cozy_genre",
+    )
+}
+
+private fun detectHolidayCozyWeekRecord(
+    dated: List<DatedPlay>,
+    currentYear: Int,
+    zone: ZoneId,
+): WrappedPatternCandidate? {
+    val playsBySeasonYear = LinkedHashMap<Int, MutableList<DatedPlay>>()
+    for (entry in dated) {
+        val d = entry.localDate
+        val seasonYear =
+            when {
+                d.month == Month.DECEMBER && d.dayOfMonth >= FESTIVE_COZY_WEEK_DEC_START -> d.year
+                d.month == Month.JANUARY && d.dayOfMonth == 1 -> d.year - 1
+                else -> null
+            } ?: continue
+        if (seasonYear >= currentYear) continue
+        playsBySeasonYear.getOrPut(seasonYear) { ArrayList() } += entry
+    }
+    val best =
+        playsBySeasonYear.entries
+            .mapNotNull { (seasonYear, entries) ->
+                if (entries.size < FESTIVE_COZY_WEEK_MIN_PLAYS) return@mapNotNull null
+                val totalSec =
+                    entries
+                        .groupBy { it.localDate }
+                        .entries
+                        .sumOf { (date, dayEntries) -> mergedLocalDayWatchSec(dayEntries.map { it.play }, date, zone) }
+                if (totalSec / SECONDS_PER_HOUR < FESTIVE_COZY_WEEK_MIN_HOURS) return@mapNotNull null
+                Triple(seasonYear, totalSec, entries.map { it.play })
+            }.maxWithOrNull(
+                compareBy<Triple<Int, Long, List<PersonalPatternPlayRow>>> { it.second }
+                    .thenBy { it.third.size }
+                    .thenBy { it.first },
+            ) ?: return null
+
+    val (seasonYear, totalSec, plays) = best
+    val totalHours = totalSec / SECONDS_PER_HOUR
+    val hoursLabel = "%.1fh".format(Locale.US, totalHours)
+    val rep = plays.maxByOrNull { sanitizedWatchedDurationSec(it.watchedDurationSec, it.durationMs) } ?: plays.last()
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (totalHours - FESTIVE_COZY_WEEK_MIN_HOURS) * 0.5)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_festive_cozy_week:$seasonYear",
+        kind = "timely_festive_cozy_week",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.FESTIVE,
+        eyebrow = themeEyebrow(SeasonTheme.FESTIVE),
+        surpriseScore = score,
+        headline = "Holiday Cozy Week ($seasonYear)",
+        subtitle = "Logged $hoursLabel across ${plays.size} plays between Dec 23 and Jan 1",
+        metricLabel = "$hoursLabel • ${plays.size} plays",
+        mediaRef = rep.toMediaRef(),
+        dedupeKey = "timely_festive_cozy_week:$seasonYear",
+    )
+}
+
+private fun detectFestiveHolidayTravel(
+    ctx: TimelyHighlightsContext,
+    allMediaDated: List<DatedPlay>,
+): WrappedPatternCandidate? {
+    if (!hasBalancedLanWanTelemetry(ctx.orderedPlays)) return null
+    var wanSec = 0L
+    var wanPlays = 0
+    for ((play, d) in allMediaDated) {
+        if (d.month != Month.DECEMBER || d.dayOfMonth < FESTIVE_TRAVEL_DEC_START || d.isAfter(ctx.today)) continue
+        if (play.location.equals("wan", ignoreCase = true)) {
+            wanSec += sanitizedWatchedDurationSec(play.watchedDurationSec, play.durationMs)
+            wanPlays++
+        }
+    }
+    val wanHours = wanSec / SECONDS_PER_HOUR
+    if (wanHours < FESTIVE_TRAVEL_MIN_HOURS) return null
+    val roundedHours = wanHours.roundToInt()
+    val score =
+        (SCORE_SEASONAL_PERSONALITY_BASE + (wanHours - FESTIVE_TRAVEL_MIN_HOURS) * 0.5)
+            .coerceAtMost(SCORE_SEASONAL_PERSONALITY_MAX)
+    return WrappedPatternCandidate(
+        id = "timely_festive_away_from_home",
+        kind = "timely_festive_away_from_home",
+        family = PatternFamily.SEASONAL,
+        theme = SeasonTheme.FESTIVE,
+        eyebrow = "On the Road",
+        surpriseScore = score,
+        headline = "Holiday Travel Streaming",
+        subtitle = "Streamed ${roundedHours}h away from home across $wanPlays late-December plays",
+        metricLabel = "${roundedHours}h remote",
     )
 }
 
 private fun detectDecemberBingeDay(
     dated: List<DatedPlay>,
-    currentYear: Int,
+    today: LocalDate,
     zone: ZoneId,
 ): WrappedPatternCandidate? {
     val byDate = LinkedHashMap<LocalDate, MutableList<PersonalPatternPlayRow>>()
     for ((play, d) in dated) {
-        if (d.year >= currentYear || d.month != Month.DECEMBER) continue
+        if (d.month != Month.DECEMBER || d.isAfter(today)) continue
         byDate.getOrPut(d) { ArrayList() } += play
     }
     val best =

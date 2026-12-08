@@ -8189,8 +8189,58 @@ private fun FunSpecRootScope.enrichedMetadataPersistenceTests(ctxProvider: () ->
             ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 0L
             ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldBe emptySet()
             ctx.library.findEnrichedMetadata(emptySet()).shouldBeRight() shouldBe emptyMap()
+            verifyShowEnrichedMetadata(ctx)
         }
     }
+}
+
+private suspend fun verifyShowEnrichedMetadata(ctx: ContractContext) {
+    // Show-level enriched metadata lookup merges across cached episodes by (serverId, grandparentRatingKey)
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                MediaItemCacheRecord(
+                    serverId = "srv-meta",
+                    ratingKey = "ep-s1e1",
+                    sectionKey = "sec-1",
+                    mediaType = "episode",
+                    title = "Pilot",
+                    grandparentTitle = "Severance",
+                    grandparentRatingKey = "show-sev",
+                    addedAtMs = 1_000L,
+                    updatedAtMs = 1_000L,
+                    directors = listOf("Ben Stiller"),
+                    metadataSyncedAtMs = 5_000L,
+                ),
+                MediaItemCacheRecord(
+                    serverId = "srv-meta",
+                    ratingKey = "ep-s1e2",
+                    sectionKey = "sec-1",
+                    mediaType = "episode",
+                    title = "Half Loop",
+                    grandparentTitle = "Severance",
+                    grandparentRatingKey = "show-sev",
+                    addedAtMs = 1_100L,
+                    updatedAtMs = 1_100L,
+                    genres = listOf("Drama", "Sci-Fi"),
+                    cast = listOf("Adam Scott"),
+                    studio = "Apple TV+",
+                    metadataSyncedAtMs = 5_000L,
+                ),
+            ),
+        ).shouldBeRight()
+
+    val showMeta =
+        ctx.library
+            .findShowEnrichedMetadata(setOf("srv-meta" to "show-sev", "srv-meta" to "missing-show"))
+            .shouldBeRight()
+    showMeta.keys shouldBe setOf("srv-meta" to "show-sev")
+    val sevMeta = showMeta.getValue("srv-meta" to "show-sev")
+    sevMeta.genres shouldBe listOf("Drama", "Sci-Fi")
+    sevMeta.studio shouldBe "Apple TV+"
+    sevMeta.cast shouldBe listOf("Adam Scott")
+    sevMeta.directors shouldBe listOf("Ben Stiller")
+    ctx.library.findShowEnrichedMetadata(emptySet()).shouldBeRight() shouldBe emptyMap()
 }
 
 private fun FunSpecRootScope.personalHighlightsPersistenceTests(ctxProvider: () -> ContractContext) {

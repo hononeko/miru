@@ -165,6 +165,8 @@ const KIND_EYEBROW_FALLBACKS: Readonly<Record<string, string>> = {
 	device_screen_hopper: 'Multi-Screen',
 	away_from_home: 'On the Road',
 	timely_summer_on_the_road: 'On the Road',
+	timely_festive_away_from_home: 'On the Road',
+	timely_festive_cozy_week: 'Festive Season',
 	evergreen_mood_phase: 'Current Mood',
 	evergreen_watch_pace: 'Watch Pace',
 	evergreen_genre_shift: 'Genre Shift',

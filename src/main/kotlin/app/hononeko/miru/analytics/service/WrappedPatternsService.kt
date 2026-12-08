@@ -4,8 +4,6 @@ import app.hononeko.miru.MiruJson
 import app.hononeko.miru.analytics.http.WrappedPatternDto
 import app.hononeko.miru.analytics.http.WrappedPatternMediaRefDto
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
-import app.hononeko.miru.analytics.patterns.EnrichedMediaMetadata
-import app.hononeko.miru.analytics.patterns.MediaItemKey
 import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
 import app.hononeko.miru.analytics.patterns.WrappedPatternContext
 import app.hononeko.miru.analytics.patterns.WrappedPatternEngine
@@ -20,7 +18,6 @@ import app.hononeko.miru.http.buildDirectMediaArtworkUrl
 import app.hononeko.miru.http.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
-import app.hononeko.miru.persistence.model.PriorMediaPlayRow
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -221,7 +218,7 @@ class WrappedPatternsService(
                     emptySet()
                 }
 
-            val enrichedMetadata = loadEnrichedMetadata(plays, priorPlays).bind()
+            val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, plays, priorPlays).bind()
 
             val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
             val evaluated =
@@ -333,47 +330,6 @@ class WrappedPatternsService(
             val noun = if (refreshed == 1) "snapshot" else "snapshots"
             "Refreshed $refreshed personal wrapped $noun"
         }
-
-    private suspend fun loadEnrichedMetadata(
-        plays: List<PersonalPatternPlayRow>,
-        priorPlays: List<PriorMediaPlayRow>,
-    ): Either<MiruError.PersistenceError, Map<MediaItemKey, EnrichedMediaMetadata>> {
-        val repo = libraryRepository ?: return Either.Right(emptyMap())
-        if (plays.isEmpty()) return Either.Right(emptyMap())
-        val keys = LinkedHashSet<Pair<String, String>>()
-        for (play in plays) {
-            if (play.serverId.isNotBlank() && play.ratingKey.isNotBlank()) {
-                keys += play.serverId to play.ratingKey
-            }
-            val gpKey = play.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-            if (play.serverId.isNotBlank() && gpKey != null) {
-                keys += play.serverId to gpKey
-            }
-        }
-        for (prior in priorPlays) {
-            val serverId = prior.serverId?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            val ratingKey = prior.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
-            if (ratingKey != null) {
-                keys += serverId to ratingKey
-            }
-            val gpKey = prior.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }
-            if (gpKey != null) {
-                keys += serverId to gpKey
-            }
-        }
-        if (keys.isEmpty()) return Either.Right(emptyMap())
-        return repo.findEnrichedMetadata(keys).map { raw ->
-            raw.entries.associate { (key, value) ->
-                MediaItemKey(serverId = key.first, ratingKey = key.second) to
-                    EnrichedMediaMetadata(
-                        genres = value.genres,
-                        directors = value.directors,
-                        cast = value.cast,
-                        studio = value.studio,
-                    )
-            }
-        }
-    }
 
     private fun isSnapshotUsable(
         snapshot: WrappedSnapshotRecord,

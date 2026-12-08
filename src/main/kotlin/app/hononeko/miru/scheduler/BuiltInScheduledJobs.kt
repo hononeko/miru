@@ -95,6 +95,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                     category = "library",
                     defaultCron = "30 4 * * *",
                     supportsManualRun = true,
+                    defaultRunOnStartup = true,
                     action = { mediaServerRegistry.runLibraryMetadataEnrichAll() },
                 ),
             )
@@ -154,7 +155,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                         "Refreshes calendar-gated Timely Personal Highlights snapshots for active accounts " +
                             "using their configured time zones.",
                     category = "analytics",
-                    defaultCron = "15 3 * * *",
+                    defaultCron = "15 5 * * *",
                     supportsManualRun = true,
                     action = refreshPersonalHighlights,
                 ),

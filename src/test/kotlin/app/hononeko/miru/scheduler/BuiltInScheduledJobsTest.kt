@@ -108,6 +108,7 @@ class BuiltInScheduledJobsTest :
                         BuiltInScheduledJobs.LIBRARY_ACCESS_SYNC to "0 */6 * * *",
                         BuiltInScheduledJobs.USER_SYNC to "15 * * * *",
                     )
+                defs.first { it.id == BuiltInScheduledJobs.LIBRARY_METADATA_ENRICH }.defaultRunOnStartup shouldBe true
 
                 // Empty cleanup
                 defs[0].action().shouldBeRight() shouldBe "No expired sessions to remove"

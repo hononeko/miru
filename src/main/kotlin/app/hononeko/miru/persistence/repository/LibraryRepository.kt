@@ -254,6 +254,14 @@ interface LibraryRepository {
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> = Either.Right(emptyMap())
 
     /**
+     * Loads show-level enriched metadata (`genres`, `directors`, `cast`, `studio`) from cached episodes
+     * in `media_items_cache` for the requested `(serverId, grandparentRatingKey)` pairs.
+     */
+    suspend fun findShowEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> = Either.Right(emptyMap())
+
+    /**
      * Counts cached media items whose enriched metadata has not yet been synced (`metadata_synced_at_ms IS NULL`),
      * optionally scoped to a single [serverId].
      */
@@ -599,6 +607,58 @@ class ExposedLibraryRepository(
                             if (record.hasAnyEnrichedFields()) {
                                 result[serverId to ratingKey] = record
                             }
+                        }
+                }
+            }
+            result
+        }
+    }
+
+    override suspend fun findShowEnrichedMetadata(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, MediaItemEnrichedMetadataRecord>> {
+        if (keys.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_find_show_enriched_metadata") {
+            val result = LinkedHashMap<Pair<String, String>, MediaItemEnrichedMetadataRecord>()
+            val byServer = keys.groupBy({ it.first }, { it.second })
+            for ((serverId, grandparentKeys) in byServer) {
+                grandparentKeys.distinct().chunked(BATCH_SIZE).forEach { chunk ->
+                    MediaItemsCacheTable
+                        .select(
+                            MediaItemsCacheTable.grandparentRatingKey,
+                            MediaItemsCacheTable.genresJson,
+                            MediaItemsCacheTable.directorsJson,
+                            MediaItemsCacheTable.castJson,
+                            MediaItemsCacheTable.studio,
+                            MediaItemsCacheTable.metadataSyncedAtMs,
+                        ).where {
+                            (MediaItemsCacheTable.serverId eq serverId) and
+                                (MediaItemsCacheTable.grandparentRatingKey inList chunk) and
+                                (
+                                    MediaItemsCacheTable.genresJson.isNotNull() or
+                                        MediaItemsCacheTable.studio.isNotNull() or
+                                        MediaItemsCacheTable.castJson.isNotNull() or
+                                        MediaItemsCacheTable.directorsJson.isNotNull()
+                                )
+                        }.forEach { row ->
+                            val gpKey =
+                                row[MediaItemsCacheTable.grandparentRatingKey]?.trim()?.takeIf { it.isNotEmpty() }
+                                    ?: return@forEach
+                            val record = row.toMediaItemEnrichedMetadataRecord()
+                            if (!record.hasAnyEnrichedFields()) return@forEach
+                            val mapKey = serverId to gpKey
+                            val existing = result[mapKey]
+                            result[mapKey] =
+                                if (existing == null) {
+                                    record
+                                } else {
+                                    existing.copy(
+                                        genres = existing.genres.ifEmpty { record.genres },
+                                        studio = existing.studio?.takeIf { it.isNotBlank() } ?: record.studio,
+                                        cast = existing.cast.ifEmpty { record.cast },
+                                        directors = existing.directors.ifEmpty { record.directors },
+                                    )
+                                }
                         }
                 }
             }

@@ -45,6 +45,7 @@ import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
 import kotlin.time.Duration.Companion.seconds
 import io.kotest.matchers.collections.shouldBeIn
+import io.kotest.matchers.ints.shouldBeGreaterThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -308,7 +309,10 @@ class MiruMetricsServiceTest :
                 service.start()
                 awaitCondition {
                     val out = service.scrape()
-                    out.contains("""library="Movies"""") && out.contains("""miru_websocket_connected{server="Home Plex"} 0.0""")
+                    out.contains("""library="Movies"""") &&
+                        out.contains("""miru_websocket_connected{server="Home Plex"} 0.0""") &&
+                        syncEvents.subscriptionCount.value > 0 &&
+                        wsReconnected.subscriptionCount.value > 0
                 }
 
                 val initial = service.scrape()
@@ -872,6 +876,8 @@ class MiruMetricsServiceTest :
             service.start()
             try {
                 eventually(2.seconds) {
+                    wsStates.subscriptionCount.value shouldBeGreaterThan 0
+                    wsReconnects.subscriptionCount.value shouldBeGreaterThan 0
                     val out = service.scrape()
                     out shouldContain """miru_websocket_connected{server="Media (aaaa)"} 1.0"""
                     out shouldContain """miru_websocket_connected{server="Media (bbbb)"} 0.0"""

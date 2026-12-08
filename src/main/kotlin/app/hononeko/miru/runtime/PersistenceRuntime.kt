@@ -1,0 +1,205 @@
+package app.hononeko.miru.runtime
+
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.cache.invalidatingStats
+import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.ExposedAnalyticsQueryRepository
+import app.hononeko.miru.analytics.persistence.ExposedPersonalHighlightsSnapshotRepository
+import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
+import app.hononeko.miru.analytics.service.accountViewerScopeKey
+import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.repository.ApiKeyRepository
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
+import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
+import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
+import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
+import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.HistoryDimensionStore
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ScheduledJobRepository
+import app.hononeko.miru.persistence.repository.UserPreferencesRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaUserIdentityCache
+import org.slf4j.LoggerFactory
+
+private val persistenceRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.PersistenceRuntime")
+
+/**
+ * Persistence runtime bundle owning the database handle, transaction runner, CQRS write/read
+ * repositories, snapshot/caching wrappers, and unified cache invalidation & close lifecycle.
+ */
+@Suppress("LongParameterList")
+internal class PersistenceRuntime(
+    val databaseHandle: DatabaseHandle,
+    val transactionRunner: DatabaseTransactionRunner,
+    val dimensionStore: HistoryDimensionStore,
+    val mediaServerRepository: CachingMediaServerRepository,
+    val userRepository: UserRepository,
+    val playbackWriteRepository: PlaybackWriteRepository,
+    val historyReadRepository: HistoryReadRepository,
+    val analyticsQueryRepository: AnalyticsQueryRepository,
+    val libraryRepository: LibraryRepository,
+    val accountRepository: AuthAccountRepository,
+    val sessionRepository: ExposedAuthSessionRepository,
+    val apiKeyRepository: ApiKeyRepository,
+    val userPreferencesRepository: UserPreferencesRepository,
+    val wrappedSnapshotRepository: WrappedSnapshotRepository,
+    val personalHighlightsSnapshotRepository: PersonalHighlightsSnapshotRepository,
+    val activeSessionRepository: ExposedActiveSessionRepository,
+    val scheduledJobRepository: ScheduledJobRepository,
+    val releaseCheckStateRepository: ExposedReleaseCheckStateRepository,
+    val identityCache: MediaUserIdentityCache,
+    private val exposedLibraryRepository: ExposedLibraryRepository,
+    private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
+    private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
+) : RuntimeBundle,
+    AutoCloseable {
+    override val name: String = "persistence"
+
+    override val cacheInvalidatables: List<CacheInvalidatable> =
+        listOf(CacheInvalidatable(::invalidateCaches))
+
+    override val closeables: List<AutoCloseable> = listOf(this)
+
+    suspend fun reconcileRollups(phase: String) {
+        playbackWriteRepository.reconcileStatsRollupsChunked().fold(
+            ifLeft = { error ->
+                persistenceRuntimeLogger.warn("Failed to reconcile playback stats rollups during {}: {}", phase, error.message)
+            },
+            ifRight = { summary ->
+                if (summary.rebuilt) {
+                    persistenceRuntimeLogger.info(
+                        "Rebuilt playback stats rollups from playback_history during {} (rows={}, chunks={}, resumed={})",
+                        phase,
+                        summary.rowsProcessed,
+                        summary.chunksProcessed,
+                        summary.resumed,
+                    )
+                }
+            },
+        )
+        databaseHandle.optimizeQueryPlanner().fold(
+            ifLeft = { error ->
+                persistenceRuntimeLogger.warn("Failed to optimize SQLite query planner during {}: {}", phase, error.message)
+            },
+            ifRight = {},
+        )
+    }
+
+    fun invalidateCaches() {
+        mediaServerRepository.invalidateCache()
+        identityCache.invalidate()
+        exposedLibraryRepository.invalidateDeepSyncCache()
+        cachingAccountLinksRepository.invalidateCache()
+        cachingUserPreferencesRepository.invalidateCache()
+    }
+
+    override fun close() {
+        databaseHandle.close()
+    }
+}
+
+internal fun createPersistenceRuntime(
+    databaseHandle: DatabaseHandle,
+    statsCache: StatsResultCache,
+    isLeader: () -> Boolean,
+    singleReplicaCacheActive: () -> Boolean,
+): PersistenceRuntime {
+    val transactionRunner = ExposedTransactionRunner(databaseHandle)
+    val identityCache = MediaUserIdentityCache(isCacheActive = singleReplicaCacheActive)
+    val wrappedSnapshotRepository = ExposedWrappedSnapshotRepository(databaseHandle)
+    val personalHighlightsSnapshotRepository = ExposedPersonalHighlightsSnapshotRepository(databaseHandle)
+    val exposedLibraryRepository = ExposedLibraryRepository(databaseHandle, isCacheActive = isLeader)
+    val cachingAccountLinksRepository =
+        CachingAuthAccountLinksRepository(
+            delegate = ExposedAuthAccountRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
+    val mediaServerRepository =
+        CachingMediaServerRepository(
+            delegate =
+                ExposedMediaServerRepository(databaseHandle).invalidatingStats(
+                    cache = statsCache,
+                    onServerDeleted = {
+                        wrappedSnapshotRepository.deleteAll()
+                        personalHighlightsSnapshotRepository.deleteAll()
+                        exposedLibraryRepository.invalidateDeepSyncCache()
+                        cachingAccountLinksRepository.invalidateCache()
+                    },
+                    onMutated = { identityCache.invalidate() },
+                ),
+            isCacheActive = isLeader,
+        )
+    val userRepository =
+        ExposedUserRepository(databaseHandle).invalidatingStats(
+            cache = statsCache,
+            onMutated = { identityCache.invalidate() },
+        )
+    val dimensionStore = HistoryDimensionStore()
+    val playbackWriteRepository = ExposedPlaybackWriteRepository(databaseHandle, dimensionStore).invalidatingStats(statsCache)
+    val historyReadRepository = ExposedHistoryReadRepository(databaseHandle, dimensionStore)
+    val analyticsQueryRepository = ExposedAnalyticsQueryRepository(databaseHandle.readDatabase, dimensionStore)
+    val accountRepository =
+        cachingAccountLinksRepository.invalidatingStats(
+            cache = statsCache,
+            onAccountLinksChanged = { accountId ->
+                val scopeKey = accountViewerScopeKey(accountId)
+                wrappedSnapshotRepository.deleteByViewerScopeKey(scopeKey)
+                personalHighlightsSnapshotRepository.deleteByViewerScopeKey(scopeKey)
+            },
+            onMutated = { identityCache.invalidate() },
+        )
+    val sessionRepository = ExposedAuthSessionRepository(databaseHandle)
+    val apiKeyRepository = ExposedApiKeyRepository(databaseHandle)
+    val cachingUserPreferencesRepository =
+        CachingUserPreferencesRepository(
+            delegate = ExposedUserPreferencesRepository(databaseHandle),
+            isCacheActive = singleReplicaCacheActive,
+        )
+    val libraryRepository = exposedLibraryRepository.invalidatingStats(statsCache)
+    val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
+    val scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle)
+    val releaseCheckStateRepository = ExposedReleaseCheckStateRepository(databaseHandle)
+
+    return PersistenceRuntime(
+        databaseHandle = databaseHandle,
+        transactionRunner = transactionRunner,
+        dimensionStore = dimensionStore,
+        mediaServerRepository = mediaServerRepository,
+        userRepository = userRepository,
+        playbackWriteRepository = playbackWriteRepository,
+        historyReadRepository = historyReadRepository,
+        analyticsQueryRepository = analyticsQueryRepository,
+        libraryRepository = libraryRepository,
+        accountRepository = accountRepository,
+        sessionRepository = sessionRepository,
+        apiKeyRepository = apiKeyRepository,
+        userPreferencesRepository = cachingUserPreferencesRepository,
+        wrappedSnapshotRepository = wrappedSnapshotRepository,
+        personalHighlightsSnapshotRepository = personalHighlightsSnapshotRepository,
+        activeSessionRepository = activeSessionRepository,
+        scheduledJobRepository = scheduledJobRepository,
+        releaseCheckStateRepository = releaseCheckStateRepository,
+        identityCache = identityCache,
+        exposedLibraryRepository = exposedLibraryRepository,
+        cachingAccountLinksRepository = cachingAccountLinksRepository,
+        cachingUserPreferencesRepository = cachingUserPreferencesRepository,
+    )
+}

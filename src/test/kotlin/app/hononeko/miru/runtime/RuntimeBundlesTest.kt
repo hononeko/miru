@@ -1,0 +1,337 @@
+package app.hononeko.miru.runtime
+
+import app.hononeko.miru.NamedShutdownTask
+import app.hononeko.miru.adapter.RealtimeLifecycle
+import app.hononeko.miru.cleanupOnStartupFailure
+import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.config.AuthConfig
+import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.LeaderElectionConfig
+import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.config.ServerConfig
+import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.config.TautulliImportConfig
+import app.hononeko.miru.createCacheInvalidator
+import app.hononeko.miru.createLeaderElectionCoordinator
+import app.hononeko.miru.createServerRuntime
+import app.hononeko.miru.leadership.LeaderLock
+import app.hononeko.miru.miruModule
+import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.registerLifecycleHandlers
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeFalse
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.ktor.client.request.get
+import io.ktor.http.HttpStatusCode
+import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import java.nio.file.Files
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.time.Duration.Companion.seconds
+
+private class RecordingRealtimeLifecycle : RealtimeLifecycle {
+    val startCalls = AtomicInteger(0)
+    val stopCalls = AtomicInteger(0)
+
+    override fun start() {
+        startCalls.incrementAndGet()
+    }
+
+    override suspend fun stop() {
+        stopCalls.incrementAndGet()
+    }
+}
+
+private class SingleNodeTestLeaderLock : LeaderLock {
+    private val held = AtomicBoolean(false)
+    val releaseCalls = AtomicInteger(0)
+
+    override suspend fun tryAcquire(): Boolean = held.compareAndSet(false, true)
+
+    override suspend fun verifyHeld(): Boolean = held.get()
+
+    override suspend fun release() {
+        if (held.compareAndSet(true, false)) {
+            releaseCalls.incrementAndGet()
+        }
+    }
+}
+
+private suspend fun pollUntilCondition(
+    timeoutMs: Long = 5_000L,
+    condition: () -> Boolean,
+) {
+    val deadline = System.currentTimeMillis() + timeoutMs
+    while (System.currentTimeMillis() < deadline) {
+        if (condition()) return
+        delay(25)
+    }
+    condition().shouldBeTrue()
+}
+
+class RuntimeBundlesTest :
+    FunSpec({
+        test("RuntimeLifecycle helpers iterate all bundles, deduplicate shutdown tasks, and isolate failures") {
+            val events = CopyOnWriteArrayList<String>()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            scope.launch { delay(60_000) }
+
+            val bundleA =
+                object : RuntimeBundle {
+                    override val name: String = "bundle-a"
+                    override val cacheInvalidatables: List<CacheInvalidatable> =
+                        listOf(CacheInvalidatable { events += "inv-a" })
+                    override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                        listOf(
+                            leaderManagedLifecycle("worker-a", start = { events += "start-a" }, stop = { events += "stop-a" }),
+                            leaderManagedLifecycle("shared-job", start = { events += "start-shared" }, stop = { events += "stop-shared" }),
+                        )
+                    override val alwaysOnStartHooks: List<() -> Unit> =
+                        buildList { add { events += "always-start-a" } }
+                    override val alwaysOnShutdownTasks: List<NamedShutdownTask> =
+                        listOf(
+                            NamedShutdownTask("shared-job") { events += "stop-shared-always" },
+                            NamedShutdownTask("always-a") { events += "stop-always-a" },
+                        )
+                    override val scopeShutdownHooks: List<() -> Unit> =
+                        listOf(
+                            { error("boom hook") },
+                            { drainCoroutineScope(scope, 2.seconds, "test-scope") },
+                        )
+                    override val closeables: List<AutoCloseable> =
+                        listOf(
+                            AutoCloseable { error("boom close") },
+                            AutoCloseable { events += "close-a" },
+                        )
+                }
+
+            val bundleB =
+                object : RuntimeBundle {
+                    override val name: String = "bundle-b"
+                    override val cacheInvalidatables: List<CacheInvalidatable> =
+                        listOf(CacheInvalidatable { events += "inv-b" })
+                    override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                        listOf(
+                            leaderManagedLifecycle("worker-b", start = { events += "start-b" }, stop = { events += "stop-b" }),
+                        )
+                    override val scopeShutdownHooks: List<() -> Unit> =
+                        buildList { add { events += "scope-b" } }
+                    override val closeables: List<AutoCloseable> =
+                        listOf(AutoCloseable { events += "close-b" })
+                }
+
+            val bundles = listOf(bundleA, bundleB)
+            createCacheInvalidator(bundles)()
+            startLeaderManagedLifecycles(bundles)
+            startAlwaysOnRuntimeHooks(bundles)
+            val allTasks = buildAllShutdownTasks(bundles)
+            allTasks.map { it.name } shouldContainExactly listOf("worker-a", "shared-job", "worker-b", "always-a")
+            allTasks.forEach { it.stop() }
+            runRuntimeScopeShutdownHooks(bundles)
+            closeRuntimeResources(bundles, phase = "unit-test")
+
+            scope.isActive.shouldBeFalse()
+            events shouldContainExactly
+                listOf(
+                    "inv-a",
+                    "inv-b",
+                    "start-a",
+                    "start-shared",
+                    "start-b",
+                    "always-start-a",
+                    "stop-a",
+                    "stop-shared",
+                    "stop-b",
+                    "stop-always-a",
+                    "scope-b",
+                    "close-a",
+                    "close-b",
+                )
+        }
+
+        test("bundle-driven registerLifecycleHandlers deduplicates realtime with miruModule and runs full shutdown sequence") {
+            val realtime = RecordingRealtimeLifecycle()
+            val events = CopyOnWriteArrayList<String>()
+            val workerScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+            val bundle =
+                object : RuntimeBundle {
+                    override val name: String = "test-core"
+                    override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                        listOf(
+                            leaderManagedLifecycle(
+                                name = "realtime-pipeline",
+                                realtime = realtime,
+                                start = realtime::start,
+                                stop = realtime::stop,
+                            ),
+                            leaderManagedLifecycle("worker-1", start = { events += "worker-start" }, stop = { events += "worker-stop" }),
+                        )
+                    override val alwaysOnStartHooks: List<() -> Unit> = buildList { add { events += "metrics-start" } }
+                    override val alwaysOnShutdownTasks: List<NamedShutdownTask> =
+                        listOf(NamedShutdownTask("metrics-service") { events += "metrics-stop" })
+                    override val scopeShutdownHooks: List<() -> Unit> =
+                        buildList { add { drainCoroutineScope(workerScope, 1.seconds, "worker") } }
+                    override val closeables: List<AutoCloseable> = listOf(AutoCloseable { events += "resource-closed" })
+                }
+
+            val config =
+                AppConfig(
+                    server = ServerConfig("127.0.0.1", 0),
+                    database = DatabaseConfig.Sqlite(":memory:"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = "0123456789abcdef0123456789abcdef"),
+                )
+
+            testApplication {
+                application {
+                    registerLifecycleHandlers(bundles = listOf(bundle))
+                    miruModule(config = config, realtime = realtime)
+                }
+                client.get("/healthz").status shouldBe HttpStatusCode.OK
+            }
+
+            realtime.startCalls.get() shouldBe 1
+            realtime.stopCalls.get() shouldBe 1
+            workerScope.isActive.shouldBeFalse()
+            events shouldContainExactlyInAnyOrder listOf("worker-start", "metrics-start", "worker-stop", "metrics-stop", "resource-closed")
+        }
+
+        test("bundle-driven LeaderElectionCoordinator and cleanupOnStartupFailure manage HA lifecycles and caches uniformly") {
+            val events = CopyOnWriteArrayList<String>()
+            val bundle =
+                object : RuntimeBundle {
+                    override val name: String = "ha-bundle"
+                    override val cacheInvalidatables: List<CacheInvalidatable> =
+                        listOf(CacheInvalidatable { events += "cache-invalidated" })
+                    override val leaderLifecycles: List<LeaderManagedLifecycle> =
+                        listOf(
+                            leaderManagedLifecycle(
+                                name = "ha-worker",
+                                start = { events += "leader-start" },
+                                stop = { events += "leader-stop" },
+                            ),
+                        )
+                    override val alwaysOnStartHooks: List<() -> Unit> = buildList { add { events += "always-start" } }
+                    override val alwaysOnShutdownTasks: List<NamedShutdownTask> =
+                        listOf(NamedShutdownTask("always-stop-task") { events += "always-stop" })
+                    override val scopeShutdownHooks: List<() -> Unit> = buildList { add { events += "scope-cancel" } }
+                    override val closeables: List<AutoCloseable> = listOf(AutoCloseable { events += "resource-close" })
+                }
+
+            val pgLeaderConfig =
+                AppConfig(
+                    server = ServerConfig("127.0.0.1", 0),
+                    database = DatabaseConfig.Postgres("jdbc:postgresql://localhost:5432/miru", "miru", "pw"),
+                    session = SessionConfig(),
+                    auth = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = "0123456789abcdef0123456789abcdef"),
+                    leaderElection = LeaderElectionConfig(enabled = true, retryIntervalSeconds = 1, healthCheckIntervalSeconds = 1),
+                )
+
+            // Disabled config returns null coordinator
+            createLeaderElectionCoordinator(
+                appConfig = pgLeaderConfig.copy(leaderElection = LeaderElectionConfig(enabled = false)),
+                bundles = listOf(bundle),
+                applicationProvider = { null },
+            ).shouldBeNull()
+
+            val lock = SingleNodeTestLeaderLock()
+            val coordinator =
+                createLeaderElectionCoordinator(
+                    appConfig = pgLeaderConfig,
+                    bundles = listOf(bundle),
+                    applicationProvider = { null },
+                    leaderLockFactory = { _, _ -> lock },
+                    onBeforeLeaderReady = { events += "before-leader-ready" },
+                ).shouldNotBeNull()
+
+            coordinator.start()
+            pollUntilCondition { coordinator.isLeader && "leader-start" in events }
+
+            // Startup-failure cleanup stops leader coordinator, runs always-on tasks, cancels scopes, and closes resources
+            cleanupOnStartupFailure(bundles = listOf(bundle), leaderElectionCoordinator = coordinator)
+
+            coordinator.isLeader.shouldBeFalse()
+            lock.releaseCalls.get() shouldBe 1
+            events shouldContainExactly
+                listOf(
+                    "before-leader-ready",
+                    "cache-invalidated",
+                    "leader-start",
+                    "cache-invalidated",
+                    "leader-stop",
+                    "always-stop",
+                    "scope-cancel",
+                    "resource-close",
+                )
+        }
+
+        test("createServerRuntime assembles all 5 domain bundles with PersistenceRuntime closed last and OIDC/Metrics hooks wired") {
+            val dir = Files.createTempDirectory("miru-runtime-bundles-test-")
+            try {
+                val dbPath = dir.resolve("bundles.db").toString()
+                val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+                val config =
+                    AppConfig(
+                        server = ServerConfig("127.0.0.1", 0),
+                        database = DatabaseConfig.Sqlite(dbPath),
+                        session = SessionConfig(),
+                        auth =
+                            AuthConfig(
+                                mode = AuthMode.OIDC,
+                                sessionSecret = "0123456789abcdef0123456789abcdef",
+                                oidc =
+                                    OidcConfig(
+                                        enabled = true,
+                                        issuerUrl = "https://idp.example.com",
+                                        clientId = "miru-client",
+                                        clientSecret = "miru-secret",
+                                        redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                                    ),
+                            ),
+                        metrics = MetricsConfig(enabled = true, host = "127.0.0.1", port = 0),
+                        tautulliImport = TautulliImportConfig(tmpDir = dir.resolve("staging").toString()),
+                    )
+
+                val runtime =
+                    createServerRuntime(
+                        appConfig = config,
+                        appVersion = "1.0.0-test",
+                        databaseHandle = handle,
+                    )
+
+                runtime.bundles.map { it.name } shouldContainExactly listOf("core", "auth", "analytics", "import", "persistence")
+                runtime.authRuntime.oidcClient.shouldNotBeNull()
+                runtime.authRuntime.oidcAuthService.shouldNotBeNull()
+                runtime.coreRuntime.metricsRuntime.shouldNotBeNull()
+                runtime.analyticsRuntime.historyQueryService shouldBe runtime.analyticsRuntime.services.history
+                runtime.analyticsRuntime.statsOverviewService shouldBe runtime.analyticsRuntime.services.statsOverview
+                runtime.analyticsRuntime.wrappedStatsService shouldBe runtime.analyticsRuntime.services.wrapped
+                runtime.importRuntime.adminImportRuntime.hasAnyRoutes.shouldBeTrue()
+
+                // Verify bundle-wide cache invalidation exercises all 5 bundles cleanly
+                invalidateRuntimeCaches(runtime.bundles)
+                runtime.persistenceRuntime.reconcileRollups("test-check")
+
+                // Exercise cleanupOnStartupFailure with full 5-bundle stack (single-node mode)
+                cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+    })

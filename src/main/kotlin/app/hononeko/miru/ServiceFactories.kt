@@ -2,6 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
@@ -98,6 +99,7 @@ internal fun createAnalyticsServices(
     personalHighlightsService: PersonalHighlightsService? = null,
     identityCache: MediaUserIdentityCache? = null,
     clock: () -> Long = System::currentTimeMillis,
+    readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
 ): AnalyticsServices =
     AnalyticsServices(
         history =
@@ -122,6 +124,7 @@ internal fun createAnalyticsServices(
                 watchedThresholdPercent = watchedThresholdPercent,
                 userPreferencesRepository = userPreferencesRepository,
                 transactionRunner = transactionRunner,
+                readBulkhead = readBulkhead,
             ),
         wrapped =
             WrappedStatsService(
@@ -134,6 +137,7 @@ internal fun createAnalyticsServices(
                 watchedThresholdPercent = watchedThresholdPercent,
                 userPreferencesRepository = userPreferencesRepository,
                 wrappedSnapshotRepository = wrappedSnapshotRepository,
+                readBulkhead = readBulkhead,
                 wrappedPatternsService =
                     wrappedPatternsService ?: WrappedPatternsService(
                         analyticsQueryRepository = analyticsQueryRepository,
@@ -143,6 +147,7 @@ internal fun createAnalyticsServices(
                         libraryRepository = libraryRepository,
                         clock = clock,
                         watchedThresholdPercent = watchedThresholdPercent,
+                        readBulkhead = readBulkhead,
                     ),
             ),
         personalHighlights =
@@ -154,6 +159,7 @@ internal fun createAnalyticsServices(
                 libraryRepository = libraryRepository,
                 clock = clock,
                 watchedThresholdPercent = watchedThresholdPercent,
+                readBulkhead = readBulkhead,
             ),
     )
 

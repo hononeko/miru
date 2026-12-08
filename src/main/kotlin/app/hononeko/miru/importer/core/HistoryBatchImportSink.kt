@@ -3,10 +3,12 @@ package app.hononeko.miru.importer.core
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.yield
 
 /**
  * Optional hook mapping a scoped `external_import_key` to a legacy Miru 1.x unscoped import key
@@ -125,8 +127,11 @@ class HistoryBatchImportSink(
                         if (filteredChunk.isEmpty()) {
                             0
                         } else {
-                            playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk).bind()
+                            withBackgroundWritePriority {
+                                playbackHistoryRepository.insertBatchIfAbsentByImportKey(filteredChunk)
+                            }.bind()
                         }
+                    yield()
                     BatchFlushDelta(
                         batchIndex = batchIndex,
                         batchSize = chunk.size,

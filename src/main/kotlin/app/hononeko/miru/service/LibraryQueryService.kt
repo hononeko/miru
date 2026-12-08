@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
@@ -90,6 +91,7 @@ class LibraryQueryService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val mediaServerRepository: MediaServerRepository? = null,
     private val statsCache: StatsResultCache? = null,
+    private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
 
@@ -373,7 +375,7 @@ class LibraryQueryService(
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             val cache = statsCache?.takeIf { it.enabled }
             if (cache == null) {
-                computeStorageRoi(principal, normalizedServerId, parsedRange).bind()
+                runGuardedStorageRoi { computeStorageRoi(principal, normalizedServerId, parsedRange) }.bind()
             } else {
                 val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs)
                 cache.getOrCompute(key, nowMs = nowMs) {
@@ -395,7 +397,9 @@ class LibraryQueryService(
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             val cache = statsCache?.takeIf { it.enabled }
             if (cache == null) {
-                StatsHttpResponse.Direct(computeStorageRoi(principal, normalizedServerId, parsedRange).bind())
+                StatsHttpResponse.Direct(
+                    runGuardedStorageRoi { computeStorageRoi(principal, normalizedServerId, parsedRange) }.bind(),
+                )
             } else {
                 val key = storageRoiCacheKey(cache.currentGeneration(), normalizedServerId, parsedRange, nowMs)
                 cache.getOrComputeEncoded(key, nowMs = nowMs) {
@@ -436,7 +440,7 @@ class LibraryQueryService(
             val generation = cache?.currentGeneration()
             val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
             if (cache == null || generation == null) {
-                computeSectionStorageRoi(section, parsedRange).bind()
+                runGuardedStorageRoi { computeSectionStorageRoi(section, parsedRange) }.bind()
             } else {
                 val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
                 cache.getOrCompute(key, nowMs = nowMs) {
@@ -460,7 +464,9 @@ class LibraryQueryService(
             val generation = cache?.currentGeneration()
             val section = resolveAccessibleSection(principal = principal, sectionId = sectionId, serverId = serverId).bind()
             if (cache == null || generation == null) {
-                StatsHttpResponse.Direct(computeSectionStorageRoi(section, parsedRange).bind())
+                StatsHttpResponse.Direct(
+                    runGuardedStorageRoi { computeSectionStorageRoi(section, parsedRange) }.bind(),
+                )
             } else {
                 val key = sectionStorageRoiCacheKey(generation, section, parsedRange, nowMs)
                 cache.getOrComputeEncoded(key, nowMs = nowMs) {
@@ -486,6 +492,10 @@ class LibraryQueryService(
             utcDay = if (parsedRange.fromMs == null) null else nowMs / MILLIS_PER_DAY,
             variant = section.sectionKey,
         )
+
+    private suspend fun <T> runGuardedStorageRoi(
+        compute: suspend () -> Either<MiruError, T>,
+    ): Either<MiruError, T> = readBulkhead?.withPermit("storage_roi", compute) ?: compute()
 
     private suspend fun computeStorageRoi(
         principal: MiruPrincipal,

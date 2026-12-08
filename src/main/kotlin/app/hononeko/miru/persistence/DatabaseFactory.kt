@@ -27,31 +27,41 @@ class DatabaseHandle(
     val dialect: DatabaseDialect,
     val readDataSource: HikariDataSource = dataSource,
     val readDatabase: Database = database,
+    val writeGate: SqliteWritePriorityGate? = if (dialect == DatabaseDialect.SQLITE) SqliteWritePriorityGate() else null,
 ) : AutoCloseable {
+    init {
+        if (writeGate != null) {
+            SqliteWriteGateRegistry.register(database, writeGate)
+        }
+    }
+
     /**
      * Runs SQLite's bounded `PRAGMA optimize(0x10002)` on the write connection so `sqlite_stat1`
      * stays accurate after startup/migrations or bulk imports. No-op for PostgreSQL.
      */
     suspend fun optimizeQueryPlanner(): Either<MiruError.PersistenceError, Unit> {
         if (dialect != DatabaseDialect.SQLITE) return Either.Right(Unit)
-        return withContext(Dispatchers.IO) {
-            Either
-                .catch {
-                    dataSource.connection.use { conn ->
-                        conn.createStatement().use { stmt ->
-                            stmt.execute("PRAGMA analysis_limit = $SQLITE_ANALYSIS_LIMIT")
-                            stmt.execute("PRAGMA optimize(0x10002)")
+        val runOptimize: suspend () -> Either<MiruError.PersistenceError, Unit> = {
+            withContext(Dispatchers.IO) {
+                Either
+                    .catch {
+                        dataSource.connection.use { conn ->
+                            conn.createStatement().use { stmt ->
+                                stmt.execute("PRAGMA analysis_limit = $SQLITE_ANALYSIS_LIMIT")
+                                stmt.execute("PRAGMA optimize(0x10002)")
+                            }
                         }
+                        Unit
+                    }.mapLeft { ex ->
+                        MiruError.PersistenceError(
+                            operation = "sqlite_optimize_planner",
+                            message = "Failed to optimize SQLite query planner: ${ex.message ?: ex.javaClass.simpleName}",
+                            cause = ex,
+                        )
                     }
-                    Unit
-                }.mapLeft { ex ->
-                    MiruError.PersistenceError(
-                        operation = "sqlite_optimize_planner",
-                        message = "Failed to optimize SQLite query planner: ${ex.message ?: ex.javaClass.simpleName}",
-                        cause = ex,
-                    )
-                }
+            }
         }
+        return writeGate?.withPermit(WritePriority.BACKGROUND) { runOptimize() } ?: runOptimize()
     }
 
     /**
@@ -60,26 +70,30 @@ class DatabaseHandle(
      */
     suspend fun checkpointWalPassive(): Either<MiruError.PersistenceError, Unit> {
         if (dialect != DatabaseDialect.SQLITE) return Either.Right(Unit)
-        return withContext(Dispatchers.IO) {
-            Either
-                .catch {
-                    dataSource.connection.use { conn ->
-                        conn.createStatement().use { stmt ->
-                            stmt.execute("PRAGMA wal_checkpoint(PASSIVE)")
+        val runCheckpoint: suspend () -> Either<MiruError.PersistenceError, Unit> = {
+            withContext(Dispatchers.IO) {
+                Either
+                    .catch {
+                        dataSource.connection.use { conn ->
+                            conn.createStatement().use { stmt ->
+                                stmt.execute("PRAGMA wal_checkpoint(PASSIVE)")
+                            }
                         }
+                        Unit
+                    }.mapLeft { ex ->
+                        MiruError.PersistenceError(
+                            operation = "sqlite_wal_checkpoint",
+                            message = "Failed to checkpoint SQLite WAL: ${ex.message ?: ex.javaClass.simpleName}",
+                            cause = ex,
+                        )
                     }
-                    Unit
-                }.mapLeft { ex ->
-                    MiruError.PersistenceError(
-                        operation = "sqlite_wal_checkpoint",
-                        message = "Failed to checkpoint SQLite WAL: ${ex.message ?: ex.javaClass.simpleName}",
-                        cause = ex,
-                    )
-                }
+            }
         }
+        return writeGate?.withPermit(WritePriority.BACKGROUND) { runCheckpoint() } ?: runCheckpoint()
     }
 
     override fun close() {
+        SqliteWriteGateRegistry.unregister(database)
         var firstError: Throwable? = null
         if (readDataSource !== dataSource) {
             try {
@@ -151,24 +165,36 @@ object DatabaseFactory {
             val result = flywayConfig.load().migrate()
 
             val database = Database.connect(datasource = dataSource)
-            val separateReadPool = config is DatabaseConfig.Sqlite && !isInMemorySqlite(config.path)
             val resolvedReadDataSource: HikariDataSource
             val resolvedReadDatabase: Database
-            if (separateReadPool) {
-                val reader = HikariDataSource(buildSqliteReadHikariConfig(config))
-                readDataSource = reader
-                resolvedReadDataSource = reader
-                resolvedReadDatabase = Database.connect(datasource = reader)
-            } else {
-                resolvedReadDataSource = dataSource
-                resolvedReadDatabase = database
+            when (config) {
+                is DatabaseConfig.Sqlite -> {
+                    if (!isInMemorySqlite(config.path)) {
+                        val reader = HikariDataSource(buildSqliteReadHikariConfig(config))
+                        readDataSource = reader
+                        resolvedReadDataSource = reader
+                        resolvedReadDatabase = Database.connect(datasource = reader)
+                    } else {
+                        resolvedReadDataSource = dataSource
+                        resolvedReadDatabase = database
+                    }
+                }
+
+                is DatabaseConfig.Postgres -> {
+                    val reader = HikariDataSource(buildPostgresReadHikariConfig(config))
+                    readDataSource = reader
+                    resolvedReadDataSource = reader
+                    resolvedReadDatabase = Database.connect(datasource = reader)
+                }
             }
 
             logger.info(
-                "Database initialized (dialect={}, migrationsExecuted={}, readPoolSize={})",
+                "Database initialized (dialect={}, migrationsExecuted={}, writePoolSize={}, readPoolSize={}, separateReadPool={})",
                 dialect,
                 result.migrationsExecuted,
-                if (separateReadPool) resolvedReadDataSource.maximumPoolSize else dataSource.maximumPoolSize,
+                dataSource.maximumPoolSize,
+                resolvedReadDataSource.maximumPoolSize,
+                resolvedReadDataSource !== dataSource,
             )
 
             Either.Right(
@@ -222,6 +248,8 @@ object DatabaseFactory {
             }
 
             is DatabaseConfig.Postgres -> {
+                require(config.maxPoolSize >= 1) { "PostgreSQL max pool size must be >= 1" }
+                require(config.statementTimeoutMs >= 0) { "PostgreSQL statement timeout must be >= 0" }
                 HikariConfig().apply {
                     poolName = "miru-postgres"
                     driverClassName = "org.postgresql.Driver"
@@ -229,10 +257,35 @@ object DatabaseFactory {
                     username = config.user
                     password = config.password
                     maximumPoolSize = config.maxPoolSize
+                    if (config.statementTimeoutMs > 0) {
+                        connectionInitSql = "SET statement_timeout = ${config.statementTimeoutMs}"
+                    }
                     addDataSourceProperty("reWriteBatchedInserts", "true")
                 }
             }
         }
+
+    internal fun buildPostgresReadHikariConfig(config: DatabaseConfig.Postgres): HikariConfig {
+        require(config.readMaxPoolSize >= 1) { "PostgreSQL read max pool size must be >= 1" }
+        require(config.readStatementTimeoutMs >= 0) { "PostgreSQL read statement timeout must be >= 0" }
+        val targetReadUrl = config.readUrl?.trim()?.takeIf { it.isNotEmpty() } ?: config.url
+        return HikariConfig().apply {
+            poolName = "miru-postgres-reader"
+            driverClassName = "org.postgresql.Driver"
+            jdbcUrl = targetReadUrl
+            username = config.user
+            password = config.password
+            maximumPoolSize = config.readMaxPoolSize
+            isReadOnly = true
+            connectionInitSql =
+                if (config.readStatementTimeoutMs > 0) {
+                    "SET default_transaction_read_only = on; SET statement_timeout = ${config.readStatementTimeoutMs}"
+                } else {
+                    "SET default_transaction_read_only = on"
+                }
+            addDataSourceProperty("reWriteBatchedInserts", "true")
+        }
+    }
 
     private fun buildSqliteReadHikariConfig(config: DatabaseConfig.Sqlite): HikariConfig =
         HikariConfig().apply {

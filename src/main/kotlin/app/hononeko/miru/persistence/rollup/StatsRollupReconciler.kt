@@ -3,7 +3,9 @@ package app.hononeko.miru.persistence.rollup
 import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.SqliteWriteGateRegistry
 import app.hononeko.miru.persistence.exposedQuery
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
@@ -82,48 +84,50 @@ internal suspend fun reconcileStatsRollupsChunked(
     interChunkDelayMs: Long = 0L,
     checkpointWal: (suspend () -> Unit)? = null,
 ): Either<MiruError.PersistenceError, RollupReconcileSummary> =
-    either {
-        val safeChunkSize = chunkSize.coerceAtLeast(1)
-        var attempt = 0
-        while (attempt < MAX_REBUILD_ATTEMPTS) {
-            attempt++
-            val startAction =
-                database
-                    .exposedQuery("playback_history_reconcile_begin") {
-                        beginOrResumeRollupRebuildInTransaction(nowMs)
-                    }.bind()
-            when (startAction) {
-                is RebuildStartAction.AlreadyInSync ->
-                    return@either RollupReconcileSummary(
-                        rebuilt = false,
-                        enrichmentUpdated = startAction.enrichmentUpdated,
-                    )
-                RebuildStartAction.StartedFresh,
-                RebuildStartAction.Resumed,
-                -> {
-                    val outcome =
-                        runRebuildChunks(
-                            database = database,
-                            nowMs = nowMs,
-                            chunkSize = safeChunkSize,
-                            interChunkDelayMs = interChunkDelayMs,
-                            resumed = startAction == RebuildStartAction.Resumed,
-                            checkpointWal = checkpointWal,
-                        ).bind()
-                    if (outcome != null) {
-                        return@either outcome
+    withBackgroundWritePriority {
+        either {
+            val safeChunkSize = chunkSize.coerceAtLeast(1)
+            var attempt = 0
+            while (attempt < MAX_REBUILD_ATTEMPTS) {
+                attempt++
+                val startAction =
+                    database
+                        .exposedQuery("playback_history_reconcile_begin") {
+                            beginOrResumeRollupRebuildInTransaction(nowMs)
+                        }.bind()
+                when (startAction) {
+                    is RebuildStartAction.AlreadyInSync ->
+                        return@either RollupReconcileSummary(
+                            rebuilt = false,
+                            enrichmentUpdated = startAction.enrichmentUpdated,
+                        )
+                    RebuildStartAction.StartedFresh,
+                    RebuildStartAction.Resumed,
+                    -> {
+                        val outcome =
+                            runRebuildChunks(
+                                database = database,
+                                nowMs = nowMs,
+                                chunkSize = safeChunkSize,
+                                interChunkDelayMs = interChunkDelayMs,
+                                resumed = startAction == RebuildStartAction.Resumed,
+                                checkpointWal = checkpointWal,
+                            ).bind()
+                        if (outcome != null) {
+                            return@either outcome
+                        }
                     }
                 }
             }
+            // Final deterministic fallback if concurrent mutations interrupted chunked retries
+            val rebuilt =
+                database
+                    .exposedQuery("playback_history_reconcile_fallback") {
+                        reconcileStatsRollupsInTransaction(nowMs)
+                    }.bind()
+            checkpointWal?.invoke()
+            RollupReconcileSummary(rebuilt = rebuilt)
         }
-        // Final deterministic fallback if concurrent mutations interrupted chunked retries
-        val rebuilt =
-            database
-                .exposedQuery("playback_history_reconcile_fallback") {
-                    reconcileStatsRollupsInTransaction(nowMs)
-                }.bind()
-        checkpointWal?.invoke()
-        RollupReconcileSummary(rebuilt = rebuilt)
     }
 
 @Suppress("LongParameterList")
@@ -151,6 +155,7 @@ private suspend fun runRebuildChunks(
                     if (chunksProcessed % WAL_CHECKPOINT_INTERVAL_CHUNKS == 0) {
                         checkpointWal?.invoke()
                     }
+                    SqliteWriteGateRegistry.forDatabase(database)?.yieldIfHighPriorityWaiting()
                     if (interChunkDelayMs > 0L) {
                         delay(interChunkDelayMs)
                     } else {

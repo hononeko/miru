@@ -49,10 +49,24 @@ sealed interface DatabaseConfig {
         val url: String,
         val user: String,
         val password: String,
-        val maxPoolSize: Int = 10,
+        val maxPoolSize: Int = DEFAULT_MAX_POOL_SIZE,
+        val readUrl: String? = null,
+        val readMaxPoolSize: Int = DEFAULT_READ_POOL_SIZE,
+        val statementTimeoutMs: Int = DEFAULT_STATEMENT_TIMEOUT_MS,
+        val readStatementTimeoutMs: Int = DEFAULT_READ_STATEMENT_TIMEOUT_MS,
     ) : DatabaseConfig {
         override fun toString(): String =
-            "Postgres(url=$url, user=$user, password=***, maxPoolSize=$maxPoolSize)"
+            "Postgres(url=$url, readUrl=$readUrl, user=$user, password=***, " +
+                "maxPoolSize=$maxPoolSize, readMaxPoolSize=$readMaxPoolSize, " +
+                "statementTimeoutMs=$statementTimeoutMs, readStatementTimeoutMs=$readStatementTimeoutMs)"
+
+        companion object {
+            const val DEFAULT_MAX_POOL_SIZE = 10
+            const val DEFAULT_READ_POOL_SIZE = 10
+            const val DEFAULT_STATEMENT_TIMEOUT_MS = 30_000
+            const val DEFAULT_READ_STATEMENT_TIMEOUT_MS = 60_000
+            const val MAX_STATEMENT_TIMEOUT_MS = 600_000
+        }
     }
 }
 
@@ -233,6 +247,20 @@ data class StatsCacheConfig(
     }
 }
 
+data class AnalyticsConfig(
+    val maxConcurrentReads: Int = DEFAULT_MAX_CONCURRENT_READS,
+    val readAcquireTimeoutMs: Long = DEFAULT_READ_ACQUIRE_TIMEOUT_MS,
+) {
+    companion object {
+        const val DEFAULT_MAX_CONCURRENT_READS = 4
+        const val MIN_MAX_CONCURRENT_READS = 1
+        const val MAX_MAX_CONCURRENT_READS = 64
+        const val DEFAULT_READ_ACQUIRE_TIMEOUT_MS = 5_000L
+        const val MIN_READ_ACQUIRE_TIMEOUT_MS = 0
+        const val MAX_READ_ACQUIRE_TIMEOUT_MS = 60_000
+    }
+}
+
 data class ArtworkCacheConfig(
     val maxMegabytes: Int = DEFAULT_MAX_MEGABYTES,
     val ttlSeconds: Int = DEFAULT_TTL_SECONDS,
@@ -297,6 +325,7 @@ data class AppConfig(
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
+    val analytics: AnalyticsConfig = AnalyticsConfig(),
     val artworkCache: ArtworkCacheConfig = ArtworkCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
@@ -490,6 +519,7 @@ object AppConfigLoader {
             val tautulliCompat = parseTautulliCompatConfig(get, errors)
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
+            val analytics = parseAnalyticsConfig(get, errors)
             val artworkCache = parseArtworkCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
@@ -513,6 +543,7 @@ object AppConfigLoader {
                 tautulliCompat = tautulliCompat,
                 metrics = metrics,
                 statsCache = statsCache,
+                analytics = analytics,
                 artworkCache = artworkCache,
                 tautulliImport = tautulliImport,
                 leaderElection = leaderElection,
@@ -619,13 +650,43 @@ object AppConfigLoader {
 
             "postgres", "postgresql" -> {
                 val url = get("DATABASE_URL", "miru.database.postgres.url", null).orEmpty()
+                val readUrl = get("DATABASE_READ_URL", "miru.database.postgres.readUrl", null)
                 val user = get("DATABASE_USER", "miru.database.postgres.user", null).orEmpty()
                 val password = get("DATABASE_PASSWORD", "miru.database.postgres.password", null).orEmpty()
-                val maxPoolRaw = get("DATABASE_MAX_POOL_SIZE", "miru.database.postgres.maxPoolSize", null) ?: "10"
+                val maxPoolRaw =
+                    get("DATABASE_MAX_POOL_SIZE", "miru.database.postgres.maxPoolSize", null)
+                        ?: DatabaseConfig.Postgres.DEFAULT_MAX_POOL_SIZE.toString()
                 val maxPool = maxPoolRaw.toIntOrNull()
+                val readMaxPoolRaw =
+                    get("DATABASE_READ_MAX_POOL_SIZE", "miru.database.postgres.readMaxPoolSize", null)
+                        ?: DatabaseConfig.Postgres.DEFAULT_READ_POOL_SIZE.toString()
+                val readMaxPool = readMaxPoolRaw.toIntOrNull()
+                val statementTimeoutMs =
+                    parseBoundedInt(
+                        envKey = "DATABASE_STATEMENT_TIMEOUT_MS",
+                        hoconPath = "miru.database.postgres.statementTimeoutMs",
+                        default = DatabaseConfig.Postgres.DEFAULT_STATEMENT_TIMEOUT_MS,
+                        min = 0,
+                        max = DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS,
+                        get = get,
+                        errors = errors,
+                    )
+                val readStatementTimeoutMs =
+                    parseBoundedInt(
+                        envKey = "DATABASE_READ_STATEMENT_TIMEOUT_MS",
+                        hoconPath = "miru.database.postgres.readStatementTimeoutMs",
+                        default = DatabaseConfig.Postgres.DEFAULT_READ_STATEMENT_TIMEOUT_MS,
+                        min = 0,
+                        max = DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS,
+                        get = get,
+                        errors = errors,
+                    )
 
                 if (url.isBlank() || !url.startsWith("jdbc:postgresql://")) {
                     errors["DATABASE_URL"] = "must be a valid jdbc:postgresql:// URL when DB_ENGINE=postgres"
+                }
+                if (readUrl != null && !readUrl.startsWith("jdbc:postgresql://")) {
+                    errors["DATABASE_READ_URL"] = "must be a valid jdbc:postgresql:// URL when set"
                 }
                 if (user.isBlank()) {
                     errors["DATABASE_USER"] = "is required when DB_ENGINE=postgres"
@@ -636,12 +697,19 @@ object AppConfigLoader {
                 if (maxPool == null || maxPool < 1) {
                     errors["DATABASE_MAX_POOL_SIZE"] = "must be an integer >= 1"
                 }
+                if (readMaxPool == null || readMaxPool < 1) {
+                    errors["DATABASE_READ_MAX_POOL_SIZE"] = "must be an integer >= 1"
+                }
 
                 DatabaseConfig.Postgres(
                     url = url,
                     user = user,
                     password = password,
-                    maxPoolSize = maxPool ?: 10,
+                    maxPoolSize = maxPool ?: DatabaseConfig.Postgres.DEFAULT_MAX_POOL_SIZE,
+                    readUrl = readUrl,
+                    readMaxPoolSize = readMaxPool ?: DatabaseConfig.Postgres.DEFAULT_READ_POOL_SIZE,
+                    statementTimeoutMs = statementTimeoutMs,
+                    readStatementTimeoutMs = readStatementTimeoutMs,
                 )
             }
 
@@ -734,6 +802,36 @@ object AppConfigLoader {
         return StatsCacheConfig(
             maxMegabytes = maxMegabytes ?: StatsCacheConfig.DEFAULT_MAX_MEGABYTES,
             ttlSeconds = ttlSeconds ?: StatsCacheConfig.DEFAULT_TTL_SECONDS,
+        )
+    }
+
+    private fun parseAnalyticsConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): AnalyticsConfig {
+        val maxConcurrentReads =
+            parseBoundedInt(
+                envKey = "ANALYTICS_MAX_CONCURRENT_READS",
+                hoconPath = "miru.analytics.maxConcurrentReads",
+                default = AnalyticsConfig.DEFAULT_MAX_CONCURRENT_READS,
+                min = AnalyticsConfig.MIN_MAX_CONCURRENT_READS,
+                max = AnalyticsConfig.MAX_MAX_CONCURRENT_READS,
+                get = get,
+                errors = errors,
+            )
+        val readAcquireTimeoutMs =
+            parseBoundedInt(
+                envKey = "ANALYTICS_READ_ACQUIRE_TIMEOUT_MS",
+                hoconPath = "miru.analytics.readAcquireTimeoutMs",
+                default = AnalyticsConfig.DEFAULT_READ_ACQUIRE_TIMEOUT_MS.toInt(),
+                min = AnalyticsConfig.MIN_READ_ACQUIRE_TIMEOUT_MS,
+                max = AnalyticsConfig.MAX_READ_ACQUIRE_TIMEOUT_MS,
+                get = get,
+                errors = errors,
+            ).toLong()
+        return AnalyticsConfig(
+            maxConcurrentReads = maxConcurrentReads,
+            readAcquireTimeoutMs = readAcquireTimeoutMs,
         )
     }
 

@@ -1,6 +1,7 @@
 package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.http.WrappedPatternDto
 import app.hononeko.miru.analytics.http.WrappedPatternMediaRefDto
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
@@ -145,6 +146,7 @@ class WrappedPatternsService(
     private val patternEngine: WrappedPatternEngine = WrappedPatternEngine(),
     private val clock: () -> Long = System::currentTimeMillis,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
+    private val readBulkhead: AnalyticsReadBulkhead? = null,
 ) {
     @Suppress("LongParameterList")
     internal suspend fun getOrComputePatterns(
@@ -154,7 +156,7 @@ class WrappedPatternsService(
         timeZone: ZoneId?,
         dailyBuckets: List<DailyUserRollupBucket> = emptyList(),
         forceRefresh: Boolean = false,
-    ): Either<MiruError.PersistenceError, List<StoredWrappedPattern>> =
+    ): Either<MiruError, List<StoredWrappedPattern>> =
         either {
             if (userIds.isEmpty()) return@either emptyList()
             val nowMs = clock()
@@ -176,85 +178,91 @@ class WrappedPatternsService(
                 }
             }
 
-            val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
-            val priorSummary =
-                if (plays.isNotEmpty()) {
-                    val orderedPlays = plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
-                    val candidateMovieKeys =
-                        aggregateCompletedTitles(
-                            orderedPlays = orderedPlays.filter { it.mediaType.equals("movie", ignoreCase = true) },
-                            isMovie = true,
-                            watchedThresholdPercent = watchedThresholdPercent,
-                        ).mapTo(HashSet()) { it.mediaKey }
-                    val candidateShowKeys =
-                        aggregateCompletedTitles(
-                            orderedPlays = orderedPlays.filter { it.mediaType.equals("episode", ignoreCase = true) },
-                            isMovie = false,
-                            watchedThresholdPercent = watchedThresholdPercent,
-                        ).mapTo(HashSet()) { it.mediaKey }
-                    analyticsQueryRepository
-                        .summarizePersonalPriorHistoryForPatterns(
-                            userIds = userIds,
-                            beforeMs = fromMs,
-                            timeZone = effectiveZone,
-                            candidateMovieKeys = candidateMovieKeys,
-                            candidateShowKeys = candidateShowKeys,
-                            includePriorGenresFromCache = libraryRepository != null,
-                        ).bind()
-                } else {
-                    null
-                }
-            val priorPlays =
-                if (plays.isNotEmpty() && priorSummary == null) {
-                    analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
-                } else {
-                    emptyList()
-                }
-            val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(plays)
-            val bulkDays =
-                if (candidateBuckets.isNotEmpty()) {
-                    analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
-                } else {
-                    emptySet()
-                }
+            val computeUncached: suspend () -> Either<MiruError, List<StoredWrappedPattern>> = {
+                either {
+                    val plays = analyticsQueryRepository.listPersonalPlaysForPatterns(userIds, fromMs, toMs).bind()
+                    val priorSummary =
+                        if (plays.isNotEmpty()) {
+                            val orderedPlays =
+                                plays.sortedWith(compareBy<PersonalPatternPlayRow> { it.stoppedAtMs }.thenBy { it.startedAtMs })
+                            val candidateMovieKeys =
+                                aggregateCompletedTitles(
+                                    orderedPlays = orderedPlays.filter { it.mediaType.equals("movie", ignoreCase = true) },
+                                    isMovie = true,
+                                    watchedThresholdPercent = watchedThresholdPercent,
+                                ).mapTo(HashSet()) { it.mediaKey }
+                            val candidateShowKeys =
+                                aggregateCompletedTitles(
+                                    orderedPlays = orderedPlays.filter { it.mediaType.equals("episode", ignoreCase = true) },
+                                    isMovie = false,
+                                    watchedThresholdPercent = watchedThresholdPercent,
+                                ).mapTo(HashSet()) { it.mediaKey }
+                            analyticsQueryRepository
+                                .summarizePersonalPriorHistoryForPatterns(
+                                    userIds = userIds,
+                                    beforeMs = fromMs,
+                                    timeZone = effectiveZone,
+                                    candidateMovieKeys = candidateMovieKeys,
+                                    candidateShowKeys = candidateShowKeys,
+                                    includePriorGenresFromCache = libraryRepository != null,
+                                ).bind()
+                        } else {
+                            null
+                        }
+                    val priorPlays =
+                        if (plays.isNotEmpty() && priorSummary == null) {
+                            analyticsQueryRepository.listPersonalPriorHistoryForPatterns(userIds, fromMs).bind()
+                        } else {
+                            emptyList()
+                        }
+                    val candidateBuckets = WrappedPatternEngine.candidateBulkImportDayBuckets(plays)
+                    val bulkDays =
+                        if (candidateBuckets.isNotEmpty()) {
+                            analyticsQueryRepository.findBulkImportedMovieDays(candidateBuckets).bind()
+                        } else {
+                            emptySet()
+                        }
 
-            val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, plays, priorPlays).bind()
+                    val enrichedMetadata = loadEnrichedMetadataForPlays(libraryRepository, plays, priorPlays).bind()
 
-            val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
-            val evaluated =
-                patternEngine.evaluate(
-                    WrappedPatternContext(
-                        year = year,
-                        timeZone = timeZone,
-                        plays = plays,
-                        priorPlays = priorPlays,
-                        priorSummary = priorSummary,
-                        dailyBuckets = dailyBuckets,
-                        bulkImportedDays = bulkDays,
-                        watchedThresholdPercent = watchedThresholdPercent,
-                        enrichedMetadata = enrichedMetadata,
-                        referenceDate = referenceDate,
-                    ),
-                )
-            val stored = evaluated.map { it.toStored() }
+                    val referenceDate = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
+                    val evaluated =
+                        patternEngine.evaluate(
+                            WrappedPatternContext(
+                                year = year,
+                                timeZone = timeZone,
+                                plays = plays,
+                                priorPlays = priorPlays,
+                                priorSummary = priorSummary,
+                                dailyBuckets = dailyBuckets,
+                                bulkImportedDays = bulkDays,
+                                watchedThresholdPercent = watchedThresholdPercent,
+                                enrichedMetadata = enrichedMetadata,
+                                referenceDate = referenceDate,
+                            ),
+                        )
+                    val stored = evaluated.map { it.toStored() }
 
-            if (wrappedSnapshotRepository != null) {
-                val payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload(patterns = stored))
-                wrappedSnapshotRepository
-                    .upsert(
-                        WrappedSnapshotRecord(
-                            viewerScopeKey = viewerScopeKey,
-                            utcYear = year,
-                            timeZoneId = tzKey,
-                            detectorVersion = CURRENT_DETECTOR_VERSION,
-                            payloadJson = payloadJson,
-                            computedAtMs = nowMs,
-                            sourcePlayCount = plays.size.toLong(),
-                            sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
-                        ),
-                    ).bind()
+                    if (wrappedSnapshotRepository != null) {
+                        val payloadJson = MiruJson.encodeToString(WrappedPatternsSnapshotPayload(patterns = stored))
+                        wrappedSnapshotRepository
+                            .upsert(
+                                WrappedSnapshotRecord(
+                                    viewerScopeKey = viewerScopeKey,
+                                    utcYear = year,
+                                    timeZoneId = tzKey,
+                                    detectorVersion = CURRENT_DETECTOR_VERSION,
+                                    payloadJson = payloadJson,
+                                    computedAtMs = nowMs,
+                                    sourcePlayCount = plays.size.toLong(),
+                                    sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
+                                ),
+                            ).bind()
+                    }
+                    stored
+                }
             }
-            stored
+            (readBulkhead?.withPermit("wrapped_patterns", computeUncached) ?: computeUncached()).bind()
         }
 
     /**

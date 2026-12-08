@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.model.MediaItemEnrichedMetadataRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -42,6 +43,7 @@ import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import kotlinx.coroutines.yield
 import app.hononeko.miru.logging.kv
 import org.slf4j.Logger
 import org.slf4j.LoggerFactory
@@ -145,7 +147,9 @@ class LibraryStatsCollector(
 
     suspend fun syncDeep(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
-            syncDeepLocked(sectionKeyFilter)
+            withBackgroundWritePriority {
+                syncDeepLocked(sectionKeyFilter)
+            }
         }
 
     /**
@@ -154,13 +158,15 @@ class LibraryStatsCollector(
      */
     suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> =
         syncMutex.withLock {
-            either {
-                val serverId = serverIdProvider().bind()
-                val pendingCount = libraryRepository.countItemsNeedingMetadataEnrichment(serverId).bind()
-                if (pendingCount <= 0L) {
-                    null
-                } else {
-                    syncDeepLocked(sectionKeyFilter = null).bind()
+            withBackgroundWritePriority {
+                either {
+                    val serverId = serverIdProvider().bind()
+                    val pendingCount = libraryRepository.countItemsNeedingMetadataEnrichment(serverId).bind()
+                    if (pendingCount <= 0L) {
+                        null
+                    } else {
+                        syncDeepLocked(sectionKeyFilter = null).bind()
+                    }
                 }
             }
         }
@@ -561,6 +567,7 @@ class LibraryStatsCollector(
                     }
                     libraryRepository.upsertMediaItems(uniquePageItems.map { it.second }).bind()
                     itemsSynced += uniquePageItems.size
+                    yield()
                 }
 
                 val nextStart = start + items.size
@@ -735,6 +742,7 @@ class LibraryStatsCollector(
                 if (pageItems.isNotEmpty()) {
                     libraryRepository.upsertMediaItems(pageItems).bind()
                     itemsSynced += pageItems.size
+                    yield()
                 }
 
                 val nextStart = start + items.size

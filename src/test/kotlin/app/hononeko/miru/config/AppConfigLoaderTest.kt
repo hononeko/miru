@@ -46,6 +46,35 @@ class AppConfigLoaderTest :
                     Bound("METRICS_PORT", listOf("1", "65535"), listOf("0", "65536")),
                     Bound("SQLITE_READ_POOL_SIZE", listOf("1"), listOf("0", "-1")),
                     Bound("DATABASE_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
+                    Bound("DATABASE_READ_MAX_POOL_SIZE", listOf("1"), listOf("0", "-1"), with = postgres),
+                    Bound(
+                        "DATABASE_STATEMENT_TIMEOUT_MS",
+                        listOf("0", "${DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS}"),
+                        listOf("-1", "${DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS + 1}", "fast"),
+                        with = postgres,
+                    ),
+                    Bound(
+                        "DATABASE_READ_STATEMENT_TIMEOUT_MS",
+                        listOf("0", "${DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS}"),
+                        listOf("-1", "${DatabaseConfig.Postgres.MAX_STATEMENT_TIMEOUT_MS + 1}", "slow"),
+                        with = postgres,
+                    ),
+                    Bound(
+                        "ANALYTICS_MAX_CONCURRENT_READS",
+                        listOf(
+                            "${AnalyticsConfig.MIN_MAX_CONCURRENT_READS}",
+                            "${AnalyticsConfig.MAX_MAX_CONCURRENT_READS}",
+                        ),
+                        listOf("0", "-1", "${AnalyticsConfig.MAX_MAX_CONCURRENT_READS + 1}", "many"),
+                    ),
+                    Bound(
+                        "ANALYTICS_READ_ACQUIRE_TIMEOUT_MS",
+                        listOf(
+                            "${AnalyticsConfig.MIN_READ_ACQUIRE_TIMEOUT_MS}",
+                            "${AnalyticsConfig.MAX_READ_ACQUIRE_TIMEOUT_MS}",
+                        ),
+                        listOf("-1", "${AnalyticsConfig.MAX_READ_ACQUIRE_TIMEOUT_MS + 1}", "soon"),
+                    ),
                     Bound("MEDIA_SERVERS_POLL_INTERVAL_SECONDS", listOf("5", "${Int.MAX_VALUE}"), listOf("4", "0", "2147483648")),
                     Bound(
                         "MEDIA_SERVERS_REQUEST_TIMEOUT_SECONDS",
@@ -910,6 +939,55 @@ class AppConfigLoaderTest :
                     .load(env = baseSqliteEnv(mapOf("SQLITE_READ_POOL_SIZE" to "abc")))
                     .shouldBeLeft()
             nonNumericPool.fieldErrors shouldContainKey "SQLITE_READ_POOL_SIZE"
+        }
+
+        test("loads and validates PostgreSQL read pool URL, pool sizing, timeouts, and analytics bulkhead settings") {
+            val loaded =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "DB_ENGINE" to "postgres",
+                                    "DATABASE_URL" to "jdbc:postgresql://primary:5432/miru",
+                                    "DATABASE_READ_URL" to "jdbc:postgresql://replica:5432/miru",
+                                    "DATABASE_USER" to "miru",
+                                    "DATABASE_PASSWORD" to "secret-pg-pw",
+                                    "DATABASE_MAX_POOL_SIZE" to "8",
+                                    "DATABASE_READ_MAX_POOL_SIZE" to "12",
+                                    "DATABASE_STATEMENT_TIMEOUT_MS" to "15000",
+                                    "DATABASE_READ_STATEMENT_TIMEOUT_MS" to "45000",
+                                    "ANALYTICS_MAX_CONCURRENT_READS" to "6",
+                                    "ANALYTICS_READ_ACQUIRE_TIMEOUT_MS" to "2500",
+                                ),
+                            ),
+                    ).shouldBeRight()
+            val pg = loaded.database.shouldBeInstanceOf<DatabaseConfig.Postgres>()
+            pg.url shouldBe "jdbc:postgresql://primary:5432/miru"
+            pg.readUrl shouldBe "jdbc:postgresql://replica:5432/miru"
+            pg.maxPoolSize shouldBe 8
+            pg.readMaxPoolSize shouldBe 12
+            pg.statementTimeoutMs shouldBe 15_000
+            pg.readStatementTimeoutMs shouldBe 45_000
+            pg.toString() shouldNotContain "secret-pg-pw"
+            loaded.analytics.maxConcurrentReads shouldBe 6
+            loaded.analytics.readAcquireTimeoutMs shouldBe 2_500L
+
+            val badReadUrl =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "DB_ENGINE" to "postgres",
+                                    "DATABASE_URL" to "jdbc:postgresql://primary:5432/miru",
+                                    "DATABASE_READ_URL" to "http://not-postgres:5432/miru",
+                                    "DATABASE_USER" to "miru",
+                                    "DATABASE_PASSWORD" to "secret-pg-pw",
+                                ),
+                            ),
+                    ).shouldBeLeft()
+            badReadUrl.fieldErrors shouldContainKey "DATABASE_READ_URL"
         }
 
         test("loads TautulliImportConfig from env and HOCON with defaults") {

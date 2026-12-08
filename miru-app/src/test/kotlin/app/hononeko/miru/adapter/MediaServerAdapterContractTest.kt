@@ -140,7 +140,7 @@ private object PlexContractHarness : MediaServerAdapterContractSpec.Harness {
 
             "/api/servers/plex-mid-contract/shared_servers" ->
                 respond(
-                    """<MediaContainer><SharedServer userID="2002" allLibraries="0">""" +
+                    """<MediaContainer><SharedServer userID="2002" allLibraries="0" owned="1">""" +
                         """<Section key="1" shared="1"/><Section key="2" shared="0"/></SharedServer></MediaContainer>""",
                     headers = xmlHeaders(),
                 )

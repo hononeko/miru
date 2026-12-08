@@ -1016,10 +1016,16 @@ class StatsResultCacheTest :
             }
         }
 
-        test("invalidateLibraries handles empty and multi-server batches cleanly") {
-            val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-            try {
-                val cache = StatsResultCache(staleWhileRevalidateMs = 0L, refreshScope = externalScope)
+        test("invalidateLibraries handles empty and multi-server batches and hard-evicts StorageRoi even with SWR enabled") {
+            runTest {
+                val now = AtomicLong(0L)
+                val cache =
+                    StatsResultCache(
+                        ttlMs = 10_000L,
+                        staleWhileRevalidateMs = 30_000L,
+                        refreshScope = backgroundScope,
+                        clock = now::get,
+                    )
                 val genBefore = cache.currentGeneration()
                 cache.invalidateLibraries(emptySet())
                 cache.currentGeneration() shouldBe genBefore
@@ -1031,12 +1037,34 @@ class StatsResultCacheTest :
                 cache.getOrCompute(srv2, nowMs = 0L) { Either.Right(libraryRoi(2L)) }.shouldBeRight()
                 cache.getOrCompute(srv3, nowMs = 0L) { Either.Right(libraryRoi(3L)) }.shouldBeRight()
 
-                cache.invalidateLibraries(setOf("srv-1", "srv-2"))
+                // Library sync hard-evicts affected StorageRoi immediately even when SWR is enabled
+                cache.invalidateLibraries(setOf("srv-1", "srv-2"), nowMs = 1_000L)
                 cache.currentGeneration() shouldBe genBefore + 1L
                 cache.entryCount() shouldBe 1
-                cache.getOrCompute(srv3.copy(generation = cache.currentGeneration()), nowMs = 0L) {
+                cache.getOrCompute(srv1.copy(generation = cache.currentGeneration()), nowMs = 1_000L) {
+                    Either.Right(libraryRoi(10L))
+                }.shouldBeRight().playCount shouldBe 10L
+                cache.getOrCompute(srv3.copy(generation = cache.currentGeneration()), nowMs = 1_000L) {
                     error("srv-3 should stay cached")
                 }.shouldBeRight().playCount shouldBe 3L
+
+                // StorageRoi still serves stale-while-revalidate on TTL expiry
+                now.set(12_000L)
+                val computes = AtomicInteger()
+                cache.getOrCompute(srv3.copy(generation = cache.currentGeneration()), nowMs = 12_000L) {
+                    computes.incrementAndGet()
+                    Either.Right(libraryRoi(30L))
+                }.shouldBeRight().playCount shouldBe 3L
+                testScheduler.runCurrent()
+                computes.get() shouldBe 1
+                cache.getOrCompute(srv3.copy(generation = cache.currentGeneration()), nowMs = 12_500L) {
+                    error("should serve TTL-refreshed StorageRoi")
+                }.shouldBeRight().playCount shouldBe 30L
+            }
+
+            val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val cache = StatsResultCache(staleWhileRevalidateMs = 0L, refreshScope = externalScope)
                 cache.close()
                 // External scope is NOT cancelled by cache.close()
                 externalScope.isActive.shouldBeTrue()

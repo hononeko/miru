@@ -429,10 +429,12 @@ class StatsResultCache(
     }
 
     /**
-     * Scoped invalidation for a library sync affecting [serverId].
+     * Immediate hard scoped invalidation for a library sync affecting [serverId].
      *
-     * Targets only library-backed (`StorageRoi`) entries for [serverId] (or cross-server `serverId == null`
-     * aggregates), leaving playback-backed stats and other servers' `StorageRoi` entries warm.
+     * Hard-evicts matching library-backed (`StorageRoi`) entries for [serverId] (and cross-server
+     * `serverId == null` aggregates) so explicit/scheduled library syncs immediately expose updated
+     * footprints and quality tiers, while leaving playback-backed stats and other servers' `StorageRoi`
+     * entries warm. `StorageRoi` entries still use SWR on TTL expiry.
      */
     fun invalidateLibrary(
         serverId: String?,
@@ -441,12 +443,12 @@ class StatsResultCache(
         val targets = serverId?.let(::setOf)
         applyScopedInvalidation(
             scope = InvalidationScope.Library(serverIds = targets),
-            hard = false,
+            hard = true,
             nowMs = nowMs,
         )
     }
 
-    /** Scoped invalidation for a library sync batch spanning [serverIds]. */
+    /** Immediate hard scoped invalidation for a library sync batch spanning [serverIds]. */
     fun invalidateLibraries(
         serverIds: Set<String>,
         nowMs: Long = currentTimeMs(),
@@ -454,7 +456,7 @@ class StatsResultCache(
         if (serverIds.isEmpty()) return
         applyScopedInvalidation(
             scope = InvalidationScope.Library(serverIds = serverIds),
-            hard = false,
+            hard = true,
             nowMs = nowMs,
         )
     }

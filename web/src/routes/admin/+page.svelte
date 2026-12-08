@@ -285,12 +285,12 @@
 		}
 	}));
 
-	const adminServersQuery = createMiruQuery<AdminServersResponse | null>(() => ({
+	const adminServersQuery = createMiruQuery<AdminServersResponse>(() => ({
 		key: queryKeys.adminServers(),
 		enabled: !legacyAccountsRedirect,
 		fallbackError: 'Failed to load media servers',
 		fetcher: (signal) =>
-			api.GET('/api/v1/admin/servers', { signal }).then((res) => res.data ?? null)
+			api.GET('/api/v1/admin/servers', { signal }).then(unwrap)
 	}));
 
 	const auditQuery = createMiruQuery<AdminAuditSnapshot>(() => {
@@ -376,6 +376,7 @@
 	const adminServersResponse = $derived(adminServersQuery.data ?? null);
 	const adminServers = $derived(adminServersResponse?.servers ?? []);
 	const adminServersLoading = $derived(adminServersQuery.loading);
+	const adminServersError = $derived(adminServersQuery.error);
 	let lastLiveServerSyncSignature = '';
 
 	$effect(() => {
@@ -835,14 +836,22 @@
 	}
 
 	function websocketReadinessBadge(server: AdminServerStatusDto): {
-		tone: 'success' | 'warning' | 'danger' | 'neutral';
+		tone: 'success' | 'warning' | 'danger' | 'cyan' | 'neutral';
 		label: string;
 	} {
 		if (!server.configured) return { tone: 'neutral', label: 'WS off' };
 		if (!server.websocketEnabled) return { tone: 'neutral', label: 'Polling only' };
 		const st = server.websocketState.toUpperCase();
 		if (st === 'CONNECTED') return { tone: 'success', label: 'WS connected' };
-		if (st === 'CONNECTING' || st === 'RECONNECTING') return { tone: 'warning', label: `WS ${st.toLowerCase()}` };
+		if (st === 'CONNECTING' || st === 'RECONNECTING') {
+			const isInitialOrHealthyHandshake =
+				(!server.reachable && server.lastCheckedAtMs == null) ||
+				(server.reachable && st === 'CONNECTING');
+			return {
+				tone: isInitialOrHealthyHandshake ? 'cyan' : 'warning',
+				label: `WS ${st.toLowerCase()}`
+			};
+		}
 		if (st === 'BACKOFF') return { tone: 'danger', label: 'WS backoff' };
 		return { tone: 'neutral', label: `WS ${st.toLowerCase()}` };
 	}
@@ -877,7 +886,9 @@
 				label: server.reachable
 					? 'Connecting realtime socket…'
 					: server.statusMessage?.trim() || 'Attempting to reconnect…',
-				ariaLabel: `Connecting to ${server.name}`,
+				ariaLabel: server.reachable
+					? `Connecting realtime socket to ${server.name}`
+					: `Reconnecting to ${server.name}`,
 				barTone: server.reachable ? 'cyan' : 'warning'
 			};
 		}
@@ -1192,23 +1203,54 @@
 							<Tag tone={atServerLimit ? 'warning' : 'neutral'} mono>
 								{activeServerCount}/{maxServers} active
 							</Tag>
+						{:else if adminServersLoading}
+							<span
+								aria-hidden="true"
+								class="inline-block h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"
+							></span>
 						{/if}
 					</div>
 					<Button
 						variant="primary"
 						size="sm"
-						disabled={!encryptionKeyConfigured || atServerLimit}
-						title={!encryptionKeyConfigured
-							? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
-							: atServerLimit
-								? `Miru monitors up to ${maxServers} servers`
-								: undefined}
+						disabled={!adminServersResponse || !encryptionKeyConfigured || atServerLimit}
+						title={adminServersLoading
+							? 'Loading media server configuration'
+							: !adminServersResponse
+								? 'Media server configuration unavailable'
+								: !encryptionKeyConfigured
+									? 'MIRU_ENCRYPTION_KEY must be configured (>= 32 characters)'
+									: atServerLimit
+										? `Miru monitors up to ${maxServers} servers`
+										: undefined}
 						onclick={() => openAddServerModal()}
 					>
 						<Plus class="h-3.5 w-3.5" />
 						Add server
 					</Button>
 				</div>
+
+				{#if adminServersError && adminServers.length > 0}
+					<div
+						role="alert"
+						data-testid="admin-servers-error"
+						class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+					>
+						<div class="flex min-w-0 items-start gap-2">
+							<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0" />
+							<p class="min-w-0 leading-relaxed break-words">{adminServersError}</p>
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={adminServersQuery.fetching}
+							onclick={() => void adminServersQuery.refetch()}
+						>
+							<RefreshCw class={cn('h-3.5 w-3.5', adminServersQuery.fetching && 'animate-spin')} />
+							Retry
+						</Button>
+					</div>
+				{/if}
 
 				{#if serverNotice}
 					<div
@@ -1363,24 +1405,28 @@
 									{#if connectingState}
 										<div
 											data-testid="server-connecting-indicator"
-											class="mt-2 flex flex-col gap-1.5"
+											class="mt-2.5 flex flex-col gap-1.5"
 										>
-											<p class="text-xs text-fg-secondary">{connectingState.label}</p>
+											<p class="text-xs leading-snug text-pretty break-words text-fg-secondary">
+												{connectingState.label}
+											</p>
 											<div
 												role="progressbar"
 												aria-label={connectingState.ariaLabel}
-												class="relative h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-subtle"
+												class="relative h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-elevated ring-1 ring-inset ring-border/70"
 											>
 												<div
 													class={cn(
-														'h-full w-2/5 rounded-full animate-indeterminate motion-reduce:w-full motion-reduce:opacity-60',
+														'h-full w-2/5 rounded-full animate-indeterminate motion-reduce:w-full motion-reduce:opacity-65',
 														connectingState.barTone === 'warning' ? 'bg-warning' : 'bg-cyan'
 													)}
 												></div>
 											</div>
 										</div>
 									{:else if srv.statusMessage && !srv.reachable}
-										<p class="mt-1 text-xs text-fg-secondary">{srv.statusMessage}</p>
+										<p class="mt-1.5 text-xs leading-snug text-pretty break-words text-fg-secondary">
+											{srv.statusMessage}
+										</p>
 									{/if}
 								</div>
 								<div class="flex shrink-0 items-center gap-1.5">
@@ -1476,39 +1522,69 @@
 						role="status"
 						aria-busy="true"
 						data-testid="admin-servers-skeleton"
-						class="divide-y divide-border"
 					>
 						<span class="sr-only">Checking media server connections…</span>
-						{#each Array.from({ length: skeletonRowCount }, (_, idx) => idx) as idx (idx)}
-							{@const nameWidthClass = idx % 3 === 0 ? 'w-28' : idx % 3 === 1 ? 'w-36' : 'w-24'}
-							{@const urlWidthClass = idx % 3 === 0 ? 'w-60' : idx % 3 === 1 ? 'w-44' : 'w-52'}
+						<div
+							aria-hidden="true"
+							class="relative h-0.5 w-full overflow-hidden bg-elevated"
+						>
 							<div
-								aria-hidden="true"
-								data-testid="admin-server-skeleton-row"
-								class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
-							>
-								<div class="min-w-0 flex-1">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<div class={cn('h-4 animate-pulse rounded bg-subtle motion-reduce:animate-none', nameWidthClass)}></div>
-										<div class="h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
-										<div class="h-5 w-14 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
-										<div class="h-5 w-20 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
-										<div class="h-5 w-24 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
+								class="h-full w-2/5 rounded-full bg-cyan/80 animate-indeterminate motion-reduce:w-full motion-reduce:opacity-55"
+							></div>
+						</div>
+						<div class="divide-y divide-border" aria-hidden="true">
+							{#each Array.from({ length: skeletonRowCount }, (_, idx) => idx) as idx (idx)}
+								{@const nameWidthClass = idx % 3 === 0 ? 'w-28' : idx % 3 === 1 ? 'w-36' : 'w-24'}
+								{@const slugWidthClass = idx % 3 === 0 ? 'w-20' : idx % 3 === 1 ? 'w-16' : 'w-24'}
+								{@const urlWidthClass = idx % 3 === 0 ? 'w-60' : idx % 3 === 1 ? 'w-44' : 'w-52'}
+								<div
+									data-testid="admin-server-skeleton-row"
+									class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+								>
+									<div class="min-w-0 flex-1 space-y-2">
+										<div class="flex flex-wrap items-center gap-1.5">
+											<div class={cn('h-4 animate-pulse rounded bg-subtle motion-reduce:animate-none', nameWidthClass)}></div>
+											<div class={cn('h-5 animate-pulse rounded-md bg-elevated motion-reduce:animate-none', slugWidthClass)}></div>
+											<div class="h-5 w-14 animate-pulse rounded-md bg-elevated motion-reduce:animate-none"></div>
+											<div class="h-5 w-20 animate-pulse rounded-full bg-subtle/80 motion-reduce:animate-none"></div>
+											<div class="h-5 w-24 animate-pulse rounded-full bg-subtle/80 motion-reduce:animate-none"></div>
+										</div>
+										<div class={cn('h-3.5 max-w-full animate-pulse rounded bg-elevated/90 motion-reduce:animate-none', urlWidthClass)}></div>
 									</div>
-									<div class={cn('mt-2 h-3.5 max-w-full animate-pulse rounded bg-subtle/80 motion-reduce:animate-none', urlWidthClass)}></div>
-									<div class="mt-2.5 h-1.5 w-full max-w-xs overflow-hidden rounded-full bg-subtle">
-										<div
-											class="h-full w-2/5 rounded-full bg-cyan/80 animate-indeterminate motion-reduce:w-full motion-reduce:opacity-60"
-											style:animation-delay={`${idx * 180}ms`}
-										></div>
+									<div class="flex shrink-0 items-center gap-1.5">
+										<div class="h-8 w-28 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+										<div class="h-8 w-8 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
 									</div>
 								</div>
-								<div class="flex shrink-0 items-center gap-1.5">
-									<div class="h-8 w-28 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
-									<div class="h-8 w-8 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
-								</div>
+							{/each}
+						</div>
+					</div>
+				{:else if adminServersError}
+					<div
+						role="alert"
+						data-testid="admin-servers-error"
+						class="flex flex-col items-start justify-between gap-3 px-4 py-4 sm:flex-row sm:items-center"
+					>
+						<div class="flex min-w-0 items-start gap-2.5">
+							<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0 text-danger" />
+							<div class="min-w-0">
+								<p class="font-heading text-sm font-semibold text-fg-primary">
+									Unable to load media servers
+								</p>
+								<p class="mt-0.5 text-xs leading-relaxed text-pretty break-words text-fg-secondary">
+									{adminServersError}
+								</p>
 							</div>
-						{/each}
+						</div>
+						<Button
+							variant="outline"
+							size="sm"
+							disabled={adminServersQuery.fetching}
+							onclick={() => void adminServersQuery.refetch()}
+						>
+							<RefreshCw class={cn('h-3.5 w-3.5', adminServersQuery.fetching && 'animate-spin')} />
+							Retry
+						</Button>
 					</div>
 				{/if}
 			</section>

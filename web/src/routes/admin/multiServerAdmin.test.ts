@@ -304,7 +304,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		}) as never);
 
 		render(AdminPage);
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Add server' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
 
 		const dialog = await waitFor(() => screen.getByRole('dialog'));
@@ -729,6 +729,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(screen.getByTestId('admin-servers-skeleton')).toBeTruthy();
 		expect(screen.getAllByTestId('admin-server-skeleton-row')).toHaveLength(2);
 		expect(screen.getByText('Checking media server connections…')).toBeTruthy();
+		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
 
 		resolveServers({
 			data: {
@@ -743,6 +744,42 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
 		expect(screen.queryByTestId('admin-servers-skeleton')).toBeNull();
 		expect(screen.queryByTestId('server-connecting-indicator')).toBeNull();
+		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(false);
+	});
+
+	it('surfaces an inline error with Retry when /api/v1/admin/servers fails and recovers on retry', async () => {
+		const harness = setupAdminHarness({
+			servers: [makeServer({ id: 'srv-1', name: 'Home Plex' })]
+		});
+		let shouldFail = true;
+		const baseImpl = harness.getSpy.getMockImplementation() as (url: string, opts?: unknown) => unknown;
+		harness.getSpy.mockImplementation(((url: string, opts?: unknown) => {
+			if (url === '/api/v1/admin/servers' && shouldFail) {
+				shouldFail = false;
+				return Promise.resolve({
+					error: {
+						type: 'about:blank',
+						title: 'Service Unavailable',
+						status: 503,
+						detail: 'Server status registry temporarily unavailable.'
+					},
+					response: new Response(null, { status: 503 })
+				});
+			}
+			return baseImpl(url, opts);
+		}) as never);
+
+		render(AdminPage);
+
+		const errorBox = await waitFor(() => screen.getByTestId('admin-servers-error'));
+		expect(errorBox.getAttribute('role')).toBe('alert');
+		expect(errorBox.textContent).toContain('Server status registry temporarily unavailable.');
+		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
+
+		await fireEvent.click(within(errorBox).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
+		expect(screen.queryByTestId('admin-servers-error')).toBeNull();
+		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it('shows per-server progress bar while checking or reconnecting and clears when SSE marks it connected', async () => {
@@ -765,7 +802,18 @@ describe('Admin multi-server management (MRU-62)', () => {
 			websocketState: 'CONNECTING',
 			tautulliBasePath: null
 		});
-		const harness = setupAdminHarness({ servers: [healthyServer, checkingServer] });
+		const reconnectingServer = makeServer({
+			id: 'srv-jf-1',
+			slug: 'jf-studio',
+			name: 'Studio Jellyfin',
+			serverType: 'jellyfin',
+			reachable: false,
+			lastCheckedAtMs: 1_700_000_000_000,
+			statusMessage: 'Jellyfin health check timed out',
+			websocketState: 'RECONNECTING',
+			tautulliBasePath: null
+		});
+		const harness = setupAdminHarness({ servers: [healthyServer, checkingServer, reconnectingServer] });
 
 		render(AdminPage);
 
@@ -773,13 +821,24 @@ describe('Admin multi-server management (MRU-62)', () => {
 		const rows = screen.getAllByTestId('admin-server-row');
 		const plexRow = rows.find((row) => row.getAttribute('data-server-id') === 'srv-plex-1')!;
 		const siloRow = rows.find((row) => row.getAttribute('data-server-id') === 'srv-silo-1')!;
+		const jfRow = rows.find((row) => row.getAttribute('data-server-id') === 'srv-jf-1')!;
 
-		// Healthy row stays calm with no progress bar; checking row shows its own indeterminate bar
+		// Healthy row stays calm with no progress bar
 		expect(within(plexRow).queryByRole('progressbar')).toBeNull();
+
+		// Initial checking row harmonizes Checking… + WS connecting in calm cyan tone
 		expect(within(siloRow).getByText('Checking…')).toBeTruthy();
+		expect(within(siloRow).getByText('WS connecting').className).toContain('bg-cyan-soft');
 		expect(within(siloRow).getByText('Checking connectivity…')).toBeTruthy();
 		expect(
 			within(siloRow).getByRole('progressbar', { name: 'Checking connection to Home Silo' })
+		).toBeTruthy();
+
+		// Previously checked unreachable server uses warning tone for WS reconnecting
+		expect(within(jfRow).getByText('Unreachable')).toBeTruthy();
+		expect(within(jfRow).getByText('WS reconnecting').className).toContain('bg-warning-soft');
+		expect(
+			within(jfRow).getByRole('progressbar', { name: 'Reconnecting to Studio Jellyfin' })
 		).toBeTruthy();
 
 		// Simulate background probe finishing on backend and pushing live SSE update to serversStore
@@ -795,7 +854,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 				statusMessage: null,
 				websocketState: 'CONNECTED',
 				tautulliBasePath: null
-			})
+			}),
+			reconnectingServer
 		]);
 		serversStore.applyServers([
 			{
@@ -818,6 +878,17 @@ describe('Admin multi-server management (MRU-62)', () => {
 				reachable: true,
 				websocketEnabled: true,
 				websocketState: 'CONNECTED',
+				externalUrl: null
+			},
+			{
+				id: 'srv-jf-1',
+				slug: 'jf-studio',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: false,
+				websocketEnabled: true,
+				websocketState: 'RECONNECTING',
 				externalUrl: null
 			}
 		]);

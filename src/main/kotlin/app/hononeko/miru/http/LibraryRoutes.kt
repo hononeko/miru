@@ -202,7 +202,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/{id}/storage-roi") {
@@ -219,7 +219,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondCachedStats(result)
+        call.respondCachedStats(result) { it.toResponse() }
     }
 
     get("/{id}/stale") {

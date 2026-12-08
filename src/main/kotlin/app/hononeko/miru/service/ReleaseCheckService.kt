@@ -1,9 +1,7 @@
 package app.hononeko.miru.service
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ReleaseInfoDto
-import app.hononeko.miru.http.SystemUpdateStatusResponse
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.repository.ReleaseCheckStateRepository
 import arrow.core.Either
@@ -159,6 +157,22 @@ private data class GitHubLatestReleaseDto(
     val prerelease: Boolean = false,
 )
 
+data class ReleaseInfo(
+    val version: String,
+    val tagName: String,
+    val name: String,
+    val body: String,
+    val htmlUrl: String,
+    val publishedAtMs: Long? = null,
+)
+
+data class SystemUpdateStatus(
+    val currentVersion: String,
+    val updateAvailable: Boolean,
+    val latestRelease: ReleaseInfo? = null,
+    val checkedAtMs: Long? = null,
+)
+
 class ReleaseCheckService(
     private val currentVersion: String,
     private val enabled: Boolean,
@@ -179,10 +193,10 @@ class ReleaseCheckService(
      * Serves the latest leader-checked release status from persistence (or in-memory fallback)
      * without making outbound GitHub HTTP calls during admin page loads.
      */
-    suspend fun getUpdateStatus(): Either<MiruError, SystemUpdateStatusResponse> {
+    suspend fun getUpdateStatus(): Either<MiruError, SystemUpdateStatus> {
         if (!enabled) {
             return Either.Right(
-                SystemUpdateStatusResponse(
+                SystemUpdateStatus(
                     currentVersion = currentVersion,
                     updateAvailable = false,
                 ),
@@ -192,12 +206,12 @@ class ReleaseCheckService(
         val state = readCurrentState()
         return Either.Right(
             if (state == null) {
-                SystemUpdateStatusResponse(
+                SystemUpdateStatus(
                     currentVersion = currentVersion,
                     updateAvailable = false,
                 )
             } else {
-                toStatusResponse(state)
+                toStatus(state)
             },
         )
     }
@@ -267,13 +281,13 @@ class ReleaseCheckService(
             },
         ) ?: lastState
 
-    private fun toStatusResponse(state: ReleaseCheckStateRecord): SystemUpdateStatusResponse {
+    private fun toStatus(state: ReleaseCheckStateRecord): SystemUpdateStatus {
         val latestSemVer = SemVer.parse(state.latestVersion)
         val currentSemVer = SemVer.parse(currentVersion)
         val updateAvailable = latestSemVer != null && currentSemVer != null && latestSemVer > currentSemVer
         val latestRelease =
             if (updateAvailable) {
-                ReleaseInfoDto(
+                ReleaseInfo(
                     version = state.latestVersion,
                     tagName = state.latestTagName,
                     name = state.latestName,
@@ -284,7 +298,7 @@ class ReleaseCheckService(
             } else {
                 null
             }
-        return SystemUpdateStatusResponse(
+        return SystemUpdateStatus(
             currentVersion = currentVersion,
             updateAvailable = updateAvailable,
             latestRelease = latestRelease,

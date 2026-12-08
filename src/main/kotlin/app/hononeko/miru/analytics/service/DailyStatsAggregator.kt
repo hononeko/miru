@@ -1,8 +1,5 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.analytics.http.DailyMediaPlayDto
-import app.hononeko.miru.analytics.http.DailyPlayStatDto
-import app.hononeko.miru.analytics.http.DailyUserPlayDto
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
@@ -215,7 +212,7 @@ internal class DailyMediaAccumulator(
         metric: AnalyticsMetric,
         availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
         fallbackServerId: String? = null,
-    ): List<DailyMediaPlayDto> {
+    ): List<DailyMediaPlay> {
         val mediaBuckets = mediaByDay[epochDay] ?: return emptyList()
         return mediaBuckets.values
             .sortedWith(bucketComparator(metric))
@@ -229,7 +226,7 @@ internal class DailyMediaAccumulator(
                         }.sortedWith(viewerComparator(metric))
                         .map { it.first }
                         .distinct()
-                DailyMediaPlayDto(
+                DailyMediaPlay(
                     ratingKey = resolvedRatingKey,
                     mediaType = bucket.mediaType,
                     title = bucket.lastTitle,
@@ -300,7 +297,7 @@ internal fun buildDailyPlayStatsFromRollup(
     dailyMedia: DailyMediaAccumulator? = null,
     mediaAvailability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
-): List<DailyPlayStatDto> {
+): List<DailyPlayStat> {
     if (dailyBuckets.isEmpty()) return emptyList()
 
     if (fixedCanonicalUserId != null) {
@@ -315,14 +312,14 @@ internal fun buildDailyPlayStatsFromRollup(
         return dayTotals.keys.sorted().map { epochDay ->
             val totals = dayTotals.getValue(epochDay)
             val date = LocalDate.ofEpochDay(epochDay).toString()
-            DailyPlayStatDto(
+            DailyPlayStat(
                 date = date,
                 playCount = totals.playCount,
                 watchDurationSec = totals.watchDurationSec,
                 media = dailyMedia?.buildForDay(epochDay, usersById, metric, mediaAvailability, fallbackServerId).orEmpty(),
                 users =
                     listOf(
-                        DailyUserPlayDto(
+                        DailyUserPlay(
                             userId = fixedCanonicalUserId,
                             username = username,
                             displayName = displayName,
@@ -357,12 +354,12 @@ internal fun buildDailyPlayStatsFromRollup(
             val viewerIdx = bucket.userId?.let { viewerTable.indexFor(it) } ?: -1
             slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
         }
-        val result = ArrayList<DailyPlayStatDto>(activeDays)
+        val result = ArrayList<DailyPlayStat>(activeDays)
         for (offset in slots.indices) {
             val slot = slots[offset] ?: continue
             val epochDay = minDay + offset
             result +=
-                DailyPlayStatDto(
+                DailyPlayStat(
                     date = LocalDate.ofEpochDay(epochDay).toString(),
                     playCount = slot.playCount,
                     watchDurationSec = slot.watchDurationSec,
@@ -380,7 +377,7 @@ internal fun buildDailyPlayStatsFromRollup(
         slot.add(viewerIdx, bucket.playCount, bucket.watchDurationSec)
     }
     return slotsByDay.entries.map { (epochDay, slot) ->
-        DailyPlayStatDto(
+        DailyPlayStat(
             date = LocalDate.ofEpochDay(epochDay).toString(),
             playCount = slot.playCount,
             watchDurationSec = slot.watchDurationSec,
@@ -397,7 +394,7 @@ internal fun buildDailyPlayStatsFromRollup(
 internal fun buildCoarsePlayStatsFromRollup(
     dailyBuckets: List<DailyUserRollupBucket>,
     granularity: StatsGranularity,
-): List<DailyPlayStatDto> {
+): List<DailyPlayStat> {
     if (dailyBuckets.isEmpty()) return emptyList()
     return when (granularity) {
         StatsGranularity.WEEK -> {
@@ -408,7 +405,7 @@ internal fun buildCoarsePlayStatsFromRollup(
                 byWeek.getOrPut(weekStartEpochDay) { CountDuration() }.add(bucket.playCount, bucket.watchDurationSec)
             }
             byWeek.entries.map { (weekStartEpochDay, totals) ->
-                DailyPlayStatDto(
+                DailyPlayStat(
                     date = LocalDate.ofEpochDay(weekStartEpochDay).toString(),
                     endDate = LocalDate.ofEpochDay(weekStartEpochDay + DAYS_PER_WEEK - 1L).toString(),
                     playCount = totals.playCount,
@@ -428,7 +425,7 @@ internal fun buildCoarsePlayStatsFromRollup(
                 val month = Math.floorMod(monthKey, MONTHS_PER_YEAR) + 1
                 val monthStart = LocalDate.of(year, month, 1)
                 val monthEnd = monthStart.withDayOfMonth(monthStart.lengthOfMonth())
-                DailyPlayStatDto(
+                DailyPlayStat(
                     date = monthStart.toString(),
                     endDate = monthEnd.toString(),
                     playCount = totals.playCount,
@@ -561,7 +558,7 @@ private class DaySlot {
     fun buildUsers(
         table: DailyViewerTable,
         metric: AnalyticsMetric,
-    ): List<DailyUserPlayDto> {
+    ): List<DailyUserPlay> {
         if (userCount == 0) return emptyList()
         val sortKeys = table.sortKeys
         if (userCount <= LINEAR_DAY_USER_THRESHOLD) {
@@ -581,11 +578,11 @@ private class DaySlot {
                 userPlays[j + 1] = plays
                 userDurations[j + 1] = dur
             }
-            val result = ArrayList<DailyUserPlayDto>(userCount)
+            val result = ArrayList<DailyUserPlay>(userCount)
             for (i in 0 until userCount) {
                 val idx = userIndices[i]
                 result +=
-                    DailyUserPlayDto(
+                    DailyUserPlay(
                         userId = table.userIds[idx],
                         username = table.usernames[idx],
                         displayName = table.displayNames[idx],
@@ -608,11 +605,11 @@ private class DaySlot {
                 sortKeyB = sortKeys[userIndices[b]],
             )
         }
-        val result = ArrayList<DailyUserPlayDto>(userCount)
+        val result = ArrayList<DailyUserPlay>(userCount)
         for (pos in order) {
             val idx = userIndices[pos]
             result +=
-                DailyUserPlayDto(
+                DailyUserPlay(
                     userId = table.userIds[idx],
                     username = table.usernames[idx],
                     displayName = table.displayNames[idx],

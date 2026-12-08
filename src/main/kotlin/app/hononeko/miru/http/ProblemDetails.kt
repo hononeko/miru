@@ -236,15 +236,16 @@ suspend inline fun <reified T : Any> ApplicationCall.respondEither(
  * the client accepts gzip (skipping re-serialization and Ktor re-compression), streams gunzipped JSON when
  * the client does not accept gzip, or delegates to normal Ktor serialization for [StatsHttpResponse.Direct].
  */
-suspend inline fun <reified T : Any> ApplicationCall.respondCachedStats(
+suspend inline fun <T : Any, reified D : Any> ApplicationCall.respondCachedStats(
     result: Either<MiruError, StatsHttpResponse<T>>,
     successStatus: HttpStatusCode = HttpStatusCode.OK,
+    crossinline mapDirect: (T) -> D,
 ) {
     result.fold(
         ifLeft = { error -> respondError(error) },
         ifRight = { stats ->
             when (stats) {
-                is StatsHttpResponse.Direct -> respond(successStatus, stats.value)
+                is StatsHttpResponse.Direct -> respond(successStatus, mapDirect(stats.value))
                 is StatsHttpResponse.PreEncoded -> respondEncodedJson(stats.payload, successStatus)
             }
         },

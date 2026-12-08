@@ -6002,14 +6002,18 @@ private fun FunSpecRootScope.historyAndStatsServiceTests(ctxProvider: () -> Cont
                     ).shouldBeRight()
             page1.totalCount shouldBe 4L
             page1.totalPages shouldBe 2
-            page1.items.map { it.id } shouldContainExactly listOf("p-2", "p-1")
-            page1.items[0].username shouldBe "alice"
-            page1.items[0].thumbUrl shouldBe "/api/v1/media/ep-10/thumb?serverId=srv-1"
+            page1.items.map { it.record.id } shouldContainExactly listOf("p-2", "p-1")
+            page1.items[0].user?.username shouldBe "alice"
+            app.hononeko.miru.domain.buildThumbUrl(
+                page1.items[0].record.media.ratingKey,
+                page1.items[0].record.media.thumbPath,
+                page1.items[0].record.serverId,
+            ) shouldBe "/api/v1/media/ep-10/thumb?serverId=srv-1"
 
             // RBAC scoping for non-admin
             val aliceHistory = service.history.queryHistory(userAlice, HistoryQueryParams()).shouldBeRight()
             aliceHistory.totalCount shouldBe 2L
-            aliceHistory.items.map { it.id } shouldContainExactly listOf("p-2", "p-1")
+            aliceHistory.items.map { it.record.id } shouldContainExactly listOf("p-2", "p-1")
             service.history.queryHistory(userAlice, HistoryQueryParams(userId = "u-bob")).shouldBeLeft()
 
             // Date-range aggregation on overview (7d vs 30d vs all)
@@ -7614,7 +7618,7 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
                 )
 
             suspend fun historyNames(): Map<String, String?> =
-                history.queryHistory(admin, HistoryQueryParams()).shouldBeRight().items.associate { it.id to it.displayName }
+                history.queryHistory(admin, HistoryQueryParams()).shouldBeRight().items.associate { it.record.id to it.user?.shownName }
 
             suspend fun elenaSummary() =
                 streamsAndUsers.listUsers(admin).shouldBeRight().users.single { it.accountId == "acc-elena" }
@@ -7643,7 +7647,7 @@ private fun FunSpecRootScope.unifiedViewerProfileTests(ctxProvider: () -> Contra
 
             // The account's own name and versioned avatar now show on every server's rows
             historyNames() shouldBe mapOf("h-jelly" to "Elena K", "h-carol" to null)
-            history.getHistoryDetail(admin, "h-jelly").shouldBeRight().displayName shouldBe "Elena K"
+            history.getHistoryDetail(admin, "h-jelly").shouldBeRight().user?.shownName shouldBe "Elena K"
             elenaSummary().displayName shouldBe "Elena K"
             elenaSummary().avatarUrl shouldBe "/api/v1/users/acc-elena/avatar?v=7000"
             ViewerIdentityResolver

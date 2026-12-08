@@ -30,7 +30,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.listTargets(principal).bind()
+                        webhookService.listTargets(principal).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -40,7 +40,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.createTarget(principal, request).bind()
+                        webhookService.createTarget(principal, request.toCommand()).bind().toDto()
                     }
                 call.respondEither(result, successStatus = HttpStatusCode.Created)
             }
@@ -50,7 +50,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.testDraft(principal, request).bind()
+                        webhookService.testDraft(principal, request.toCommand()).bind().toDto()
                     }
                 call.respondEither(result)
             }
@@ -67,7 +67,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.listDeliveries(principal, filter).bind()
+                        webhookService.listDeliveries(principal, filter).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -78,7 +78,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.updateTarget(principal, id, request).bind()
+                        webhookService.updateTarget(principal, id, request.toCommand()).bind().toDto()
                     }
                 call.respondEither(result)
             }
@@ -101,7 +101,7 @@ fun Route.webhookRoutes(webhookService: WebhookService) {
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        webhookService.testTarget(principal, id).bind()
+                        webhookService.testTarget(principal, id).bind().toDto()
                     }
                 call.respondEither(result)
             }

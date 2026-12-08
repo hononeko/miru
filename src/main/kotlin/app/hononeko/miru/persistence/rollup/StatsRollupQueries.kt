@@ -2,7 +2,11 @@
 
 package app.hononeko.miru.persistence.rollup
 
+import app.hononeko.miru.analytics.rollup.BULK_IMPORT_MOVIE_DAY_THRESHOLD
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
+import app.hononeko.miru.analytics.rollup.rewatchedCandidateComparator
+import app.hononeko.miru.analytics.rollup.topCandidateComparator
+import app.hononeko.miru.analytics.rollup.topTrackCandidateComparator
 import app.hononeko.miru.analytics.rollup.EFFECTIVE_COMPLETIONS_OFFSET_BP
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
@@ -3320,48 +3324,6 @@ private fun <K> addMediaCounts4(
     arr[3] += ratioBp
 }
 
-internal fun topCandidateComparator(metric: TopMediaSortMetric): Comparator<TopMediaRollupCandidate> =
-    when (metric) {
-        TopMediaSortMetric.PLAYS ->
-            compareByDescending<TopMediaRollupCandidate> { it.playCount }
-                .thenByDescending { it.watchDurationSec }
-                .thenBy { it.title.lowercase() }
-        TopMediaSortMetric.DURATION ->
-            compareByDescending<TopMediaRollupCandidate> { it.watchDurationSec }
-                .thenByDescending { it.playCount }
-                .thenBy { it.title.lowercase() }
-    }
-
-internal fun rewatchedCandidateComparator(metric: TopMediaSortMetric): Comparator<RewatchedMediaRollupCandidate> =
-    when (metric) {
-        TopMediaSortMetric.PLAYS ->
-            compareByDescending<RewatchedMediaRollupCandidate> { it.rewatchCount ?: 0L }
-                .thenByDescending { it.completedPlayCount ?: 0L }
-                .thenByDescending { it.watchDurationSec }
-                .thenByDescending { it.playCount }
-                .thenBy { it.title.lowercase() }
-        TopMediaSortMetric.DURATION ->
-            compareByDescending<RewatchedMediaRollupCandidate> { it.watchDurationSec }
-                .thenByDescending { it.rewatchCount ?: 0L }
-                .thenByDescending { it.completedPlayCount ?: 0L }
-                .thenByDescending { it.playCount }
-                .thenBy { it.title.lowercase() }
-    }
-
-internal fun topTrackCandidateComparator(metric: TopMediaSortMetric): Comparator<TopTrackRollupCandidate> =
-    when (metric) {
-        TopMediaSortMetric.PLAYS ->
-            compareByDescending<TopTrackRollupCandidate> { it.playCount }
-                .thenByDescending { it.listenDurationSec }
-                .thenBy { it.title.lowercase() }
-                .thenBy { it.artist.orEmpty().lowercase() }
-        TopMediaSortMetric.DURATION ->
-            compareByDescending<TopTrackRollupCandidate> { it.listenDurationSec }
-                .thenByDescending { it.playCount }
-                .thenBy { it.title.lowercase() }
-                .thenBy { it.artist.orEmpty().lowercase() }
-    }
-
 private data class RankedTrackKey(
     val key: String,
     val playCount: Long,
@@ -4075,8 +4037,6 @@ private fun readDatedLatestTrackMeta(
             ),
     )
 }
-
-internal const val BULK_IMPORT_MOVIE_DAY_THRESHOLD = 20
 
 private const val COL_SERVER_ID = 1
 private const val COL_RATING_KEY = 2

@@ -66,6 +66,7 @@ sealed interface MiruError {
         val operation: String,
         override val message: String,
         val cause: Throwable? = null,
+        val isUniqueViolation: Boolean = false,
     ) : MiruError
 
     data class InternalError(

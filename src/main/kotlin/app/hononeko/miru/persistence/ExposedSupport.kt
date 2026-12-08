@@ -106,51 +106,18 @@ private suspend fun <T> withWriteGateIfApplicable(
     return gate.withPermit(priority) { block() }
 }
 
-/**
- * Lightweight coroutine-scoped transaction boundary.
- *
- * All repository calls executing within [withTransaction] or [withReadTransaction] automatically
- * join the active [JdbcTransaction] via coroutine context propagation instead of opening separate
- * transactions and HikariCP connections per repository call.
- */
-interface DatabaseTransactionRunner {
-    suspend fun <T> withTransaction(
-        operation: String = "transaction",
-        block: suspend Raise<MiruError>.() -> T,
-    ): Either<MiruError, T>
-
-    suspend fun <T> withReadTransaction(
-        operation: String = "read_transaction",
-        block: suspend Raise<MiruError>.() -> T,
-    ): Either<MiruError, T>
-
-    companion object {
-        val Noop: DatabaseTransactionRunner =
-            object : DatabaseTransactionRunner {
-                override suspend fun <T> withTransaction(
-                    operation: String,
-                    block: suspend Raise<MiruError>.() -> T,
-                ): Either<MiruError, T> = either { block() }
-
-                override suspend fun <T> withReadTransaction(
-                    operation: String,
-                    block: suspend Raise<MiruError>.() -> T,
-                ): Either<MiruError, T> = either { block() }
-            }
-    }
-}
-
 internal class ActiveDbTransactionContext(
     val transaction: JdbcTransaction,
     val writeDatabase: Database,
     val readDatabase: Database,
-    val isReadOnly: Boolean,
+    override val isReadOnly: Boolean,
     val postCommitHooks: MutableList<() -> Unit> = mutableListOf(),
     @Volatile var rollbackOnly: Boolean = false,
-) : AbstractCoroutineContextElement(Key) {
+) : AbstractCoroutineContextElement(Key),
+    PostCommitHookRegistry {
     companion object Key : CoroutineContext.Key<ActiveDbTransactionContext>
 
-    fun addPostCommitHook(action: () -> Unit) {
+    override fun addPostCommitHook(action: () -> Unit) {
         synchronized(postCommitHooks) {
             postCommitHooks.add(action)
         }
@@ -162,22 +129,6 @@ internal class ActiveDbTransactionContext(
             postCommitHooks.clear()
             drained
         }
-}
-
-/**
- * Runs [action] immediately when outside a write transaction, or defers it until strictly after
- * the enclosing write transaction commits and closes its connection.
- *
- * Deferred hooks are skipped on clean [Either.Left] rollbacks, and run conservatively if commit
- * itself fails with an uncertain outcome so in-memory caches never stay stale.
- */
-suspend fun runAfterTransactionCommit(action: () -> Unit) {
-    val active = coroutineContext[ActiveDbTransactionContext]
-    if (active != null && !active.isReadOnly) {
-        active.addPostCommitHook(action)
-    } else {
-        action()
-    }
 }
 
 /**
@@ -274,7 +225,7 @@ class ExposedTransactionRunner(
                         )
 
                     try {
-                        withContext(activeCtx + TransactionContextElement(tx)) {
+                        withContext(activeCtx + PostCommitCoroutineContext(activeCtx) + TransactionContextElement(tx)) {
                             when (val outcome = either { block() }) {
                                 is Either.Right -> {
                                     if (!isReadOnly && activeCtx.rollbackOnly) {
@@ -493,6 +444,7 @@ private fun persistenceError(
             operation = operation,
             message = sanitizeDatabaseErrorMessage(cause.message, operation),
             cause = cause,
+            isUniqueViolation = isUniqueConstraintViolation(cause),
         ),
     )
 

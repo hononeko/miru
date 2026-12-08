@@ -5,13 +5,6 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.CreateWebhookTargetRequest
-import app.hononeko.miru.http.TestWebhookDraftRequest
-import app.hononeko.miru.http.UpdateWebhookTargetRequest
-import app.hononeko.miru.http.WebhookDeliveriesResponse
-import app.hononeko.miru.http.WebhookDeliveryDto
-import app.hononeko.miru.http.WebhookTargetDto
-import app.hononeko.miru.http.WebhookTargetsResponse
 import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
@@ -56,11 +49,11 @@ class WebhookService(
 ) {
     private val logger = LoggerFactory.getLogger(WebhookService::class.java)
 
-    suspend fun listTargets(principal: MiruPrincipal): Either<MiruError, WebhookTargetsResponse> =
+    suspend fun listTargets(principal: MiruPrincipal): Either<MiruError, WebhookTargetsListResult> =
         either {
             principal.requireAdmin().bind()
             val targets = targetRepository.findAll().bind()
-            WebhookTargetsResponse(
+            WebhookTargetsListResult(
                 targets = targets.map { it.toDto() },
                 encryptionKeyConfigured = CredentialCrypto.isValidKey(encryptionKey),
             )
@@ -68,8 +61,8 @@ class WebhookService(
 
     suspend fun createTarget(
         principal: MiruPrincipal,
-        request: CreateWebhookTargetRequest,
-    ): Either<MiruError, WebhookTargetDto> =
+        request: CreateWebhookTargetCommand,
+    ): Either<MiruError, WebhookTargetItem> =
         either {
             principal.requireAdmin().bind()
             val name = validateName(request.name).bind()
@@ -129,8 +122,8 @@ class WebhookService(
     suspend fun updateTarget(
         principal: MiruPrincipal,
         id: String,
-        request: UpdateWebhookTargetRequest,
-    ): Either<MiruError, WebhookTargetDto> =
+        request: UpdateWebhookTargetCommand,
+    ): Either<MiruError, WebhookTargetItem> =
         either {
             principal.requireAdmin().bind()
             probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
@@ -222,7 +215,7 @@ class WebhookService(
     suspend fun testTarget(
         principal: MiruPrincipal,
         id: String,
-    ): Either<MiruError, WebhookDeliveryDto> =
+    ): Either<MiruError, WebhookDeliveryItem> =
         either {
             principal.requireAdmin().bind()
             probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
@@ -254,8 +247,8 @@ class WebhookService(
 
     suspend fun testDraft(
         principal: MiruPrincipal,
-        request: TestWebhookDraftRequest,
-    ): Either<MiruError, WebhookDeliveryDto> =
+        request: TestWebhookDraftCommand,
+    ): Either<MiruError, WebhookDeliveryItem> =
         either {
             principal.requireAdmin().bind()
             probeRateLimiter.checkAndRecord("webhook-test", principal.accountId).bind()
@@ -324,7 +317,7 @@ class WebhookService(
 
     private fun resolveDraftTestSigningSecret(
         existing: WebhookTargetRecord?,
-        request: TestWebhookDraftRequest,
+        request: TestWebhookDraftCommand,
     ): Either<MiruError, String?> =
         either {
             val newSecret = request.signingSecret?.takeIf { it.isNotEmpty() }
@@ -352,7 +345,7 @@ class WebhookService(
 
     private fun resolveDraftTestAuthHeader(
         existing: WebhookTargetRecord?,
-        request: TestWebhookDraftRequest,
+        request: TestWebhookDraftCommand,
     ): Either<MiruError, Pair<String?, String?>> =
         either {
             val requestedName = request.authHeaderName?.trim()?.takeIf { it.isNotEmpty() }
@@ -417,7 +410,7 @@ class WebhookService(
     suspend fun listDeliveries(
         principal: MiruPrincipal,
         filter: WebhookDeliveryFilter,
-    ): Either<MiruError, WebhookDeliveriesResponse> =
+    ): Either<MiruError, WebhookDeliveriesListResult> =
         either {
             principal.requireAdmin().bind()
             ensure(filter.limit in 1..WebhookDeliveryFilter.MAX_LIMIT) {
@@ -433,7 +426,7 @@ class WebhookService(
                 )
             }
             val page = deliveryRepository.query(filter).bind()
-            WebhookDeliveriesResponse(
+            WebhookDeliveriesListResult(
                 items = page.items.map { it.toDto() },
                 totalCount = page.totalCount,
                 limit = page.limit,
@@ -623,7 +616,7 @@ class WebhookService(
 
     private fun resolveUpdatedSigningSecret(
         existing: WebhookTargetRecord,
-        request: UpdateWebhookTargetRequest,
+        request: UpdateWebhookTargetCommand,
     ): Either<MiruError, String?> =
         either {
             val newSecret = request.signingSecret?.takeIf { it.isNotEmpty() }
@@ -642,7 +635,7 @@ class WebhookService(
 
     private fun resolveUpdatedAuthHeader(
         existing: WebhookTargetRecord,
-        request: UpdateWebhookTargetRequest,
+        request: UpdateWebhookTargetCommand,
     ): Either<MiruError, Pair<String?, String?>> =
         either {
             val requestedName = request.authHeaderName?.trim()?.takeIf { it.isNotEmpty() }
@@ -791,7 +784,7 @@ class WebhookService(
 
     private suspend fun resolveUpdatedServerScope(
         existing: WebhookTargetRecord,
-        request: UpdateWebhookTargetRequest,
+        request: UpdateWebhookTargetCommand,
     ): Either<MiruError, Pair<WebhookServerScope, List<String>>> =
         either {
             if (request.serverScope == null && request.serverIds == null) {
@@ -863,8 +856,8 @@ class WebhookService(
 
     private fun isPrintableAscii(ch: Char): Boolean = ch.code in ASCII_SPACE until ASCII_DEL
 
-    private fun WebhookTargetRecord.toDto(): WebhookTargetDto =
-        WebhookTargetDto(
+    private fun WebhookTargetRecord.toDto(): WebhookTargetItem =
+        WebhookTargetItem(
             id = id,
             name = name,
             url = WebhookUrlSafety.redactUrl(url),
@@ -888,8 +881,8 @@ class WebhookService(
             updatedAtMs = updatedAtMs,
         )
 
-    private fun WebhookDeliveryRecord.toDto(): WebhookDeliveryDto =
-        WebhookDeliveryDto(
+    private fun WebhookDeliveryRecord.toDto(): WebhookDeliveryItem =
+        WebhookDeliveryItem(
             id = id,
             targetId = targetId,
             targetName = targetName,

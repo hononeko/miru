@@ -67,7 +67,7 @@ fun Route.systemUpdateRoutes(releaseCheckService: ReleaseCheckService) {
     requireAdmin {
         get("/api/v1/admin/system/update") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondEither(releaseCheckService.getUpdateStatus())
+            call.respondEither(releaseCheckService.getUpdateStatus().map { it.toResponse() })
         }
     }
 }

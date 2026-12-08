@@ -7,7 +7,7 @@ import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
 import app.hononeko.miru.persistence.rollup.RebuildChunkOutcome
 import app.hononeko.miru.persistence.rollup.RebuildStartAction
-import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
+import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
 import app.hononeko.miru.persistence.rollup.beginOrResumeRollupRebuildInTransaction
 import app.hononeko.miru.analytics.rollup.completionPercentToBp

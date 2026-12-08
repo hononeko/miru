@@ -1,17 +1,8 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.analytics.http.ClientBreakdownItemDto
-import app.hononeko.miru.analytics.http.DecisionBreakdownDto
-import app.hononeko.miru.analytics.http.LibraryBreakdownDto
-import app.hononeko.miru.analytics.http.PlatformStatDto
-import app.hononeko.miru.analytics.http.PlayerPlatformStatDto
-import app.hononeko.miru.analytics.http.RewatchedMediaStatDto
-import app.hononeko.miru.analytics.http.TopMediaStatDto
-import app.hononeko.miru.analytics.http.TopTrackStatDto
-import app.hononeko.miru.analytics.http.WrappedMonthStatDto
 import app.hononeko.miru.analytics.rollup.averageCompletionPercentFromBp
 import app.hononeko.miru.domain.normalizePlatformKey
-import app.hononeko.miru.http.buildThumbUrl
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.library.LibraryNormalizer
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
@@ -95,7 +86,7 @@ internal data class DecisionSummary(
     val totalWatchDurationSec: Long,
     val completedPlays: Long,
     val averageCompletionPercent: Double,
-    val decisionBreakdown: DecisionBreakdownDto,
+    val decisionBreakdown: DecisionBreakdown,
 )
 
 internal fun summarizeDecisions(
@@ -151,7 +142,7 @@ internal fun summarizeDecisions(
     val decisionBreakdown =
         when (metric) {
             AnalyticsMetric.PLAYS ->
-                DecisionBreakdownDto(
+                DecisionBreakdown(
                     directPlay = directPlay,
                     directStream = directStream,
                     transcode = transcode,
@@ -165,7 +156,7 @@ internal fun summarizeDecisions(
                     audioTranscodePercent = computeStatsPercent(audioTranscode, totalPlays),
                 )
             AnalyticsMetric.DURATION ->
-                DecisionBreakdownDto(
+                DecisionBreakdown(
                     directPlay = directPlay,
                     directStream = directStream,
                     transcode = transcode,
@@ -194,10 +185,10 @@ internal fun buildTopMediaDtos(
     availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
     includeViewerCounts: Boolean = false,
-): List<TopMediaStatDto> =
+): List<TopMediaStat> =
     candidates.map { candidate ->
         val effectiveServerId = candidate.serverId ?: fallbackServerId
-        TopMediaStatDto(
+        TopMediaStat(
             ratingKey = candidate.ratingKey,
             title = candidate.title,
             playCount = candidate.playCount,
@@ -216,10 +207,10 @@ internal fun buildTopTrackDtos(
     availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
     includeListenerCounts: Boolean = false,
-): List<TopTrackStatDto> =
+): List<TopTrackStat> =
     candidates.map { candidate ->
         val effectiveServerId = candidate.serverId ?: fallbackServerId
-        TopTrackStatDto(
+        TopTrackStat(
             ratingKey = candidate.ratingKey,
             title = candidate.title,
             artist = candidate.artist,
@@ -238,10 +229,10 @@ internal fun buildMostRewatchedDtos(
     availability: Map<Pair<String?, String>, Boolean> = emptyMap(),
     fallbackServerId: String? = null,
     includeViewerCounts: Boolean = false,
-): List<RewatchedMediaStatDto> =
+): List<RewatchedMediaStat> =
     candidates.map { candidate ->
         val effectiveServerId = candidate.serverId ?: fallbackServerId
-        RewatchedMediaStatDto(
+        RewatchedMediaStat(
             ratingKey = candidate.ratingKey,
             mediaType = candidate.mediaType,
             title = candidate.title,
@@ -262,7 +253,7 @@ internal fun buildTopPlatformsFromRollup(
     totalPlays: Long,
     totalWatchDurationSec: Long,
     metric: AnalyticsMetric,
-): List<PlatformStatDto> =
+): List<PlatformStat> =
     platforms.entries
         .map { (platform, stats) ->
             val pct =
@@ -270,7 +261,7 @@ internal fun buildTopPlatformsFromRollup(
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
                     AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
                 }
-            PlatformStatDto(
+            PlatformStat(
                 platform = platform,
                 playCount = stats.playCount,
                 watchDurationSec = stats.watchDurationSec,
@@ -284,7 +275,7 @@ internal fun buildTopPlayerPlatformsFromRollup(
     totalPlays: Long,
     totalWatchDurationSec: Long,
     metric: AnalyticsMetric,
-): List<PlayerPlatformStatDto> =
+): List<PlayerPlatformStat> =
     playerPlatforms.entries
         .map { (pair, stats) ->
             val (player, platform) = pair
@@ -293,7 +284,7 @@ internal fun buildTopPlayerPlatformsFromRollup(
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
                     AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
                 }
-            PlayerPlatformStatDto(
+            PlayerPlatformStat(
                 player = player,
                 platform = platform,
                 playCount = stats.playCount,
@@ -309,7 +300,7 @@ internal fun buildLibraryBreakdownFromRollup(
     totalWatchDurationSec: Long,
     metric: AnalyticsMetric,
     sectionTitleResolver: (serverId: String, sectionKey: String) -> String? = { _, _ -> null },
-): List<LibraryBreakdownDto> {
+): List<LibraryBreakdown> {
     val grouped = LinkedHashMap<Triple<String, String?, String?>, CountDuration>()
     for ((keyPair, stats) in libraries) {
         val (serverId, sectionKey) = keyPair
@@ -324,7 +315,7 @@ internal fun buildLibraryBreakdownFromRollup(
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
                     AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
                 }
-            LibraryBreakdownDto(
+            LibraryBreakdown(
                 librarySectionKey = librarySectionKey,
                 librarySectionTitle = librarySectionTitle,
                 playCount = stats.playCount,
@@ -339,7 +330,7 @@ internal fun buildTopClientsFromRollup(
     totalPlays: Long,
     totalWatchDurationSec: Long,
     metric: AnalyticsMetric,
-): List<ClientBreakdownItemDto> =
+): List<ClientBreakdownItem> =
     clients.entries
         .map { (name, stats) ->
             val pct =
@@ -347,7 +338,7 @@ internal fun buildTopClientsFromRollup(
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
                     AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
                 }
-            ClientBreakdownItemDto(
+            ClientBreakdownItem(
                 name = name,
                 playCount = stats.playCount,
                 watchDurationSec = stats.watchDurationSec,
@@ -357,7 +348,7 @@ internal fun buildTopClientsFromRollup(
         .take(TOP_MEDIA_CAP)
 
 internal data class WrappedCalendarSummary(
-    val playsByMonth: List<WrappedMonthStatDto>,
+    val playsByMonth: List<WrappedMonthStat>,
     val peakMonth: String?,
     val peakDayOfWeek: String?,
     val activeDaysCount: Int,
@@ -388,7 +379,7 @@ internal fun summarizeWrappedCalendar(
 
     val playsByMonth =
         UTC_MONTH_NAMES.mapIndexed { idx, name ->
-            WrappedMonthStatDto(
+            WrappedMonthStat(
                 month = idx + 1,
                 monthName = name,
                 playCount = monthCounts[idx],
@@ -397,8 +388,8 @@ internal fun summarizeWrappedCalendar(
         }
     val peakMonthComparator =
         when (metric) {
-            AnalyticsMetric.PLAYS -> compareBy<WrappedMonthStatDto> { it.playCount }.thenBy { it.watchDurationSec }
-            AnalyticsMetric.DURATION -> compareBy<WrappedMonthStatDto> { it.watchDurationSec }.thenBy { it.playCount }
+            AnalyticsMetric.PLAYS -> compareBy<WrappedMonthStat> { it.playCount }.thenBy { it.watchDurationSec }
+            AnalyticsMetric.DURATION -> compareBy<WrappedMonthStat> { it.watchDurationSec }.thenBy { it.playCount }
         }
     val peakMonth = playsByMonth.filter { it.playCount > 0L }.maxWithOrNull(peakMonthComparator)?.monthName
 
@@ -481,19 +472,19 @@ internal class ClientStatsAccumulator {
         }
     }
 
-    fun buildPlayers(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
+    fun buildPlayers(metric: AnalyticsMetric): List<ClientBreakdownItem> =
         buildClientBreakdownList(players, totalPlays, totalWatchDurationSec, metric)
 
-    fun buildPlatforms(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
+    fun buildPlatforms(metric: AnalyticsMetric): List<ClientBreakdownItem> =
         buildClientBreakdownList(platforms, totalPlays, totalWatchDurationSec, metric)
 
-    fun buildVideoCodecs(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
+    fun buildVideoCodecs(metric: AnalyticsMetric): List<ClientBreakdownItem> =
         buildClientBreakdownList(videoCodecs, videoTotalPlays, videoTotalWatchDurationSec, metric)
 
-    fun buildAudioCodecs(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
+    fun buildAudioCodecs(metric: AnalyticsMetric): List<ClientBreakdownItem> =
         buildClientBreakdownList(audioCodecs, totalPlays, totalWatchDurationSec, metric)
 
-    fun buildTranscodeReasons(metric: AnalyticsMetric): List<ClientBreakdownItemDto> =
+    fun buildTranscodeReasons(metric: AnalyticsMetric): List<ClientBreakdownItem> =
         buildClientBreakdownList(transcodeReasons, nonDirectTotalPlays, nonDirectTotalDuration, metric)
 }
 
@@ -502,7 +493,7 @@ internal fun buildClientBreakdownList(
     totalPlays: Long,
     totalWatchDurationSec: Long,
     metric: AnalyticsMetric,
-): List<ClientBreakdownItemDto> =
+): List<ClientBreakdownItem> =
     buckets.entries
         .map { (name, stats) ->
             val pct =
@@ -510,7 +501,7 @@ internal fun buildClientBreakdownList(
                     AnalyticsMetric.PLAYS -> computeStatsPercent(stats.playCount, totalPlays)
                     AnalyticsMetric.DURATION -> computeStatsPercent(stats.watchDurationSec, totalWatchDurationSec)
                 }
-            ClientBreakdownItemDto(
+            ClientBreakdownItem(
                 name = name,
                 playCount = stats.playCount,
                 watchDurationSec = stats.watchDurationSec,
@@ -593,52 +584,52 @@ private fun describeContainerChange(
     return if (from != null && to != null && from != to) "Container $from → $to" else "Container Remux"
 }
 
-private fun clientBreakdownComparator(metric: AnalyticsMetric): Comparator<ClientBreakdownItemDto> =
+private fun clientBreakdownComparator(metric: AnalyticsMetric): Comparator<ClientBreakdownItem> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<ClientBreakdownItemDto> { it.playCount }
+            compareByDescending<ClientBreakdownItem> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.name.lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<ClientBreakdownItemDto> { it.watchDurationSec }
+            compareByDescending<ClientBreakdownItem> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.name.lowercase() }
     }
 
-private fun platformComparator(metric: AnalyticsMetric): Comparator<PlatformStatDto> =
+private fun platformComparator(metric: AnalyticsMetric): Comparator<PlatformStat> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<PlatformStatDto> { it.playCount }
+            compareByDescending<PlatformStat> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.platform.lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<PlatformStatDto> { it.watchDurationSec }
+            compareByDescending<PlatformStat> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.platform.lowercase() }
     }
 
-private fun playerPlatformComparator(metric: AnalyticsMetric): Comparator<PlayerPlatformStatDto> =
+private fun playerPlatformComparator(metric: AnalyticsMetric): Comparator<PlayerPlatformStat> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<PlayerPlatformStatDto> { it.playCount }
+            compareByDescending<PlayerPlatformStat> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.player.lowercase() }
                 .thenBy { it.platform.orEmpty().lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<PlayerPlatformStatDto> { it.watchDurationSec }
+            compareByDescending<PlayerPlatformStat> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.player.lowercase() }
                 .thenBy { it.platform.orEmpty().lowercase() }
     }
 
-private fun libraryComparator(metric: AnalyticsMetric): Comparator<LibraryBreakdownDto> =
+private fun libraryComparator(metric: AnalyticsMetric): Comparator<LibraryBreakdown> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<LibraryBreakdownDto> { it.playCount }
+            compareByDescending<LibraryBreakdown> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty().lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<LibraryBreakdownDto> { it.watchDurationSec }
+            compareByDescending<LibraryBreakdown> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { (it.librarySectionTitle ?: it.librarySectionKey).orEmpty().lowercase() }
     }

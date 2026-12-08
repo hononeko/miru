@@ -4,6 +4,12 @@ import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.persistence.model.GuardrailRuleType
 import app.hononeko.miru.persistence.model.TerminationAuditAction
 import app.hononeko.miru.persistence.model.TerminationAuditSource
+import app.hononeko.miru.service.GuardrailRuleItem
+import app.hononeko.miru.service.GuardrailRulesListResult
+import app.hononeko.miru.service.TerminateStreamResult
+import app.hononeko.miru.service.TerminationAuditEntry
+import app.hononeko.miru.service.TerminationAuditListResult
+import app.hononeko.miru.service.UpdateGuardrailRuleCommand
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -74,3 +80,65 @@ data class TerminationAuditListResponse(
     val limit: Int,
     val offset: Int,
 )
+
+internal fun TerminateStreamResult.toResponse(): TerminateStreamResponse =
+    TerminateStreamResponse(
+        sessionId = sessionId,
+        sessionKey = sessionKey,
+        reason = reason,
+        auditEventId = auditEventId,
+        terminatedAtMs = terminatedAtMs,
+    )
+
+internal fun GuardrailRuleItem.toDto(): GuardrailRuleDto =
+    GuardrailRuleDto(
+        ruleType = ruleType,
+        mode = mode,
+        threshold = threshold,
+        thresholdUnit = thresholdUnit,
+        message = message,
+        defaultMessage = defaultMessage,
+        isOverridden = isOverridden,
+        updatedAtMs = updatedAtMs,
+        updatedBy = updatedBy,
+    )
+
+internal fun GuardrailRulesListResult.toResponse(): GuardrailRulesResponse =
+    GuardrailRulesResponse(rules = rules.map { it.toDto() })
+
+internal fun UpdateGuardrailRuleRequest.toCommand(): UpdateGuardrailRuleCommand =
+    UpdateGuardrailRuleCommand(
+        mode = mode,
+        threshold = threshold,
+        message = message,
+    )
+
+internal fun TerminationAuditEntry.toDto(): TerminationAuditEntryDto =
+    TerminationAuditEntryDto(
+        id = id,
+        createdAtMs = createdAtMs,
+        serverId = serverId,
+        sessionId = sessionId,
+        sessionKey = sessionKey,
+        source = source,
+        action = action,
+        ruleType = ruleType,
+        actorAccountId = actorAccountId,
+        actorName = actorName,
+        targetUserId = targetUserId,
+        targetUsername = targetUsername,
+        mediaRatingKey = mediaRatingKey,
+        mediaTitle = mediaTitle,
+        streamDecision = streamDecision,
+        videoResolution = videoResolution,
+        reason = reason,
+        errorDetail = errorDetail,
+    )
+
+internal fun TerminationAuditListResult.toResponse(): TerminationAuditListResponse =
+    TerminationAuditListResponse(
+        items = items.map { it.toDto() },
+        totalCount = totalCount,
+        limit = limit,
+        offset = offset,
+    )

@@ -1,0 +1,101 @@
+package app.hononeko.miru.service
+
+import app.hononeko.miru.adapter.CredentialSource
+
+data class MediaServerSummary(
+    val id: String,
+    val slug: String? = null,
+    val name: String,
+    val serverType: String,
+    val configured: Boolean,
+    val reachable: Boolean,
+    val websocketEnabled: Boolean,
+    val websocketState: String,
+    val externalUrl: String? = null,
+)
+
+data class MediaServersListResult(
+    val servers: List<MediaServerSummary>,
+)
+
+data class ServerDataSummary(
+    val plays: Long,
+    val users: Long,
+    val libraries: Long,
+)
+
+data class AdminServerStatus(
+    val id: String? = null,
+    val slug: String? = null,
+    val name: String,
+    val serverType: String,
+    val configured: Boolean,
+    val credentialSource: CredentialSource,
+    val envManaged: Boolean = false,
+    val envKey: String? = null,
+    val machineId: String? = null,
+    val baseUrl: String? = null,
+    val externalUrl: String? = null,
+    val pollIntervalSeconds: Int? = null,
+    val reachable: Boolean,
+    val websocketEnabled: Boolean,
+    val websocketState: String,
+    val statusMessage: String? = null,
+    val lastCheckedAtMs: Long? = null,
+    val canDisconnect: Boolean = false,
+    val canRemove: Boolean = false,
+    val dataSummary: ServerDataSummary? = null,
+    val tautulliBasePath: String? = null,
+)
+
+data class AdminServersListResult(
+    val servers: List<AdminServerStatus>,
+    val maxServers: Int = 10,
+    val activeCount: Int = 0,
+    val encryptionKeyConfigured: Boolean = false,
+)
+
+data class ConnectMediaServerCommand(
+    val serverType: String,
+    val baseUrl: String,
+    val token: String,
+    val externalUrl: String? = null,
+    val slug: String? = null,
+    val name: String? = null,
+) {
+    override fun toString(): String =
+        "ConnectMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "externalUrl=$externalUrl, slug=$slug, name=$name)"
+}
+
+data class ConnectMediaServerResult(
+    val serverId: String,
+    val slug: String,
+    val serverName: String,
+    val serverType: String,
+    val machineId: String,
+    val baseUrl: String,
+    val externalUrl: String? = null,
+    val hotReloaded: Boolean,
+    val reachable: Boolean,
+)
+
+data class DisconnectServerResult(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val disconnected: Boolean,
+    val closedSessions: Int,
+    val credentialRevoked: Boolean,
+    val revocationNotice: String? = null,
+)
+
+data class RemoveServerResult(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val removed: Boolean,
+    val deletedPlays: Long,
+    val deletedUsers: Long,
+    val deletedLibraries: Long,
+)

@@ -6,12 +6,6 @@ import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
 import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
-import app.hononeko.miru.analytics.http.ClientStatsResponse
-import app.hononeko.miru.analytics.http.HeatmapCellDto
-import app.hononeko.miru.analytics.http.HeatmapStatsResponse
-import app.hononeko.miru.analytics.http.OverviewStatsResponse
-import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
-import app.hononeko.miru.analytics.http.UserStatsResponse
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.auth.MiruPrincipal
@@ -86,7 +80,7 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
         granularityRaw: String? = null,
-    ): Either<MiruError, OverviewStatsResponse> =
+    ): Either<MiruError, OverviewStats> =
         scopeSupport.cachedStatsWithContext(
             endpoint = "overview",
             range = rangeRaw ?: "30d",
@@ -106,7 +100,7 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
         granularityRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<OverviewStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<OverviewStats>> =
         scopeSupport.cachedStatsEncodedWithContext(
             endpoint = "overview",
             range = rangeRaw ?: "30d",
@@ -127,7 +121,7 @@ class StatsOverviewService(
         tzRaw: String?,
         granularityRaw: String?,
         generation: Long,
-    ): Either<MiruError, Pair<StatsCacheKey<OverviewStatsResponse>, ZoneId>> =
+    ): Either<MiruError, Pair<StatsCacheKey<OverviewStats>, ZoneId>> =
         either {
             val nowMs = clock()
             val range = parseStatsRange(rangeRaw, nowMs = nowMs).bind()
@@ -159,7 +153,7 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
         granularityRaw: String? = null,
-    ): Either<MiruError, UserStatsResponse> =
+    ): Either<MiruError, UserStats> =
         scopeSupport.cachedStatsWithContext(
             endpoint = "user",
             range = rangeRaw ?: "30d",
@@ -199,7 +193,7 @@ class StatsOverviewService(
         serverId: String? = null,
         tzRaw: String? = null,
         granularityRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<UserStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<UserStats>> =
         scopeSupport.cachedStatsEncodedWithContext(
             endpoint = "user",
             range = rangeRaw ?: "30d",
@@ -240,7 +234,7 @@ class StatsOverviewService(
         tzRaw: String?,
         granularityRaw: String?,
         generation: Long,
-    ): Either<MiruError, Pair<StatsCacheKey<UserStatsResponse>, Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>>> =
+    ): Either<MiruError, Pair<StatsCacheKey<UserStats>, Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>>> =
         either {
             val viewerId = userId.trim().takeIf { it.isNotEmpty() } ?: raise(MiruError.ValidationError("Invalid user id"))
             val normalizedServerId = normalizeOptionalId(serverId)
@@ -272,7 +266,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, HeatmapStatsResponse> =
+    ): Either<MiruError, HeatmapStats> =
         scopeSupport.cachedStats(
             endpoint = "heatmap",
             range = rangeRaw ?: DEFAULT_HEATMAP_RANGE,
@@ -289,7 +283,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, StatsHttpResponse<HeatmapStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<HeatmapStats>> =
         scopeSupport.cachedStatsEncoded(
             endpoint = "heatmap",
             range = rangeRaw ?: DEFAULT_HEATMAP_RANGE,
@@ -307,7 +301,7 @@ class StatsOverviewService(
         serverId: String?,
         tzRaw: String?,
         generation: Long,
-    ): Either<MiruError, StatsCacheKey<HeatmapStatsResponse>> =
+    ): Either<MiruError, StatsCacheKey<HeatmapStats>> =
         either {
             val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
             StatsCacheKey(
@@ -330,7 +324,7 @@ class StatsOverviewService(
         userId: String? = null,
         metricRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, ClientStatsResponse> =
+    ): Either<MiruError, ClientStats> =
         scopeSupport.cachedStats(
             endpoint = "clients",
             range = rangeRaw ?: "30d",
@@ -345,7 +339,7 @@ class StatsOverviewService(
         userId: String? = null,
         metricRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, StatsHttpResponse<ClientStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<ClientStats>> =
         scopeSupport.cachedStatsEncoded(
             endpoint = "clients",
             range = rangeRaw ?: "30d",
@@ -362,7 +356,7 @@ class StatsOverviewService(
         metricRaw: String?,
         serverId: String?,
         generation: Long,
-    ): Either<MiruError, StatsCacheKey<ClientStatsResponse>> =
+    ): Either<MiruError, StatsCacheKey<ClientStats>> =
         either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             StatsCacheKey(
@@ -385,7 +379,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         scopeRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, TranscodeCausesStatsResponse> =
+    ): Either<MiruError, TranscodeCausesStats> =
         scopeSupport.cachedStats(
             endpoint = "transcode_causes",
             range = rangeRaw ?: "30d",
@@ -402,7 +396,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         scopeRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, StatsHttpResponse<TranscodeCausesStatsResponse>> =
+    ): Either<MiruError, StatsHttpResponse<TranscodeCausesStats>> =
         scopeSupport.cachedStatsEncoded(
             endpoint = "transcode_causes",
             range = rangeRaw ?: "30d",
@@ -420,7 +414,7 @@ class StatsOverviewService(
         scopeRaw: String?,
         serverId: String?,
         generation: Long,
-    ): Either<MiruError, StatsCacheKey<TranscodeCausesStatsResponse>> =
+    ): Either<MiruError, StatsCacheKey<TranscodeCausesStats>> =
         either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             val scope =
@@ -453,7 +447,7 @@ class StatsOverviewService(
         tzRaw: String? = null,
         granularityRaw: String? = null,
         preloadedZone: ZoneId? = null,
-    ): Either<MiruError, OverviewStatsResponse> =
+    ): Either<MiruError, OverviewStats> =
         either {
             val nowMs = clock()
             val range = parseStatsRange(rangeRaw, nowMs = nowMs).bind()
@@ -607,7 +601,7 @@ class StatsOverviewService(
                             )
                         }
 
-                    OverviewStatsResponse(
+                    OverviewStats(
                         range = range.label,
                         fromMs = range.fromMs,
                         timeZone = normalizedTimeZoneId(effectiveZone),
@@ -634,7 +628,7 @@ class StatsOverviewService(
         granularityRaw: String? = null,
         preloadedZone: ZoneId? = null,
         preloadedViewer: app.hononeko.miru.service.ResolvedViewer? = null,
-    ): Either<MiruError, UserStatsResponse> =
+    ): Either<MiruError, UserStats> =
         either {
             val trimmedUserId = userId.trim()
             ensure(trimmedUserId.isNotEmpty()) {
@@ -731,7 +725,7 @@ class StatsOverviewService(
                     )
                 }
 
-            UserStatsResponse(
+            UserStats(
                 userId = resolved.canonicalId,
                 accountId = resolved.accountId,
                 username = resolved.primaryProfile.username,
@@ -784,7 +778,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         serverId: String? = null,
         tzRaw: String? = null,
-    ): Either<MiruError, HeatmapStatsResponse> =
+    ): Either<MiruError, HeatmapStats> =
         either {
             val (rangeLabel, days) = parseHeatmapRange(rangeRaw).bind()
             val metric = parseMetric(metricRaw).bind()
@@ -844,10 +838,10 @@ class StatsOverviewService(
                     }.bind()
             }
 
-            val cells = ArrayList<HeatmapCellDto>(days * HOURS_IN_DAY)
+            val cells = ArrayList<HeatmapCell>(days * HOURS_IN_DAY)
             var maxCellPlays = 0L
             var maxCellWatchDurationSec = 0L
-            var peakCell: HeatmapCellDto? = null
+            var peakCell: HeatmapCell? = null
 
             for (day in 0 until days) {
                 val localDate = firstLocalDate.plusDays(day.toLong())
@@ -858,7 +852,7 @@ class StatsOverviewService(
                     val cellDuration = durationMatrix[day][hour]
                     val (cellFromMs, cellToMs) = localHourBoundsMs(localDate, hour, effectiveZone)
                     val cell =
-                        HeatmapCellDto(
+                        HeatmapCell(
                             date = date,
                             dayOfWeek = dayOfWeek,
                             dayName = DAY_NAMES[dayOfWeek],
@@ -881,7 +875,7 @@ class StatsOverviewService(
                 }
             }
 
-            HeatmapStatsResponse(
+            HeatmapStats(
                 range = rangeLabel,
                 fromMs = fromMs,
                 timeZone = normalizedTimeZoneId(effectiveZone),
@@ -902,7 +896,7 @@ class StatsOverviewService(
         userId: String? = null,
         metricRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, ClientStatsResponse> =
+    ): Either<MiruError, ClientStats> =
         either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             val metric = parseMetric(metricRaw).bind()
@@ -915,7 +909,7 @@ class StatsOverviewService(
                     acc.record(group)
                 }.bind()
 
-            ClientStatsResponse(
+            ClientStats(
                 range = range.label,
                 fromMs = range.fromMs,
                 totalPlays = acc.totalPlays,
@@ -937,7 +931,7 @@ class StatsOverviewService(
         metricRaw: String? = null,
         scopeRaw: String? = null,
         serverId: String? = null,
-    ): Either<MiruError, TranscodeCausesStatsResponse> =
+    ): Either<MiruError, TranscodeCausesStats> =
         either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             val metric = parseMetric(metricRaw).bind()
@@ -1075,8 +1069,8 @@ class StatsOverviewService(
     }
 
     private fun isHigherHeatmapPeak(
-        candidate: HeatmapCellDto,
-        current: HeatmapCellDto?,
+        candidate: HeatmapCell,
+        current: HeatmapCell?,
         metric: AnalyticsMetric,
     ): Boolean {
         if (candidate.playCount <= 0L) return false

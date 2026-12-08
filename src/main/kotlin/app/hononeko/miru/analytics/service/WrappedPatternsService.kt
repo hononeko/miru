@@ -1,9 +1,7 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
-import app.hononeko.miru.analytics.http.WrappedPatternDto
-import app.hononeko.miru.analytics.http.WrappedPatternMediaRefDto
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
 import app.hononeko.miru.analytics.patterns.WrappedPatternCandidate
 import app.hononeko.miru.analytics.patterns.WrappedPatternContext
@@ -15,8 +13,8 @@ import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.analytics.persistence.WrappedSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.buildDirectMediaArtworkUrl
-import app.hononeko.miru.http.buildThumbUrl
+import app.hononeko.miru.domain.buildDirectMediaArtworkUrl
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
@@ -78,8 +76,8 @@ internal data class StoredWrappedPattern(
     fun toDto(
         mediaAvailability: Map<Pair<String?, String>, Boolean>,
         resolvedTarget: ResolvedMediaTarget? = null,
-    ): WrappedPatternDto =
-        WrappedPatternDto(
+    ): WrappedPattern =
+        WrappedPattern(
             id = id,
             kind = kind,
             family = family,
@@ -109,7 +107,7 @@ internal data class StoredWrappedPattern(
                                 directThumbUrl to null
                             else -> builtThumbUrl to normalizedThumbPath
                         }
-                    WrappedPatternMediaRefDto(
+                    WrappedPatternMediaRef(
                         serverId = ref.serverId,
                         ratingKey = ref.ratingKey,
                         mediaType = ref.mediaType,

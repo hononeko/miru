@@ -2,6 +2,17 @@ package app.hononeko.miru.persistence.model
 
 import java.time.LocalDate
 
+const val DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS = 5_000
+
+/** Outcome of a chunked, crash-resumable rollup reconciliation run. */
+data class RollupReconcileSummary(
+    val rebuilt: Boolean,
+    val resumed: Boolean = false,
+    val chunksProcessed: Int = 0,
+    val rowsProcessed: Long = 0L,
+    val enrichmentUpdated: Boolean = false,
+)
+
 /** Plays that stopped within one UTC hour, numbered from the epoch (hour 0 starts at 1970-01-01T00:00Z). */
 data class HourlyPlayBucket(
     val utcHour: Long,

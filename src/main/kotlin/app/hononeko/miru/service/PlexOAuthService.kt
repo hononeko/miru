@@ -1,5 +1,6 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.adapter.plex.DiscoveredPlexServer
@@ -9,13 +10,6 @@ import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.PlexConnectionOptionDto
-import app.hononeko.miru.http.PlexDiscoveredServerDto
-import app.hononeko.miru.http.PlexDiscoveredServersResponse
-import app.hononeko.miru.http.PlexOAuthPinStatus
-import app.hononeko.miru.http.PlexOAuthPollResponse
-import app.hononeko.miru.http.PlexOAuthStartResponse
-import app.hononeko.miru.http.PlexSelectServerResponse
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import arrow.core.Either
 import arrow.core.raise.either
@@ -28,6 +22,58 @@ private const val MAX_PIN_SESSIONS_PER_ADMIN = 4
 private const val PIN_SESSION_TTL_MS = 15 * 60 * 1000L
 private const val PLEX_OAUTH_START_SCOPE = "plex-oauth-start"
 private const val DEFAULT_OWNER_ACCOUNT_ID = "default"
+
+enum class PlexOAuthPinState {
+    PENDING,
+    AUTHORIZED,
+    EXPIRED,
+}
+
+data class PlexOAuthStartResult(
+    val pinId: Long,
+    val authUrl: String,
+    val expiresAtMs: Long,
+)
+
+data class PlexOAuthPollResult(
+    val pinId: Long,
+    val status: PlexOAuthPinState,
+    val expiresAtMs: Long,
+)
+
+data class PlexConnectionOption(
+    val uri: String,
+    val protocol: String,
+    val local: Boolean,
+    val relay: Boolean,
+    val ipv6: Boolean,
+)
+
+data class PlexDiscoveredServerItem(
+    val name: String,
+    val machineId: String,
+    val productVersion: String? = null,
+    val platform: String? = null,
+    val owned: Boolean,
+    val presence: Boolean,
+    val connections: List<PlexConnectionOption>,
+)
+
+data class PlexDiscoveredServersResult(
+    val pinId: Long,
+    val servers: List<PlexDiscoveredServerItem>,
+)
+
+data class PlexSelectServerResult(
+    val serverId: String,
+    val slug: String,
+    val saved: Boolean,
+    val hotReloaded: Boolean,
+    val serverName: String,
+    val machineId: String,
+    val baseUrl: String,
+    val credentialSource: CredentialSource,
+)
 
 /**
  * Coordinates Plex PIN OAuth, server discovery, encrypted credential storage, and live runtime hot-reload.
@@ -51,7 +97,7 @@ class PlexOAuthService(
         val clientIdentifier: String,
         val createdAtMs: Long,
         var expiresAtMs: Long,
-        var status: PlexOAuthPinStatus,
+        var status: PlexOAuthPinState,
         var authToken: String? = null,
         var servers: List<DiscoveredPlexServer> = emptyList(),
     ) {
@@ -63,7 +109,7 @@ class PlexOAuthService(
     private val sessionsMutex = Mutex()
     private val sessions = linkedMapOf<Long, PinSession>()
 
-    suspend fun startOAuth(ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID): Either<MiruError, PlexOAuthStartResponse> =
+    suspend fun startOAuth(ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID): Either<MiruError, PlexOAuthStartResult> =
         either {
             probeRateLimiter.checkAndRecord(PLEX_OAUTH_START_SCOPE, ownerAccountId).bind()
             val clientIdentifier = resolveClientIdentifier().bind()
@@ -88,11 +134,11 @@ class PlexOAuthService(
                         clientIdentifier = clientIdentifier,
                         createdAtMs = nowMs,
                         expiresAtMs = effectiveExpiresAtMs,
-                        status = PlexOAuthPinStatus.PENDING,
+                        status = PlexOAuthPinState.PENDING,
                     )
             }
 
-            PlexOAuthStartResponse(
+            PlexOAuthStartResult(
                 pinId = pinStart.pinId,
                 authUrl = pinStart.authUrl,
                 expiresAtMs = effectiveExpiresAtMs,
@@ -102,7 +148,7 @@ class PlexOAuthService(
     suspend fun pollOAuth(
         pinId: Long,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
-    ): Either<MiruError, PlexOAuthPollResponse> =
+    ): Either<MiruError, PlexOAuthPollResult> =
         either {
             val snapshot =
                 sessionsMutex.withLock {
@@ -115,20 +161,20 @@ class PlexOAuthService(
 
             val (code, clientIdentifier, statusAndExpiry) = snapshot
             val (currentStatus, currentExpiry) = statusAndExpiry
-            if (currentStatus == PlexOAuthPinStatus.AUTHORIZED) {
-                return@either PlexOAuthPollResponse(
+            if (currentStatus == PlexOAuthPinState.AUTHORIZED) {
+                return@either PlexOAuthPollResult(
                     pinId = pinId,
-                    status = PlexOAuthPinStatus.AUTHORIZED,
+                    status = PlexOAuthPinState.AUTHORIZED,
                     expiresAtMs = currentExpiry,
                 )
             }
-            if (currentStatus == PlexOAuthPinStatus.EXPIRED || currentExpiry <= clock()) {
+            if (currentStatus == PlexOAuthPinState.EXPIRED || currentExpiry <= clock()) {
                 sessionsMutex.withLock {
-                    sessions[pinId]?.takeIf { it.ownerAccountId == ownerAccountId }?.status = PlexOAuthPinStatus.EXPIRED
+                    sessions[pinId]?.takeIf { it.ownerAccountId == ownerAccountId }?.status = PlexOAuthPinState.EXPIRED
                 }
-                return@either PlexOAuthPollResponse(
+                return@either PlexOAuthPollResult(
                     pinId = pinId,
-                    status = PlexOAuthPinStatus.EXPIRED,
+                    status = PlexOAuthPinState.EXPIRED,
                     expiresAtMs = currentExpiry,
                 )
             }
@@ -141,20 +187,20 @@ class PlexOAuthService(
                             ?: raise(MiruError.NotFound(resource = "Plex OAuth session", id = pinId.toString()))
                     when (pollResult) {
                         is PlexPinPollResult.Authorized -> {
-                            session.status = PlexOAuthPinStatus.AUTHORIZED
+                            session.status = PlexOAuthPinState.AUTHORIZED
                             session.authToken = pollResult.authToken
                         }
 
                         is PlexPinPollResult.Pending -> {
-                            session.status = PlexOAuthPinStatus.PENDING
+                            session.status = PlexOAuthPinState.PENDING
                             session.expiresAtMs = pollResult.expiresAtMs
                         }
 
                         PlexPinPollResult.Expired -> {
-                            session.status = PlexOAuthPinStatus.EXPIRED
+                            session.status = PlexOAuthPinState.EXPIRED
                         }
                     }
-                    PlexOAuthPollResponse(
+                    PlexOAuthPollResult(
                         pinId = session.pinId,
                         status = session.status,
                         expiresAtMs = session.expiresAtMs,
@@ -166,7 +212,7 @@ class PlexOAuthService(
     suspend fun discoverServers(
         pinId: Long,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
-    ): Either<MiruError, PlexDiscoveredServersResponse> =
+    ): Either<MiruError, PlexDiscoveredServersResult> =
         either {
             val (resolvedPinId, authToken, clientIdentifier) = resolveAuthorizedSession(pinId, ownerAccountId).bind()
             val discovered = oauthClient.fetchResources(authToken = authToken, clientIdentifier = clientIdentifier).bind()
@@ -175,7 +221,7 @@ class PlexOAuthService(
                 sessions[resolvedPinId]?.takeIf { it.ownerAccountId == ownerAccountId }?.servers = discovered
             }
 
-            PlexDiscoveredServersResponse(
+            PlexDiscoveredServersResult(
                 pinId = resolvedPinId,
                 servers = discovered.map { it.toDto() },
             )
@@ -189,7 +235,7 @@ class PlexOAuthService(
         externalUrl: String? = null,
         slug: String? = null,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
-    ): Either<MiruError, PlexSelectServerResponse> =
+    ): Either<MiruError, PlexSelectServerResult> =
         either {
             val trimmedMachineId = machineId.trim()
             val validationErrors = linkedMapOf<String, String>()
@@ -309,7 +355,7 @@ class PlexOAuthService(
         explicitSlug: String?,
         plaintextToken: String,
         clientIdentifier: String,
-    ): Either<MiruError, PlexSelectServerResponse> =
+    ): Either<MiruError, PlexSelectServerResult> =
         either {
             val activated =
                 onboarding
@@ -330,7 +376,7 @@ class PlexOAuthService(
                 sessions.remove(resolvedPinId)
             }
 
-            PlexSelectServerResponse(
+            PlexSelectServerResult(
                 serverId = activated.record.id,
                 slug = activated.record.slug,
                 saved = true,
@@ -355,13 +401,13 @@ class PlexOAuthService(
                     sessions[pinId]?.takeIf { it.ownerAccountId == ownerAccountId }
                         ?: raise(MiruError.NotFound(resource = "Plex OAuth session", id = pinId.toString()))
 
-                ensure(session.status != PlexOAuthPinStatus.EXPIRED && session.expiresAtMs > nowMs) {
-                    session.status = PlexOAuthPinStatus.EXPIRED
+                ensure(session.status != PlexOAuthPinState.EXPIRED && session.expiresAtMs > nowMs) {
+                    session.status = PlexOAuthPinState.EXPIRED
                     MiruError.Conflict("Plex OAuth PIN session has expired; start a new sign-in flow")
                 }
 
                 val token = session.authToken?.takeIf { it.isNotBlank() }
-                ensure(session.status == PlexOAuthPinStatus.AUTHORIZED && token != null) {
+                ensure(session.status == PlexOAuthPinState.AUTHORIZED && token != null) {
                     MiruError.Conflict("Plex OAuth PIN has not been authorized yet")
                 }
 
@@ -389,15 +435,15 @@ class PlexOAuthService(
             val entry = iterator.next()
             val session = entry.value
             val ageExceeded = nowMs - session.createdAtMs > PIN_SESSION_TTL_MS
-            val expiredAfterUse = session.status == PlexOAuthPinStatus.EXPIRED && nowMs > session.expiresAtMs + PIN_SESSION_TTL_MS
+            val expiredAfterUse = session.status == PlexOAuthPinState.EXPIRED && nowMs > session.expiresAtMs + PIN_SESSION_TTL_MS
             if (ageExceeded || expiredAfterUse) {
                 iterator.remove()
             }
         }
     }
 
-    private fun DiscoveredPlexServer.toDto(): PlexDiscoveredServerDto =
-        PlexDiscoveredServerDto(
+    private fun DiscoveredPlexServer.toDto(): PlexDiscoveredServerItem =
+        PlexDiscoveredServerItem(
             name = name,
             machineId = machineId,
             productVersion = productVersion,
@@ -406,7 +452,7 @@ class PlexOAuthService(
             presence = presence,
             connections =
                 connections.map { conn ->
-                    PlexConnectionOptionDto(
+                    PlexConnectionOption(
                         uri = conn.uri,
                         protocol = conn.protocol,
                         local = conn.local,

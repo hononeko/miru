@@ -1,6 +1,7 @@
 package app.hononeko.miru.persistence.rollup
 
-import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
+import app.hononeko.miru.persistence.model.DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
+import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.analytics.rollup.completionPercentToBp
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
@@ -35,7 +36,7 @@ import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 
 internal const val CURRENT_ENRICHMENT_VERSION = PlaybackWriteEnricher.CURRENT_ENRICHMENT_VERSION
-internal const val DEFAULT_REBUILD_CHUNK_ROWS = 5_000
+internal const val DEFAULT_REBUILD_CHUNK_ROWS = DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
 private const val WAL_CHECKPOINT_INTERVAL_CHUNKS = 10
 private const val MAX_REBUILD_ATTEMPTS = 2
 

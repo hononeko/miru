@@ -393,7 +393,8 @@ class UserDisplayNameRoutesTest :
                     .shouldBeRight()
                     .items
                     .single()
-                    .displayName shouldBe "Grandma"
+                    .user
+                    ?.shownName shouldBe "Grandma"
                 val tautulli =
                     TautulliCompatService(
                         playbackHistoryRepository = harness.history,
@@ -474,11 +475,11 @@ class UserDisplayNameRoutesTest :
                         ).shouldBeRight()
 
                 val historyItems = harness.analytics.history.queryHistory(ADMIN, HistoryQueryParams()).shouldBeRight().items
-                historyItems.first { it.id == "hist-mom" }.userDeactivated shouldBe false
-                historyItems.first { it.id == "hist-ex" }.userDeactivated shouldBe true
+                (historyItems.first { it.record.id == "hist-mom" }.user?.isDeactivated == true) shouldBe false
+                (historyItems.first { it.record.id == "hist-ex" }.user?.isDeactivated == true) shouldBe true
 
-                harness.analytics.history.getHistoryDetail(ADMIN, "hist-mom").shouldBeRight().userDeactivated shouldBe false
-                harness.analytics.history.getHistoryDetail(ADMIN, "hist-ex").shouldBeRight().userDeactivated shouldBe true
+                (harness.analytics.history.getHistoryDetail(ADMIN, "hist-mom").shouldBeRight().user?.isDeactivated == true) shouldBe false
+                (harness.analytics.history.getHistoryDetail(ADMIN, "hist-ex").shouldBeRight().user?.isDeactivated == true) shouldBe true
 
                 val overview = harness.analytics.statsOverview.getOverviewStats(ADMIN, rangeRaw = "7d").shouldBeRight()
                 val dailyUsers = overview.playsPerDay.flatMap { it.users }

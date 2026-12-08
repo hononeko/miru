@@ -37,7 +37,7 @@ fun Route.serverRoutes(
             val result =
                 either {
                     val principal = call.requireMiruPrincipal().bind()
-                    mediaServerStatusService.listPublicServersFor(principal).bind()
+                    mediaServerStatusService.listPublicServersFor(principal).bind().toResponse()
                 }
             call.respondEither(result)
         }
@@ -46,7 +46,7 @@ fun Route.serverRoutes(
     requireAdmin {
         get("/api/v1/admin/servers") {
             call.response.header(HttpHeaders.CacheControl, "no-store")
-            call.respondEither(Either.Right(mediaServerStatusService.listAdminServers()))
+            call.respondEither(Either.Right(mediaServerStatusService.listAdminServers().toResponse()))
         }
 
         leaderOnly(
@@ -62,7 +62,7 @@ fun Route.serverRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        service.connectServer(principal, request).bind()
+                        service.connectServer(principal, request.toCommand()).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -80,7 +80,7 @@ fun Route.serverRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        service.disconnectServer(principal, call.parameters["id"].orEmpty()).bind()
+                        service.disconnectServer(principal, call.parameters["id"].orEmpty()).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -98,7 +98,7 @@ fun Route.serverRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        service.removeServer(principal, call.parameters["id"].orEmpty()).bind()
+                        service.removeServer(principal, call.parameters["id"].orEmpty()).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -126,6 +126,7 @@ fun Route.serverRoutes(
                                 slug = patch.slug,
                                 name = patch.name,
                             ).bind()
+                            .toDto()
                     }
                 call.respondEither(result)
             }

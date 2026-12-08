@@ -5,12 +5,6 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.config.GuardrailsConfig
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.GuardrailRuleDto
-import app.hononeko.miru.http.GuardrailRulesResponse
-import app.hononeko.miru.http.TerminateStreamResponse
-import app.hononeko.miru.http.TerminationAuditEntryDto
-import app.hononeko.miru.http.TerminationAuditListResponse
-import app.hononeko.miru.http.UpdateGuardrailRuleRequest
 import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.GuardrailMode
@@ -108,7 +102,7 @@ class StreamControlService(
         sessionId: String,
         reason: String?,
         serverId: String? = null,
-    ): Either<MiruError, TerminateStreamResponse> =
+    ): Either<MiruError, TerminateStreamResult> =
         either {
             principal.requireAdmin().bind()
             val trimmedSessionId = validateSessionId(sessionId).bind()
@@ -213,7 +207,7 @@ class StreamControlService(
                 ),
             )
 
-            TerminateStreamResponse(
+            TerminateStreamResult(
                 sessionId = audit.sessionId,
                 sessionKey = session.sessionKey,
                 reason = effectiveReason,
@@ -222,11 +216,11 @@ class StreamControlService(
             )
         }
 
-    suspend fun listGuardrails(principal: MiruPrincipal): Either<MiruError, GuardrailRulesResponse> =
+    suspend fun listGuardrails(principal: MiruPrincipal): Either<MiruError, GuardrailRulesListResult> =
         either {
             principal.requireAdmin().bind()
             val storedByType = guardrailRuleRepository.findAll().bind().associateBy { it.ruleType }
-            GuardrailRulesResponse(
+            GuardrailRulesListResult(
                 rules = GuardrailRuleType.entries.map { type -> buildRuleDto(type, storedByType[type]) },
             )
         }
@@ -234,8 +228,8 @@ class StreamControlService(
     suspend fun updateGuardrail(
         principal: MiruPrincipal,
         ruleTypeRaw: String,
-        request: UpdateGuardrailRuleRequest,
-    ): Either<MiruError, GuardrailRuleDto> =
+        request: UpdateGuardrailRuleCommand,
+    ): Either<MiruError, GuardrailRuleItem> =
         either {
             principal.requireAdmin().bind()
             val ruleType = parseRuleType(ruleTypeRaw).bind()
@@ -293,7 +287,7 @@ class StreamControlService(
     suspend fun listAuditLog(
         principal: MiruPrincipal,
         filter: TerminationAuditFilter,
-    ): Either<MiruError, TerminationAuditListResponse> =
+    ): Either<MiruError, TerminationAuditListResult> =
         either {
             principal.requireAdmin().bind()
             ensure(filter.limit in 1..MAX_AUDIT_LIMIT) {
@@ -309,7 +303,7 @@ class StreamControlService(
                 )
             }
             val page = auditRepository.query(filter).bind()
-            TerminationAuditListResponse(
+            TerminationAuditListResult(
                 items = page.items.map { it.toDto() },
                 totalCount = page.totalCount,
                 limit = page.limit,
@@ -582,7 +576,7 @@ class StreamControlService(
     private fun buildRuleDto(
         ruleType: GuardrailRuleType,
         stored: GuardrailRuleRecord?,
-    ): GuardrailRuleDto {
+    ): GuardrailRuleItem {
         val defaults = defaultRuleFor(ruleType)
         val thresholdUnit =
             when (ruleType) {
@@ -590,7 +584,7 @@ class StreamControlService(
                 GuardrailRuleType.PAUSED_TIMEOUT -> "minutes"
                 GuardrailRuleType.CONCURRENT_STREAMS -> "streams"
             }
-        return GuardrailRuleDto(
+        return GuardrailRuleItem(
             ruleType = ruleType,
             mode = stored?.mode ?: defaults.mode,
             threshold = stored?.thresholdInt ?: defaults.threshold,
@@ -740,8 +734,8 @@ class StreamControlService(
             GuardrailRuleType.CONCURRENT_STREAMS -> "Guardrail: Concurrent Streams"
         }
 
-    private fun StreamTerminationAuditRecord.toDto(): TerminationAuditEntryDto =
-        TerminationAuditEntryDto(
+    private fun StreamTerminationAuditRecord.toDto(): TerminationAuditEntry =
+        TerminationAuditEntry(
             id = id,
             createdAtMs = createdAtMs,
             serverId = serverId,

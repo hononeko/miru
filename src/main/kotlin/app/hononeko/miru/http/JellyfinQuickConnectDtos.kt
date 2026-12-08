@@ -1,6 +1,9 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.service.JellyfinQuickConnectPollResult
+import app.hononeko.miru.service.JellyfinQuickConnectStartResult
+import app.hononeko.miru.service.JellyfinQuickConnectState
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -47,3 +50,37 @@ data class JellyfinQuickConnectPollResponse(
     val hotReloaded: Boolean? = null,
     val credentialSource: CredentialSource? = null,
 )
+
+internal fun JellyfinQuickConnectState.toDto(): JellyfinQuickConnectStatus =
+    when (this) {
+        JellyfinQuickConnectState.PENDING -> JellyfinQuickConnectStatus.PENDING
+        JellyfinQuickConnectState.AUTHORIZED -> JellyfinQuickConnectStatus.AUTHORIZED
+        JellyfinQuickConnectState.EXPIRED -> JellyfinQuickConnectStatus.EXPIRED
+        JellyfinQuickConnectState.NOT_ADMIN -> JellyfinQuickConnectStatus.NOT_ADMIN
+        JellyfinQuickConnectState.FAILED -> JellyfinQuickConnectStatus.FAILED
+    }
+
+internal fun JellyfinQuickConnectStartResult.toResponse(): JellyfinQuickConnectStartResponse =
+    JellyfinQuickConnectStartResponse(
+        attemptId = attemptId,
+        code = code,
+        serverName = serverName,
+        serverVersion = serverVersion,
+        expiresAtMs = expiresAtMs,
+    )
+
+internal fun JellyfinQuickConnectPollResult.toResponse(): JellyfinQuickConnectPollResponse =
+    JellyfinQuickConnectPollResponse(
+        attemptId = attemptId,
+        status = status.toDto(),
+        expiresAtMs = expiresAtMs,
+        message = message,
+        serverId = serverId,
+        slug = slug,
+        serverName = serverName,
+        serverVersion = serverVersion,
+        machineId = machineId,
+        baseUrl = baseUrl,
+        hotReloaded = hotReloaded,
+        credentialSource = credentialSource,
+    )

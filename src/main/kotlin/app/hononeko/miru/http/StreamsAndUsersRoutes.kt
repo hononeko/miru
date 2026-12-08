@@ -1,6 +1,6 @@
 package app.hononeko.miru.http
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.AuthInvalidationEvent
 import app.hononeko.miru.auth.AuthSource
@@ -76,7 +76,7 @@ fun Route.streamsAndUsersRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamsAndUsersService.listActiveStreams(principal, serverId = serverId).bind()
+                        streamsAndUsersService.listActiveStreams(principal, serverId = serverId).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -127,7 +127,7 @@ fun Route.streamsAndUsersRoutes(
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
-                        streamsAndUsersService.getUserDetail(principal, userId, serverId = serverId).bind()
+                        streamsAndUsersService.getUserDetail(principal, userId, serverId = serverId).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -151,6 +151,7 @@ fun Route.streamsAndUsersRoutes(
                                 merged = merged,
                                 includeStats = includeStats,
                             ).bind()
+                            .toResponse()
                     }
                 call.respondEither(result)
             }
@@ -162,7 +163,7 @@ fun Route.streamsAndUsersRoutes(
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         val displayName = body.requiredDisplayName().bind()
-                        streamsAndUsersService.updateUserDisplayName(principal, userId, displayName).bind()
+                        streamsAndUsersService.updateUserDisplayName(principal, userId, displayName).bind().toResponse()
                     }
                 call.respondEither(result)
             }
@@ -208,7 +209,7 @@ private suspend fun ServerSSESession.streamEventsSse(
                 logger.warn("Failed to build initial stream snapshot for SSE: {}", error.message)
                 return
             },
-            ifRight = { it },
+            ifRight = { it.toResponse() },
         )
 
     if (shutdownJob.isCompleted || !trySendEvent(ServerSentEvent(data = MiruJson.encodeToString(snapshot), event = "snapshot"))) {

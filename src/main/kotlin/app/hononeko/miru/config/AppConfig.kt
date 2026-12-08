@@ -3,12 +3,10 @@ package app.hononeko.miru.config
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.GuardrailMode
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
-import io.ktor.server.config.ApplicationConfig
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.nio.file.Files
@@ -45,6 +43,12 @@ sealed interface DatabaseConfig {
     ) : DatabaseConfig {
         companion object {
             const val DEFAULT_READ_POOL_SIZE = 4
+
+            fun isInMemoryPath(path: String): Boolean {
+                val normalized = path.trim().lowercase()
+                return normalized == ":memory:" ||
+                    (normalized.startsWith("file:") && (normalized.contains("mode=memory") || normalized.contains(":memory:")))
+            }
         }
     }
 
@@ -365,7 +369,7 @@ fun resolveTautulliImportStagingDir(config: AppConfig): Path {
     val fallback = Path.of(System.getProperty("java.io.tmpdir")).resolve("miru-import-tmp")
     val sqliteDb = config.database as? DatabaseConfig.Sqlite ?: return fallback
     val trimmedPath = sqliteDb.path.trim()
-    if (DatabaseFactory.isInMemorySqlite(trimmedPath) || trimmedPath.lowercase().startsWith("file:")) {
+    if (DatabaseConfig.Sqlite.isInMemoryPath(trimmedPath) || trimmedPath.lowercase().startsWith("file:")) {
         return fallback
     }
 
@@ -427,7 +431,7 @@ fun resolveArtworkDiskCacheDir(
     val sqliteDb = config.database as? DatabaseConfig.Sqlite
     if (sqliteDb != null) {
         val trimmed = sqliteDb.path.trim()
-        if (!DatabaseFactory.isInMemorySqlite(trimmed) && !trimmed.lowercase().startsWith("file:")) {
+        if (!DatabaseConfig.Sqlite.isInMemoryPath(trimmed) && !trimmed.lowercase().startsWith("file:")) {
             val parent = Path.of(trimmed).toAbsolutePath().normalize().parent
             if (parent != null) {
                 val sqliteCacheDir = parent.resolve("cache").resolve("artwork")
@@ -517,7 +521,7 @@ object AppConfigLoader {
 
     fun load(
         env: Map<String, String> = System.getenv(),
-        hocon: ApplicationConfig? = null,
+        hocon: ConfigSource? = null,
     ): Either<MiruError.ValidationError, AppConfig> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -567,7 +571,7 @@ object AppConfigLoader {
 
     fun loadDatabaseAndSessionConfig(
         env: Map<String, String> = System.getenv(),
-        hocon: ApplicationConfig? = null,
+        hocon: ConfigSource? = null,
     ): Either<MiruError.ValidationError, DatabaseAndSessionConfig> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -591,7 +595,7 @@ object AppConfigLoader {
 
     private fun configLookup(
         env: Map<String, String>,
-        hocon: ApplicationConfig?,
+        hocon: ConfigSource?,
     ): (String, String, String?) -> String? =
         { envKey, hoconPath, fallbackEnvKey ->
             val fromEnv =
@@ -600,7 +604,7 @@ object AppConfigLoader {
             if (fromEnv != null) {
                 fromEnv.trim()
             } else {
-                hocon?.propertyOrNull(hoconPath)?.getString()?.trim()?.takeIf { it.isNotBlank() }
+                hocon?.stringOrNull(hoconPath)?.trim()?.takeIf { it.isNotBlank() }
             }
         }
 

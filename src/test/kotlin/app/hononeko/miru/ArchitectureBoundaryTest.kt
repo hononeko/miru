@@ -367,58 +367,28 @@ class ArchitectureBoundaryTest :
             assertNoForbiddenFqns("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
         }
 
-        test("service.. and analytics.service.. HTTP DTO imports are strictly confined to the temporary MRU-237 Phase 2 allowlist") {
-            // Temporary Phase 1 allowlist: these services currently return wire DTOs from http/*Dtos.kt
-            // or analytics/http/*Dtos.kt and will be decoupled before extracting :miru-api in MRU-237.
-            val phase2DtoAllowlist =
-                setOf(
-                    // service/
-                    "JellyfinQuickConnectService.kt",
-                    "LibraryQueryService.kt",
-                    "MediaDetailsService.kt",
-                    "MediaServerManagementService.kt",
-                    "MediaServerOnboardingService.kt",
-                    "MediaServerStatusService.kt",
-                    "PlexOAuthService.kt",
-                    "ReleaseCheckService.kt",
-                    "StreamControlService.kt",
-                    "StreamsAndUsersService.kt",
-                    "ViewerIdentityResolver.kt",
-                    "WebhookService.kt",
-                    // analytics/service/
-                    "DailyStatsAggregator.kt",
-                    "HistoryQueryService.kt",
-                    "PersonalHighlightsService.kt",
-                    "StatsAccumulators.kt",
-                    "StatsOverviewService.kt",
-                    "TranscodeCausesAccumulator.kt",
-                    "WrappedHighlightsCalculator.kt",
-                    "WrappedPatternsService.kt",
-                    "WrappedStatsService.kt",
+        test("config.. has zero Ktor, Exposed, SQL, or DatabaseFactory imports") {
+            val files = filesInPackageOrSubpackages("$ROOT_PKG.config")
+            val forbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.persistence.DatabaseFactory",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
                 )
+            assertNoForbiddenImports("config..", files, forbidden)
+            assertNoForbiddenFqns("config..", files, forbidden)
+        }
 
-            val serviceFiles =
+        test("service.., analytics.service.., and analytics.cache.. have zero HTTP DTO or route imports") {
+            val files =
                 filesInPackageOrSubpackages("$ROOT_PKG.service") +
-                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.service")
-            val httpPrefixes = listOf("$ROOT_PKG.http", "$ROOT_PKG.analytics.http")
-
-            val filesWithHttpImports =
-                serviceFiles
-                    .filter { file ->
-                        file.imports.any { imp -> httpPrefixes.any { prefix -> matchesPrefix(imp.name, prefix) } }
-                    }.map { it.nameWithExtension }
-                    .toSet()
-
-            val unexpected = (filesWithHttpImports - phase2DtoAllowlist).sorted()
-            withClue(
-                "New service files must not import HTTP DTOs (decouple instead of growing the MRU-237 allowlist): $unexpected",
-            ) {
-                unexpected.shouldBeEmpty()
-            }
-
-            val stale = (phase2DtoAllowlist - filesWithHttpImports).sorted()
-            withClue("Remove decoupled services from phase2DtoAllowlist: $stale") {
-                stale.shouldBeEmpty()
-            }
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.service") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.cache")
+            val forbidden = listOf("$ROOT_PKG.http", "$ROOT_PKG.analytics.http")
+            assertNoForbiddenImports("service.., analytics.service.., analytics.cache.. -> http/analytics.http", files, forbidden)
+            assertNoForbiddenFqns("service.., analytics.service.., analytics.cache.. -> http/analytics.http", files, forbidden)
         }
     })

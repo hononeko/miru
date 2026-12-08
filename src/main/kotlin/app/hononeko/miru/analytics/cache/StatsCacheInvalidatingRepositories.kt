@@ -1,7 +1,7 @@
 package app.hononeko.miru.analytics.cache
 
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
-import app.hononeko.miru.analytics.rollup.RollupReconcileSummary
+import app.hononeko.miru.persistence.model.RollupReconcileSummary
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation

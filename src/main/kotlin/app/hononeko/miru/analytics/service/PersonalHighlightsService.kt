@@ -1,9 +1,8 @@
 package app.hononeko.miru.analytics.service
 
-import app.hononeko.miru.MiruJson
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
-import app.hononeko.miru.analytics.http.PersonalHighlightsResponse
 import app.hononeko.miru.analytics.patterns.CURRENT_HIGHLIGHTS_DETECTOR_VERSION
 import app.hononeko.miru.analytics.patterns.CalendarHighlightWindow
 import app.hononeko.miru.analytics.patterns.TimelyHighlightsContext
@@ -66,8 +65,8 @@ class PersonalHighlightsService(
     suspend fun getCurrentHighlights(
         principal: MiruPrincipal,
         tzRaw: String? = null,
-    ): Either<MiruError, PersonalHighlightsResponse> {
-        val runQuery: suspend () -> Either<MiruError, PersonalHighlightsResponse> = {
+    ): Either<MiruError, PersonalHighlights> {
+        val runQuery: suspend () -> Either<MiruError, PersonalHighlights> = {
             getCurrentHighlightsInternal(principal, tzRaw)
         }
         return analyticsTelemetry?.measure("highlights", "current", runQuery) ?: runQuery()
@@ -76,7 +75,7 @@ class PersonalHighlightsService(
     private suspend fun getCurrentHighlightsInternal(
         principal: MiruPrincipal,
         tzRaw: String? = null,
-    ): Either<MiruError, PersonalHighlightsResponse> =
+    ): Either<MiruError, PersonalHighlights> =
         either {
             val timeZone = resolveTimeZone(principal, tzRaw).bind()
             val nowMs = clock()
@@ -87,7 +86,7 @@ class PersonalHighlightsService(
 
             // Strictly personal: unlinked callers receive empty patterns until linked to a media user
             if (principal.linkedMediaUserIds.isEmpty()) {
-                return@either PersonalHighlightsResponse(
+                return@either PersonalHighlights(
                     window = CalendarHighlightWindow.EVERGREEN.key,
                     windowKey = snapshotWindowKey(today, CalendarHighlightWindow.EVERGREEN),
                     title = CalendarHighlightWindow.EVERGREEN.title,
@@ -141,7 +140,7 @@ class PersonalHighlightsService(
                     emptyMap()
                 }
 
-            PersonalHighlightsResponse(
+            PersonalHighlights(
                 window = payload.window,
                 windowKey = activeWindowKey,
                 title = payload.title,

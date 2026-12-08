@@ -1,9 +1,9 @@
 package app.hononeko.miru.importer
 
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.importer.core.createCanonicalHistoryImportPort
 import app.hononeko.miru.persistence.DatabaseFactory
-import io.ktor.server.config.ApplicationConfig
 import kotlinx.coroutines.runBlocking
 import java.io.PrintStream
 import java.nio.file.Path
@@ -26,7 +26,7 @@ object TautulliCli {
         out: PrintStream = System.out,
         err: PrintStream = System.err,
         env: Map<String, String> = System.getenv(),
-        hocon: ApplicationConfig? = defaultHoconConfig(),
+        hocon: ConfigSource? = ConfigSource.fromClasspathResource(),
     ): Int {
         if (args.isEmpty()) {
             err.println(USAGE)
@@ -194,6 +194,4 @@ object TautulliCli {
         }
     }
 
-    private fun defaultHoconConfig(): ApplicationConfig? =
-        runCatching { ApplicationConfig("application.conf") }.getOrNull()
 }

@@ -3,12 +3,6 @@ package app.hononeko.miru.analytics.service
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
 import app.hononeko.miru.domain.TranscodeCauseInput
-import app.hononeko.miru.analytics.http.TranscodeAffectedFormatDto
-import app.hononeko.miru.analytics.http.TranscodeCauseDetailDto
-import app.hononeko.miru.analytics.http.TranscodeCauseItemDto
-import app.hononeko.miru.analytics.http.TranscodeCauseTakeawayDto
-import app.hononeko.miru.analytics.http.TranscodeCausesStatsResponse
-import app.hononeko.miru.analytics.http.TranscodeClientCauseDto
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
@@ -160,7 +154,7 @@ internal class TranscodeCausesAccumulator(
         rangeLabel: String,
         fromMs: Long?,
         metric: AnalyticsMetric,
-    ): TranscodeCausesStatsResponse {
+    ): TranscodeCausesStats {
         val causeItems =
             causes.entries
                 .map { (cause, bucket) ->
@@ -172,7 +166,7 @@ internal class TranscodeCausesAccumulator(
                     val topDetails =
                         bucket.details.entries
                             .map { (label, cd) ->
-                                TranscodeCauseDetailDto(
+                                TranscodeCauseDetail(
                                     label = label,
                                     playCount = cd.playCount,
                                     watchDurationSec = cd.watchDurationSec,
@@ -184,7 +178,7 @@ internal class TranscodeCausesAccumulator(
                             .sortedWith(countDurationEntryComparator(metric))
                             .take(MAX_PLAYERS_PER_CAUSE)
                             .map { it.key }
-                    TranscodeCauseItemDto(
+                    TranscodeCauseItem(
                         cause = cause.code,
                         label = cause.label,
                         playCount = bucket.playCount,
@@ -211,7 +205,7 @@ internal class TranscodeCausesAccumulator(
                             .sortedWith(countDurationEntryComparator(metric))
                             .firstOrNull()
                             ?.key
-                    TranscodeClientCauseDto(
+                    TranscodeClientCause(
                         player = player,
                         platform = platform,
                         cause = cause.code,
@@ -233,7 +227,7 @@ internal class TranscodeCausesAccumulator(
                             AnalyticsMetric.PLAYS -> computeStatsPercent(cd.playCount, analyzedPlays)
                             AnalyticsMetric.DURATION -> computeStatsPercent(cd.watchDurationSec, analyzedWatchDurationSec)
                         }
-                    TranscodeAffectedFormatDto(
+                    TranscodeAffectedFormat(
                         kind = kind,
                         format = format,
                         playCount = cd.playCount,
@@ -245,7 +239,7 @@ internal class TranscodeCausesAccumulator(
 
         val takeaways = buildTakeaways(causeItems, clientCauseItems, metric)
 
-        return TranscodeCausesStatsResponse(
+        return TranscodeCausesStats(
             range = rangeLabel,
             fromMs = fromMs,
             scope = scope.code,
@@ -264,13 +258,13 @@ internal class TranscodeCausesAccumulator(
     }
 
     private fun buildTakeaways(
-        causeItems: List<TranscodeCauseItemDto>,
-        clientCauseItems: List<TranscodeClientCauseDto>,
+        causeItems: List<TranscodeCauseItem>,
+        clientCauseItems: List<TranscodeClientCause>,
         metric: AnalyticsMetric,
-    ): List<TranscodeCauseTakeawayDto> {
+    ): List<TranscodeCauseTakeaway> {
         if (analyzedPlays <= 0L || causeItems.isEmpty()) return emptyList()
         val scopeNoun = if (scope == TranscodeCausesScope.VIDEO_TRANSCODE) "video transcodes" else "conversions"
-        val result = mutableListOf<TranscodeCauseTakeawayDto>()
+        val result = mutableListOf<TranscodeCauseTakeaway>()
 
         val topCause = causeItems.first()
         val topCauseDetail = topCause.topDetails.firstOrNull()?.label
@@ -286,7 +280,7 @@ internal class TranscodeCausesAccumulator(
 
         if (dominantClient != null) {
             result +=
-                TranscodeCauseTakeawayDto(
+                TranscodeCauseTakeaway(
                     text = "${topCause.percent.roundToInt()}% of $scopeNoun were $topCausePhrase on ${dominantClient.player}.",
                     cause = topCause.cause,
                     player = dominantClient.player,
@@ -299,7 +293,7 @@ internal class TranscodeCausesAccumulator(
                     ?.let { ", led by ${it.player}" }
                     .orEmpty()
             result +=
-                TranscodeCauseTakeawayDto(
+                TranscodeCauseTakeaway(
                     text = "${topCause.percent.roundToInt()}% of $scopeNoun were $topCausePhrase$clientSuffix.",
                     cause = topCause.cause,
                     player = topClientForCause?.player?.takeIf { it != "Unknown" },
@@ -313,7 +307,7 @@ internal class TranscodeCausesAccumulator(
             val secondPhrase = if (secondDetail != null) "${secondCause.label} ($secondDetail)" else secondCause.label
             val secondClient = clientCauseItems.firstOrNull { it.cause == secondCause.cause && it.player != "Unknown" }
             result +=
-                TranscodeCauseTakeawayDto(
+                TranscodeCauseTakeaway(
                     text = "$secondPhrase accounted for ${secondCause.percent.roundToInt()}% of $scopeNoun.",
                     cause = secondCause.cause,
                     player = secondClient?.player,
@@ -326,7 +320,7 @@ internal class TranscodeCausesAccumulator(
             if (swShare >= SW_TAKEAWAY_SHARE_THRESHOLD) {
                 val swPct = (swShare * 100.0).roundToInt()
                 result +=
-                    TranscodeCauseTakeawayDto(
+                    TranscodeCauseTakeaway(
                         text = "$swPct% of video transcodes ran on CPU (software).",
                         cause = topCause.cause,
                     )
@@ -482,52 +476,52 @@ private fun countDurationEntryComparator(metric: AnalyticsMetric): Comparator<Ma
                 .thenBy { it.key.lowercase() }
     }
 
-private fun detailComparator(metric: AnalyticsMetric): Comparator<TranscodeCauseDetailDto> =
+private fun detailComparator(metric: AnalyticsMetric): Comparator<TranscodeCauseDetail> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<TranscodeCauseDetailDto> { it.playCount }
+            compareByDescending<TranscodeCauseDetail> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.label.lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<TranscodeCauseDetailDto> { it.watchDurationSec }
+            compareByDescending<TranscodeCauseDetail> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.label.lowercase() }
     }
 
-private fun causeItemComparator(metric: AnalyticsMetric): Comparator<TranscodeCauseItemDto> =
+private fun causeItemComparator(metric: AnalyticsMetric): Comparator<TranscodeCauseItem> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<TranscodeCauseItemDto> { it.playCount }
+            compareByDescending<TranscodeCauseItem> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.cause }
         AnalyticsMetric.DURATION ->
-            compareByDescending<TranscodeCauseItemDto> { it.watchDurationSec }
+            compareByDescending<TranscodeCauseItem> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.cause }
     }
 
-private fun clientCauseComparator(metric: AnalyticsMetric): Comparator<TranscodeClientCauseDto> =
+private fun clientCauseComparator(metric: AnalyticsMetric): Comparator<TranscodeClientCause> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<TranscodeClientCauseDto> { it.playCount }
+            compareByDescending<TranscodeClientCause> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.player.lowercase() }
                 .thenBy { it.cause }
         AnalyticsMetric.DURATION ->
-            compareByDescending<TranscodeClientCauseDto> { it.watchDurationSec }
+            compareByDescending<TranscodeClientCause> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.player.lowercase() }
                 .thenBy { it.cause }
     }
 
-private fun affectedFormatComparator(metric: AnalyticsMetric): Comparator<TranscodeAffectedFormatDto> =
+private fun affectedFormatComparator(metric: AnalyticsMetric): Comparator<TranscodeAffectedFormat> =
     when (metric) {
         AnalyticsMetric.PLAYS ->
-            compareByDescending<TranscodeAffectedFormatDto> { it.playCount }
+            compareByDescending<TranscodeAffectedFormat> { it.playCount }
                 .thenByDescending { it.watchDurationSec }
                 .thenBy { it.format.lowercase() }
         AnalyticsMetric.DURATION ->
-            compareByDescending<TranscodeAffectedFormatDto> { it.watchDurationSec }
+            compareByDescending<TranscodeAffectedFormat> { it.watchDurationSec }
                 .thenByDescending { it.playCount }
                 .thenBy { it.format.lowercase() }
     }

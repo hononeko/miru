@@ -2,6 +2,7 @@ package app.hononeko.miru
 
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
@@ -100,6 +101,7 @@ internal fun createAnalyticsServices(
     identityCache: MediaUserIdentityCache? = null,
     clock: () -> Long = System::currentTimeMillis,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
+    analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
 ): AnalyticsServices =
     AnalyticsServices(
         history =
@@ -112,6 +114,7 @@ internal fun createAnalyticsServices(
                 libraryRepository = libraryRepository,
                 transactionRunner = transactionRunner,
                 identityCache = identityCache,
+                analyticsTelemetry = analyticsTelemetry,
             ),
         statsOverview =
             StatsOverviewService(
@@ -125,6 +128,7 @@ internal fun createAnalyticsServices(
                 userPreferencesRepository = userPreferencesRepository,
                 transactionRunner = transactionRunner,
                 readBulkhead = readBulkhead,
+                analyticsTelemetry = analyticsTelemetry,
             ),
         wrapped =
             WrappedStatsService(
@@ -138,6 +142,7 @@ internal fun createAnalyticsServices(
                 userPreferencesRepository = userPreferencesRepository,
                 wrappedSnapshotRepository = wrappedSnapshotRepository,
                 readBulkhead = readBulkhead,
+                analyticsTelemetry = analyticsTelemetry,
                 wrappedPatternsService =
                     wrappedPatternsService ?: WrappedPatternsService(
                         analyticsQueryRepository = analyticsQueryRepository,
@@ -160,6 +165,7 @@ internal fun createAnalyticsServices(
                 clock = clock,
                 watchedThresholdPercent = watchedThresholdPercent,
                 readBulkhead = readBulkhead,
+                analyticsTelemetry = analyticsTelemetry,
             ),
     )
 

@@ -1,6 +1,8 @@
 package app.hononeko.miru.metrics
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
+import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.adapter.ActiveStreamSnapshot
 import app.hononeko.miru.adapter.ArtworkData
 import app.hononeko.miru.adapter.LibraryItemType
@@ -656,10 +658,11 @@ class MiruMetricsServiceTest :
             }
         }
 
-        test("Grafana dashboard JSON matches Helm chart copy and references only metrics exposed by MiruMetricsService") {
+        test("Grafana dashboard matches Helm chart in byte parity and references only exposed Miru metrics") {
             val dashboardFile = File("docs/grafana/miru-dashboard.json")
             val chartDashboardFile = File("charts/miru/files/miru-dashboard.json")
             val rawDashboard = dashboardFile.readText()
+            chartDashboardFile.readBytes() shouldBe dashboardFile.readBytes()
             val dashboardJson = MiruJson.parseToJsonElement(rawDashboard).jsonObject
             val chartDashboardJson = MiruJson.parseToJsonElement(chartDashboardFile.readText()).jsonObject
             chartDashboardJson shouldBe dashboardJson
@@ -668,6 +671,19 @@ class MiruMetricsServiceTest :
             val varsByName = templatingList.associateBy { it.jsonObject.getValue("name").jsonPrimitive.content }
             varsByName.getValue("server").jsonObject.getValue("allValue").jsonPrimitive.content shouldBe ".*"
             varsByName.getValue("gpu_node").jsonObject.getValue("allValue").jsonPrimitive.content shouldBe ".*"
+
+            val histogramTimerBases =
+                listOf(
+                    MiruMetricsService.METRIC_CORE_WRITE_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_DB_WRITE_WAIT_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_SESSION_RECONCILE_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
+                )
+            val histogramSeries =
+                histogramTimerBases.flatMap { base ->
+                    listOf(base, "${base}_bucket", "${base}_sum", "${base}_count", "${base}_max")
+                }
 
             val exposedMetricNames =
                 setOf(
@@ -680,10 +696,18 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_WEBSOCKET_RECONNECTS_TOTAL,
                     MiruMetricsService.METRIC_STATS_CACHE_HITS_TOTAL,
                     MiruMetricsService.METRIC_STATS_CACHE_MISSES_TOTAL,
+                    MiruMetricsService.METRIC_STATS_CACHE_STALE_HITS_TOTAL,
+                    MiruMetricsService.METRIC_STATS_CACHE_BYTES,
+                    MiruMetricsService.METRIC_STATS_CACHE_ENTRIES,
+                    MiruMetricsService.METRIC_STATS_CACHE_EVICTIONS_TOTAL,
+                    MiruMetricsService.METRIC_STATS_CACHE_INVALIDATIONS_TOTAL,
+                    MiruMetricsService.METRIC_DB_BUSY_RETRIES_TOTAL,
+                    MiruMetricsService.METRIC_ROLLUP_DRIFT_PENDING,
                     MiruMetricsService.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL,
                     MiruMetricsService.METRIC_ARTWORK_CACHE_BYTES,
                     MiruMetricsService.METRIC_ARTWORK_CACHE_ENTRIES,
-                )
+                ) + histogramSeries
+
             val referencedMiruMetrics =
                 Regex("""\bmiru_[a-z0-9_]+\b""")
                     .findAll(rawDashboard)
@@ -692,6 +716,112 @@ class MiruMetricsServiceTest :
             referencedMiruMetrics.isNotEmpty() shouldBe true
             referencedMiruMetrics.forEach { metric ->
                 metric shouldBeIn exposedMetricNames
+            }
+
+            // Verify every new MRU-242 metric referenced by the dashboard is genuinely scraped by MiruMetricsService
+            val probe =
+                MiruMetricsService(
+                    statsCacheBytesProvider = { 4_096L },
+                    statsCacheEntriesProvider = { 3 },
+                )
+            try {
+                probe.recordCoreWriteDuration("session_finalize", 12_000_000L)
+                probe.recordDbWriteWaitDuration("high", 2_000_000L)
+                probe.recordDbBusyRetry()
+                probe.recordSessionReconcileDuration("periodic", 5_000_000L)
+                probe.recordAnalyticsQueryDuration("overview", "30d", 8_000_000L)
+                probe.recordStatsCacheStaleHit("overview")
+                probe.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
+                probe.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
+                probe.setRollupDriftPending(false)
+                probe.recordRollupMaintenanceDuration(15_000_000L, rebuilt = false)
+
+                val scraped = probe.scrape()
+                for (expected in listOf(
+                    "miru_core_write_duration_seconds_bucket",
+                    "miru_session_reconcile_duration_seconds_bucket",
+                    "miru_analytics_query_duration_seconds_bucket",
+                    "miru_db_write_wait_duration_seconds_bucket",
+                    "miru_db_busy_retries_total",
+                    "miru_rollup_drift_pending",
+                    "miru_rollup_maintenance_duration_seconds_bucket",
+                    "miru_stats_cache_bytes",
+                    "miru_stats_cache_entries",
+                    "miru_stats_cache_stale_hits_total",
+                    "miru_stats_cache_evictions_total",
+                    "miru_stats_cache_invalidations_total",
+                )) {
+                    expected shouldBeIn referencedMiruMetrics
+                    scraped shouldContain expected
+                }
+            } finally {
+                probe.close()
+            }
+        }
+
+        test("records split core write, analytics read, stats cache churn, and rollup metrics with bounded label cardinality") {
+            val bytes = java.util.concurrent.atomic.AtomicLong(2_048L)
+            val entries = java.util.concurrent.atomic.AtomicInteger(4)
+            val service =
+                MiruMetricsService(
+                    statsCacheBytesProvider = bytes::get,
+                    statsCacheEntriesProvider = entries::get,
+                )
+            try {
+                service.recordCoreWriteDuration("session_finalize", 5_000_000L)
+                service.recordCoreWriteDuration("http://secret-server/api?token=xyz", 5_000_000L)
+                service.recordDbWriteWaitDuration("background", 3_000_000L)
+                service.recordDbWriteWaitDuration("unknown-priority", 1_000_000L)
+                service.recordDbBusyRetry()
+                service.recordDbBusyRetry()
+                service.recordSessionReconcileDuration("notification", 4_000_000L)
+                service.recordSessionReconcileDuration("https://plex.internal:32400", 4_000_000L)
+                service.recordAnalyticsQueryDuration("overview", "365d", 10_000_000L)
+                service.recordAnalyticsQueryDuration("wrapped", "2026", 12_000_000L)
+                service.recordAnalyticsQueryDuration("/api/v1/users/u-secret-id", "custom-sql", 12_000_000L)
+                service.recordStatsCacheStaleHit("wrapped")
+                service.recordStatsCacheStaleHit("/secret/endpoint")
+                service.recordStatsCacheEviction(StatsCacheEvictionReason.CAPACITY)
+                service.recordStatsCacheEviction(StatsCacheEvictionReason.EXPIRED)
+                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.ALL)
+                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
+                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.LIBRARY)
+                service.recordStatsCacheInvalidation(StatsCacheInvalidationScope.USER)
+                service.setRollupDriftPending(true)
+                service.recordRollupMaintenanceDuration(20_000_000L, rebuilt = true)
+
+                val out = service.scrape()
+                out shouldContain """miru_core_write_duration_seconds_count{operation="session_finalize"} 1"""
+                out shouldContain """miru_core_write_duration_seconds_count{operation="other"} 1"""
+                out shouldContain """miru_db_write_wait_duration_seconds_count{priority="background"} 1"""
+                out shouldContain """miru_db_write_wait_duration_seconds_count{priority="high"} 1"""
+                out shouldContain """miru_db_busy_retries_total 2.0"""
+                out shouldContain """miru_session_reconcile_duration_seconds_count{trigger="notification"} 1"""
+                out shouldContain """miru_session_reconcile_duration_seconds_count{trigger="other"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="overview",range="365d"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="wrapped",range="year"} 1"""
+                out shouldContain """miru_analytics_query_duration_seconds_count{endpoint="other",range="other"} 1"""
+                out shouldContain """miru_stats_cache_bytes 2048.0"""
+                out shouldContain """miru_stats_cache_entries 4.0"""
+                out shouldContain """miru_stats_cache_stale_hits_total{endpoint="wrapped"} 1.0"""
+                out shouldContain """miru_stats_cache_stale_hits_total{endpoint="other"} 1.0"""
+                out shouldContain """miru_stats_cache_evictions_total{reason="capacity"} 1.0"""
+                out shouldContain """miru_stats_cache_evictions_total{reason="expired"} 1.0"""
+                out shouldContain """miru_stats_cache_invalidations_total{scope="all"} 1.0"""
+                out shouldContain """miru_stats_cache_invalidations_total{scope="playback"} 1.0"""
+                out shouldContain """miru_stats_cache_invalidations_total{scope="library"} 1.0"""
+                out shouldContain """miru_stats_cache_invalidations_total{scope="user"} 1.0"""
+                out shouldContain """miru_rollup_drift_pending 1.0"""
+                out shouldContain """miru_rollup_maintenance_duration_seconds_count{rebuilt="true"} 1"""
+
+                // High-cardinality / sensitive values must never leak into Prometheus labels
+                out shouldNotContain "secret-server"
+                out shouldNotContain "plex.internal"
+                out shouldNotContain "u-secret-id"
+                out shouldNotContain "custom-sql"
+                out shouldNotContain "2026"
+            } finally {
+                service.close()
             }
         }
 

@@ -2,7 +2,9 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.CoreWriteOperation
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.runAfterTransactionCommit
@@ -502,7 +504,12 @@ class ExposedLibraryRepository(
             upsertMediaItemBatch(enriched, preserveExistingMetadataOnConflict = false)
             upsertMediaItemBatch(unenriched, preserveExistingMetadataOnConflict = true)
             val jdbc = TransactionManager.current().connection.connection as Connection
+            val graphStartNanos = System.nanoTime()
             MediaGraphStore.syncFromCacheItems(jdbc, items)
+            DatabaseTelemetryRegistry.forDatabase(database)?.recordCoreWrite(
+                operation = CoreWriteOperation.MEDIA_GRAPH_UPSERT,
+                durationNanos = (System.nanoTime() - graphStartNanos).coerceAtLeast(0L),
+            )
             items.size
         }.also {
             runAfterTransactionCommit(::invalidateDeepSyncCache)

@@ -6,6 +6,7 @@ import arrow.core.raise.Raise
 import arrow.core.raise.either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.InternalApi
@@ -45,6 +46,53 @@ internal object SqliteWriteGateRegistry {
     }
 
     fun forDatabase(database: Database): SqliteWritePriorityGate? = gates[database]
+}
+
+/**
+ * Weak-key registry mapping Exposed [Database] instances to their [DatabaseTelemetry] sink so
+ * top-level writes/reads emit core-write metrics, busy retries, and structured slow-query logs
+ * without threading telemetry through every repository constructor.
+ */
+internal object DatabaseTelemetryRegistry {
+    private val sinks = Collections.synchronizedMap(WeakHashMap<Database, DatabaseTelemetry>())
+
+    fun register(
+        database: Database,
+        telemetry: DatabaseTelemetry,
+    ) {
+        sinks[database] = telemetry
+    }
+
+    fun unregister(database: Database) {
+        sinks.remove(database)
+    }
+
+    fun forDatabase(database: Database): DatabaseTelemetry? = sinks[database]
+}
+
+private const val MAX_SQLITE_BUSY_RETRIES = 2
+private const val SQLITE_BUSY_BASE_BACKOFF_MS = 25L
+private const val SQLITE_BUSY_ERROR_CODE = 5
+private const val SQLITE_LOCKED_ERROR_CODE = 6
+
+internal fun isSqliteBusyException(cause: Throwable?): Boolean {
+    var current: Throwable? = cause
+    while (current != null) {
+        if (current is SQLException) {
+            if (current.errorCode == SQLITE_BUSY_ERROR_CODE || current.errorCode == SQLITE_LOCKED_ERROR_CODE) {
+                return true
+            }
+            val msg = current.message.orEmpty()
+            if (msg.contains("SQLITE_BUSY", ignoreCase = true) ||
+                msg.contains("SQLITE_LOCKED", ignoreCase = true) ||
+                msg.contains("database is locked", ignoreCase = true)
+            ) {
+                return true
+            }
+        }
+        current = current.cause
+    }
+    return false
 }
 
 private suspend fun <T> withWriteGateIfApplicable(
@@ -206,6 +254,7 @@ class ExposedTransactionRunner(
     ): Either<MiruError, T> {
         var postCommitHooks: List<() -> Unit> = emptyList()
         var shouldRunHooks = false
+        val startNanos = System.nanoTime()
 
         try {
             return withWriteGateIfApplicable(database = targetDb, isReadOnly = isReadOnly) {
@@ -278,6 +327,12 @@ class ExposedTransactionRunner(
                 }
             }
         } finally {
+            val elapsedNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
+            DatabaseTelemetryRegistry.forDatabase(targetDb)?.recordDatabaseOperation(
+                operation = operation,
+                isReadOnly = isReadOnly,
+                durationNanos = elapsedNanos,
+            )
             if (shouldRunHooks && postCommitHooks.isNotEmpty()) {
                 runPostCommitHooks(postCommitHooks)
             }
@@ -386,22 +441,48 @@ private suspend fun <T> runStandaloneTransaction(
     isReadOnly: Boolean,
     operation: String,
     block: JdbcTransaction.() -> T,
-): Either<MiruError.PersistenceError, T> =
-    withWriteGateIfApplicable(database = database, isReadOnly = isReadOnly) {
-        withContext(Dispatchers.IO) {
-            try {
-                Either.Right(transaction(db = database) { block() })
-            } catch (ex: CancellationException) {
-                throw ex
-            } catch (ex: ExposedSQLException) {
-                persistenceError(operation, ex)
-            } catch (ex: SQLException) {
-                persistenceError(operation, ex)
-            } catch (ex: IllegalStateException) {
-                persistenceError(operation, ex)
+): Either<MiruError.PersistenceError, T> {
+    val startNanos = System.nanoTime()
+    val telemetry = DatabaseTelemetryRegistry.forDatabase(database)
+    val canRetryBusy = !isReadOnly && database.dialect is SQLiteDialect
+    var attempt = 0
+    try {
+        while (true) {
+            val result =
+                withWriteGateIfApplicable(database = database, isReadOnly = isReadOnly) {
+                    withContext(Dispatchers.IO) {
+                        try {
+                            Either.Right(transaction(db = database) { block() })
+                        } catch (ex: CancellationException) {
+                            throw ex
+                        } catch (ex: ExposedSQLException) {
+                            persistenceError(operation, ex)
+                        } catch (ex: SQLException) {
+                            persistenceError(operation, ex)
+                        } catch (ex: IllegalStateException) {
+                            persistenceError(operation, ex)
+                        }
+                    }
+                }
+            val busyCause = (result as? Either.Left)?.value?.cause
+            val shouldRetryBusy = canRetryBusy && attempt < MAX_SQLITE_BUSY_RETRIES && isSqliteBusyException(busyCause)
+            if (shouldRetryBusy) {
+                attempt++
+                telemetry?.recordBusyRetry()
+                delay(SQLITE_BUSY_BASE_BACKOFF_MS * attempt)
+                continue
             }
+            return result
         }
+    } finally {
+        val elapsedNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
+        telemetry?.recordDatabaseOperation(
+            operation = operation,
+            isReadOnly = isReadOnly,
+            durationNanos = elapsedNanos,
+        )
     }
+}
 
 private fun persistenceError(
     operation: String,

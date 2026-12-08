@@ -1,0 +1,115 @@
+package app.hononeko.miru.analytics.cache
+
+import app.hononeko.miru.logging.kv
+import org.slf4j.Logger
+import org.slf4j.LoggerFactory
+import java.util.concurrent.atomic.AtomicReference
+
+private const val ANALYTICS_NANOS_PER_MILLI = 1_000_000L
+
+/**
+ * Decoupled telemetry observer for analytics read queries implemented by
+ * [app.hononeko.miru.metrics.MiruMetricsService].
+ */
+fun interface AnalyticsQueryTelemetryListener {
+    fun onAnalyticsQuery(
+        endpoint: String,
+        range: String,
+        durationNanos: Long,
+    )
+}
+
+/**
+ * Measures analytics read latency across bounded `(endpoint, range)` labels and emits structured
+ * JSON `WARN` slow-query logs via [kv] whenever an analytics read exceeds [slowQueryThresholdMs]
+ * (without logging SQL literals, user IDs, search filters, or titles).
+ */
+class AnalyticsQueryTelemetry(
+    val slowQueryThresholdMs: Long = DEFAULT_SLOW_QUERY_THRESHOLD_MS,
+    private val slowQueryLogger: Logger = LoggerFactory.getLogger("app.hononeko.miru.analytics.SlowQuery"),
+) {
+    private val listenerRef = AtomicReference<AnalyticsQueryTelemetryListener?>(null)
+
+    fun attachListener(listener: AnalyticsQueryTelemetryListener?) {
+        listenerRef.set(listener)
+    }
+
+    suspend fun <T> measure(
+        endpoint: String,
+        range: String?,
+        block: suspend () -> T,
+    ): T {
+        val startNanos = System.nanoTime()
+        return try {
+            block()
+        } finally {
+            record(
+                endpoint = endpoint,
+                range = range,
+                durationNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L),
+            )
+        }
+    }
+
+    fun record(
+        endpoint: String,
+        range: String?,
+        durationNanos: Long,
+    ) {
+        val safeNanos = durationNanos.coerceAtLeast(0L)
+        val normalizedEndpoint = normalizeEndpoint(endpoint)
+        val normalizedRange = normalizeRange(normalizedEndpoint, range)
+        listenerRef.get()?.onAnalyticsQuery(normalizedEndpoint, normalizedRange, safeNanos)
+        val durationMs = safeNanos / ANALYTICS_NANOS_PER_MILLI
+        if (slowQueryThresholdMs > 0L && durationMs >= slowQueryThresholdMs) {
+            slowQueryLogger.warn(
+                "Slow analytics query {} {} {} {} {}",
+                kv("db_kind", "analytics_read"),
+                kv("analytics_endpoint", normalizedEndpoint),
+                kv("analytics_range", normalizedRange),
+                kv("duration_ms", durationMs),
+                kv("threshold_ms", slowQueryThresholdMs),
+            )
+        }
+    }
+
+    companion object {
+        const val DEFAULT_SLOW_QUERY_THRESHOLD_MS = 500L
+
+        private val VALID_ENDPOINTS =
+            setOf(
+                "overview",
+                "user",
+                "clients",
+                "transcode_causes",
+                "heatmap",
+                "wrapped",
+                "highlights",
+                "history",
+                "storage_roi",
+            )
+
+        private val VALID_RANGES =
+            setOf("7d", "30d", "90d", "365d", "all", "year", "current", "page")
+
+        fun normalizeEndpoint(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return when (candidate) {
+                "library_storage_roi", "section_storage_roi", "storage_roi" -> "storage_roi"
+                in VALID_ENDPOINTS -> candidate
+                else -> "other"
+            }
+        }
+
+        fun normalizeRange(
+            endpoint: String,
+            raw: String?,
+        ): String {
+            if (endpoint == "wrapped") return "year"
+            if (endpoint == "highlights") return "current"
+            if (endpoint == "history") return "page"
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_RANGES) candidate else "other"
+        }
+    }
+}

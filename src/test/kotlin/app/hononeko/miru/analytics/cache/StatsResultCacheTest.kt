@@ -1072,4 +1072,73 @@ class StatsResultCacheTest :
                 externalScope.cancel()
             }
         }
+
+        test("notifies StatsCacheListener on stale hits, capacity/expiry evictions, and scoped invalidations") {
+            runTest {
+                val staleHits = mutableListOf<String>()
+                val evictions = mutableListOf<StatsCacheEvictionReason>()
+                val invalidations = mutableListOf<StatsCacheInvalidationScope>()
+                val now = AtomicLong(0L)
+                val cache =
+                    StatsResultCache(
+                        maxEntries = 2,
+                        ttlMs = 1_000L,
+                        staleWhileRevalidateMs = 5_000L,
+                        refreshScope = backgroundScope,
+                        clock = now::get,
+                    )
+                cache.listener =
+                    object : StatsCacheListener {
+                        override fun onLookup(
+                            endpoint: StatsCacheEndpoint<*>,
+                            hit: Boolean,
+                        ) = Unit
+
+                        override fun onStaleHit(endpoint: StatsCacheEndpoint<*>) {
+                            staleHits += endpoint.label
+                        }
+
+                        override fun onEviction(reason: StatsCacheEvictionReason) {
+                            evictions += reason
+                        }
+
+                        override fun onInvalidation(scope: StatsCacheInvalidationScope) {
+                            invalidations += scope
+                        }
+                    }
+
+                // Trigger capacity eviction (maxEntries = 2)
+                cache.getOrCompute(overviewKey(serverId = "s1", period = "30d"), nowMs = 0L) { Either.Right(overview(1L)) }.shouldBeRight()
+                cache.getOrCompute(overviewKey(serverId = "s2", period = "30d"), nowMs = 0L) { Either.Right(overview(2L)) }.shouldBeRight()
+                cache.getOrCompute(overviewKey(serverId = "s3", period = "all"), nowMs = 0L) { Either.Right(overview(3L)) }.shouldBeRight()
+
+                // Trigger expired eviction on short-range s2 (non-SWR)
+                now.set(2_000L)
+                cache.getOrCompute(overviewKey(serverId = "s2", period = "30d"), nowMs = 2_000L) {
+                    Either.Right(overview(4L))
+                }.shouldBeRight()
+
+                // Trigger SWR stale hit on coarse s3 (all)
+                cache.getOrCompute(overviewKey(serverId = "s3", period = "all"), nowMs = 2_000L) {
+                    Either.Right(overview(5L))
+                }.shouldBeRight()
+                testScheduler.runCurrent()
+
+                // Trigger all 4 invalidation scopes
+                cache.invalidatePlayback("s3", "u-1", nowMs = 2_000L)
+                cache.invalidateLibrary("s3", nowMs = 2_000L)
+                cache.invalidateUser("u-1", "s3", nowMs = 2_000L)
+                cache.invalidateAll()
+
+                staleHits shouldContainExactly listOf("overview")
+                evictions shouldContainExactly listOf(StatsCacheEvictionReason.CAPACITY, StatsCacheEvictionReason.EXPIRED)
+                invalidations shouldContainExactly
+                    listOf(
+                        StatsCacheInvalidationScope.PLAYBACK,
+                        StatsCacheInvalidationScope.LIBRARY,
+                        StatsCacheInvalidationScope.USER,
+                        StatsCacheInvalidationScope.ALL,
+                    )
+            }
+        }
     })

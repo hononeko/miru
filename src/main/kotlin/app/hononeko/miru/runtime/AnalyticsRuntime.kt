@@ -1,6 +1,11 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
+import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetryListener
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheEvictionReason
+import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.analytics.cache.StatsCacheListener
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.service.AnalyticsServices
@@ -24,6 +29,7 @@ private val SWR_REFRESH_DRAIN_BUDGET = 2.seconds
 internal class AnalyticsRuntime(
     val statsCache: StatsResultCache,
     val readBulkhead: AnalyticsReadBulkhead,
+    val analyticsTelemetry: AnalyticsQueryTelemetry,
     val wrappedPatternsService: WrappedPatternsService,
     val personalHighlightsService: PersonalHighlightsService,
     val services: AnalyticsServices,
@@ -55,7 +61,36 @@ internal class AnalyticsRuntime(
     }
 
     fun attachMetricsListener(metricsService: MiruMetricsService) {
-        statsCache.listener = StatsCacheListener { endpoint, hit -> metricsService.recordStatsCacheLookup(endpoint.label, hit) }
+        statsCache.listener =
+            object : StatsCacheListener {
+                override fun onLookup(
+                    endpoint: StatsCacheEndpoint<*>,
+                    hit: Boolean,
+                ) {
+                    metricsService.recordStatsCacheLookup(endpoint.label, hit)
+                }
+
+                override fun onStaleHit(endpoint: StatsCacheEndpoint<*>) {
+                    metricsService.recordStatsCacheStaleHit(endpoint.label)
+                }
+
+                override fun onEviction(reason: StatsCacheEvictionReason) {
+                    metricsService.recordStatsCacheEviction(reason)
+                }
+
+                override fun onInvalidation(scope: StatsCacheInvalidationScope) {
+                    metricsService.recordStatsCacheInvalidation(scope)
+                }
+            }
+        metricsService.registerStatsCacheGauges(
+            bytesProvider = statsCache::sizeBytes,
+            entriesProvider = statsCache::entryCount,
+        )
+        analyticsTelemetry.attachListener(
+            AnalyticsQueryTelemetryListener { endpoint, range, durationNanos ->
+                metricsService.recordAnalyticsQueryDuration(endpoint, range, durationNanos)
+            },
+        )
     }
 }
 
@@ -69,6 +104,8 @@ internal fun createAnalyticsStatsCache(
     appConfig: AppConfig,
     isCacheActive: () -> Boolean = { true },
     readBulkhead: AnalyticsReadBulkhead = createAnalyticsReadBulkhead(appConfig),
+    analyticsTelemetry: AnalyticsQueryTelemetry =
+        AnalyticsQueryTelemetry(slowQueryThresholdMs = appConfig.database.slowQueryMs),
 ): StatsResultCache =
     StatsResultCache(
         maxBytes = StatsResultCache.megabytes(appConfig.statsCache.maxMegabytes),
@@ -76,6 +113,7 @@ internal fun createAnalyticsStatsCache(
         isCacheActive = isCacheActive,
         readBulkhead = readBulkhead,
         staleWhileRevalidateMs = appConfig.statsCache.staleWhileRevalidateSeconds * MILLIS_PER_SECOND,
+        analyticsTelemetry = analyticsTelemetry,
     )
 
 internal fun createAnalyticsRuntime(
@@ -84,6 +122,9 @@ internal fun createAnalyticsRuntime(
     statsCache: StatsResultCache,
 ): AnalyticsRuntime {
     val readBulkhead = statsCache.readBulkhead ?: createAnalyticsReadBulkhead(appConfig)
+    val analyticsTelemetry =
+        statsCache.analyticsTelemetry
+            ?: AnalyticsQueryTelemetry(slowQueryThresholdMs = appConfig.database.slowQueryMs)
     val wrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = persistenceRuntime.analyticsQueryRepository,
@@ -103,6 +144,7 @@ internal fun createAnalyticsRuntime(
             libraryRepository = persistenceRuntime.libraryRepository,
             watchedThresholdPercent = appConfig.session.watchedThresholdPercent,
             readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
         )
     val services =
         createAnalyticsServices(
@@ -122,10 +164,12 @@ internal fun createAnalyticsRuntime(
             personalHighlightsService = personalHighlightsService,
             identityCache = persistenceRuntime.identityCache,
             readBulkhead = readBulkhead,
+            analyticsTelemetry = analyticsTelemetry,
         )
     return AnalyticsRuntime(
         statsCache = statsCache,
         readBulkhead = readBulkhead,
+        analyticsTelemetry = analyticsTelemetry,
         wrappedPatternsService = wrappedPatternsService,
         personalHighlightsService = personalHighlightsService,
         services = services,

@@ -436,3 +436,13 @@ tests:
         equal:
           path: data.ARTWORK_CACHE_DISK_DIR
           value: /data/custom-art-cache
+
+  - it: renders database.slowQueryMs in ConfigMap
+    set:
+      database:
+        slowQueryMs: 250
+    asserts:
+      - template: templates/configmap.yaml
+        equal:
+          path: data.DB_SLOW_QUERY_MS
+          value: "250"

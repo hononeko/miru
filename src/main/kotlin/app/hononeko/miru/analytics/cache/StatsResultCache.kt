@@ -238,12 +238,37 @@ data class StatsCacheKey<T : Any>(
         }
 }
 
+enum class StatsCacheEvictionReason(
+    val label: String,
+) {
+    CAPACITY("capacity"),
+    EXPIRED("expired"),
+}
+
+enum class StatsCacheInvalidationScope(
+    val label: String,
+) {
+    ALL("all"),
+    PLAYBACK("playback"),
+    LIBRARY("library"),
+    USER("user"),
+}
+
 fun interface StatsCacheListener {
     /** [hit] is true when the payload came without a scan of its own, including by joining one already running. */
     fun onLookup(
         endpoint: StatsCacheEndpoint<*>,
         hit: Boolean,
     )
+
+    /** Called when an SWR-eligible entry is served stale while triggering a background refresh. */
+    fun onStaleHit(endpoint: StatsCacheEndpoint<*>) {}
+
+    /** Called when an entry is removed due to capacity pressure or expiry. */
+    fun onEviction(reason: StatsCacheEvictionReason) {}
+
+    /** Called when a cache invalidation runs with a bounded [scope]. */
+    fun onInvalidation(scope: StatsCacheInvalidationScope) {}
 }
 
 /**
@@ -271,6 +296,7 @@ class StatsResultCache(
     private val staleWhileRevalidateMs: Long = DEFAULT_STALE_WHILE_REVALIDATE_MS,
     refreshScope: CoroutineScope? = null,
     private val clock: (() -> Long)? = null,
+    val analyticsTelemetry: AnalyticsQueryTelemetry? = null,
 ) : AutoCloseable {
     init {
         require(maxBytes >= 0) { "maxBytes must be >= 0" }
@@ -402,6 +428,7 @@ class StatsResultCache(
             currentBytes = 0L
         }
         cancelBackgroundRefreshes()
+        listener?.onInvalidation(StatsCacheInvalidationScope.ALL)
     }
 
     /** Alias for [invalidateAll]. Call after a write commits, never before. */
@@ -426,6 +453,7 @@ class StatsResultCache(
             hard = false,
             nowMs = nowMs,
         )
+        listener?.onInvalidation(StatsCacheInvalidationScope.PLAYBACK)
     }
 
     /**
@@ -446,6 +474,7 @@ class StatsResultCache(
             hard = true,
             nowMs = nowMs,
         )
+        listener?.onInvalidation(StatsCacheInvalidationScope.LIBRARY)
     }
 
     /** Immediate hard scoped invalidation for a library sync batch spanning [serverIds]. */
@@ -459,6 +488,7 @@ class StatsResultCache(
             hard = true,
             nowMs = nowMs,
         )
+        listener?.onInvalidation(StatsCacheInvalidationScope.LIBRARY)
     }
 
     /**
@@ -477,6 +507,7 @@ class StatsResultCache(
             hard = true,
             nowMs = nowMs,
         )
+        listener?.onInvalidation(StatsCacheInvalidationScope.USER)
     }
 
     /** Cancels any in-flight background SWR refresh coroutines. */
@@ -521,6 +552,7 @@ class StatsResultCache(
                 }
                 is LookupResult.Stale -> {
                     listener?.onLookup(key.endpoint, true)
+                    listener?.onStaleHit(key.endpoint)
                     scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
                     return Either.Right(key.endpoint.decode(found.payload))
                 }
@@ -573,6 +605,7 @@ class StatsResultCache(
                 }
                 is LookupResult.Stale -> {
                     listener?.onLookup(key.endpoint, true)
+                    listener?.onStaleHit(key.endpoint)
                     scheduleBackgroundRefresh(logicalKey, currentGeneration(), nowMs, compute)
                     return Either.Right(StatsHttpResponse.PreEncoded(found.payload))
                 }
@@ -740,21 +773,28 @@ class StatsResultCache(
     private fun lookup(
         logicalKey: StatsCacheKey<*>,
         nowMs: Long,
-    ): LookupResult =
-        synchronized(lock) {
-            val entry = entries[logicalKey] ?: return LookupResult.Miss
-            val swrEligible = staleWhileRevalidateMs > 0L && logicalKey.isStaleWhileRevalidateEligible()
-            if (nowMs >= entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)) {
-                entries.remove(logicalKey)
-                currentBytes -= entry.weight
-                return LookupResult.Miss
+    ): LookupResult {
+        var expiredEvicted = false
+        val result =
+            synchronized(lock) {
+                val entry = entries[logicalKey] ?: return LookupResult.Miss
+                val swrEligible = staleWhileRevalidateMs > 0L && logicalKey.isStaleWhileRevalidateEligible()
+                if (nowMs >= entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)) {
+                    entries.remove(logicalKey)
+                    currentBytes -= entry.weight
+                    expiredEvicted = true
+                    LookupResult.Miss
+                } else if (entry.mutatedStaleUntilMs == null && nowMs < entry.expiresAtMs) {
+                    LookupResult.Fresh(entry.payload)
+                } else {
+                    LookupResult.Stale(entry.payload)
+                }
             }
-            if (entry.mutatedStaleUntilMs == null && nowMs < entry.expiresAtMs) {
-                LookupResult.Fresh(entry.payload)
-            } else {
-                LookupResult.Stale(entry.payload)
-            }
+        if (expiredEvicted) {
+            listener?.onEviction(StatsCacheEvictionReason.EXPIRED)
         }
+        return result
+    }
 
     @Suppress("LongParameterList", "ReturnCount")
     private fun store(
@@ -782,12 +822,14 @@ class StatsResultCache(
 
             val previous = entries.remove(logicalKey)
             if (previous != null) currentBytes -= previous.weight
-            evictExpiredLocked(nowMs)
+            val expiredEvictions = evictExpiredLocked(nowMs)
+            var capacityEvictions = 0
             val iterator = entries.values.iterator()
             while (iterator.hasNext() && (entries.size >= maxEntries || currentBytes + weight > maxBytes)) {
                 val eldest = iterator.next()
                 iterator.remove()
                 currentBytes -= eldest.weight
+                capacityEvictions++
             }
             val mutatedDeadline =
                 concurrentSoftAtMs?.let { softAtMs ->
@@ -803,10 +845,13 @@ class StatsResultCache(
                     mutatedStaleUntilMs = mutatedDeadline,
                 )
             currentBytes += weight
+            repeat(expiredEvictions) { listener?.onEviction(StatsCacheEvictionReason.EXPIRED) }
+            repeat(capacityEvictions) { listener?.onEviction(StatsCacheEvictionReason.CAPACITY) }
         }
     }
 
-    private fun evictExpiredLocked(nowMs: Long) {
+    private fun evictExpiredLocked(nowMs: Long): Int {
+        var removed = 0
         val iterator = entries.entries.iterator()
         while (iterator.hasNext()) {
             val (key, entry) = iterator.next()
@@ -814,8 +859,10 @@ class StatsResultCache(
             if (nowMs >= entry.hardExpiryMs(swrEligible, staleWhileRevalidateMs)) {
                 iterator.remove()
                 currentBytes -= entry.weight
+                removed++
             }
         }
+        return removed
     }
 
     companion object {

@@ -36,9 +36,12 @@ data class ServerConfig(
 )
 
 sealed interface DatabaseConfig {
+    val slowQueryMs: Long
+
     data class Sqlite(
         val path: String,
         val readPoolSize: Int = DEFAULT_READ_POOL_SIZE,
+        override val slowQueryMs: Long = DEFAULT_SLOW_QUERY_MS,
     ) : DatabaseConfig {
         companion object {
             const val DEFAULT_READ_POOL_SIZE = 4
@@ -54,11 +57,13 @@ sealed interface DatabaseConfig {
         val readMaxPoolSize: Int = DEFAULT_READ_POOL_SIZE,
         val statementTimeoutMs: Int = DEFAULT_STATEMENT_TIMEOUT_MS,
         val readStatementTimeoutMs: Int = DEFAULT_READ_STATEMENT_TIMEOUT_MS,
+        override val slowQueryMs: Long = DEFAULT_SLOW_QUERY_MS,
     ) : DatabaseConfig {
         override fun toString(): String =
             "Postgres(url=$url, readUrl=$readUrl, user=$user, password=***, " +
                 "maxPoolSize=$maxPoolSize, readMaxPoolSize=$readMaxPoolSize, " +
-                "statementTimeoutMs=$statementTimeoutMs, readStatementTimeoutMs=$readStatementTimeoutMs)"
+                "statementTimeoutMs=$statementTimeoutMs, readStatementTimeoutMs=$readStatementTimeoutMs, " +
+                "slowQueryMs=$slowQueryMs)"
 
         companion object {
             const val DEFAULT_MAX_POOL_SIZE = 10
@@ -67,6 +72,12 @@ sealed interface DatabaseConfig {
             const val DEFAULT_READ_STATEMENT_TIMEOUT_MS = 60_000
             const val MAX_STATEMENT_TIMEOUT_MS = 600_000
         }
+    }
+
+    companion object {
+        const val DEFAULT_SLOW_QUERY_MS = 500L
+        const val MIN_SLOW_QUERY_MS = 0
+        const val MAX_SLOW_QUERY_MS = 60_000
     }
 }
 
@@ -632,6 +643,16 @@ object AppConfigLoader {
         errors: MutableMap<String, String>,
     ): DatabaseConfig {
         val engine = (get("DB_ENGINE", "miru.database.engine", null) ?: "sqlite").lowercase()
+        val slowQueryMs =
+            parseBoundedInt(
+                envKey = "DB_SLOW_QUERY_MS",
+                hoconPath = "miru.database.slowQueryMs",
+                default = DatabaseConfig.DEFAULT_SLOW_QUERY_MS.toInt(),
+                min = DatabaseConfig.MIN_SLOW_QUERY_MS,
+                max = DatabaseConfig.MAX_SLOW_QUERY_MS,
+                get = get,
+                errors = errors,
+            ).toLong()
         return when (engine) {
             "sqlite" -> {
                 val path = get("SQLITE_PATH", "miru.database.sqlite.path", null) ?: "./data/miru.db"
@@ -648,6 +669,7 @@ object AppConfigLoader {
                 DatabaseConfig.Sqlite(
                     path = path,
                     readPoolSize = readPoolSize ?: DatabaseConfig.Sqlite.DEFAULT_READ_POOL_SIZE,
+                    slowQueryMs = slowQueryMs,
                 )
             }
 
@@ -713,6 +735,7 @@ object AppConfigLoader {
                     readMaxPoolSize = readMaxPool ?: DatabaseConfig.Postgres.DEFAULT_READ_POOL_SIZE,
                     statementTimeoutMs = statementTimeoutMs,
                     readStatementTimeoutMs = readStatementTimeoutMs,
+                    slowQueryMs = slowQueryMs,
                 )
             }
 

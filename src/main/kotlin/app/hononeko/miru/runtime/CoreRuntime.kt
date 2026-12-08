@@ -240,6 +240,7 @@ internal fun createCoreRuntime(
         )
     metricsRuntime?.service?.let { metrics ->
         analyticsRuntime.attachMetricsListener(metrics)
+        persistenceRuntime.databaseHandle.attachTelemetryListener(metrics.databaseTelemetryListener())
         wiring.artworkCache.metricsListener = ArtworkCacheMetricsListener(metrics::recordArtworkCacheLookup)
     }
     val mediaServerManagementService =

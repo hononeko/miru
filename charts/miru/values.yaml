@@ -263,6 +263,8 @@ logging:
 # -- Database configuration (sqlite or postgres).
 database:
   engine: sqlite
+  # -- Threshold in milliseconds above which DB writes and analytics reads emit structured slow-query WARN logs (0..60000; 0 disables).
+  slowQueryMs: 500
   sqlite:
     path: /data/miru.db
   postgres:

@@ -761,6 +761,33 @@ class AppConfigLoaderTest :
         test("loads and validates STATS_CACHE_* settings from env and HOCON") {
             val defaults = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
             defaults.statsCache shouldBe StatsCacheConfig(maxMegabytes = 16, ttlSeconds = 300, staleWhileRevalidateSeconds = 30)
+            defaults.database.slowQueryMs shouldBe DatabaseConfig.DEFAULT_SLOW_QUERY_MS
+
+            val customSlowQuery =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("DB_SLOW_QUERY_MS" to "250")))
+                    .shouldBeRight()
+            customSlowQuery.database.slowQueryMs shouldBe 250L
+
+            val disabledSlowQuery =
+                AppConfigLoader
+                    .load(
+                        env = mapOf("AUTH_SESSION_SECRET" to validSecret),
+                        hocon = MapApplicationConfig("miru.database.slowQueryMs" to "0"),
+                    ).shouldBeRight()
+            disabledSlowQuery.database.slowQueryMs shouldBe 0L
+
+            val invalidSlowQuery =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("DB_SLOW_QUERY_MS" to "60001")))
+                    .shouldBeLeft()
+            invalidSlowQuery.fieldErrors.keys shouldBe setOf("DB_SLOW_QUERY_MS")
+
+            val negativeSlowQuery =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("DB_SLOW_QUERY_MS" to "-5")))
+                    .shouldBeLeft()
+            negativeSlowQuery.fieldErrors.keys shouldBe setOf("DB_SLOW_QUERY_MS")
 
             val fromEnv =
                 AppConfigLoader

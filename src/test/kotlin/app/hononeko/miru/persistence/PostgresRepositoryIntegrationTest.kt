@@ -342,15 +342,17 @@ private fun seedBenchmarkEntitiesJdbc(conn: java.sql.Connection): Pair<Map<Int, 
         val eid = nextEntityId++
         movieEntityIds[m] = eid
         eb
-            .append(eid).append("\tfallback:movie:movie title ").append(m).append("::\tmovie\tMovie Title ")
-            .append(m).append("\tmovie title ").append(m).append("\tf\t1000\n")
+            .append(eid).append('\t').append("fallback:movie:movie title ").append(m).append("::")
+            .append('\t').append("movie").append('\t').append("Movie Title ").append(m)
+            .append('\t').append("movie title ").append(m).append('\t').append('f').append('\t').append("1000\n")
     }
     for (show in 0 until 150) {
         val eid = nextEntityId++
         showEntityIds[show] = eid
         eb
-            .append(eid).append("\tfallback:show:show series ").append(show).append("::\tshow\tShow Series ")
-            .append(show).append("\tshow series ").append(show).append("\tf\t1000\n")
+            .append(eid).append('\t').append("fallback:show:show series ").append(show).append("::")
+            .append('\t').append("show").append('\t').append("Show Series ").append(show)
+            .append('\t').append("show series ").append(show).append('\t').append('f').append('\t').append("1000\n")
     }
     val entityBytes = eb.toString().toByteArray(StandardCharsets.UTF_8)
     entitiesCopyIn.writeToCopy(entityBytes, 0, entityBytes.size)
@@ -431,9 +433,10 @@ private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
             val id = nextMediaId++
             movieMediaIds[serverId to m] = id
             mb
-                .append(id).append('\t').append(serverId).append("\tbench-m-").append(id)
-                .append("\tmov-").append(m).append("\tmovie\tMovie Title ").append(m)
-                .append("\t\\N\t/library/metadata/mov-").append(m).append("/thumb\tsec-movies\t7200000\t")
+                .append(id).append('\t').append(serverId).append('\t').append("bench-m-").append(id)
+                .append('\t').append("mov-").append(m).append('\t').append("movie").append('\t').append("Movie Title ").append(m)
+                .append('\t').append("""\N""").append('\t').append("/library/metadata/mov-").append(m).append("/thumb")
+                .append('\t').append("sec-movies").append('\t').append("7200000").append('\t')
                 .append(movieEntityIds.getValue(m)).append('\n')
         }
         for (show in 0 until 150) {
@@ -442,11 +445,13 @@ private fun seedBenchmarkDimsJdbc(conn: java.sql.Connection): BenchDimCatalog {
                 val id = nextMediaId++
                 episodeMediaIds[Triple(serverId, show, ep)] = id
                 mb
-                    .append(id).append('\t').append(serverId).append("\tbench-m-").append(id)
-                    .append("\tep-").append(show).append('-').append(ep)
-                    .append("\tepisode\tEpisode ").append(ep).append("\tShow Series ").append(show)
-                    .append("\t/library/metadata/ep-").append(show).append('-').append(ep)
-                    .append("/thumb\tsec-tv\t2700000\t").append(showEid).append('\n')
+                    .append(id).append('\t').append(serverId).append('\t').append("bench-m-").append(id)
+                    .append('\t').append("ep-").append(show).append('-').append(ep)
+                    .append('\t').append("episode").append('\t').append("Episode ").append(ep)
+                    .append('\t').append("Show Series ").append(show)
+                    .append('\t').append("/library/metadata/ep-").append(show).append('-').append(ep)
+                    .append("/thumb").append('\t').append("sec-tv").append('\t').append("2700000").append('\t')
+                    .append(showEid).append('\n')
             }
         }
     }

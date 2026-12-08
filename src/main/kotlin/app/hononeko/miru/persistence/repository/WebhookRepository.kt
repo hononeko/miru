@@ -16,7 +16,6 @@ import app.hononeko.miru.persistence.table.WebhookDeliveriesTable
 import app.hononeko.miru.persistence.table.WebhookTargetServersTable
 import app.hononeko.miru.persistence.table.WebhookTargetsTable
 import arrow.core.Either
-import kotlinx.serialization.encodeToString
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder

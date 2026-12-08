@@ -30,7 +30,6 @@ import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.createArtworkProxyService
 import app.hononeko.miru.domain.error.MiruError
-import app.hononeko.miru.http.ProblemDetails
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle

@@ -28,7 +28,6 @@ import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import arrow.core.Either
-import arrow.core.left
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -53,7 +52,6 @@ import io.ktor.websocket.CloseReason
 import io.ktor.websocket.close
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout

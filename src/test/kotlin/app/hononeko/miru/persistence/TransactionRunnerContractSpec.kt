@@ -78,7 +78,6 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
-import kotlin.coroutines.coroutineContext
 
 private val TX_ADMIN = MiruPrincipal(accountId = "tx-admin", username = "txadmin", role = MiruRole.ADMIN)
 

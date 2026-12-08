@@ -7,10 +7,6 @@ import app.hononeko.miru.adapter.foldTitleForGraph
 import app.hononeko.miru.analytics.rollup.normalizeShowTitle
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
-import app.hononeko.miru.persistence.model.MovieTargetLookup
-import app.hononeko.miru.persistence.model.ResolvedMediaTarget
-import app.hononeko.miru.persistence.model.ShowTargetLookup
-import app.hononeko.miru.persistence.model.TrackTargetLookup
 import java.sql.Connection
 import java.sql.PreparedStatement
 import java.sql.Types

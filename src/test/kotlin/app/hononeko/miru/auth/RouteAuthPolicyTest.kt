@@ -5,10 +5,8 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.OidcConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliCompatConfig
@@ -69,7 +67,6 @@ import io.ktor.server.routing.routing
 import io.ktor.server.sse.SSE
 import io.ktor.server.sse.sse
 import io.ktor.server.testing.testApplication
-import kotlinx.serialization.encodeToString
 import java.nio.file.Files
 import java.nio.file.Path
 

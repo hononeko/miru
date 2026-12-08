@@ -1148,7 +1148,10 @@ internal fun canUseSqliteFts5Trigram(queryText: String): Boolean =
     queryText.codePointCount(0, queryText.length) >= FTS5_TRIGRAM_MIN_CODE_POINTS &&
         queryText.none { it == '\u0000' }
 
-internal fun formatSqliteFts5TrigramPhrase(queryText: String): String = "\"${queryText.replace("\"", "\"\"")}\""
+internal fun formatSqliteFts5TrigramPhrase(queryText: String): String {
+    val escaped = queryText.replace("\"", "\"\"")
+    return "\"$escaped\""
+}
 
 internal fun buildMediaDimSearchCondition(
     queryText: String,

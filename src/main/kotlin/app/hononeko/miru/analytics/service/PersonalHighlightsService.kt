@@ -20,7 +20,6 @@ import app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRecord
 import app.hononeko.miru.analytics.persistence.PersonalHighlightsSnapshotRepository
 import app.hononeko.miru.analytics.rollup.DEFAULT_WATCHED_THRESHOLD_PERCENT
-import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.PersonalPatternPlayRow
@@ -31,7 +30,6 @@ import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.serialization.Serializable
-import kotlinx.serialization.encodeToString
 import java.time.Instant
 import java.time.LocalDate
 import java.time.ZoneId

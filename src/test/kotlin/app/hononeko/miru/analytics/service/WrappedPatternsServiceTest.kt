@@ -4,7 +4,6 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
-import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig

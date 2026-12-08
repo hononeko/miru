@@ -1105,7 +1105,7 @@ class ArtworkProxyService(
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
-        private val IPV4_REGEX = Regex("^\\d{1,3}(\\.\\d{1,3}){3}$")
+        private val IPV4_REGEX = Regex("""^\d{1,3}(\.\d{1,3}){3}$""")
         private val HOSTNAME_REGEX = Regex("^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$")
 
         internal fun sanitizeImageContentType(raw: String?): String {

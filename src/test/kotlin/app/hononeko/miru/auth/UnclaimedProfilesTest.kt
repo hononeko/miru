@@ -18,7 +18,6 @@ import app.hononeko.miru.config.AuthRateLimitConfig
 import app.hononeko.miru.config.CookieSecureMode
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.OidcConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
@@ -31,7 +30,6 @@ import app.hononeko.miru.http.CreateUnclaimedProfileRequest
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.MergeUnclaimedProfileRequest
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
-import app.hononeko.miru.http.SetMediaUserLinkModeRequest
 import app.hononeko.miru.http.UpdateAccountRequest
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.SYSTEM_NOAUTH_ADMIN_ID
@@ -44,7 +42,6 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.MediaServerRecord
-import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -62,7 +59,6 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
 import io.kotest.matchers.nulls.shouldBeNull
-import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
@@ -83,7 +79,6 @@ import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
-import kotlinx.serialization.encodeToString
 import java.nio.file.Files
 import java.nio.file.Path
 import java.util.concurrent.atomic.AtomicInteger

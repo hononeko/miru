@@ -71,7 +71,6 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
-import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.emptyFlow
 import java.nio.file.Files
 import java.util.concurrent.atomic.AtomicInteger
@@ -860,8 +859,8 @@ class MultiSameTypeServerRoutingDefectsTest :
                                 respond("offline", HttpStatusCode.ServiceUnavailable)
                             } else {
                                 val payload =
-                                    "{\"MediaContainer\":{\"machineIdentifier\":\"$machineIdToReturn\"," +
-                                        "\"friendlyName\":\"New Plex\",\"version\":\"1.41\"}}"
+                                    """{"MediaContainer":{"machineIdentifier":"$machineIdToReturn",""" +
+                                        """"friendlyName":"New Plex","version":"1.41"}}"""
                                 respond(
                                     payload,
                                     HttpStatusCode.OK,

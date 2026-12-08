@@ -538,10 +538,17 @@ class WebhookDispatcherTest :
                             val chunkPayload = "bad-request-body-" + "x".repeat(200)
                             val hexSize = chunkPayload.length.toString(16)
                             val httpResp =
-                                "HTTP/1.1 502 Bad Gateway\r\n" +
-                                    "Transfer-Encoding: chunked\r\n" +
-                                    "Connection: close\r\n\r\n" +
-                                    "$hexSize\r\n$chunkPayload\r\n0\r\n\r\n"
+                                listOf(
+                                    "HTTP/1.1 502 Bad Gateway",
+                                    "Transfer-Encoding: chunked",
+                                    "Connection: close",
+                                    "",
+                                    hexSize,
+                                    chunkPayload,
+                                    "0",
+                                    "",
+                                    "",
+                                ).joinToString("\r\n")
                             client.getOutputStream().write(httpResp.toByteArray(Charsets.ISO_8859_1))
                             client.getOutputStream().flush()
                         }

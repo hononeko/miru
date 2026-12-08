@@ -5,7 +5,6 @@ import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.analytics.http.DecisionBreakdownDto
 import app.hononeko.miru.analytics.http.LibraryBreakdownDto
 import app.hononeko.miru.analytics.rollup.normalizePlatformKey
-import app.hononeko.miru.analytics.service.CountDuration
 import app.hononeko.miru.analytics.service.computeStatsPercent
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruPrincipal

@@ -2,7 +2,6 @@
 
 package app.hononeko.miru.adapter.jellyfin
 
-import app.hononeko.miru.MiruJson
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.BackoffPolicy
@@ -19,7 +18,6 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.http.HttpHeaders
-import io.ktor.server.application.install
 import io.ktor.server.testing.testApplication
 import io.ktor.server.websocket.webSocket
 import io.ktor.websocket.CloseReason

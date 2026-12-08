@@ -10,7 +10,6 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
-import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.importer.TautulliImportReport
@@ -187,9 +186,7 @@ class AdminImportRoutesTest :
                                         append(
                                             "file",
                                             "not-a-sqlite-db".toByteArray(),
-                                            Headers.build {
-                                                append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"bad.db\"")
-                                            },
+                                            fileDispositionHeaders("bad.db"),
                                         )
                                     },
                                 ),
@@ -205,13 +202,7 @@ class AdminImportRoutesTest :
                             setBody(
                                 MultiPartFormDataContent(
                                     formData {
-                                        append(
-                                            "file",
-                                            dbBytes,
-                                            Headers.build {
-                                                append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
-                                            },
-                                        )
+                                        appendTautulliFile(dbBytes)
                                     },
                                 ),
                             )
@@ -233,13 +224,7 @@ class AdminImportRoutesTest :
                                 MultiPartFormDataContent(
                                     formData {
                                         append("dryRun", "false")
-                                        append(
-                                            "file",
-                                            dbBytes,
-                                            Headers.build {
-                                                append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
-                                            },
-                                        )
+                                        appendTautulliFile(dbBytes)
                                     },
                                 ),
                             )
@@ -259,13 +244,7 @@ class AdminImportRoutesTest :
                             setBody(
                                 MultiPartFormDataContent(
                                     formData {
-                                        append(
-                                            "file",
-                                            dbBytes,
-                                            Headers.build {
-                                                append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
-                                            },
-                                        )
+                                        appendTautulliFile(dbBytes)
                                     },
                                 ),
                             )
@@ -377,8 +356,9 @@ class AdminImportRoutesTest :
         }
 
         test("turns only Ktor's multipart limit failure into a 413") {
+            val boundary = """\r\n--boundary"""
             val limitFailure =
-                IOException("Limit of 268500992 bytes exceeded while searching for \"\\r\\n--boundary\"")
+                IOException("Limit of 268500992 bytes exceeded while searching for \"$boundary\"")
             multipartLimitError(limitFailure, MAX_TAUTULLI_UPLOAD_BYTES)?.maxBytes shouldBe MAX_TAUTULLI_UPLOAD_BYTES
             multipartLimitError(IOException("wrapped", limitFailure), 1024L)?.field shouldBe "file"
             multipartLimitError(IOException("Connection reset by peer"), MAX_TAUTULLI_UPLOAD_BYTES) shouldBe null
@@ -443,10 +423,13 @@ class AdminImportRoutesTest :
         }
     })
 
-private val tautulliFileHeaders =
+private fun fileDispositionHeaders(filename: String): Headers =
     Headers.build {
-        append(HttpHeaders.ContentDisposition, "form-data; name=\"file\"; filename=\"tautulli.db\"")
+        val disposition = listOf("form-data", "name=\"file\"", "filename=\"$filename\"").joinToString("; ")
+        append(HttpHeaders.ContentDisposition, disposition)
     }
+
+private val tautulliFileHeaders = fileDispositionHeaders("tautulli.db")
 
 private fun FormBuilder.appendTautulliFile(bytes: ByteArray) {
     append("file", bytes, tautulliFileHeaders)

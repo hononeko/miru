@@ -27,7 +27,7 @@ private const val PERMISSIONS_POLICY_VALUE = "camera=(), microphone=(), geolocat
 const val API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'"
 
 private val SCRIPT_TAG_REGEX =
-    Regex("<script(\\s[^>]*)?>([\\s\\S]*?)</script>", setOf(RegexOption.IGNORE_CASE))
+    Regex("""<script(\s[^>]*)?>([\s\S]*?)</script>""", setOf(RegexOption.IGNORE_CASE))
 private val SCRIPT_SRC_ATTR_REGEX =
     Regex("\\bsrc\\s*=", setOf(RegexOption.IGNORE_CASE))
 

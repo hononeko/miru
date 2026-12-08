@@ -206,13 +206,12 @@ class JellyfinNotificationParserTest :
                         when (attempts.incrementAndGet()) {
                             1 -> {
                                 onConnected {}
-                                onFrame("{bad-json", {})
-                                onFrame("""{"MessageType":"KeepAlive"}""", {})
-                                onFrame("""{"MessageType":"IgnoredEvent"}""", {})
+                                onFrame("{bad-json") {}
+                                onFrame("""{"MessageType":"KeepAlive"}""") {}
+                                onFrame("""{"MessageType":"IgnoredEvent"}""") {}
                                 onFrame(
                                     """{"MessageType":"LibraryChanged","Data":{"CollectionFolders":["lib-9"]}}""",
-                                    {},
-                                )
+                                ) {}
                                 throw IOException("transient drop")
                             }
 

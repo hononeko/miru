@@ -503,7 +503,12 @@ class WebhookRoutesTest :
                         create(json(request)).shouldBeProblem(field = field)
                     }
                     // Numbers that do not fit an Int never reach validation
-                    create(json(base).replace("\"name\":", "\"cooldownSeconds\":2147483648,\"name\":")).shouldBeProblem()
+                    val overflowJson =
+                        json(base).replace(
+                            oldValue = """"name":""",
+                            newValue = """"cooldownSeconds":2147483648,"name":""",
+                        )
+                    create(overflowJson).shouldBeProblem()
                     h.targetRepo.findAll().shouldBeRight() shouldHaveSize accepted.size
 
                     suspend fun deliveries(query: String) =

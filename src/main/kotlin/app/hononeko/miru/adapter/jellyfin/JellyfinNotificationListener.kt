@@ -40,7 +40,6 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.encodeToString
 import org.slf4j.LoggerFactory
 import java.net.URI
 import java.net.URLEncoder
@@ -353,6 +352,6 @@ class JellyfinNotificationListener(
 
     private companion object {
         val AUTH_STATUS_REGEX =
-            Regex("(?:status(?:\\s+code)?|HTTP(?:/\\d(?:\\.\\d)?)?|was)\\s+(401|403)\\b", RegexOption.IGNORE_CASE)
+            Regex("""(?:status(?:\s+code)?|HTTP(?:/\d(?:\.\d)?)?|was)\s+(401|403)\b""", RegexOption.IGNORE_CASE)
     }
 }

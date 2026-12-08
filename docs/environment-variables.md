@@ -102,12 +102,13 @@ Repeat these variables with any unique `<KEY>` (uppercase letters, digits, and s
 
 ## Stats cache
 
-Miru keeps the results of stats requests (overview, user, heatmap, clients and wrapped) in memory. It drops them all as soon as it records, merges or imports a play, removes a server, or changes a viewer's name, account links or account profile, and it never gives one viewer a result computed for what another may see.
+Miru keeps pre-serialized, pre-gzipped results of stats requests (overview, user, heatmap, clients, transcode-causes, wrapped, and storage-roi) in memory. Playback commits and library syncs invalidate only affected server/viewer or storage-ROI entries; account, RBAC, server, bulk-import, and HA leadership changes perform immediate hard invalidation. Coarse queries (`365d`, `all`, `wrapped`, `storage-roi`) can serve briefly stale payloads within `STATS_CACHE_SWR_SECONDS` while coalescing a single background refresh.
 
 | Variable | Default | Description |
 | --- | --- | --- |
 | `STATS_CACHE_MAX_MB` | `16` | Memory, in MiB, for cached stats results, estimated from their size. From 0 to 1024; `0` turns the cache off. A single result larger than a quarter of this is not cached. |
 | `STATS_CACHE_TTL_SECONDS` | `300` | The longest, in seconds, that a cached stats result is kept, from 1 to 86400. It bounds how far rolling ranges such as the last 7 days lag behind the clock, and how soon changes made outside the running server show, such as the `import` command run against its database. |
+| `STATS_CACHE_SWR_SECONDS` | `30` | Bounded stale-while-revalidate grace window, in seconds, for coarse analytics queries (`365d`, `all`, `wrapped`, `storage-roi`) after TTL expiry or soft playback mutations (`0` to `3600`; `0` disables SWR). Library syncs hard-invalidate affected `storage-roi` entries immediately; security, account-link, server, and HA leadership changes always hard-invalidate all entries immediately. |
 | `ANALYTICS_MAX_CONCURRENT_READS` | `4` | Maximum number of concurrent uncached analytics computations (`overview`, `clients`, `transcode-causes`, `heatmap`, `wrapped`, `highlights`, `storage-roi`), from 1 to 64. Cache hits and coalesced requests do not consume permits. |
 | `ANALYTICS_READ_ACQUIRE_TIMEOUT_MS` | `5000` | Maximum time, in milliseconds, an uncached analytics request waits for a concurrency bulkhead permit before shedding with HTTP `503 Service Unavailable` and `Retry-After` (`0` to `60000`). |
 

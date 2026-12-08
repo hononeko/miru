@@ -12,8 +12,10 @@ import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.createAnalyticsServices
 import app.hononeko.miru.metrics.MiruMetricsService
+import kotlin.time.Duration.Companion.seconds
 
 private const val MILLIS_PER_SECOND = 1_000L
+private val SWR_REFRESH_DRAIN_BUDGET = 2.seconds
 
 /**
  * Analytics runtime bundle owning [StatsResultCache], read-only history/overview/wrapped/highlights
@@ -40,8 +42,16 @@ internal class AnalyticsRuntime(
     override val cacheInvalidatables: List<CacheInvalidatable> =
         listOf(CacheInvalidatable(::invalidateCaches))
 
+    override val scopeShutdownHooks: List<() -> Unit> =
+        listOf {
+            statsCache.close()
+            drainCoroutineScope(statsCache.managedRefreshScope, SWR_REFRESH_DRAIN_BUDGET, "stats-cache-swr")
+        }
+
+    override val closeables: List<AutoCloseable> = listOf(statsCache)
+
     fun invalidateCaches() {
-        statsCache.invalidate()
+        statsCache.invalidateAll()
     }
 
     fun attachMetricsListener(metricsService: MiruMetricsService) {
@@ -65,6 +75,7 @@ internal fun createAnalyticsStatsCache(
         ttlMs = appConfig.statsCache.ttlSeconds * MILLIS_PER_SECOND,
         isCacheActive = isCacheActive,
         readBulkhead = readBulkhead,
+        staleWhileRevalidateMs = appConfig.statsCache.staleWhileRevalidateSeconds * MILLIS_PER_SECOND,
     )
 
 internal fun createAnalyticsRuntime(

@@ -1543,7 +1543,8 @@ class LibraryRoutesTest :
                     missingServerRoi.watchHoursPerTiB shouldBe null
                     missingServerRoi.activePercent shouldBe null
 
-                    // Cache invalidation on library write (upsertMediaItems / deleteItemsNotIn) & playback history write
+                    // Scoped cache invalidation: library writes invalidate StorageRoi for the affected server,
+                    // while single playback commits leave StorageRoi warm (until TTL/SWR, library sync, or global invalidation).
                     cacheEvents.clear()
                     client
                         .get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
@@ -1576,18 +1577,28 @@ class LibraryRoutesTest :
                             stoppedAtMs = nowMs - 1L * dayMs + 3_600_000L,
                         ),
                     ).shouldBeRight()
-                    val afterHistoryRoi =
+                    val warmAfterSinglePlay =
                         MiruJson.decodeFromString<SectionStorageRoiResponse>(
                             client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
                                 cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
                             }.bodyAsText(),
                         )
-                    afterHistoryRoi.itemCount shouldBe 2
-                    afterHistoryRoi.playCount shouldBe 3L
+                    warmAfterSinglePlay.itemCount shouldBe 2
+                    warmAfterSinglePlay.playCount shouldBe 2L
+                    statsCache.invalidateAll()
+                    val afterGlobalInvalidate =
+                        MiruJson.decodeFromString<SectionStorageRoiResponse>(
+                            client.get("/api/v1/libraries/1/storage-roi?serverId=srv-1&range=all") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    afterGlobalInvalidate.itemCount shouldBe 2
+                    afterGlobalInvalidate.playCount shouldBe 3L
                     cacheEvents shouldContainExactly
                         listOf(
                             StatsCacheEndpoint.SectionStorageRoi to true,
                             StatsCacheEndpoint.SectionStorageRoi to false,
+                            StatsCacheEndpoint.SectionStorageRoi to true,
                             StatsCacheEndpoint.SectionStorageRoi to false,
                         )
 

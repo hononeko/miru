@@ -325,11 +325,13 @@ class RuntimeBundlesTest :
                 runtime.importRuntime.adminImportRuntime.hasAnyRoutes.shouldBeTrue()
 
                 // Verify bundle-wide cache invalidation exercises all 5 bundles cleanly
+                runtime.statsCache.managedRefreshScope?.isActive shouldBe true
                 invalidateRuntimeCaches(runtime.bundles)
                 runtime.persistenceRuntime.reconcileRollups("test-check")
 
                 // Exercise cleanupOnStartupFailure with full 5-bundle stack (single-node mode)
                 cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
+                runtime.statsCache.managedRefreshScope?.isActive shouldBe false
             } finally {
                 dir.toFile().deleteRecursively()
             }

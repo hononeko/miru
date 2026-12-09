@@ -225,9 +225,9 @@ object DatabaseFactory {
             )
         } catch (ex: Exception) {
             if (readDataSource != null && readDataSource !== dataSource) {
-                runCatching { readDataSource.close() }
+                runCatching { readDataSource.close() }.fold(onSuccess = {}, onFailure = {})
             }
-            runCatching { dataSource?.close() }
+            runCatching { dataSource?.close() }.fold(onSuccess = {}, onFailure = {})
             val secretToRedact = (config as? DatabaseConfig.Postgres)?.password
             val sanitizedMessage = sanitizeErrorMessage(ex.message, secretToRedact)
             Either.Left(

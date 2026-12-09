@@ -98,12 +98,13 @@ internal class EmbeddedPlexTestServer(
             """{"NotificationContainer":{"type":"playing","size":1,""" +
                 """"PlaySessionStateNotification":[{"sessionKey":"$sessionKey","ratingKey":"$ratingKey",""" +
                 """"state":"$state","viewOffset":$viewOffsetMs}]}}"""
-        wsClients.forEach { ws -> runCatching { ws.send(Frame.Text(frame)) } }
+        wsClients.forEach { ws -> runCatching { ws.send(Frame.Text(frame)) }.fold(onSuccess = {}, onFailure = {}) }
     }
 
     suspend fun dropAllWebSockets() {
         wsClients.toList().forEach { ws ->
             runCatching { ws.close(CloseReason(CloseReason.Codes.GOING_AWAY, "simulated drop")) }
+                .fold(onSuccess = {}, onFailure = {})
         }
     }
 
@@ -281,12 +282,13 @@ internal class EmbeddedJellyfinTestServer(
 
     suspend fun pushSessionsUpdate(sessionsJson: String = activeSessionsJson.get()) {
         val frame = """{"MessageType":"Sessions","Data":$sessionsJson}"""
-        wsClients.forEach { ws -> runCatching { ws.send(Frame.Text(frame)) } }
+        wsClients.forEach { ws -> runCatching { ws.send(Frame.Text(frame)) }.fold(onSuccess = {}, onFailure = {}) }
     }
 
     suspend fun dropAllWebSockets() {
         wsClients.toList().forEach { ws ->
             runCatching { ws.close(CloseReason(CloseReason.Codes.GOING_AWAY, "simulated drop")) }
+                .fold(onSuccess = {}, onFailure = {})
         }
     }
 

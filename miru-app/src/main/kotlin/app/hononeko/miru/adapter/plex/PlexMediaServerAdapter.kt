@@ -754,7 +754,7 @@ class PlexMediaServerAdapter(
             ) {
                 parameter("sessionId", trimmedSessionId)
                 parameter("reason", trimmedReason)
-            }.bind()
+            }.map {}.bind()
         }
 
     override fun events(): Flow<MediaServerEvent> = eventSource

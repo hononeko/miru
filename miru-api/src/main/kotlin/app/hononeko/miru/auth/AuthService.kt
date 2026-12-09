@@ -311,7 +311,7 @@ class AuthService(
                             createdAtMs = now,
                             updatedAtMs = now,
                         )
-                    accountRepository.insert(record).bind()
+                    accountRepository.insert(record).map {}.bind()
                     logger.info("Bootstrapped initial local admin account '{}'", validated.username)
                 }
                 true
@@ -497,7 +497,7 @@ class AuthService(
                 TokenCrypto.verifySignedSessionToken(signedToken, authConfig.sessionSecret)
                     ?: return@either
             val tokenHash = TokenCrypto.sha256Hex(rawToken)
-            sessionRepository.deleteByTokenHash(tokenHash).bind()
+            sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
             principalCache.invalidateByKey(CachedCredentialKind.SESSION, tokenHash)
             emitInvalidation(AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.SESSION, tokenHash))
         }
@@ -534,7 +534,7 @@ class AuthService(
                 }
 
                 is PrincipalCacheLookup.ExpiredCredential -> {
-                    sessionRepository.deleteByTokenHash(tokenHash).bind()
+                    sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
                     raise(MiruError.Unauthorized("Session expired"))
                 }
 
@@ -549,7 +549,7 @@ class AuthService(
                             ?: raise(MiruError.Unauthorized("Session not found"))
 
                     if (context.session.expiresAtMs <= now) {
-                        sessionRepository.deleteByTokenHash(tokenHash).bind()
+                        sessionRepository.deleteByTokenHash(tokenHash).map {}.bind()
                         raise(MiruError.Unauthorized("Session expired"))
                     }
 
@@ -940,7 +940,7 @@ class AuthService(
                                 createdAtMs = now,
                                 updatedAtMs = now,
                             )
-                        accountRepository.insert(account).bind()
+                        accountRepository.insert(account).map {}.bind()
                         val stored =
                             if (normalizedLinks.isNotEmpty()) {
                                 replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
@@ -999,7 +999,7 @@ class AuthService(
                                 createdAtMs = now,
                                 updatedAtMs = now,
                             )
-                        accountRepository.insert(account).bind()
+                        accountRepository.insert(account).map {}.bind()
                         replaceLinksOrConflict(account.id, normalizedLinks, now).bind()
                         val stored = accountRepository.findById(account.id).bind() ?: account
                         AccountWithLinks(account = stored, linkedMediaUserIds = normalizedLinks)
@@ -1191,9 +1191,10 @@ class AuthService(
                                     displayName = carriedDisplayName,
                                     avatar = carriedAvatar,
                                     updatedAtMs = now,
-                                ).bind()
+                                ).map {}
+                                .bind()
                         }
-                        accountRepository.delete(source.id).bind()
+                        accountRepository.delete(source.id).map {}.bind()
 
                         val updatedTarget = accountRepository.findById(target.id).bind() ?: target
                         AccountWithLinks(account = updatedTarget, linkedMediaUserIds = mergedLinks) to targetLinks.isNotEmpty()
@@ -1286,7 +1287,7 @@ class AuthService(
                                 .bind()
                                 ?: raise(MiruError.NotFound(resource = "Account", id = account.id))
 
-                        sessionRepository.deleteByAccountId(account.id).bind()
+                        sessionRepository.deleteByAccountId(account.id).map {}.bind()
 
                         val refreshedSession =
                             if (principal.authSource == AuthSource.SESSION_COOKIE) {
@@ -1489,7 +1490,7 @@ class AuthService(
 
                         val revokesSessions = resolvedCore.nextDisabled || resolvedCore.roleDowngraded || newPasswordHash != null
                         if (hasCoreChange && revokesSessions) {
-                            sessionRepository.deleteByAccountId(id).bind()
+                            sessionRepository.deleteByAccountId(id).map {}.bind()
                         }
 
                         val links = accountRepository.findLinkedMediaUserIds(id).bind()
@@ -1885,7 +1886,7 @@ class AuthService(
                     revokedAtMs = null,
                     createdAtMs = now,
                 )
-            apiKeyRepository.insert(record).bind()
+            apiKeyRepository.insert(record).map {}.bind()
             CreatedApiKey(record = record, rawKey = rawKey)
         }
 
@@ -1923,7 +1924,7 @@ class AuthService(
                 apiKeyRepository.findById(id).bind()
                     ?: raise(MiruError.NotFound(resource = "ApiKey", id = id))
             if (existing.revokedAtMs == null) {
-                apiKeyRepository.revoke(id, clock()).bind()
+                apiKeyRepository.revoke(id, clock()).map {}.bind()
             }
             principalCache.invalidateByKey(CachedCredentialKind.API_KEY, existing.keyHash)
             emitInvalidation(AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.API_KEY, existing.keyHash))
@@ -1989,7 +1990,7 @@ class AuthService(
                     expiresAtMs = expiresAtMs,
                     lastSeenAtMs = now,
                 )
-            sessionRepository.insert(session).bind()
+            sessionRepository.insert(session).map {}.bind()
             val signedToken = TokenCrypto.signSessionToken(rawToken, authConfig.sessionSecret)
             LoginResult(
                 principal = account.toPrincipal(linkedMediaUserIds, AuthSource.SESSION_COOKIE),

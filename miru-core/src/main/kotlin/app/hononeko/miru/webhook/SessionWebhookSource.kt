@@ -134,11 +134,7 @@ class SessionWebhookSource(
                 val pair = session.userId to machineId
                 val isFirstTime = knownUserDevices.add(pair)
                 if (knownUserDevices.size > MAX_KNOWN_DEVICES) {
-                    val oldest = knownUserDevices.iterator()
-                    if (oldest.hasNext()) {
-                        oldest.next()
-                        oldest.remove()
-                    }
+                    knownUserDevices.firstOrNull()?.let(knownUserDevices::remove)
                 }
                 isFirstTime && !seenBefore
             }

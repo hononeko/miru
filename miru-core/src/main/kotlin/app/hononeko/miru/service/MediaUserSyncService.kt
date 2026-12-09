@@ -73,7 +73,7 @@ class MediaUserSyncService(
     suspend fun syncIfServes(serverId: String): Either<MiruError, Boolean> =
         either {
             if (serverIdProvider().getOrNull() != serverId) return@either false
-            syncOnce().bind()
+            syncOnce().map {}.bind()
             true
         }
 
@@ -188,7 +188,7 @@ class MediaUserSyncService(
                     user.externalUserId !in listedExternalIds && !isExemptPlexOwner && !user.isDeactivated
                 }
             for (user in lostAccess) {
-                userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).bind()
+                userRepository.upsert(user.copy(deactivatedAtMs = nowMs, updatedAtMs = nowMs)).map {}.bind()
                 webhookEmitter.emit(
                     WebhookEvent.UserAccessRevoked(
                         serverId = serverId,

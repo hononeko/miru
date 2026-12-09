@@ -181,7 +181,7 @@ class ScheduledJobService(
                     nextRunAtMs = nextRunAtMs,
                     updatedAtMs = nowMs,
                 )
-            repository.upsertJob(updated).bind()
+            repository.upsertJob(updated).map {}.bind()
             rescheduleSignal.trySend(Unit)
             toView(definition, updated)
         }
@@ -194,7 +194,7 @@ class ScheduledJobService(
             ensure(definition.supportsManualRun) {
                 MiruError.ValidationError("Scheduled job '$jobId' does not support manual execution")
             }
-            ensureSeeded(definition).bind()
+            ensureSeeded(definition).map {}.bind()
             executeJob(definition, ScheduledJobTriggerType.MANUAL, failOnConflict = true).bind()
         }
 

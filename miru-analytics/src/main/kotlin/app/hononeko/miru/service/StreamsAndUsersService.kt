@@ -532,16 +532,20 @@ class StreamsAndUsersService(
                         val resolved = ViewerIdentityResolver.resolveViewer(userRepository, authAccountRepository, trimmedId).bind()
                         val accountId = resolved.accountId
                         if (accountId != null && authAccountRepository != null) {
-                            authAccountRepository
-                                .updateProfile(accountId, displayName = DisplayNameMutation.Set(validated), updatedAtMs = clock())
-                                .bind()
-                                ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            if (authAccountRepository
+                                    .updateProfile(accountId, displayName = DisplayNameMutation.Set(validated), updatedAtMs = clock())
+                                    .bind() == null
+                            ) {
+                                raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            }
                             accountId
                         } else {
-                            userRepository
-                                .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
-                                .bind()
-                                ?: raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            if (userRepository
+                                    .updateAlias(resolved.primaryProfile.id, validated, updatedAtMs = clock())
+                                    .bind() == null
+                            ) {
+                                raise(MiruError.NotFound(resource = "User", id = trimmedId))
+                            }
                             null
                         }
                     }.bind()

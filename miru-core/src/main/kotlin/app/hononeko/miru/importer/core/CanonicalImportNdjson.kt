@@ -80,7 +80,7 @@ object CanonicalImportNdjson {
             decodeFromStream(ByteArrayInputStream(raw.toByteArray(Charsets.UTF_8)), gzip = false) { record ->
                 decoded += record
                 Either.Right(Unit)
-            }.bind()
+            }.map {}.bind()
             decoded
         }
 

@@ -141,7 +141,7 @@ fun Route.tautulliCompatRoutes(
             val outcome: Either<MiruError, TautulliAnswer> =
                 try {
                     either<MiruError, TautulliAnswer> {
-                        tautulliCompatService.resolvePlexServer(serverRef).bind()
+                        tautulliCompatService.resolvePlexServer(serverRef).map {}.bind()
                         val command = requireCommand(params)
                         rejectUnsupported(command, params)
                         when (command) {

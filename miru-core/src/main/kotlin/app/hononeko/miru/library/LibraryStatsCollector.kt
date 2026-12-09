@@ -310,7 +310,7 @@ class LibraryStatsCollector(
                                 updatedAtMs = nowMs,
                             )
                         libraryRepository.upsertSection(record).bind()
-                        syncedSections++
+                        syncedSections += 1
                     },
                 )
             }
@@ -565,7 +565,7 @@ class LibraryStatsCollector(
                             allCachedAndOlderThanLookback = false
                         }
                     }
-                    libraryRepository.upsertMediaItems(uniquePageItems.map { it.second }).bind()
+                    libraryRepository.upsertMediaItems(uniquePageItems.map { it.second }).map {}.bind()
                     itemsSynced += uniquePageItems.size
                     yield()
                 }
@@ -740,7 +740,7 @@ class LibraryStatsCollector(
                 }
 
                 if (pageItems.isNotEmpty()) {
-                    libraryRepository.upsertMediaItems(pageItems).bind()
+                    libraryRepository.upsertMediaItems(pageItems).map {}.bind()
                     itemsSynced += pageItems.size
                     yield()
                 }

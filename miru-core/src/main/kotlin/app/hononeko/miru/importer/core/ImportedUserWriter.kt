@@ -97,7 +97,7 @@ class ImportedUserWriter(
                     onAccountProfileChanged(accountId)
                 }
             } else if (saved.alias == null) {
-                userRepository.setAliasIfUnset(saved.id, name, updatedAtMs = nowMs).bind()
+                userRepository.setAliasIfUnset(saved.id, name, updatedAtMs = nowMs).map {}.bind()
             }
         }
 }

@@ -287,7 +287,7 @@ class PostgresRepositoryIntegrationTest :
                 wrapped2025.mostRewatched.shouldNotBeEmpty()
                 wrapped2025.topClients.shouldNotBeEmpty()
 
-                val benchmarks =
+                val benchmarks: List<Pair<String, suspend () -> Unit>> =
                     listOf(
                         "getOverviewStats(admin, all)" to suspend { overviewService.getOverviewStats(admin, "all").shouldBeRight() },
                         "getOverviewStats(admin, 365d)" to suspend { overviewService.getOverviewStats(admin, "365d").shouldBeRight() },
@@ -576,8 +576,8 @@ private fun seedBenchmarkPlaysJdbc(handle: DatabaseHandle) {
             copyIn.endCopy()
             conn.commit()
         } catch (ex: Throwable) {
-            runCatching { copyIn.cancelCopy() }
-            runCatching { conn.rollback() }
+            runCatching { copyIn.cancelCopy() }.fold(onSuccess = {}, onFailure = {})
+            runCatching { conn.rollback() }.fold(onSuccess = {}, onFailure = {})
             throw ex
         }
     }

@@ -123,7 +123,7 @@ private class MultiInstanceHarness(
     val disconnectedIds: MutableList<String>,
 ) : AutoCloseable {
     override fun close() {
-        runCatching { runBlocking { registry.stop() } }
+        runCatching { runBlocking { registry.stop() } }.fold(onSuccess = {}, onFailure = {})
         dbHandle.close()
         tempDir.toFile().deleteRecursively()
     }

@@ -244,7 +244,7 @@ class JellyfinQuickConnectClient(
                     header(HttpHeaders.Accept, ContentType.Application.Json.toString())
                     parameter("app", appName)
                 }
-            }.bind()
+            }.map {}.bind()
         }
 
     override suspend fun listApiKeys(

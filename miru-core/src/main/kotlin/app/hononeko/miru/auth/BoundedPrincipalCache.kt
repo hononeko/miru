@@ -117,10 +117,9 @@ class BoundedPrincipalCache(
             entries.remove(key)
             evictExpiredLocked(entry.cachedAtMs)
 
-            val iterator = entries.entries.iterator()
-            while (iterator.hasNext() && entries.size >= maxEntries) {
-                iterator.next()
-                iterator.remove()
+            while (entries.size >= maxEntries) {
+                val oldestKey = entries.keys.firstOrNull() ?: break
+                entries.remove(oldestKey)
             }
 
             entries[key] = entry

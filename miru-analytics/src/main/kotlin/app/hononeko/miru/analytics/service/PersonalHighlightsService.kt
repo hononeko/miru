@@ -206,7 +206,7 @@ class PersonalHighlightsService(
                 val scopeKey = accountViewerScopeKey(accountId)
                 // Clear any browser-supplied ?tz= snapshots for this account so Auto-timezone viewers
                 // don't keep serving stale cached snapshots after a nightly or manual refresh.
-                snapshotRepository?.deleteByViewerScopeKey(scopeKey)?.bind()
+                snapshotRepository?.deleteByViewerScopeKey(scopeKey)?.map {}?.bind()
                 getOrComputePayload(
                     viewerScopeKey = scopeKey,
                     userIds = linkedIds,
@@ -214,7 +214,7 @@ class PersonalHighlightsService(
                     today = today,
                     nowMs = nowMs,
                     forceRefresh = true,
-                ).bind()
+                ).map {}.bind()
                 refreshed++
             }
             val noun = if (refreshed == 1) "snapshot" else "snapshots"
@@ -298,7 +298,8 @@ class PersonalHighlightsService(
                                     sourcePlayCount = allPlays.size.toLong(),
                                     sourceMaxStoppedAtMs = allPlays.maxOfOrNull { it.stoppedAtMs },
                                 ),
-                            ).bind()
+                            ).map {}
+                            .bind()
                     }
 
                     payload to nowMs

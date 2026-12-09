@@ -295,7 +295,7 @@ class PlexOAuthService(
                             fieldErrors = mapOf("pinId" to "must be a positive integer"),
                         ),
                     )
-            onboarding.validateEncryptionKey().bind()
+            onboarding.validateEncryptionKey().map {}.bind()
             val (resolvedPinId, authToken, clientIdentifier) = resolveAuthorizedSession(validPinId, ownerAccountId).bind()
 
             val cachedServers =

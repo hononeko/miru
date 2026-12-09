@@ -112,11 +112,7 @@ class AuthRateLimiter(
             }
 
             if (buckets.size >= maxTrackedKeys) {
-                val fallback = buckets.entries.iterator()
-                if (fallback.hasNext()) {
-                    fallback.next()
-                    fallback.remove()
-                }
+                buckets.keys.firstOrNull()?.let(buckets::remove)
             }
         }
     }

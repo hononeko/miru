@@ -287,7 +287,7 @@ internal class DisconnectHarness(
     }
 
     override fun close() {
-        runCatching { runBlocking { registry.stop() } }
+        runCatching { runBlocking { registry.stop() } }.fold(onSuccess = {}, onFailure = {})
         qcHttpClient.close()
         metricsService.close()
         handle.close()

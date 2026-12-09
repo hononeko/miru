@@ -144,9 +144,11 @@ suspend fun reconcileStatsRollupsChunked(
         ifLeft = {
             telemetry?.recordRollupDriftPending(true)
             telemetry?.recordRollupMaintenance(elapsedNanos, rebuilt = false)
+            Unit
         },
         ifRight = { summary ->
             telemetry?.recordRollupMaintenance(elapsedNanos, rebuilt = summary.rebuilt)
+            Unit
         },
     )
     return outcome

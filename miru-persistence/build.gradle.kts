@@ -1,5 +1,6 @@
 plugins {
     id("miru.kotlin-conventions")
+    `java-test-fixtures`
 }
 
 dependencies {
@@ -11,6 +12,10 @@ dependencies {
     implementation(libs.arrow.fx.coroutines)
     implementation(libs.slf4j.api)
     implementation(libs.bundles.persistence)
+
+    testFixturesApi(project(":miru-core"))
+    testFixturesImplementation(libs.testcontainers)
+    testFixturesImplementation(libs.testcontainers.postgresql)
 
     testImplementation(libs.testcontainers)
     testImplementation(libs.testcontainers.postgresql)

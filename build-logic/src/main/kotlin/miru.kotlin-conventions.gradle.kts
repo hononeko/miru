@@ -139,3 +139,9 @@ tasks.named("detekt") {
 tasks.named("check") {
     dependsOn("detektMain", "detektTest")
 }
+
+plugins.withId("java-test-fixtures") {
+    tasks.named("detektTest") {
+        dependsOn("detektTestFixtures")
+    }
+}

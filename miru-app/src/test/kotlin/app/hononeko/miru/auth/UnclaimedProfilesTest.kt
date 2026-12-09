@@ -41,7 +41,11 @@ import app.hononeko.miru.persistence.model.ApiKeyRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StreamTechRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.isUnclaimed
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
@@ -814,12 +818,24 @@ class UnclaimedProfilesTest :
                 h.authService.createUnclaimedProfile("Alex Unclaimed", listOf("mu-alex-plex")).shouldBeRight()
                 h.historyRepo
                     .insert(
-                        app.hononeko.miru.persistence.sampleHistory(
+                        PlaybackHistoryRecord(
                             id = "play-unclaimed-1",
                             serverId = "srv-plex",
                             userId = "mu-alex-plex",
-                            ratingKey = "rk-1",
-                            title = "Spirited Away",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-1",
+                                    mediaType = "movie",
+                                    title = "Spirited Away",
+                                    durationMs = 7_200_000L,
+                                ),
+                            viewOffsetMs = 6_800_000L,
+                            watchedDurationSec = 3_600,
+                            pausedDurationSec = 0,
+                            completionPercent = 94.4,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Web"),
                             startedAtMs = now - 7_200_000L,
                             stoppedAtMs = now - 3_600_000L,
                         ),

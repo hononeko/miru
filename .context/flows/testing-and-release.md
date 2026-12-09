@@ -24,9 +24,9 @@ These pairs are enforced by tests or CI — changing one without the other break
 |---|---|---|
 | `miru-api/src/main/resources/openapi/openapi.yaml` | `web/src/lib/api/schema.d.ts` (`cd web && bun run api:gen`) | `validate.yml` (`bun run api:check`) |
 | `miru-persistence/src/main/resources/db/migration/sqlite/` | `miru-persistence/src/main/resources/db/migration/postgres/` | `SqliteRepositoryTest` + `PostgresRepositoryIntegrationTest` + `sync-inventory.mjs --check` |
-| `docs/grafana/miru-dashboard.json` | `charts/miru/files/miru-dashboard.json` & `MiruMetricsService.kt` | `MiruMetricsServiceTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| `miru-core/src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` & `logback.xml` | `docs/environment-variables.md` & `.env.example` | `AppConfigLoaderTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
-| `miru-core/src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `build.gradle.kts`) |
+| `docs/grafana/miru-dashboard.json` | `charts/miru/files/miru-dashboard.json` & `MiruMetricsService.kt` | `MiruMetricsServiceTest.kt` (registered as Gradle `test` input in `miru-app/build.gradle.kts`) |
+| `miru-core/src/main/kotlin/app/hononeko/miru/config/AppConfig.kt` & `logback.xml` | `docs/environment-variables.md` & `.env.example` | `AppConfigLoaderTest.kt` (registered as Gradle `test` input in `miru-core/build.gradle.kts`) |
+| `miru-core/src/main/kotlin/app/hononeko/miru/webhook/WebhookModels.kt` | `docs/webhooks.md` | `WebhookRailTest.kt` (registered as Gradle `test` input in `miru-core/build.gradle.kts`) |
 | Repo structure & `.context/` | `.context/domains/*.md`, `.context/flows/*.md`, `AGENTS.md` | `validate.yml` (`lint`: `node .context/sync-inventory.mjs --check`) |
 
 ## 3. Commits, Snapshots & Release Flow

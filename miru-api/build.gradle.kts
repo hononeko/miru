@@ -1,5 +1,6 @@
 plugins {
     id("miru.kotlin-conventions")
+    `java-test-fixtures`
 }
 
 dependencies {
@@ -13,5 +14,11 @@ dependencies {
     implementation(libs.bundles.ktor.server)
     implementation(libs.bouncycastle.bcprov)
 
+    testFixturesImplementation(project(":miru-core"))
+    testFixturesImplementation(libs.kotlinx.serialization.json)
+    testFixturesImplementation(libs.kotest.assertions.core)
+    testFixturesImplementation(libs.ktor.server.test.host)
+
     testImplementation(libs.ktor.server.test.host)
+    testImplementation(libs.logback.classic)
 }

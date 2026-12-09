@@ -40,12 +40,12 @@ indexes, use `CREATE INDEX CONCURRENTLY` with Flyway `executeInTransaction=false
 ## 3. Dual-DB Verification & Tests
 
 1. Add test cases to the shared Kotest contract spec:
-   `miru-app/src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`
+   `miru-persistence/src/test/kotlin/app/hononeko/miru/persistence/RepositoryContractSpec.kt`
    — this automatically runs every new test against **both**:
-   - `miru-app/src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt` (`./gradlew test`)
-   - `miru-app/src/test/kotlin/app/hononeko/miru/persistence/PostgresRepositoryIntegrationTest.kt` (`./gradlew integrationTest`, requires Docker/Testcontainers)
+   - `miru-persistence/src/test/kotlin/app/hononeko/miru/persistence/SqliteRepositoryTest.kt` (`./gradlew test`)
+   - `miru-persistence/src/test/kotlin/app/hononeko/miru/persistence/PostgresRepositoryIntegrationTest.kt` (`./gradlew integrationTest`, requires Docker/Testcontainers)
 2. If the migration backfills or transforms existing rows, add an upgrade-path test (see reference
-   `miru-app/src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`).
+   `miru-persistence/src/test/kotlin/app/hononeko/miru/persistence/MediaUserLinkModeMigrationCheck.kt`).
 3. Run both suites before committing:
    ```bash
    ./gradlew test

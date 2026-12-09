@@ -21,6 +21,9 @@ dependencies {
     implementation(libs.bouncycastle.bcprov)
     implementation(libs.micrometer.registry.prometheus)
 
+    testImplementation(testFixtures(project(":miru-core")))
+    testImplementation(testFixtures(project(":miru-api")))
+    testImplementation(testFixtures(project(":miru-persistence")))
     testImplementation(libs.konsist)
     testImplementation(libs.ktor.server.test.host)
     testImplementation(libs.ktor.server.websockets)
@@ -34,8 +37,6 @@ application {
 }
 
 tasks.named<Test>("test") {
-    // Checked against the payloads by WebhookRailTest
-    inputs.file(rootProject.layout.projectDirectory.file("docs/webhooks.md")).withPathSensitivity(PathSensitivity.RELATIVE)
     // Checked for JSON parity and valid miru_* metrics by MiruMetricsServiceTest
     inputs.file(rootProject.layout.projectDirectory.file("docs/grafana/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)
     inputs.file(rootProject.layout.projectDirectory.file("charts/miru/files/miru-dashboard.json")).withPathSensitivity(PathSensitivity.RELATIVE)

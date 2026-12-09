@@ -479,199 +479,205 @@ describe('User profile name', () => {
 	});
 
 	it('shows truthful paused/playing stream badge, adaptive transcodes, library names, zero-day slots, and em-dash empty tiles', async () => {
-		authStore.principal = {
-			accountId: 'acc-1',
-			username: 'admin',
-			email: null,
-			role: 'ADMIN',
-			linkedMediaUserIds: [],
-			authSource: 'SESSION_COOKIE',
-			avatarUrl: null
-		};
-		serversStore.servers = [
-			{
-				id: 'srv-1',
-				name: 'Home Plex',
-				serverType: 'plex',
-				configured: true,
-				reachable: true,
-				websocketEnabled: true,
-				websocketState: 'CONNECTED'
-			},
-			{
-				id: 'srv-2',
-				name: 'Studio Jellyfin',
-				serverType: 'jellyfin',
-				configured: true,
-				reachable: true,
-				websocketEnabled: true,
-				websocketState: 'CONNECTED'
-			}
-		];
-		serversStore.loaded = true;
-
-		const pausedDetail: UserDetailResponse = {
-			...sampleDetail,
-			user: { ...sampleDetail.user, isStreaming: true, activeStreamCount: 1 },
-			activeStreams: [
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-11-30T12:00:00.000Z'));
+			authStore.principal = {
+				accountId: 'acc-1',
+				username: 'admin',
+				email: null,
+				role: 'ADMIN',
+				linkedMediaUserIds: [],
+				authSource: 'SESSION_COOKIE',
+				avatarUrl: null
+			};
+			serversStore.servers = [
 				{
-					serverId: 'srv-1',
-					serverName: 'Home Plex',
+					id: 'srv-1',
+					name: 'Home Plex',
 					serverType: 'plex',
-					sessionKey: 's-1',
-					sessionId: 's-1',
-					user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
-					media: {
-						ratingKey: 'rk-bear',
-						mediaType: 'episode',
-						title: 'Tomorrow',
-						grandparentTitle: 'The Bear',
-						parentIndex: 3,
-						mediaIndex: 1,
-						durationMs: 2_100_000
-					},
-					player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
-					technical: { streamDecision: 'transcode', hwTranscode: false, throttled: false },
-					state: 'paused',
-					viewOffsetMs: 500_000,
-					progressPercent: 24,
-					startedAtMs: 1_700_000_000_000,
-					lastSeenAtMs: 1_700_000_010_000,
-					pausedDurationSec: 30
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED'
+				},
+				{
+					id: 'srv-2',
+					name: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					configured: true,
+					reachable: true,
+					websocketEnabled: true,
+					websocketState: 'CONNECTED'
 				}
-			]
-		};
+			];
+			serversStore.loaded = true;
 
-		const swTranscodeStats: UserStatsResponse = {
-			...sampleStats,
-			totalPlays: 20,
-			playsPerDay: [
-				{ date: '2026-11-09', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
-				{ date: '2026-11-14', playCount: 3, watchDurationSec: 5_400, media: [], users: [] }
-			],
-			decisionBreakdown: {
-				directPlay: 1,
-				directStream: 0,
-				transcode: 19,
-				hwTranscode: 0,
-				total: 20,
-				directPlayPercent: 5,
-				directStreamPercent: 0,
-				transcodePercent: 95,
-				hwTranscodePercent: 0
-			},
-			libraryBreakdown: [
-				{ librarySectionKey: '2', librarySectionTitle: 'TV Shows', playCount: 14, watchDurationSec: 25_000, percent: 70 },
-				{ librarySectionKey: '1', librarySectionTitle: 'Movies', playCount: 6, watchDurationSec: 11_000, percent: 30 }
-			]
-		};
+			const pausedDetail: UserDetailResponse = {
+				...sampleDetail,
+				user: { ...sampleDetail.user, isStreaming: true, activeStreamCount: 1 },
+				activeStreams: [
+					{
+						serverId: 'srv-1',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						sessionKey: 's-1',
+						sessionId: 's-1',
+						user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
+						media: {
+							ratingKey: 'rk-bear',
+							mediaType: 'episode',
+							title: 'Tomorrow',
+							grandparentTitle: 'The Bear',
+							parentIndex: 3,
+							mediaIndex: 1,
+							durationMs: 2_100_000
+						},
+						player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+						technical: { streamDecision: 'transcode', hwTranscode: false, throttled: false },
+						state: 'paused',
+						viewOffsetMs: 500_000,
+						progressPercent: 24,
+						startedAtMs: 1_700_000_000_000,
+						lastSeenAtMs: 1_700_000_010_000,
+						pausedDurationSec: 30
+					}
+				]
+			};
 
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/users/{id}') {
-				return { data: pausedDetail, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/users/{id}/stats') {
-				return { data: swTranscodeStats, response: new Response(null, { status: 200 }) };
-			}
-			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
-		}) as never);
+			const swTranscodeStats: UserStatsResponse = {
+				...sampleStats,
+				totalPlays: 20,
+				playsPerDay: [
+					{ date: '2026-11-09', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
+					{ date: '2026-11-14', playCount: 3, watchDurationSec: 5_400, media: [], users: [] }
+				],
+				decisionBreakdown: {
+					directPlay: 1,
+					directStream: 0,
+					transcode: 19,
+					hwTranscode: 0,
+					total: 20,
+					directPlayPercent: 5,
+					directStreamPercent: 0,
+					transcodePercent: 95,
+					hwTranscodePercent: 0
+				},
+				libraryBreakdown: [
+					{ librarySectionKey: '2', librarySectionTitle: 'TV Shows', playCount: 14, watchDurationSec: 25_000, percent: 70 },
+					{ librarySectionKey: '1', librarySectionTitle: 'Movies', playCount: 6, watchDurationSec: 11_000, percent: 30 }
+				]
+			};
 
-		const { container } = render(UserProfilePage);
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/users/{id}') {
+					return { data: pausedDetail, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/users/{id}/stats') {
+					return { data: swTranscodeStats, response: new Response(null, { status: 200 }) };
+				}
+				return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+			}) as never);
 
-		await waitFor(() => {
-			expect(screen.getByText('Paused · The Bear S03E01 · Home Plex')).toBeTruthy();
-		});
-		expect(container.textContent).not.toContain('WATCHING');
-		expect(container.textContent).not.toContain('Last seen Active now');
-		expect(container.textContent).toContain('Active now');
+			const { container } = render(UserProfilePage);
 
-		// Adaptive Transcodes tile shows 95.0% and "19 SW transcodes" instead of "0.0% · 0 GPU"
-		expect(screen.getAllByText('95.0%').length).toBeGreaterThanOrEqual(1);
-		expect(screen.getByText('19 SW transcodes')).toBeTruthy();
-		expect(container.textContent).not.toContain('0 GPU');
-		expect(container.textContent).not.toContain('Remux');
+			await waitFor(() => {
+				expect(screen.getByText('Paused · The Bear S03E01 · Home Plex')).toBeTruthy();
+			});
+			expect(container.textContent).not.toContain('WATCHING');
+			expect(container.textContent).not.toContain('Last seen Active now');
+			expect(container.textContent).toContain('Active now');
 
-		// Library breakdown shows library names, not "Sec 2"
-		expect(screen.getByText('TV Shows · 70%')).toBeTruthy();
-		expect(screen.getByText('Movies · 30%')).toBeTruthy();
-		expect(container.textContent).not.toContain('Sec 2');
+			// Adaptive Transcodes tile shows 95.0% and "19 SW transcodes" instead of "0.0% · 0 GPU"
+			expect(screen.getAllByText('95.0%').length).toBeGreaterThanOrEqual(1);
+			expect(screen.getByText('19 SW transcodes')).toBeTruthy();
+			expect(container.textContent).not.toContain('0 GPU');
+			expect(container.textContent).not.toContain('Remux');
 
-		// 30d Daily Activity fills all 30 day slots
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+			// Library breakdown shows library names, not "Sec 2"
+			expect(screen.getByText('TV Shows · 70%')).toBeTruthy();
+			expect(screen.getByText('Movies · 30%')).toBeTruthy();
+			expect(container.textContent).not.toContain('Sec 2');
 
-		// Zero plays shows em-dash + "No plays yet" rather than 0.0%
-		cleanup();
-		const emptyStats: UserStatsResponse = {
-			...sampleStats,
-			totalPlays: 0,
-			totalWatchDurationSec: 0,
-			averageCompletionPercent: 0,
-			completedPlays: 0,
-			longestBingeStreakDays: 0,
-			maxDailyPlays: 0,
-			playsPerDay: [],
-			decisionBreakdown: {
-				directPlay: 0,
-				directStream: 0,
-				transcode: 0,
-				hwTranscode: 0,
-				total: 0,
-				directPlayPercent: 0,
-				directStreamPercent: 0,
-				transcodePercent: 0,
-				hwTranscodePercent: 0
-			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/users/{id}') {
-				return { data: { ...sampleDetail, totalPlays: 0, totalWatchDurationSec: 0 }, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/users/{id}/stats') {
-				return { data: emptyStats, response: new Response(null, { status: 200 }) };
-			}
-			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
-		}) as never);
+			// 30d Daily Activity fills all 30 day slots
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
 
-		const emptyRender = render(UserProfilePage);
-		await waitFor(() => {
-			expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(5);
-		});
-		expect(emptyRender.container.textContent).not.toContain('0.0%');
+			// Zero plays shows em-dash + "No plays yet" rather than 0.0%
+			cleanup();
+			const emptyStats: UserStatsResponse = {
+				...sampleStats,
+				totalPlays: 0,
+				totalWatchDurationSec: 0,
+				averageCompletionPercent: 0,
+				completedPlays: 0,
+				longestBingeStreakDays: 0,
+				maxDailyPlays: 0,
+				playsPerDay: [],
+				decisionBreakdown: {
+					directPlay: 0,
+					directStream: 0,
+					transcode: 0,
+					hwTranscode: 0,
+					total: 0,
+					directPlayPercent: 0,
+					directStreamPercent: 0,
+					transcodePercent: 0,
+					hwTranscodePercent: 0
+				}
+			};
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/users/{id}') {
+					return { data: { ...sampleDetail, totalPlays: 0, totalWatchDurationSec: 0 }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/users/{id}/stats') {
+					return { data: emptyStats, response: new Response(null, { status: 200 }) };
+				}
+				return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+			}) as never);
 
-		// Audio-only track transcodes are broken out separately instead of being lumped into SW transcodes
-		cleanup();
-		const audioOnlyStats: UserStatsResponse = {
-			...sampleStats,
-			totalPlays: 10,
-			decisionBreakdown: {
-				directPlay: 7,
-				directStream: 0,
-				transcode: 3,
-				hwTranscode: 1,
-				audioTranscode: 2,
-				total: 10,
-				directPlayPercent: 70,
-				directStreamPercent: 0,
-				transcodePercent: 30,
-				hwTranscodePercent: 10,
-				audioTranscodePercent: 20
-			}
-		};
-		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
-			if (url === '/api/v1/users/{id}') {
-				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
-			}
-			if (url === '/api/v1/users/{id}/stats') {
-				return { data: audioOnlyStats, response: new Response(null, { status: 200 }) };
-			}
-			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
-		}) as never);
+			const emptyRender = render(UserProfilePage);
+			await waitFor(() => {
+				expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(5);
+			});
+			expect(emptyRender.container.textContent).not.toContain('0.0%');
 
-		render(UserProfilePage);
-		await waitFor(() => {
-			expect(screen.getByText('1 HW · 2 Audio')).toBeTruthy();
-		});
-		expect(screen.queryByText(/SW/)).toBeNull();
+			// Audio-only track transcodes are broken out separately instead of being lumped into SW transcodes
+			cleanup();
+			const audioOnlyStats: UserStatsResponse = {
+				...sampleStats,
+				totalPlays: 10,
+				decisionBreakdown: {
+					directPlay: 7,
+					directStream: 0,
+					transcode: 3,
+					hwTranscode: 1,
+					audioTranscode: 2,
+					total: 10,
+					directPlayPercent: 70,
+					directStreamPercent: 0,
+					transcodePercent: 30,
+					hwTranscodePercent: 10,
+					audioTranscodePercent: 20
+				}
+			};
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/users/{id}') {
+					return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/users/{id}/stats') {
+					return { data: audioOnlyStats, response: new Response(null, { status: 200 }) };
+				}
+				return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+			}) as never);
+
+			render(UserProfilePage);
+			await waitFor(() => {
+				expect(screen.getByText('1 HW · 2 Audio')).toBeTruthy();
+			});
+			expect(screen.queryByText(/SW/)).toBeNull();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('shows Miru account role badge and Manage button when linked, or Connect Account when media-only', async () => {
@@ -983,98 +989,104 @@ describe('User profile flicker prevention (MRU-131)', () => {
 	});
 
 	it('keeps DailyActivityPanel and KPI labels on the loaded stats.range until 90d/all resolves and skips redundant /users/{id} refetches', async () => {
-		const stats90dDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
-		const statsAllDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date('2026-11-30T12:00:00.000Z'));
+			const stats90dDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
+			const statsAllDeferred = deferred<{ data: UserStatsResponse; response: Response }>();
 
-		const plays30d = [
-			{ date: '2026-11-10', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
-			{ date: '2026-11-29', playCount: 5, watchDurationSec: 9_000, media: [], users: [] }
-		];
-		const plays90d = [
-			{ date: '2026-09-10', playCount: 3, watchDurationSec: 5_400, media: [], users: [] },
-			...plays30d
-		];
-		const playsAll = [
-			{ date: '2026-05-01', playCount: 1, watchDurationSec: 1_800, media: [], users: [] },
-			...plays90d
-		];
+			const plays30d = [
+				{ date: '2026-11-10', playCount: 2, watchDurationSec: 3_600, media: [], users: [] },
+				{ date: '2026-11-29', playCount: 5, watchDurationSec: 9_000, media: [], users: [] }
+			];
+			const plays90d = [
+				{ date: '2026-09-10', playCount: 3, watchDurationSec: 5_400, media: [], users: [] },
+				...plays30d
+			];
+			const playsAll = [
+				{ date: '2026-05-01', playCount: 1, watchDurationSec: 1_800, media: [], users: [] },
+				...plays90d
+			];
 
-		let detailCallCount = 0;
-		vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
-			if (url === '/api/v1/users/{id}') {
-				detailCallCount += 1;
-				return Promise.resolve({
-					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 50),
-					response: new Response(null, { status: 200 })
-				});
-			}
-			if (url === '/api/v1/users/{id}/stats') {
-				const r = opts?.params?.query?.range;
-				if (r === '90d') return stats90dDeferred.promise;
-				if (r === 'all') return statsAllDeferred.promise;
-				return Promise.resolve({
-					data: { ...sampleStats, range: '30d', totalPlays: 7, playsPerDay: plays30d },
-					response: new Response(null, { status: 200 })
-				});
-			}
-			if (url === '/api/v1/stats/wrapped/{year}') {
-				return Promise.resolve({ data: sampleWrapped, response: new Response(null, { status: 200 }) });
-			}
-			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
-		}) as never);
+			let detailCallCount = 0;
+			vi.spyOn(api, 'GET').mockImplementation(((url: string, opts?: { params?: { query?: Record<string, unknown> } }) => {
+				if (url === '/api/v1/users/{id}') {
+					detailCallCount += 1;
+					return Promise.resolve({
+						data: linkedAccountDetail('acc-vehkiya', 'srv-1', 50),
+						response: new Response(null, { status: 200 })
+					});
+				}
+				if (url === '/api/v1/users/{id}/stats') {
+					const r = opts?.params?.query?.range;
+					if (r === '90d') return stats90dDeferred.promise;
+					if (r === 'all') return statsAllDeferred.promise;
+					return Promise.resolve({
+						data: { ...sampleStats, range: '30d', totalPlays: 7, playsPerDay: plays30d },
+						response: new Response(null, { status: 200 })
+					});
+				}
+				if (url === '/api/v1/stats/wrapped/{year}') {
+					return Promise.resolve({ data: sampleWrapped, response: new Response(null, { status: 200 }) });
+				}
+				return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+			}) as never);
 
-		render(UserProfilePage);
+			render(UserProfilePage);
 
-		await waitFor(() => {
+			await waitFor(() => {
+				expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
+			});
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+			expect(screen.getByText('Plays (30d)')).toBeTruthy();
+			expect(screen.getByText('Watch Time (30d)')).toBeTruthy();
+			expect(detailCallCount).toBe(1);
+
+			// Click 90d while the 90d stats response is still pending
+			await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
+			await tick();
+
+			// Must NOT flash loading, must NOT prematurely switch to 90 zero-filled bars, must NOT refetch /users/{id}
+			expect(screen.queryByText(/Loading user profile/)).toBeNull();
 			expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
-		});
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
-		expect(screen.getByText('Plays (30d)')).toBeTruthy();
-		expect(screen.getByText('Watch Time (30d)')).toBeTruthy();
-		expect(detailCallCount).toBe(1);
+			expect(screen.getByText('Plays (30d)')).toBeTruthy();
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
+			expect(detailCallCount).toBe(1);
 
-		// Click 90d while the 90d stats response is still pending
-		await fireEvent.click(screen.getByRole('radio', { name: '90d' }));
-		await tick();
+			// Resolve 90d -> updates atomically to 90d bars & KPI labels
+			stats90dDeferred.resolve({
+				data: { ...sampleStats, range: '90d', totalPlays: 10, playsPerDay: plays90d },
+				response: new Response(null, { status: 200 })
+			});
 
-		// Must NOT flash loading, must NOT prematurely switch to 90 zero-filled bars, must NOT refetch /users/{id}
-		expect(screen.queryByText(/Loading user profile/)).toBeNull();
-		expect(screen.getByRole('heading', { name: 'Plays Per Day (30d)' })).toBeTruthy();
-		expect(screen.getByText('Plays (30d)')).toBeTruthy();
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(30);
-		expect(detailCallCount).toBe(1);
+			await waitFor(() => {
+				expect(screen.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeTruthy();
+				expect(screen.getByText('Plays (90d)')).toBeTruthy();
+			});
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
 
-		// Resolve 90d -> updates atomically to 90d bars & KPI labels
-		stats90dDeferred.resolve({
-			data: { ...sampleStats, range: '90d', totalPlays: 10, playsPerDay: plays90d },
-			response: new Response(null, { status: 200 })
-		});
+			// Click all while pending -> stays on 90d until 'all' resolves and still skips /users/{id}
+			await fireEvent.click(screen.getByRole('radio', { name: 'all' }));
+			await tick();
 
-		await waitFor(() => {
+			expect(screen.queryByText(/Loading user profile/)).toBeNull();
 			expect(screen.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeTruthy();
-			expect(screen.getByText('Plays (90d)')).toBeTruthy();
-		});
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
+			expect(detailCallCount).toBe(1);
 
-		// Click all while pending -> stays on 90d until 'all' resolves and still skips /users/{id}
-		await fireEvent.click(screen.getByRole('radio', { name: 'all' }));
-		await tick();
+			statsAllDeferred.resolve({
+				data: { ...sampleStats, range: 'all', totalPlays: 11, playsPerDay: playsAll },
+				response: new Response(null, { status: 200 })
+			});
 
-		expect(screen.queryByText(/Loading user profile/)).toBeNull();
-		expect(screen.getByRole('heading', { name: 'Plays Per Day (90d)' })).toBeTruthy();
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ })).toHaveLength(90);
-		expect(detailCallCount).toBe(1);
-
-		statsAllDeferred.resolve({
-			data: { ...sampleStats, range: 'all', totalPlays: 11, playsPerDay: playsAll },
-			response: new Response(null, { status: 200 })
-		});
-
-		await waitFor(() => {
-			expect(screen.getByRole('heading', { name: 'Plays Per Day (all)' })).toBeTruthy();
-			expect(screen.getByText('Plays (all)')).toBeTruthy();
-		});
-		expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ }).length).toBeGreaterThan(90);
+			await waitFor(() => {
+				expect(screen.getByRole('heading', { name: 'Plays Per Day (all)' })).toBeTruthy();
+				expect(screen.getByText('Plays (all)')).toBeTruthy();
+			});
+			expect(screen.getAllByRole('button', { name: /\d{4}-\d{2}-\d{2}:/ }).length).toBeGreaterThan(90);
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('discards stale out-of-order responses cleanly during rapid range and server switches', async () => {
@@ -1168,42 +1180,44 @@ describe('User profile flicker prevention (MRU-131)', () => {
 	});
 
 	it('renders WrappedSection titled Highlights (outside Dec 1–Jan 7) before DailyActivityPanel', async () => {
-		vi.useFakeTimers();
-		vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
 
-		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
-			if (url === '/api/v1/users/{id}') {
-				return Promise.resolve({
-					data: linkedAccountDetail('acc-vehkiya', 'srv-1', 25),
-					response: new Response(null, { status: 200 })
-				});
-			}
-			if (url === '/api/v1/users/{id}/stats') {
-				return Promise.resolve({
-					data: { ...sampleStats, range: '30d', totalPlays: 25 },
-					response: new Response(null, { status: 200 })
-				});
-			}
-			if (url === '/api/v1/stats/wrapped/{year}') {
-				return Promise.resolve({
-					data: sampleWrapped,
-					response: new Response(null, { status: 200 })
-				});
-			}
-			return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
-		}) as never);
+			vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+				if (url === '/api/v1/users/{id}') {
+					return Promise.resolve({
+						data: linkedAccountDetail('acc-vehkiya', 'srv-1', 25),
+						response: new Response(null, { status: 200 })
+					});
+				}
+				if (url === '/api/v1/users/{id}/stats') {
+					return Promise.resolve({
+						data: { ...sampleStats, range: '30d', totalPlays: 25 },
+						response: new Response(null, { status: 200 })
+					});
+				}
+				if (url === '/api/v1/stats/wrapped/{year}') {
+					return Promise.resolve({
+						data: sampleWrapped,
+						response: new Response(null, { status: 200 })
+					});
+				}
+				return Promise.resolve({ data: { accounts: [], users: [] }, response: new Response(null, { status: 200 }) });
+			}) as never);
 
-		render(UserProfilePage);
+			render(UserProfilePage);
 
-		const highlightsHeading = await screen.findByRole('heading', { name: 'Highlights' });
-		const dailyHeading = await screen.findByRole('heading', { name: /per day/i });
+			const highlightsHeading = await screen.findByRole('heading', { name: 'Highlights' });
+			const dailyHeading = await screen.findByRole('heading', { name: /per day/i });
 
-		// Highlights section must appear BEFORE DailyActivityPanel in DOM order
-		expect(
-			highlightsHeading.compareDocumentPosition(dailyHeading) & Node.DOCUMENT_POSITION_FOLLOWING
-		).toBeTruthy();
-
-		vi.useRealTimers();
+			// Highlights section must appear BEFORE DailyActivityPanel in DOM order
+			expect(
+				highlightsHeading.compareDocumentPosition(dailyHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+		} finally {
+			vi.useRealTimers();
+		}
 	});
 
 	it('updates Wrapped year options and default year reactively when profile timezone loads across the Dec 1 boundary', async () => {

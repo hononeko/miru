@@ -1,5 +1,6 @@
 plugins {
     id("miru.kotlin-conventions")
+    `java-test-fixtures`
 }
 
 dependencies {
@@ -8,6 +9,8 @@ dependencies {
     implementation(libs.arrow.core)
     implementation(libs.arrow.fx.coroutines)
     implementation(libs.slf4j.api)
+
+    testFixturesImplementation(libs.kotlinx.coroutines.core)
 }
 
 tasks.named<Test>("test") {
@@ -17,4 +20,6 @@ tasks.named<Test>("test") {
     inputs
         .file(rootProject.layout.projectDirectory.file("miru-app/src/main/resources/logback.xml"))
         .withPathSensitivity(PathSensitivity.RELATIVE)
+    // Checked against the payloads by WebhookRailTest
+    inputs.file(rootProject.layout.projectDirectory.file("docs/webhooks.md")).withPathSensitivity(PathSensitivity.RELATIVE)
 }

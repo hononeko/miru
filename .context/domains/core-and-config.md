@@ -60,6 +60,6 @@ scopes (with HTTP clients + DB closed on `ApplicationStopped` or in `cleanupOnSt
 | Change | Files |
 |---|---|
 | Add or rename an env var / config option | `miru-core/src/main/kotlin/app/hononeko/miru/config/AppConfig.kt`, `miru-core/src/main/kotlin/app/hononeko/miru/config/MediaServersConfig.kt`, `miru-app/src/main/resources/application.conf`, `docs/environment-variables.md`, `.env.example`, `charts/miru/values.yaml` (+ `configmap.yaml`/`secret.yaml`/`values.schema.json`) |
-| Add a new `MiruError` variant | `miru-core/src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt`, `miru-api/src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt`, `miru-app/src/test/kotlin/app/hononeko/miru/http/ErrorMappingTest.kt` |
+| Add a new `MiruError` variant | `miru-core/src/main/kotlin/app/hononeko/miru/domain/error/MiruError.kt`, `miru-api/src/main/kotlin/app/hononeko/miru/http/ProblemDetails.kt`, `miru-api/src/test/kotlin/app/hononeko/miru/http/ProblemDetailsTest.kt`, `miru-app/src/test/kotlin/app/hononeko/miru/http/ErrorMappingTest.kt` |
 | Add a Prometheus metric or dashboard panel | `miru-app/src/main/kotlin/app/hononeko/miru/metrics/MiruMetricsService.kt`, `docs/grafana/miru-dashboard.json`, `charts/miru/files/miru-dashboard.json` |
 | Wire a new service or background worker | `miru-app/src/main/kotlin/app/hononeko/miru/runtime` (`PersistenceRuntime`, `AuthRuntime`, `AnalyticsRuntime`, `CoreRuntime`, `ImportRuntime`), `miru-app/src/main/kotlin/app/hononeko/miru/Application.kt`, `miru-app/src/main/kotlin/app/hononeko/miru/ServiceFactories.kt` |

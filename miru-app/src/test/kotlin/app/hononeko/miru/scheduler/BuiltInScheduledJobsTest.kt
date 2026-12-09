@@ -527,4 +527,32 @@ class BuiltInScheduledJobsTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("registers wrapped_patterns_refresh and personal_highlights_refresh with expected default crons") {
+            var wrappedCalls = 0
+            var highlightsCalls = 0
+            val defs =
+                createBuiltInScheduledJobDefinitions(
+                    sessionCleanupService = null,
+                    mediaServerRegistry = null,
+                    refreshWrappedPatterns = {
+                        wrappedCalls++
+                        Either.Right("Refreshed 1 personal wrapped snapshot")
+                    },
+                    refreshPersonalHighlights = {
+                        highlightsCalls++
+                        Either.Right("Refreshed 1 personal highlights snapshot")
+                    },
+                )
+            val byId = defs.associateBy { it.id }
+            val wrapped = byId.getValue(BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH)
+            wrapped.defaultCron shouldBe "0 12 30 11 *"
+            wrapped.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Refreshed 1 personal wrapped snapshot"
+            wrappedCalls shouldBe 1
+
+            val highlights = byId.getValue(BuiltInScheduledJobs.PERSONAL_HIGHLIGHTS_REFRESH)
+            highlights.defaultCron shouldBe "15 5 * * *"
+            highlights.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Refreshed 1 personal highlights snapshot"
+            highlightsCalls shouldBe 1
+        }
     })

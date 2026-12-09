@@ -14,6 +14,12 @@ import app.hononeko.miru.adapter.MediaUserRoster
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
 import app.hononeko.miru.adapter.PlaybackState
 import app.hononeko.miru.adapter.ServerIdentity
+import app.hononeko.miru.adapter.StreamDecision
+import app.hononeko.miru.adapter.StreamLocation
+import app.hononeko.miru.adapter.StreamMedia
+import app.hononeko.miru.adapter.StreamPlayer
+import app.hononeko.miru.adapter.StreamTechnicalInfo
+import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.runtime.ServerInstanceRuntime
@@ -27,6 +33,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.session.ReconcileTrigger
+import app.hononeko.miru.session.SessionEvent
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -34,6 +42,7 @@ import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
@@ -453,6 +462,102 @@ class PlexRuntimeManagerTest :
                 handle.close()
             } finally {
                 tempDir.toFile().deleteRecursively()
+            }
+        }
+
+        test("ServerInstanceRuntime wires SessionStateEngine and resolves serverId lazily with offline fallback") {
+            DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(":memory:")).shouldBeRight().use { handle ->
+                val servers = ExposedMediaServerRepository(handle)
+                val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                var plexUp = false
+                val mockEngine =
+                    MockEngine { request ->
+                        if (!plexUp) {
+                            respond(content = "down", status = HttpStatusCode.ServiceUnavailable)
+                        } else {
+                            when (request.url.encodedPath) {
+                                "/" -> respond(content = PlexFixtures.serverRootJson, status = HttpStatusCode.OK, headers = jsonHeaders)
+                                "/status/sessions" ->
+                                    respond(content = PlexFixtures.emptySessionsJson, status = HttpStatusCode.OK, headers = jsonHeaders)
+                                else -> respond(content = "", status = HttpStatusCode.NotFound)
+                            }
+                        }
+                    }
+
+                val runtime =
+                    ServerInstanceRuntime(
+                        provider =
+                            PlexMediaServerProvider(
+                                httpClientEngineFactory = { mockEngine },
+                                plexTvBaseUrl = null,
+                            ),
+                        options =
+                            PlexConfig(
+                                baseUrl = "http://plex.local:32400",
+                                token = "test-token",
+                                websocketEnabled = false,
+                            ).toRuntimeOptions(),
+                        databaseHandle = handle,
+                        sessionConfig = SessionConfig(minPlayDurationSeconds = 30),
+                        mediaServerRepository = servers,
+                    )
+                runtime.initialize().shouldBeRight() shouldBe true
+                val engine = runtime.sessionEngine
+
+                engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeLeft()
+                engine.onSnapshots(emptyList(), ReconcileTrigger.PERIODIC, emptySet())
+
+                plexUp = true
+                engine.reconcile(emptyList(), ReconcileTrigger.PERIODIC).shouldBeRight().shouldBeEmpty()
+                val persistedServer = servers.findByMachineId("abc123machine").shouldBeRight().shouldNotBeNull()
+                persistedServer.name shouldBe "KerrLab Plex"
+
+                plexUp = false
+                val runtimeFallback =
+                    ServerInstanceRuntime(
+                        provider =
+                            PlexMediaServerProvider(
+                                httpClientEngineFactory = { MockEngine { respond("down", HttpStatusCode.ServiceUnavailable) } },
+                                plexTvBaseUrl = null,
+                            ),
+                        options =
+                            PlexConfig(
+                                baseUrl = "http://plex.local:32400",
+                                token = "test-token",
+                                websocketEnabled = false,
+                            ).toRuntimeOptions(),
+                        databaseHandle = handle,
+                        mediaServerRepository = servers,
+                    )
+                runtimeFallback.initialize().shouldBeRight() shouldBe true
+                val fallbackEngine = runtimeFallback.sessionEngine
+                val sampleSnap =
+                    ActiveStreamSnapshot(
+                        sessionId = "plex-sess-1",
+                        sessionKey = "10",
+                        state = PlaybackState.PLAYING,
+                        viewOffsetMs = 10_000L,
+                        media = StreamMedia(ratingKey = "100", mediaType = MediaType.MOVIE, title = "Dune", durationMs = 1_000_000L),
+                        user = StreamUser(externalId = "1", username = "alice"),
+                        player =
+                            StreamPlayer(
+                                machineIdentifier = "p-1",
+                                product = "Plex Web",
+                                location = StreamLocation.LAN,
+                                isLocal = true,
+                            ),
+                        technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_PLAY),
+                    )
+                val started =
+                    fallbackEngine
+                        .reconcile(listOf(sampleSnap), ReconcileTrigger.PERIODIC)
+                        .shouldBeRight()
+                        .single()
+                        .shouldBeInstanceOf<SessionEvent.SessionStarted>()
+                started.serverId shouldBe persistedServer.id
+
+                runtime.stop()
+                runtimeFallback.stop()
             }
         }
     })

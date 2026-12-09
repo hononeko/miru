@@ -108,7 +108,7 @@ RUN RUSTFLAGS="-C link-arg=-Wl,-rpath,\$ORIGIN" cargo build --locked --release \
 
 # Hardened shell-less, package-manager-less, OpenSSL-less Distroless glibc base (7 Debian 13 packages).
 # Pinned by multi-arch OCI index digest (amd64 + arm64).
-FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:4006ac92504be607b70de01d1f64f38288c69fcd8faa820f6d3aed266ea32ac5
+FROM gcr.io/distroless/base-nossl-debian13:nonroot@sha256:a6d287ece9070d33e24682f426e24c95f3ee30ca5a5ffc0826d6be87aba0441b
 ARG VERSION=dev
 LABEL org.opencontainers.image.title="miru" \
       org.opencontainers.image.description="Lightweight media server telemetry, live stream monitor, playback history tracker, and library stats engine" \

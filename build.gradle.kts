@@ -1,5 +1,6 @@
 plugins {
     base
+    id("miru.kotlin-conventions") apply false
     alias(libs.plugins.kover)
 }
 

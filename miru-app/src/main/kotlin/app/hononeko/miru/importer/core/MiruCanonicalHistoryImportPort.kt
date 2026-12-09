@@ -147,7 +147,7 @@ class MiruCanonicalHistoryImportPort(
                     override suspend fun emitUser(user: CanonicalImportRecord.User): Either<MiruError, Unit> =
                         either {
                             currentCoroutineContext().ensureActive()
-                            ensureUserResolved(userState, user).bind()
+                            ensureUserResolved(userState, user).map {}.bind()
                         }
 
                     override suspend fun emitPlay(play: CanonicalImportRecord.Play): Either<MiruError, Unit> =
@@ -182,12 +182,12 @@ class MiruCanonicalHistoryImportPort(
                                     play = play,
                                     watchedThresholdPercent = thresholdPercent,
                                 )
-                            historySink.add(record).bind()
+                            historySink.add(record).map {}.bind()
                         }
                 }
 
             produce(writer).bind()
-            historySink.flush().bind()
+            historySink.flush().map {}.bind()
 
             if (!options.dryRun) {
                 flushUserLastSeenUpdates(userState, nowMs).bind()
@@ -295,7 +295,7 @@ class MiruCanonicalHistoryImportPort(
             for ((miruUserId, maxSeenMs) in state.maxLastSeenByMiruUserId) {
                 val written = state.writtenLastSeenByMiruUserId[miruUserId]
                 if (written == null || maxSeenMs > written) {
-                    userRepository.updateLastSeen(id = miruUserId, lastSeenAtMs = maxSeenMs, updatedAtMs = nowMs).bind()
+                    userRepository.updateLastSeen(id = miruUserId, lastSeenAtMs = maxSeenMs, updatedAtMs = nowMs).map {}.bind()
                 }
             }
         }

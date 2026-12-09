@@ -342,7 +342,8 @@ class TautulliImporterService(
                                     currentGroup += validated
                                 }
                             }
-                        }.bind()
+                        }.map {}
+                        .bind()
 
                     if (currentGroup.isNotEmpty()) {
                         records += mergeGroupToCanonicalPlay(currentGroup)

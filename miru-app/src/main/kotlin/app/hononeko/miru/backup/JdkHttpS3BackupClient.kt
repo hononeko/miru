@@ -278,7 +278,7 @@ class JdkHttpS3BackupClient(
 
             val status = response.statusCode()
             if (status == HTTP_NOT_FOUND) {
-                Either.catch { response.body().close() }
+                Either.catch { response.body().close() }.fold(ifLeft = {}, ifRight = {})
                 raise(MiruError.NotFound(resource = "S3Backup", id = key))
             }
             if (status !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {

@@ -231,7 +231,7 @@ class DatabaseBackupService(
 
     suspend fun saveS3Config(update: BackupS3ConfigUpdate): Either<MiruError, BackupS3ConfigView> =
         either {
-            requireSupportedDir().bind()
+            requireSupportedDir().map {}.bind()
             ensure(!backupConfig.s3.isEnvManaged) {
                 MiruError.Conflict(
                     "S3 backup target is managed via environment variables and cannot be modified from the Admin UI",
@@ -250,24 +250,24 @@ class DatabaseBackupService(
                         archiveEncryptionKeyConfigured = isArchiveEncryptionKeyConfigured,
                         nowMs = clock(),
                     ).bind()
-            repo.upsert(encryptedRecord).bind()
+            repo.upsert(encryptedRecord).map {}.bind()
             BackupS3Support.buildStoredView(encryptedRecord, encryptionKey, isArchiveEncryptionKeyConfigured)
         }
 
     suspend fun deleteS3Config(): Either<MiruError, Unit> =
         either {
-            requireSupportedDir().bind()
+            requireSupportedDir().map {}.bind()
             ensure(!backupConfig.s3.isEnvManaged) {
                 MiruError.Conflict(
                     "S3 backup target is managed via environment variables and cannot be removed from the Admin UI",
                 )
             }
-            s3ConfigRepository?.delete()?.bind()
+            s3ConfigRepository?.delete()?.map {}?.bind() ?: Unit
         }
 
     suspend fun testS3Connection(draft: BackupS3TestRequest? = null): Either<MiruError, S3ConnectionTestResult> =
         either {
-            requireSupportedDir().bind()
+            requireSupportedDir().map {}.bind()
             val client = s3Client ?: raise(MiruError.InternalError("S3 backup client is not configured"))
             val fallback = resolveAnyConfiguredS3Target().getOrNull()
             val target = BackupS3Support.buildTestTarget(draft, fallback).bind()
@@ -350,7 +350,7 @@ class DatabaseBackupService(
         scheduledJobId: String = DATABASE_BACKUP_JOB_ID,
     ): Either<MiruError, BackupSystemStatus> =
         either {
-            requireSupportedDir().bind()
+            requireSupportedDir().map {}.bind()
             val existingSettings = settingsRepository?.get()?.bind()
             val currentSchedule =
                 scheduledJobService
@@ -406,7 +406,8 @@ class DatabaseBackupService(
                             retentionDays = nextOverrideDays,
                             updatedAtMs = clock(),
                         ),
-                    ).bind()
+                    ).map {}
+                    .bind()
             }
 
             val hasScheduleChanges =
@@ -774,7 +775,7 @@ class DatabaseBackupService(
                 ifLeft = { err ->
                     logger.warn("Failed to prune old scheduled S3 backup '{}': {}", candidate.key, err.message)
                 },
-                ifRight = { pruned++ },
+                ifRight = { pruned += 1 },
             )
         }
         return pruned
@@ -1040,7 +1041,7 @@ class DatabaseBackupService(
             dir,
             id,
             existing.copy(s3Key = null, encrypted = false, s3Error = null),
-        )
+        ).fold(ifLeft = {}, ifRight = {})
     }
 
     private suspend fun executeBackupPipeline(
@@ -1336,26 +1337,27 @@ class DatabaseBackupService(
     private fun refreshStoredInventoryMetrics() {
         val dir = backupDir ?: return
         if (!isSupported || !Files.isDirectory(dir)) return
-        Either.catch {
-            val canonicalDir = dir.toRealPath()
-            var count = 0
-            var totalBytes = 0L
-            Files.list(dir).use { stream ->
-                stream
-                    .filter { path ->
-                        val name = path.fileName?.toString().orEmpty()
-                        name.endsWith(ARCHIVE_SUFFIX) &&
-                            !name.startsWith(TEMP_PREFIX) &&
-                            !Files.isSymbolicLink(path) &&
-                            Files.isRegularFile(path) &&
-                            path.toRealPath().parent == canonicalDir
-                    }.forEach { path ->
-                        count += 1
-                        totalBytes += Files.size(path)
-                    }
-            }
-            metricsListenerRef.get().onStoredInventoryUpdated(count, totalBytes)
-        }
+        Either
+            .catch {
+                val canonicalDir = dir.toRealPath()
+                var count = 0
+                var totalBytes = 0L
+                Files.list(dir).use { stream ->
+                    stream
+                        .filter { path ->
+                            val name = path.fileName?.toString().orEmpty()
+                            name.endsWith(ARCHIVE_SUFFIX) &&
+                                !name.startsWith(TEMP_PREFIX) &&
+                                !Files.isSymbolicLink(path) &&
+                                Files.isRegularFile(path) &&
+                                path.toRealPath().parent == canonicalDir
+                        }.forEach { path ->
+                            count += 1
+                            totalBytes += Files.size(path)
+                        }
+                }
+                metricsListenerRef.get().onStoredInventoryUpdated(count, totalBytes)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun requireSupportedDir(): Either<MiruError, Path> =
@@ -1512,15 +1514,17 @@ class DatabaseBackupService(
     }
 
     private fun applyOwnerOnlyPermissions(path: Path) {
-        Either.catch {
-            Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
-        }
+        Either
+            .catch {
+                Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun deleteQuietly(path: Path) {
-        Either.catch {
-            Files.deleteIfExists(path)
-        }
+        Either
+            .catch {
+                Files.deleteIfExists(path)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun readLastModifiedMs(

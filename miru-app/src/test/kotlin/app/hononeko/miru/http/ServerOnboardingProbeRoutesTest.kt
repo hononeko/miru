@@ -122,7 +122,7 @@ private class ProbeTestHarness(
     }
 
     override fun close() {
-        runCatching { runBlocking { registry.stop() } }
+        runCatching { runBlocking { registry.stop() } }.fold(onSuccess = {}, onFailure = {})
         handle.close()
         dir.toFile().deleteRecursively()
     }

@@ -131,7 +131,7 @@ class PostgresAdvisoryLeaderLock(
                         awaitCancellation()
                     } finally {
                         if (!completed.get()) {
-                            runCatching { stmt.cancel() }
+                            runCatching { stmt.cancel() }.fold(onSuccess = {}, onFailure = {})
                         }
                     }
                 }

@@ -306,6 +306,7 @@ class CanonicalImportContractTest :
                     }
                 } finally {
                     runCatching { Files.setPosixFilePermissions(roDir, PosixFilePermissions.fromString("rwxr-xr-x")) }
+                        .fold(onSuccess = {}, onFailure = {})
                     tempDir.toFile().deleteRecursively()
                 }
             }

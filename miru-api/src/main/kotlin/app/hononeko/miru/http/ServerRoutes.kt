@@ -167,7 +167,7 @@ private fun Route.registerAdminServerLibraryRoutes(
                 ?: return@get call.respondError(MiruError.InternalError("Library exclusion service is not configured"))
         val result =
             either {
-                call.requireMiruPrincipal().bind()
+                call.requireMiruPrincipal().map {}.bind()
                 service.listServerLibraries(call.parameters["id"].orEmpty()).bind().toResponse()
             }
         call.respondEither(result)

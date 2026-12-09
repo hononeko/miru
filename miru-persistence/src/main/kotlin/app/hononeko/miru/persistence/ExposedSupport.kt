@@ -256,24 +256,24 @@ class ExposedTransactionRunner(
                             }
                         }
                     } catch (ex: CancellationException) {
-                        runCatching { tx.rollback() }
+                        runCatching { tx.rollback() }.fold(onSuccess = {}, onFailure = {})
                         throw ex
                     } catch (ex: ExposedSQLException) {
-                        runCatching { tx.rollback() }
+                        runCatching { tx.rollback() }.fold(onSuccess = {}, onFailure = {})
                         persistenceError(operation, ex)
                     } catch (ex: SQLException) {
-                        runCatching { tx.rollback() }
+                        runCatching { tx.rollback() }.fold(onSuccess = {}, onFailure = {})
                         persistenceError(operation, ex)
                     } catch (ex: IllegalStateException) {
-                        runCatching { tx.rollback() }
+                        runCatching { tx.rollback() }.fold(onSuccess = {}, onFailure = {})
                         persistenceError(operation, ex)
                     } catch (ex: Throwable) {
-                        runCatching { tx.rollback() }
+                        runCatching { tx.rollback() }.fold(onSuccess = {}, onFailure = {})
                         throw ex
                     } finally {
                         postCommitHooks = activeCtx.drainPostCommitHooks()
-                        runCatching { tx.closeExecutedStatements() }
-                        runCatching { tx.close() }
+                        runCatching { tx.closeExecutedStatements() }.fold(onSuccess = {}, onFailure = {})
+                        runCatching { tx.close() }.fold(onSuccess = {}, onFailure = {})
                     }
                 }
             }

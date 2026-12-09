@@ -62,10 +62,10 @@ suspend fun runLibraryMetadataEnrichAcrossServers(
             },
             ifRight = { summary ->
                 if (summary != null) {
-                    enrichedServers++
+                    enrichedServers += 1
                     totalItems += summary.totalItemsSynced
                 } else {
-                    alreadyEnrichedServers++
+                    alreadyEnrichedServers += 1
                 }
             },
         )

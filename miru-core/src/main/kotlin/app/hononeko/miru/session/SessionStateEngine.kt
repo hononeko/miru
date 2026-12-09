@@ -250,7 +250,7 @@ class SessionStateEngine(
             val persisted =
                 transactionRunner.withTransaction("session_fast_progress") {
                     if (shouldPersistUser) {
-                        userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).bind()
+                        userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).map {}.bind()
                     }
                     if (shouldPersistSession) {
                         activeSessionRepository.upsert(updated).bind()
@@ -499,7 +499,7 @@ class SessionStateEngine(
                             .withTransaction("session_discard_excluded") {
                                 val events = mutableListOf<SessionEvent.SessionStopped>()
                                 for ((key, record) in matchingTargets) {
-                                    activeSessionRepository.deleteByKey(key).bind()
+                                    activeSessionRepository.deleteByKey(key).map {}.bind()
                                     val lastLiveTech = working.liveTechByKey[key]
                                     removeTrackedSession(key, working)
                                     events +=
@@ -750,7 +750,7 @@ class SessionStateEngine(
 
         val lastPersisted = working.lastPersistedUserSeenMs[prev.record.userId]
         if (lastPersisted == null || nowMs - lastPersisted >= userLastSeenThrottleMs) {
-            userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).bind()
+            userRepository.updateLastSeen(prev.record.userId, lastSeenAtMs = nowMs).map {}.bind()
             working.lastPersistedUserSeenMs[prev.record.userId] = nowMs
         }
 
@@ -916,7 +916,7 @@ class SessionStateEngine(
         if (outcome != SessionFinalizationOutcome.AlreadyFinalized && reason != StopReason.CRASH_RECOVERY) {
             val lastPersisted = working.lastPersistedUserSeenMs[record.userId] ?: Long.MIN_VALUE
             if (stoppedAtMs > lastPersisted) {
-                userRepository.updateLastSeen(record.userId, lastSeenAtMs = stoppedAtMs).bind()
+                userRepository.updateLastSeen(record.userId, lastSeenAtMs = stoppedAtMs).map {}.bind()
                 working.lastPersistedUserSeenMs[record.userId] = stoppedAtMs
             }
         }
@@ -999,9 +999,9 @@ class SessionStateEngine(
         if (existing != null) {
             if (existing.isDeactivated) {
                 // Someone who is streaming has access again; the next user sync would reactivate them anyway.
-                userRepository.upsert(existing.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).bind()
+                userRepository.upsert(existing.copy(deactivatedAtMs = null, lastSeenAtMs = nowMs, updatedAtMs = nowMs)).map {}.bind()
             } else {
-                userRepository.updateLastSeen(existing.id, lastSeenAtMs = nowMs).bind()
+                userRepository.updateLastSeen(existing.id, lastSeenAtMs = nowMs).map {}.bind()
             }
             return existing.id
         }
@@ -1009,7 +1009,7 @@ class SessionStateEngine(
         if (user.externalId == LOCAL_OWNER_EXTERNAL_ID) {
             val matchedOwner = findFallbackLocalOwner(serverId = serverId, username = user.username).bind()
             if (matchedOwner != null) {
-                userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).bind()
+                userRepository.updateLastSeen(matchedOwner.id, lastSeenAtMs = nowMs).map {}.bind()
                 return matchedOwner.id
             }
         }

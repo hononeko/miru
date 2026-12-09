@@ -247,7 +247,7 @@ class PinnedHttpsAvatarFetcherTest :
                             acceptCount.incrementAndGet()
                             acceptedSocket.set(client)
                             accepted.complete(Unit)
-                            runCatching { client.getInputStream().read() }
+                            runCatching { client.getInputStream().read() }.fold(onSuccess = {}, onFailure = {})
                         }
                     }.apply { start() }
 
@@ -390,7 +390,7 @@ private fun serveLoopbackTlsRequests(
                 break
             }
         accepted.use { socket ->
-            runCatching { handleLoopbackTlsConnection(socket, okBytes) }
+            runCatching { handleLoopbackTlsConnection(socket, okBytes) }.fold(onSuccess = {}, onFailure = {})
         }
     }
 }

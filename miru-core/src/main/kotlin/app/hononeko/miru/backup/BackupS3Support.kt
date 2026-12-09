@@ -149,7 +149,7 @@ internal object BackupS3Support {
         nowMs: Long,
     ): Either<MiruError, BackupS3ConfigRecord> =
         either {
-            CredentialCrypto.validateKey(dbEncryptionKey).bind()
+            CredentialCrypto.validateKey(dbEncryptionKey).map {}.bind()
             val fieldErrors = linkedMapOf<String, String>()
 
             val endpoint =

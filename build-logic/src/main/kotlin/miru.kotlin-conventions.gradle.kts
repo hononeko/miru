@@ -126,6 +126,9 @@ detekt {
 
 kover {
     currentProject {
+        sources {
+            excludedSourceSets.add("testFixtures")
+        }
         instrumentation {
             disabledForTestTasks.add("integrationTest")
         }

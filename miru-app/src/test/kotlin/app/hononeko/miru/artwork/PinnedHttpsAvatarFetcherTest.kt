@@ -5,10 +5,20 @@ import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.assertions.throwables.shouldThrow
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import java.io.BufferedReader
 import java.io.File
 import java.io.IOException
@@ -21,12 +31,16 @@ import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.security.KeyStore
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicReference
 import javax.net.ssl.KeyManagerFactory
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLServerSocket
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.TrustManagerFactory
+import kotlin.time.Duration.Companion.seconds
 
 class PinnedHttpsAvatarFetcherTest :
     FunSpec({
@@ -210,6 +224,64 @@ class PinnedHttpsAvatarFetcherTest :
             (emptyFields == emptyFields.copy(bytes = ByteArray(0))) shouldBe true
             emptyFields.hashCode() shouldBe emptyFields.copy(bytes = ByteArray(0)).hashCode()
             emptyFields.hashCode() shouldNotBe base.hashCode()
+        }
+
+        test("PinnedHttpsAvatarFetcher aborts stalled HTTPS connection on cancellation without retrying remaining addresses") {
+            val loopback = InetAddress.getLoopbackAddress()
+            val fetcher = PinnedHttpsAvatarFetcher(connectTimeoutMs = 5_000, requestTimeoutMs = 10_000)
+
+            ServerSocket(0, 4, loopback).use { server ->
+                val port = server.localPort
+                val accepted = CompletableDeferred<Unit>()
+                val acceptCount = AtomicInteger(0)
+                val acceptedSocket = AtomicReference<java.net.Socket?>()
+                val serverThread =
+                    Thread {
+                        while (!server.isClosed) {
+                            val client =
+                                try {
+                                    server.accept()
+                                } catch (_: IOException) {
+                                    break
+                                }
+                            acceptCount.incrementAndGet()
+                            acceptedSocket.set(client)
+                            accepted.complete(Unit)
+                            runCatching { client.getInputStream().read() }
+                        }
+                    }.apply { start() }
+
+                try {
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                    val cancelled = AtomicBoolean(false)
+                    val job =
+                        scope.launch {
+                            try {
+                                fetcher.get(
+                                    url = "https://plex.tv:$port/stalled",
+                                    pinnedAddresses = listOf(loopback, loopback),
+                                )
+                            } catch (e: CancellationException) {
+                                cancelled.set(true)
+                                throw e
+                            }
+                        }
+                    withTimeout(5.seconds) { accepted.await() }
+                    val cancelStartMs = System.currentTimeMillis()
+                    job.cancel()
+                    withTimeout(2.seconds) { job.join() }
+                    val elapsedMs = System.currentTimeMillis() - cancelStartMs
+
+                    cancelled.get().shouldBeTrue()
+                    elapsedMs shouldBeLessThan 2_000L
+                    acceptCount.get() shouldBe 1
+                    scope.cancel()
+                } finally {
+                    runCatching { acceptedSocket.get()?.close() }
+                    server.close()
+                    serverThread.join(2_000L)
+                }
+            }
         }
     })
 

@@ -48,17 +48,27 @@ class TracearrImportJobManager(
     private val maxRetainedFinishedJobs: Int = DEFAULT_MAX_RETAINED_FINISHED_JOBS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private var scope: CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tracearr-import-jobs")),
+    scope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) : ImportJobLifecycle, TracearrImportJobPort {
     override val shutdownTaskName: String = "tracearr-import-jobs"
     private val logger = LoggerFactory.getLogger(TracearrImportJobManager::class.java)
     private val stateLock = Any()
+    private val parentScope: CoroutineScope? = scope
+    private var activeScope: CoroutineScope = createActiveScope()
     private val jobs = ConcurrentHashMap<String, ImportJobEntry>()
 
     @Volatile
     private var stopped = false
+
+    private fun createActiveScope(): CoroutineScope {
+        val parent = parentScope
+        return if (parent != null) {
+            CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+        } else {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tracearr-import-jobs"))
+        }
+    }
 
     private class ImportJobEntry(
         val jobId: String,
@@ -134,27 +144,26 @@ class TracearrImportJobManager(
                 )
 
             val lazyJob =
-                scope.launch(start = CoroutineStart.LAZY) {
-                    executeImportJob(entry = entry, request = request)
+                synchronized(stateLock) {
+                    if (stopped || !activeScope.isActive) {
+                        raise(MiruError.Conflict("Tracearr import manager is shutting down"))
+                    }
+                    val activeCount = jobs.values.count { it.status == TracearrImportJobStatus.RUNNING }
+                    if (activeCount >= maxConcurrentJobs) {
+                        raise(
+                            MiruError.Conflict(
+                                "A Tracearr import job is already running; wait for it to finish or cancel it first.",
+                            ),
+                        )
+                    }
+                    val created =
+                        activeScope.launch(start = CoroutineStart.LAZY) {
+                            executeImportJob(entry = entry, request = request)
+                        }
+                    entry.coroutineJob = created
+                    jobs[jobId] = entry
+                    created
                 }
-
-            synchronized(stateLock) {
-                if (stopped) {
-                    lazyJob.cancel()
-                    raise(MiruError.Conflict("Tracearr import manager is shutting down"))
-                }
-                val activeCount = jobs.values.count { it.status == TracearrImportJobStatus.RUNNING }
-                if (activeCount >= maxConcurrentJobs) {
-                    lazyJob.cancel()
-                    raise(
-                        MiruError.Conflict(
-                            "A Tracearr import job is already running; wait for it to finish or cancel it first.",
-                        ),
-                    )
-                }
-                entry.coroutineJob = lazyJob
-                jobs[jobId] = entry
-            }
 
             val initialSnapshot = entry.snapshot()
             lazyJob.start()
@@ -189,24 +198,28 @@ class TracearrImportJobManager(
     override fun start() {
         synchronized(stateLock) {
             stopped = false
-            if (!scope.isActive) {
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tracearr-import-jobs"))
+            if (!activeScope.isActive) {
+                activeScope = createActiveScope()
             }
         }
     }
 
     override suspend fun stop() {
-        stopped = true
-        val runningJobs =
-            jobs.values
-                .mapNotNull { it.coroutineJob }
-                .filter { it.isActive }
-        runningJobs.forEach { it.cancel() }
+        val (scopeToCancel, jobsToCancel) =
+            synchronized(stateLock) {
+                stopped = true
+                activeScope to jobs.values.mapNotNull { it.coroutineJob }
+            }
+        jobsToCancel.forEach { it.cancel() }
         withTimeoutOrNull(SHUTDOWN_JOIN_TIMEOUT) {
-            runningJobs.forEach { it.join() }
+            jobsToCancel.forEach { it.join() }
         }
-        scope.cancel()
-        jobs.clear()
+        scopeToCancel.cancel()
+        synchronized(stateLock) {
+            if (stopped) {
+                jobs.clear()
+            }
+        }
     }
 
     private suspend fun executeImportJob(

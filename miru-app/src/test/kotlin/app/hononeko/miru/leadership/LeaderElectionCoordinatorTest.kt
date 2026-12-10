@@ -68,6 +68,7 @@ import io.ktor.server.testing.testApplication
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.verify
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -75,6 +76,7 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import org.slf4j.LoggerFactory
@@ -854,6 +856,108 @@ class LeaderElectionCoordinatorTest :
                 singleRuntime.server.stop(100, 500)
             } finally {
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("LeaderElectionCoordinator releases advisory lock and retries when onBeforeBecomeLeader throws") {
+            val sharedLock = FakeSharedLeaderLock()
+            val token = sharedLock.newToken()
+            val beforeAttempts = AtomicInteger(0)
+            val acquiredCalls = AtomicInteger(0)
+            val lostCalls = AtomicInteger(0)
+            val externalScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+            val coord =
+                LeaderElectionCoordinator(
+                    leaderLock = token,
+                    retryInterval = 25.milliseconds,
+                    healthCheckInterval = 50.milliseconds,
+                    onBeforeBecomeLeader = {
+                        if (beforeAttempts.incrementAndGet() == 1) {
+                            throw IllegalStateException("pre-leader hook boom")
+                        }
+                    },
+                    onLeadershipAcquired = {
+                        acquiredCalls.incrementAndGet()
+                    },
+                    onLeadershipLost = {
+                        lostCalls.incrementAndGet()
+                    },
+                    scope = externalScope,
+                )
+
+            try {
+                coord.start()
+                pollUntil { beforeAttempts.get() >= 2 && coord.isLeader && acquiredCalls.get() == 1 }
+                // First failure occurred before workers started, so onLeadershipLost was not invoked yet,
+                // while leaderLock was released before retrying.
+                lostCalls.get() shouldBe 0
+                token.releaseCalls.get() shouldBe 1
+
+                coord.stop()
+                // Passing an external scope defaults ownsScope=false, so stop() does not cancel caller's scope.
+                externalScope.isActive.shouldBeTrue()
+                lostCalls.get() shouldBe 1
+                token.releaseCalls.get() shouldBe 2
+            } finally {
+                coord.stop()
+                externalScope.cancel()
+            }
+        }
+
+        test("PostgresAdvisoryLeaderLock cancels active JDBC query and propagates CancellationException") {
+            val enteredQuery = CompletableDeferred<Unit>()
+            val queryCancelled = AtomicBoolean(false)
+            val connClosed = AtomicBoolean(false)
+            val cancelLatch = java.util.concurrent.CountDownLatch(1)
+
+            val blockingStmt =
+                mockk<PreparedStatement> {
+                    every { setLong(1, 777L) } returns Unit
+                    every { cancel() } answers {
+                        queryCancelled.set(true)
+                        cancelLatch.countDown()
+                    }
+                    every { executeQuery() } answers {
+                        enteredQuery.complete(Unit)
+                        while (cancelLatch.count > 0) {
+                            runCatching { cancelLatch.await() }
+                        }
+                        throw SQLException("canceling statement due to user request")
+                    }
+                    every { close() } returns Unit
+                }
+
+            val conn =
+                mockk<Connection> {
+                    every { isClosed } answers { connClosed.get() }
+                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_TRY_ADVISORY_LOCK) } returns blockingStmt
+                    every { prepareStatement(PostgresAdvisoryLeaderLock.SQL_VERIFY_LOCK_HELD) } returns blockingStmt
+                    every { close() } answers { connClosed.set(true) }
+                }
+
+            val lock = PostgresAdvisoryLeaderLock(lockKey = 777L, connectionFactory = { conn })
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            try {
+                val caughtCancellation = AtomicBoolean(false)
+                val job =
+                    scope.launch {
+                        try {
+                            lock.tryAcquire()
+                        } catch (e: CancellationException) {
+                            caughtCancellation.set(true)
+                            throw e
+                        }
+                    }
+                withTimeout(5.seconds) { enteredQuery.await() }
+                job.cancel()
+                withTimeout(2.seconds) { job.join() }
+
+                queryCancelled.get().shouldBeTrue()
+                caughtCancellation.get().shouldBeTrue()
+                connClosed.get().shouldBeTrue()
+            } finally {
+                scope.cancel()
             }
         }
     })

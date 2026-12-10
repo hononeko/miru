@@ -17,6 +17,11 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.isActive
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
 import kotlin.time.Duration.Companion.seconds
@@ -171,6 +176,68 @@ class TracearrImportJobManagerTest :
                 failed.source shouldBe "tracearr"
             } finally {
                 manager.stop()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("stop cancels child scope without cancelling injected parent scope and supports restart") {
+            val dir = Files.createTempDirectory("miru-tracearr-job-restart-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val source =
+                object : TracearrDataSource {
+                    override suspend fun inspect(): Either<MiruError, TracearrInspectSnapshot> =
+                        Either.Right(
+                            TracearrInspectSnapshot(
+                                tracearrVersion = "2.5.0",
+                                servers = listOf(TracearrSourceServer("t-1", "Plex", "plex", historical = true)),
+                            ),
+                        )
+
+                    override suspend fun fetchUsers(
+                        onRateLimitWait: (Long) -> Unit,
+                    ): Either<MiruError, List<TracearrSourceUserIdentity>> = Either.Right(emptyList())
+
+                    override suspend fun streamHistory(
+                        tracearrServerId: String,
+                        sinceMs: Long?,
+                        onRateLimitWait: (Long) -> Unit,
+                        onRow: suspend (TracearrSourceHistoryRow) -> Either<MiruError, Unit>,
+                    ): Either<MiruError, Unit> = Either.Right(Unit)
+                }
+            val service =
+                TracearrImporterService(
+                    dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
+                    importPort =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = ExposedMediaServerRepository(handle),
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                        ),
+                )
+            val manager = TracearrImportJobManager(tracearrImporterService = service, scope = parentScope)
+            val request =
+                StartTracearrImportRequest(
+                    baseUrl = "http://tracearr.local:3000",
+                    apiToken = "trr_pub_secret",
+                    dryRun = true,
+                    serverMappings = listOf(TracearrServerMappingRequest("t-1", TracearrServerTargetMode.CREATE_PLACEHOLDER)),
+                )
+
+            try {
+                manager.stop()
+                parentScope.isActive shouldBe true
+                manager.startJob(request).shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                manager.start()
+                val job = manager.startJob(request).shouldBeRight()
+                eventually(5.seconds) {
+                    manager.getJob(job.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.COMPLETED
+                }
+            } finally {
+                manager.stop()
+                parentScope.cancel()
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

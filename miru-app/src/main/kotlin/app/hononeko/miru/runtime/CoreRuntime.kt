@@ -31,10 +31,12 @@ import app.hononeko.miru.service.TautulliCompatService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import kotlinx.coroutines.cancel
 import org.slf4j.LoggerFactory
+import kotlin.time.Duration.Companion.seconds
 
 private val coreRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.CoreRuntime")
 private const val CORE_METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val CORE_METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
+private val USER_SYNC_SCOPE_DRAIN_BUDGET = 2.seconds
 
 /**
  * Core domain runtime bundle owning media server HTTP/realtime orchestration, live sessions,
@@ -155,7 +157,13 @@ internal class CoreRuntime(
     override val scopeShutdownHooks: List<() -> Unit> =
         buildList {
             add { wiring.syncServices.libraryCollectorScope.cancel() }
-            add { wiring.syncServices.userSyncScope.cancel() }
+            add {
+                drainCoroutineScope(
+                    scope = wiring.syncServices.userSyncScope,
+                    budget = USER_SYNC_SCOPE_DRAIN_BUDGET,
+                    label = "media user sync",
+                )
+            }
             wiring.syncServices.guardrailScope?.let { scope -> add { scope.cancel() } }
             wiring.syncServices.webhookScope?.let { scope -> add { scope.cancel() } }
             wiring.syncServices.scheduledJobScope?.let { scope -> add { scope.cancel() } }

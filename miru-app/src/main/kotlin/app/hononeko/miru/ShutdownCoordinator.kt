@@ -44,6 +44,7 @@ import kotlin.time.Duration.Companion.seconds
 private val logger = LoggerFactory.getLogger("app.hononeko.miru.ShutdownCoordinator")
 
 internal val OVERALL_SHUTDOWN_BUDGET = 8.seconds
+internal val LEADER_STOP_BUDGET = OVERALL_SHUTDOWN_BUDGET + 2.seconds
 
 private val LifecycleShutdownStateKey = AttributeKey<LifecycleShutdownState>("MiruLifecycleShutdownState")
 
@@ -253,6 +254,26 @@ internal fun logShutdownSummary(
     }
 }
 
+internal suspend fun stopLeaderCoordinatorWithBudget(
+    coordinator: LeaderElectionCoordinator,
+    budget: Duration = LEADER_STOP_BUDGET,
+    phase: String = "shutdown",
+): Boolean {
+    val completed =
+        withTimeoutOrNull(budget) {
+            coordinator.stop()
+            true
+        } ?: false
+    if (!completed) {
+        logger.warn(
+            "Timed out after {} waiting for leader election coordinator to stop during {}",
+            budget,
+            phase,
+        )
+    }
+    return completed
+}
+
 private const val METRICS_SERVER_STOP_GRACE_MS = 500L
 private const val METRICS_SERVER_STOP_TIMEOUT_MS = 2_000L
 
@@ -300,7 +321,7 @@ internal fun Application.registerLifecycleHandlers(
         cancelSseStreams()
         if (leaderElectionCoordinator != null) {
             logger.info("Stopping leader election coordinator and remaining always-on runtime services")
-            runBlocking { leaderElectionCoordinator.stop() }
+            runBlocking { stopLeaderCoordinatorWithBudget(leaderElectionCoordinator, phase = "shutdown") }
             val alwaysOnTasks = buildAlwaysOnShutdownTasks(bundles)
             val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, alwaysOnTasks) }
             logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "shutdown")
@@ -341,7 +362,7 @@ internal fun cleanupOnStartupFailure(
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
 ) {
     if (leaderElectionCoordinator != null) {
-        runBlocking { leaderElectionCoordinator.stop() }
+        runBlocking { stopLeaderCoordinatorWithBudget(leaderElectionCoordinator, phase = "startup failure cleanup") }
         val alwaysOnTasks = buildAlwaysOnShutdownTasks(bundles)
         val summary = runBlocking { stopAllWithBudget(OVERALL_SHUTDOWN_BUDGET, alwaysOnTasks) }
         logShutdownSummary(summary, OVERALL_SHUTDOWN_BUDGET, phase = "startup failure cleanup")
@@ -447,7 +468,7 @@ internal fun Application.registerLifecycleHandlers(
         cancelSseStreams()
         if (leaderElectionCoordinator != null) {
             logger.info("Stopping leader election coordinator and remaining process background services")
-            runBlocking { leaderElectionCoordinator.stop() }
+            runBlocking { stopLeaderCoordinatorWithBudget(leaderElectionCoordinator, phase = "shutdown") }
             val nonLeaderTasks =
                 buildList {
                     metricsRuntime?.service?.let { service ->
@@ -547,7 +568,7 @@ internal fun cleanupOnStartupFailure(
     importJobManagers: List<ImportJobLifecycle> = emptyList(),
 ) {
     if (leaderElectionCoordinator != null) {
-        runBlocking { leaderElectionCoordinator.stop() }
+        runBlocking { stopLeaderCoordinatorWithBudget(leaderElectionCoordinator, phase = "startup failure cleanup") }
         val nonLeaderTasks =
             buildList {
                 metricsRuntime?.service?.let { service ->

@@ -12,7 +12,13 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.contentType
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
@@ -23,6 +29,7 @@ import java.net.InetSocketAddress
 import java.net.Proxy
 import java.net.Socket
 import java.net.URI
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLContext
 
@@ -126,15 +133,31 @@ class PinnedWebhookHttpPoster(
             var lastFailure: Exception? = null
 
             for (address in pinnedAddresses) {
+                currentCoroutineContext().ensureActive()
                 try {
                     return@withContext when (scheme) {
-                        "https" -> executePinnedHttpsPost(uri = uri, request = request, bodyBytes = bodyBytes, pinnedAddress = address)
-                        "http" -> executePinnedHttpPost(uri = uri, request = request, bodyBytes = bodyBytes, pinnedAddress = address)
+                        "https" ->
+                            executePinnedHttpsPost(
+                                uri = uri,
+                                request = request,
+                                bodyBytes = bodyBytes,
+                                pinnedAddress = address,
+                            )
+
+                        "http" ->
+                            executePinnedHttpPost(
+                                uri = uri,
+                                request = request,
+                                bodyBytes = bodyBytes,
+                                pinnedAddress = address,
+                            )
+
                         else -> throw IOException("Unsupported webhook scheme '$scheme'")
                     }
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastFailure = e
                 }
             }
@@ -142,7 +165,7 @@ class PinnedWebhookHttpPoster(
             throw lastFailure ?: IOException("No resolved addresses available for webhook delivery")
         }
 
-    private fun executePinnedHttpsPost(
+    private suspend fun executePinnedHttpsPost(
         uri: URI,
         request: WebhookHttpRequest,
         bodyBytes: ByteArray,
@@ -150,48 +173,51 @@ class PinnedWebhookHttpPoster(
     ): WebhookHttpResponse {
         val expectedHost = uri.host?.lowercase()?.trimEnd('.').orEmpty()
         val connection = uri.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.requestMethod = "POST"
-            connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = requestTimeoutMs
-            connection.useCaches = false
-            connection.doOutput = true
-            connection.setFixedLengthStreamingMode(bodyBytes.size)
-            connection.setRequestProperty(HttpHeaders.ContentType, "application/json; charset=utf-8")
-            connection.setRequestProperty(HttpHeaders.Connection, "close")
-            for ((name, value) in request.headers) {
-                connection.setRequestProperty(name, value)
-            }
-            connection.sslSocketFactory =
-                PinnedIpSSLSocketFactory(
-                    delegate = sslContext.socketFactory,
-                    pinnedAddress = pinnedAddress,
-                    expectedHost = expectedHost,
-                    connectTimeoutMs = connectTimeoutMs,
-                )
-            connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
-
-            connection.outputStream.use { out ->
-                out.write(bodyBytes)
-                out.flush()
-            }
-
-            val statusCode = connection.responseCode
-            val snippet =
-                if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
-                    ""
-                } else {
-                    val stream = connection.errorStream ?: safeInputStream(connection)
-                    if (stream != null) readBoundedSnippet(stream, request.maxErrorSnippetBytes) else ""
+        val socketFactory =
+            PinnedIpSSLSocketFactory(
+                delegate = sslContext.socketFactory,
+                pinnedAddress = pinnedAddress,
+                expectedHost = expectedHost,
+                connectTimeoutMs = connectTimeoutMs,
+            )
+        return withIoCancellationHook(onCancel = { socketFactory.cancelActiveSockets() }) {
+            try {
+                connection.instanceFollowRedirects = false
+                connection.requestMethod = "POST"
+                connection.connectTimeout = connectTimeoutMs
+                connection.readTimeout = requestTimeoutMs
+                connection.useCaches = false
+                connection.doOutput = true
+                connection.setFixedLengthStreamingMode(bodyBytes.size)
+                connection.setRequestProperty(HttpHeaders.ContentType, "application/json; charset=utf-8")
+                connection.setRequestProperty(HttpHeaders.Connection, "close")
+                for ((name, value) in request.headers) {
+                    connection.setRequestProperty(name, value)
                 }
-            return WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
-        } finally {
-            connection.disconnect()
+                connection.sslSocketFactory = socketFactory
+                connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+
+                connection.outputStream.use { out ->
+                    out.write(bodyBytes)
+                    out.flush()
+                }
+
+                val statusCode = connection.responseCode
+                val snippet =
+                    if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
+                        ""
+                    } else {
+                        val stream = connection.errorStream ?: safeInputStream(connection)
+                        if (stream != null) readBoundedSnippet(stream, request.maxErrorSnippetBytes) else ""
+                    }
+                WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
+            } finally {
+                connection.disconnect()
+            }
         }
     }
 
-    private fun executePinnedHttpPost(
+    private suspend fun executePinnedHttpPost(
         uri: URI,
         request: WebhookHttpRequest,
         bodyBytes: ByteArray,
@@ -201,44 +227,70 @@ class PinnedWebhookHttpPoster(
         val hostHeader = formatHostHeader(uri = uri, defaultPort = HTTP_DEFAULT_PORT)
         val requestTarget = buildRequestTarget(uri)
 
-        Socket(Proxy.NO_PROXY).use { socket ->
-            socket.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
-            socket.soTimeout = requestTimeoutMs
+        return Socket(Proxy.NO_PROXY).use { socket ->
+            withIoCancellationHook(onCancel = { runCatching { socket.close() } }) {
+                socket.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
+                socket.soTimeout = requestTimeoutMs
 
-            val headerBlock =
-                buildString {
-                    append("POST ").append(requestTarget).append(" HTTP/1.1\r\n")
-                    append("Host: ").append(hostHeader).append("\r\n")
-                    append("Content-Type: application/json; charset=utf-8\r\n")
-                    append("Content-Length: ").append(bodyBytes.size).append("\r\n")
-                    append("Connection: close\r\n")
-                    for ((name, value) in request.headers) {
-                        append(name).append(": ").append(value).append("\r\n")
+                val headerBlock =
+                    buildString {
+                        append("POST ").append(requestTarget).append(" HTTP/1.1\r\n")
+                        append("Host: ").append(hostHeader).append("\r\n")
+                        append("Content-Type: application/json; charset=utf-8\r\n")
+                        append("Content-Length: ").append(bodyBytes.size).append("\r\n")
+                        append("Connection: close\r\n")
+                        for ((name, value) in request.headers) {
+                            append(name).append(": ").append(value).append("\r\n")
+                        }
+                        append("\r\n")
+                    }.toByteArray(Charsets.ISO_8859_1)
+
+                val output = socket.getOutputStream()
+                output.write(headerBlock)
+                output.write(bodyBytes)
+                output.flush()
+
+                val input = BufferedInputStream(socket.getInputStream())
+                val statusLine = readHeaderLine(input) ?: throw IOException("Empty HTTP response from webhook target")
+                val statusCode = parseStatusCode(statusLine)
+                val isChunked = readResponseHeadersIsChunked(input)
+
+                val snippet =
+                    if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
+                        ""
+                    } else if (isChunked) {
+                        readBoundedChunkedSnippet(input, request.maxErrorSnippetBytes)
+                    } else {
+                        readBoundedSnippet(input, request.maxErrorSnippetBytes)
                     }
-                    append("\r\n")
-                }.toByteArray(Charsets.ISO_8859_1)
-
-            val output = socket.getOutputStream()
-            output.write(headerBlock)
-            output.write(bodyBytes)
-            output.flush()
-
-            val input = BufferedInputStream(socket.getInputStream())
-            val statusLine = readHeaderLine(input) ?: throw IOException("Empty HTTP response from webhook target")
-            val statusCode = parseStatusCode(statusLine)
-            val isChunked = readResponseHeadersIsChunked(input)
-
-            val snippet =
-                if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
-                    ""
-                } else if (isChunked) {
-                    readBoundedChunkedSnippet(input, request.maxErrorSnippetBytes)
-                } else {
-                    readBoundedSnippet(input, request.maxErrorSnippetBytes)
-                }
-            return WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
+                WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
+            }
         }
     }
+
+    private suspend inline fun <T> withIoCancellationHook(
+        crossinline onCancel: () -> Unit,
+        crossinline block: () -> T,
+    ): T =
+        coroutineScope {
+            val completed = AtomicBoolean(false)
+            val watcher =
+                launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completed.get()) {
+                            onCancel()
+                        }
+                    }
+                }
+            try {
+                block()
+            } finally {
+                completed.set(true)
+                watcher.cancel()
+            }
+        }
 
     private fun readResponseHeadersIsChunked(input: InputStream): Boolean {
         var isChunked = false

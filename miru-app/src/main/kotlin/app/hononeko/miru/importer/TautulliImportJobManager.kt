@@ -63,18 +63,28 @@ class TautulliImportJobManager(
     private val completedJobTtlMs: Long = COMPLETED_JOB_TTL_MS,
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
-    private var scope: CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs")),
+    scope: CoroutineScope? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ) : ImportJobLifecycle, TautulliImportJobPort {
     override val shutdownTaskName: String = "tautulli-import-jobs"
     private val logger = LoggerFactory.getLogger(TautulliImportJobManager::class.java)
     private val stateLock = Any()
+    private val parentScope: CoroutineScope? = scope
+    private var activeScope: CoroutineScope = createActiveScope()
     private val uploads = ConcurrentHashMap<String, StagedUploadEntry>()
     private val jobs = ConcurrentHashMap<String, ImportJobEntry>()
 
     @Volatile
     private var stopped = false
+
+    private fun createActiveScope(): CoroutineScope {
+        val parent = parentScope
+        return if (parent != null) {
+            CoroutineScope(parent.coroutineContext + SupervisorJob(parent.coroutineContext[Job]))
+        } else {
+            CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs"))
+        }
+    }
 
     private enum class UploadEncoding(
         val wireValue: String,
@@ -458,26 +468,26 @@ class TautulliImportJobManager(
                     )
 
                 val lazyJob =
-                    scope.launch(start = CoroutineStart.LAZY) {
-                        executeImportJob(
-                            jobEntry = jobEntry,
-                            upload = entry,
-                            stagedDbPath = stagedDbPath,
-                            dryRun = dryRun,
-                            serverId = serverId,
-                        )
+                    synchronized(stateLock) {
+                        if (stopped || !activeScope.isActive) {
+                            raise(MiruError.Conflict("Tautulli import manager is shutting down"))
+                        }
+                        val created =
+                            activeScope.launch(start = CoroutineStart.LAZY) {
+                                executeImportJob(
+                                    jobEntry = jobEntry,
+                                    upload = entry,
+                                    stagedDbPath = stagedDbPath,
+                                    dryRun = dryRun,
+                                    serverId = serverId,
+                                )
+                            }
+                        jobs[jobId] = jobEntry
+                        entry.activeJobId = jobId
+                        entry.expiresAtMs = nowMs + uploadIdleTtlMs
+                        jobEntry.coroutineJob = created
+                        created
                     }
-
-                synchronized(stateLock) {
-                    if (stopped) {
-                        lazyJob.cancel()
-                        raise(MiruError.Conflict("Tautulli import manager is shutting down"))
-                    }
-                    jobs[jobId] = jobEntry
-                    entry.activeJobId = jobId
-                    entry.expiresAtMs = nowMs + uploadIdleTtlMs
-                    jobEntry.coroutineJob = lazyJob
-                }
 
                 val initialSnapshot = jobEntry.snapshot()
                 lazyJob.start()
@@ -496,32 +506,40 @@ class TautulliImportJobManager(
     override fun start() {
         synchronized(stateLock) {
             stopped = false
-            if (!scope.isActive) {
-                scope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("tautulli-import-jobs"))
+            if (!activeScope.isActive) {
+                activeScope = createActiveScope()
             }
         }
     }
 
-    /** Cancels all running import jobs, shuts down the coroutine scope, and deletes all staged files. */
+    /** Cancels all running import jobs, shuts down the active child scope, and deletes all staged files. */
     override suspend fun stop() {
-        stopped = true
-        val runningJobs =
-            jobs.values
-                .mapNotNull { it.coroutineJob }
-                .filter { it.isActive }
-        runningJobs.forEach { it.cancel() }
+        val (scopeToCancel, jobsToCancel) =
+            synchronized(stateLock) {
+                stopped = true
+                activeScope to jobs.values.mapNotNull { it.coroutineJob }
+            }
+        jobsToCancel.forEach { it.cancel() }
         withTimeoutOrNull(SHUTDOWN_JOIN_TIMEOUT) {
-            runningJobs.forEach { it.join() }
+            jobsToCancel.forEach { it.join() }
         }
-        scope.cancel()
-        val allUploads = uploads.values.toList()
-        allUploads.forEach { entry ->
-            entry.deleted = true
+        scopeToCancel.cancel()
+        val uploadsToDelete =
+            synchronized(stateLock) {
+                if (!stopped) {
+                    emptyList()
+                } else {
+                    val snapshot = uploads.values.toList()
+                    snapshot.forEach { it.deleted = true }
+                    uploads.clear()
+                    jobs.clear()
+                    snapshot
+                }
+            }
+        uploadsToDelete.forEach { entry ->
             deleteFileQuietly(entry.gzFile)
             deleteFileQuietly(entry.dbFile)
         }
-        uploads.clear()
-        jobs.clear()
     }
 
     private suspend fun executeImportJob(

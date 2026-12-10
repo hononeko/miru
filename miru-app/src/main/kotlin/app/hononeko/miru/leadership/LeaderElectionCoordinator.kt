@@ -19,6 +19,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.time.Duration
@@ -36,13 +37,17 @@ class LeaderElectionCoordinator(
     private val onBeforeBecomeLeader: suspend () -> Unit = {},
     private val onLeadershipAcquired: suspend () -> Unit,
     private val onLeadershipLost: suspend () -> Unit,
-    private val scope: CoroutineScope =
-        CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("leader-election")),
-    private val ownsScope: Boolean = true,
+    scope: CoroutineScope? = null,
+    private val ownsScope: Boolean = scope == null,
+    private val releaseTimeout: Duration = 5.seconds,
 ) : LeadershipState {
+    private val scope: CoroutineScope =
+        scope ?: CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("leader-election"))
+
     init {
         require(retryInterval.isPositive()) { "retryInterval must be positive" }
         require(healthCheckInterval.isPositive()) { "healthCheckInterval must be positive" }
+        require(releaseTimeout.isPositive()) { "releaseTimeout must be positive" }
     }
 
     private val logger = LoggerFactory.getLogger(LeaderElectionCoordinator::class.java)
@@ -109,29 +114,32 @@ class LeaderElectionCoordinator(
         transitionMutex.withLock {
             if (stopping.get()) {
                 withContext(NonCancellable) {
-                    leaderLock.release()
+                    releaseLockBounded()
                 }
                 return false
             }
             logger.info("Acquired cluster leadership; invalidating caches and starting leader workers")
-            onBeforeBecomeLeader()
-            _state.value = true
-            workersStarted = true
             try {
+                onBeforeBecomeLeader()
+                _state.value = true
+                workersStarted = true
                 onLeadershipAcquired()
             } catch (ex: CancellationException) {
                 throw ex
             } catch (ex: Throwable) {
-                logger.error("Failed to start leader background workers; relinquishing leadership", ex)
+                logger.error("Failed to promote node to leader; relinquishing leadership", ex)
+                val shouldStopWorkers = _state.value || workersStarted
                 _state.value = false
                 withContext(NonCancellable) {
                     try {
-                        onLeadershipLost()
+                        if (shouldStopWorkers) {
+                            onLeadershipLost()
+                        }
                     } catch (lostEx: Throwable) {
                         logger.error("Failed to stop leader workers after startup failure", lostEx)
                     } finally {
                         workersStarted = false
-                        leaderLock.release()
+                        releaseLockBounded()
                     }
                 }
                 startupFailed = true
@@ -158,9 +166,20 @@ class LeaderElectionCoordinator(
                         }
                     }
                 } finally {
-                    leaderLock.release()
+                    releaseLockBounded()
                 }
             }
+        }
+    }
+
+    private suspend fun releaseLockBounded() {
+        val released =
+            withTimeoutOrNull(releaseTimeout) {
+                leaderLock.release()
+                true
+            } ?: false
+        if (!released) {
+            logger.warn("Timed out after {} releasing PostgreSQL advisory leader lock", releaseTimeout)
         }
     }
 }

@@ -2,15 +2,24 @@ package app.hononeko.miru.leadership
 
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.LeaderElectionConfig
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.runInterruptible
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.slf4j.LoggerFactory
 import java.sql.Connection
 import java.sql.DriverManager
+import java.sql.PreparedStatement
 import java.sql.SQLException
 import java.util.Properties
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * PostgreSQL session-level advisory lock backed by a dedicated direct JDBC connection outside HikariCP.
@@ -32,10 +41,10 @@ class PostgresAdvisoryLeaderLock(
                     return@withContext true
                 }
                 try {
-                    val conn = ensureConnectionLocked()
+                    val conn = runInterruptible { ensureConnectionLocked() }
                     conn.prepareStatement(SQL_TRY_ADVISORY_LOCK).use { stmt ->
                         stmt.setLong(1, lockKey)
-                        stmt.executeQuery().use { rs ->
+                        executeQueryCancellable(stmt) { rs ->
                             val granted = rs.next() && rs.getBoolean(1)
                             if (granted) {
                                 acquired = true
@@ -44,8 +53,9 @@ class PostgresAdvisoryLeaderLock(
                         }
                     }
                 } catch (ex: SQLException) {
-                    logger.warn("Failed to acquire PostgreSQL advisory leader lock: {}", redact(ex.message))
                     closeConnectionLocked()
+                    currentCoroutineContext().ensureActive()
+                    logger.warn("Failed to acquire PostgreSQL advisory leader lock: {}", redact(ex.message))
                     false
                 }
             }
@@ -68,7 +78,7 @@ class PostgresAdvisoryLeaderLock(
                     }
                     val held =
                         conn.prepareStatement(SQL_VERIFY_LOCK_HELD).use { stmt ->
-                            stmt.executeQuery().use { rs -> rs.next() && rs.getBoolean(1) }
+                            executeQueryCancellable(stmt) { rs -> rs.next() && rs.getBoolean(1) }
                         }
                     if (!held) {
                         acquired = false
@@ -76,9 +86,10 @@ class PostgresAdvisoryLeaderLock(
                     }
                     held
                 } catch (ex: SQLException) {
-                    logger.warn("Failed to verify PostgreSQL advisory leader lock: {}", redact(ex.message))
                     acquired = false
                     closeConnectionLocked()
+                    currentCoroutineContext().ensureActive()
+                    logger.warn("Failed to verify PostgreSQL advisory leader lock: {}", redact(ex.message))
                     false
                 }
             }
@@ -107,6 +118,30 @@ class PostgresAdvisoryLeaderLock(
             }
         }
     }
+
+    private suspend inline fun <T> executeQueryCancellable(
+        stmt: PreparedStatement,
+        crossinline block: (java.sql.ResultSet) -> T,
+    ): T =
+        coroutineScope {
+            val completed = AtomicBoolean(false)
+            val watcher =
+                launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completed.get()) {
+                            runCatching { stmt.cancel() }
+                        }
+                    }
+                }
+            try {
+                stmt.executeQuery().use(block)
+            } finally {
+                completed.set(true)
+                watcher.cancel()
+            }
+        }
 
     private fun ensureConnectionLocked(): Connection {
         val existing = connection

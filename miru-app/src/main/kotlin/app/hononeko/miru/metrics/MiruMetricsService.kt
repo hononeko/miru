@@ -291,8 +291,17 @@ class MiruMetricsService(
 
             if (useMultiServerWebsocket) {
                 launch(CoroutineName("miru-metrics-multi-ws-state")) {
-                    safeRun("refreshAllWebsocketStates") { refreshAllWebsocketStates() }
-                    websocketStateEvents
+                    val wsStream = websocketStateEvents
+                    val stream =
+                        if (wsStream is SharedFlow<ServerWebsocketStateEvent>) {
+                            wsStream.onSubscription {
+                                safeRun("refreshAllWebsocketStates") { refreshAllWebsocketStates() }
+                            }
+                        } else {
+                            safeRun("refreshAllWebsocketStates") { refreshAllWebsocketStates() }
+                            wsStream
+                        }
+                    stream
                         ?.catch { e -> logger.warn("Metrics multi-server websocket state stream failed: {}", e.message) }
                         ?.collect { event ->
                             safeRun("handleWebsocketStateEvent") { handleWebsocketStateEvent(event) }

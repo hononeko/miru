@@ -1,4 +1,8 @@
-import type { SectionStorageRoiSummaryResponse, StorageRoiRange } from '$api/types';
+import type {
+	LibraryStorageRoiResponse,
+	SectionStorageRoiSummaryResponse,
+	StorageRoiRange
+} from '$api/types';
 import type { SegmentOption } from '$components/ui/SegmentedControl.svelte';
 import { formatBytes, formatDurationSec, formatStatPercent } from '$lib/utils';
 
@@ -160,4 +164,70 @@ export function sortStorageRoiSections(
 		if (titleCmp !== 0) return titleCmp;
 		return a.sectionKey.localeCompare(b.sectionKey);
 	});
+}
+
+const SECONDS_PER_HOUR = 3_600;
+const BYTES_PER_TIB = 1_099_511_627_776;
+
+function computeWatchHoursPerTiB(watchDurationSec: number, sizeBytes: number): number | null {
+	if (sizeBytes <= 0) return null;
+	const watchHours = watchDurationSec / SECONDS_PER_HOUR;
+	const tib = sizeBytes / BYTES_PER_TIB;
+	return Math.round((watchHours / tib) * 100) / 100;
+}
+
+function computeNullablePercent(part: number, total: number): number | null {
+	if (total <= 0) return null;
+	const clamped = Math.min(100, Math.max(0, (part / total) * 100));
+	return Math.round(clamped * 10) / 10;
+}
+
+export function filterLibraryStorageRoi(
+	roi: LibraryStorageRoiResponse,
+	excludeZeroSize: boolean,
+	excludedKeys?: ReadonlySet<string>
+): LibraryStorageRoiResponse {
+	if (!excludeZeroSize) return roi;
+	const sections = roi.sections.filter(
+		(sec) => sec.totalSizeBytes > 0 && !(excludedKeys?.has(`${sec.serverId}:${sec.sectionKey}`) ?? false)
+	);
+	if (sections.length === roi.sections.length) return roi;
+
+	let totalSizeBytes = 0;
+	let itemCount = 0;
+	let watchDurationSec = 0;
+	let playCount = 0;
+	let activeSizeBytes = 0;
+	let archiveSizeBytes = 0;
+	let neverPlayedSizeBytes = 0;
+	let dormantSizeBytes = 0;
+
+	for (const sec of sections) {
+		totalSizeBytes += sec.totalSizeBytes;
+		itemCount += sec.itemCount;
+		watchDurationSec += sec.watchDurationSec;
+		playCount += sec.playCount;
+		activeSizeBytes += sec.activeSizeBytes;
+		archiveSizeBytes += sec.archiveSizeBytes;
+		neverPlayedSizeBytes += sec.neverPlayedSizeBytes;
+		dormantSizeBytes += sec.dormantSizeBytes;
+	}
+
+	return {
+		...roi,
+		totalSizeBytes,
+		itemCount,
+		watchDurationSec,
+		playCount,
+		watchHoursPerTiB: computeWatchHoursPerTiB(watchDurationSec, totalSizeBytes),
+		activeSizeBytes,
+		archiveSizeBytes,
+		neverPlayedSizeBytes,
+		dormantSizeBytes,
+		activePercent: computeNullablePercent(activeSizeBytes, totalSizeBytes),
+		archivePercent: computeNullablePercent(archiveSizeBytes, totalSizeBytes),
+		neverPlayedPercent: computeNullablePercent(neverPlayedSizeBytes, totalSizeBytes),
+		sections,
+		qualityTiers: sections.length > 0 ? roi.qualityTiers.filter((t) => t.sizeBytes > 0) : []
+	};
 }

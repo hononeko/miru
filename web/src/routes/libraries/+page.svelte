@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { Switch } from 'bits-ui';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -46,6 +47,7 @@
 	import { groupRecentMediaItems } from '$lib/recentMedia';
 	import {
 		buildStorageActivitySlices,
+		filterLibraryStorageRoi,
 		formatRoiActivePercent,
 		formatRoiWatchTime,
 		formatStorageActivitySubtitle,
@@ -83,6 +85,7 @@
 	const RECENT_COLLAPSED_COUNT = 6;
 
 	let selectedServerId = $state<string | null>(null);
+	let hideZeroSize = $state(false);
 	let sortBy = $state<LibrarySortMode>('size');
 	let roiRange = $state<StorageRoiRange>('90d');
 	let roiSortField = $state<StorageRoiSortField>('size');
@@ -179,9 +182,35 @@
 	});
 
 	const libraries = $derived(librariesQuery.data ?? []);
+	const zeroSizeLibraries = $derived(libraries.filter((l) => l.totalSizeBytes <= 0));
+	const zeroSizeLibraryCount = $derived(zeroSizeLibraries.length);
+	const hiddenZeroSizeKeys = $derived.by(() =>
+		hideZeroSize ? new Set(zeroSizeLibraries.map(libraryKey)) : new Set<string>()
+	);
+	const visibleLibraries = $derived(
+		hideZeroSize ? libraries.filter((l) => l.totalSizeBytes > 0) : libraries
+	);
+	const hiddenZeroSizeCount = $derived(hideZeroSize ? zeroSizeLibraryCount : 0);
 	const recentItems = $derived(recentQuery.data ?? []);
-	const hygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
-	const storageRoi = $derived(authStore.isAdmin ? storageRoiQuery.data : null);
+	const rawHygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
+	const hygiene = $derived.by<LibraryHygieneSummaryResponse | null>(() => {
+		if (!rawHygiene || !hideZeroSize) return rawHygiene;
+		const sections = rawHygiene.sections.filter(
+			(sec) => sec.totalSizeBytes > 0 && !hiddenZeroSizeKeys.has(libraryKey(sec))
+		);
+		if (sections.length === rawHygiene.sections.length) return rawHygiene;
+		return {
+			...rawHygiene,
+			sections,
+			totalStaleCount: sections.reduce((sum, sec) => sum + sec.staleCount, 0),
+			totalReclaimableBytes: sections.reduce((sum, sec) => sum + sec.reclaimableBytes, 0),
+			neverPlayedCount: sections.reduce((sum, sec) => sum + sec.neverPlayedCount, 0)
+		};
+	});
+	const rawStorageRoi = $derived(authStore.isAdmin ? storageRoiQuery.data : null);
+	const storageRoi = $derived(
+		rawStorageRoi ? filterLibraryStorageRoi(rawStorageRoi, hideZeroSize, hiddenZeroSizeKeys) : null
+	);
 	const loadingList = $derived(librariesQuery.loading);
 	const loadingHygiene = $derived(authStore.isAdmin && hygieneQuery.loading);
 	const loadingStorageRoi = $derived(authStore.isAdmin && storageRoiQuery.fetching);
@@ -306,11 +335,11 @@
 		}
 	});
 
-	const totalBytes = $derived(libraries.reduce((sum, l) => sum + l.totalSizeBytes, 0));
+	const totalBytes = $derived(visibleLibraries.reduce((sum, l) => sum + l.totalSizeBytes, 0));
 	const totalDurationSec = $derived(
-		Math.floor(libraries.reduce((sum, l) => sum + l.totalDurationMs, 0) / 1000)
+		Math.floor(visibleLibraries.reduce((sum, l) => sum + l.totalDurationMs, 0) / 1000)
 	);
-	const distinctServerCount = $derived(new Set(libraries.map((l) => l.serverId)).size);
+	const distinctServerCount = $derived(new Set(visibleLibraries.map((l) => l.serverId)).size);
 	const canGroupByServer = $derived(!selectedServerId && distinctServerCount > 1);
 	const effectiveGroupByServer = $derived(canGroupByServer && groupByServer);
 
@@ -330,7 +359,7 @@
 		let tracks = 0;
 		let photos = 0;
 		let other = 0;
-		for (const lib of libraries) {
+		for (const lib of visibleLibraries) {
 			switch (lib.sectionType.toLowerCase()) {
 				case 'movie':
 					movies += lib.itemCount;
@@ -394,13 +423,13 @@
 	}
 
 	const sortedLibraries = $derived.by(() =>
-		[...libraries].sort((a, b) => compareLibraries(a, b, sortBy))
+		[...visibleLibraries].sort((a, b) => compareLibraries(a, b, sortBy))
 	);
 
 	// Storage footprint bar segments and per-card bar color mapping (consistent color between bar & card)
 	const storageFootprint = $derived.by(() => {
 		const colorByKey = new Map<string, string>();
-		const sized = [...libraries]
+		const sized = [...visibleLibraries]
 			.filter((l) => l.totalSizeBytes > 0)
 			.sort((a, b) => b.totalSizeBytes - a.totalSizeBytes || a.title.localeCompare(b.title));
 		if (sized.length === 0 || totalBytes <= 0) {
@@ -493,7 +522,19 @@
 		});
 	});
 
-	const recentDisplayCards = $derived(groupRecentMediaItems(recentItems));
+	const visibleRecentItems = $derived.by(() => {
+		if (!hideZeroSize || hiddenZeroSizeKeys.size === 0) return recentItems;
+		const hiddenSectionKeys = new Set(zeroSizeLibraries.map((l) => l.sectionKey));
+		const visibleSectionKeys = new Set(visibleLibraries.map((l) => l.sectionKey));
+		return recentItems.filter((item) => {
+			const sid = item.serverId?.trim();
+			if (sid) {
+				return !hiddenZeroSizeKeys.has(`${sid}:${item.sectionKey}`);
+			}
+			return !(hiddenSectionKeys.has(item.sectionKey) && !visibleSectionKeys.has(item.sectionKey));
+		});
+	});
+	const recentDisplayCards = $derived(groupRecentMediaItems(visibleRecentItems));
 	const visibleRecentCards = $derived(
 		showAllRecent ? recentDisplayCards : recentDisplayCards.slice(0, RECENT_COLLAPSED_COUNT)
 	);
@@ -602,9 +643,11 @@
 	<PageHeader
 		title="Libraries"
 		subtitle={hasLoaded
-			? distinctServerCount > 1
-				? `${formatCount(libraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
-				: `${formatCount(libraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
+			? visibleLibraries.length === 0 && hiddenZeroSizeCount > 0
+				? `0 sections shown · ${formatCount(hiddenZeroSizeCount, '0 B section', '0 B sections')} hidden`
+				: distinctServerCount > 1
+					? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
+					: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
 			: 'Synced library sections & storage overview'}
 	>
 		{#snippet actions()}
@@ -622,15 +665,62 @@
 		{/snippet}
 	</PageHeader>
 
-	<ServerFilterBar
-		{selectedServerId}
-		onchange={(serverId) => {
-			if (serverId === selectedServerId) return;
-			selectedServerId = serverId;
-			showAllRecent = false;
-			syncError = null;
-		}}
-	/>
+	{#if serversStore.servers.length > 1 || (!authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<ServerFilterBar
+				{selectedServerId}
+				onchange={(serverId) => {
+					if (serverId === selectedServerId) return;
+					selectedServerId = serverId;
+					showAllRecent = false;
+					syncError = null;
+				}}
+			/>
+			{#if !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
+				<div
+					class={cn(
+						'inline-flex min-h-9 items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs shadow-xs transition-colors motion-reduce:transition-none dark:shadow-none',
+						hideZeroSize
+							? 'border-cyan/60 bg-cyan-soft/75 text-fg-primary'
+							: 'border-border bg-surface text-fg-secondary hover:border-border-strong'
+					)}
+				>
+					<Switch.Root
+						id="libraries-hide-zero-size-switch"
+						bind:checked={hideZeroSize}
+						class={cn(
+							'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]',
+							hideZeroSize ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
+						)}
+					>
+						<Switch.Thumb
+							class={cn(
+								'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								hideZeroSize ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
+							)}
+						/>
+					</Switch.Root>
+					<label
+						for="libraries-hide-zero-size-switch"
+						class="cursor-pointer select-none font-heading font-medium text-fg-primary"
+					>
+						Hide 0 B libraries
+					</label>
+					{#if zeroSizeLibraryCount > 0}
+						<span
+							aria-hidden="true"
+							class={cn(
+								'font-mono text-xs tabular-nums',
+								hideZeroSize ? 'font-semibold text-cyan-hi' : 'text-fg-muted'
+							)}
+						>
+							({zeroSizeLibraryCount})
+						</span>
+					{/if}
+				</div>
+			{/if}
+		</div>
+	{/if}
 
 	{#if authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0}
 		<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
@@ -727,7 +817,18 @@
 				/>
 			{/if}
 		</div>
-	{:else if libraries.length > 0}
+	{:else if libraries.length > 0 && visibleLibraries.length === 0}
+		<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
+			<EmptyState
+				title="All libraries have 0 B size"
+				description={`${formatCount(libraries.length, 'library section is', 'library sections are')} hidden because their synced size is 0 B. Turn off the filter or run a deep sync to populate file sizes.`}
+				action={{
+					label: 'Show 0 B libraries',
+					onclick: () => (hideZeroSize = false)
+				}}
+			/>
+		</div>
+	{:else if visibleLibraries.length > 0}
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
 			<!-- Library Overview Hero Card -->
 			<section
@@ -750,7 +851,7 @@
 							</span>{/if}
 						</p>
 						<p class="mt-auto pt-0.5 text-xs text-fg-muted">
-							Across {formatCount(libraries.length, 'section', 'sections')}{#if distinctServerCount > 1}{' '}· {formatCount(distinctServerCount, 'server', 'servers')}{/if}
+							Across {formatCount(visibleLibraries.length, 'section', 'sections')}{#if distinctServerCount > 1}{' '}· {formatCount(distinctServerCount, 'server', 'servers')}{/if}
 						</p>
 					</div>
 
@@ -849,7 +950,7 @@
 								{formatCatalogDuration(totalDurationSec)}
 							</p>
 							<p class="mt-auto pt-0.5 text-xs text-fg-muted">
-								Across {formatCount(libraries.length, 'shared section', 'shared sections')}
+								Across {formatCount(visibleLibraries.length, 'shared section', 'shared sections')}
 							</p>
 						</div>
 					{/if}
@@ -867,11 +968,11 @@
 
 			<!-- Section Cards Header + Sort / Grouping Controls -->
 			<div use:smoothResize class="flex flex-col gap-3">
-				<div class={cn('flex flex-wrap items-center justify-between gap-2', libraries.length <= 1 && !canGroupByServer && 'sr-only')}>
+				<div class={cn('flex flex-wrap items-center justify-between gap-2', visibleLibraries.length <= 1 && !canGroupByServer && 'sr-only')}>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Sections
 					</h2>
-					{#if libraries.length > 1 || canGroupByServer}
+					{#if visibleLibraries.length > 1 || canGroupByServer}
 						<div class="flex flex-wrap items-center gap-2">
 							{#if canGroupByServer}
 								<button
@@ -892,7 +993,7 @@
 									By server
 								</button>
 							{/if}
-							{#if libraries.length > 1}
+							{#if visibleLibraries.length > 1}
 								<SegmentedControl
 									options={SORT_OPTIONS}
 									value={sortBy}
@@ -1146,7 +1247,7 @@
 							<span class="text-xs text-fg-muted">
 								{selectedServerName
 									? selectedServerName
-									: `Across ${formatCount(libraries.length, 'library', 'libraries')}`}
+									: `Across ${formatCount(visibleLibraries.length, 'library', 'libraries')}`}
 							</span>
 						</div>
 						{#if recentDisplayCards.length > RECENT_COLLAPSED_COUNT}

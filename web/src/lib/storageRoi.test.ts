@@ -1,7 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import type { SectionStorageRoiSummaryResponse } from '$api/types';
+import type { LibraryStorageRoiResponse, SectionStorageRoiSummaryResponse } from '$api/types';
 import {
 	buildStorageActivitySlices,
+	filterLibraryStorageRoi,
 	formatRoiActivePercent,
 	formatRoiWatchTime,
 	formatStorageActivitySubtitle,
@@ -147,5 +148,124 @@ describe('storageRoi helpers', () => {
 				neverPlayedSizeBytes: 60 * gib
 			})
 		).toBe('40.0 GB watched · 60.0 GB never played');
+	});
+
+	it('filters out zero-size sections from LibraryStorageRoiResponse and recomputes aggregate KPIs', () => {
+		const tib = 1_099_511_627_776;
+		const fullRoi: LibraryStorageRoiResponse = {
+			range: '90d',
+			totalSizeBytes: tib,
+			itemCount: 150,
+			watchDurationSec: 54_000, // 15h total (10h sized + 5h zero-size STRM)
+			playCount: 30,
+			watchHoursPerTiB: 15,
+			activeSizeBytes: tib * 0.5,
+			archiveSizeBytes: tib * 0.25,
+			neverPlayedSizeBytes: tib * 0.25,
+			dormantSizeBytes: tib * 0.5,
+			activePercent: 50,
+			archivePercent: 25,
+			neverPlayedPercent: 25,
+			sections: [
+				makeRow('1', 'Movies', {
+					itemCount: 100,
+					totalSizeBytes: tib,
+					watchDurationSec: 36_000, // 10h
+					playCount: 20,
+					watchHoursPerTiB: 10,
+					activeSizeBytes: tib * 0.5,
+					archiveSizeBytes: tib * 0.25,
+					neverPlayedSizeBytes: tib * 0.25,
+					dormantSizeBytes: tib * 0.5,
+					activePercent: 50,
+					archivePercent: 25,
+					neverPlayedPercent: 25
+				}),
+				makeRow('2', 'Virtual STRM', {
+					itemCount: 50,
+					totalSizeBytes: 0,
+					watchDurationSec: 18_000, // 5h
+					playCount: 10,
+					watchHoursPerTiB: null,
+					activeSizeBytes: 0,
+					archiveSizeBytes: 0,
+					neverPlayedSizeBytes: 0,
+					dormantSizeBytes: 0,
+					activePercent: null,
+					archivePercent: null,
+					neverPlayedPercent: null
+				})
+			],
+			qualityTiers: [
+				{
+					tier: '4K',
+					itemCount: 100,
+					sizeBytes: tib,
+					sizeSharePercent: 100,
+					watchDurationSec: 36_000,
+					watchSharePercent: 100,
+					playCount: 20,
+					watchHoursPerTiB: 10,
+					activeSizeBytes: tib * 0.5,
+					archiveSizeBytes: tib * 0.25,
+					neverPlayedSizeBytes: tib * 0.25,
+					dormantSizeBytes: tib * 0.5,
+					activePercent: 50,
+					archivePercent: 25,
+					neverPlayedPercent: 25,
+					directVideoPlayCount: 20,
+					videoTranscodePlayCount: 0,
+					downscaledPlayCount: 0,
+					videoTranscodePercent: 0,
+					downscaledPercent: 0
+				},
+				{
+					tier: 'Unknown',
+					itemCount: 50,
+					sizeBytes: 0,
+					sizeSharePercent: 0,
+					watchDurationSec: 18_000,
+					watchSharePercent: 0,
+					playCount: 10,
+					watchHoursPerTiB: null,
+					activeSizeBytes: 0,
+					archiveSizeBytes: 0,
+					neverPlayedSizeBytes: 0,
+					dormantSizeBytes: 0,
+					activePercent: null,
+					archivePercent: null,
+					neverPlayedPercent: null,
+					directVideoPlayCount: 10,
+					videoTranscodePlayCount: 0,
+					downscaledPlayCount: 0,
+					videoTranscodePercent: 0,
+					downscaledPercent: 0
+				}
+			]
+		};
+
+		// Disabled by default -> returns exact reference untouched
+		expect(filterLibraryStorageRoi(fullRoi, false)).toBe(fullRoi);
+
+		// Enabled -> drops zero-size section and recomputes totals and ratios
+		const filtered = filterLibraryStorageRoi(fullRoi, true);
+		expect(filtered.sections.map((s) => s.title)).toEqual(['Movies']);
+		expect(filtered.totalSizeBytes).toBe(tib);
+		expect(filtered.itemCount).toBe(100);
+		expect(filtered.watchDurationSec).toBe(36_000);
+		expect(filtered.playCount).toBe(20);
+		expect(filtered.watchHoursPerTiB).toBe(10);
+		expect(filtered.activePercent).toBe(50);
+		expect(filtered.archivePercent).toBe(25);
+		expect(filtered.neverPlayedPercent).toBe(25);
+		expect(filtered.qualityTiers.map((t) => t.tier)).toEqual(['4K']);
+
+		// All sections excluded -> returns null ratios and empty sections/tiers
+		const allExcluded = filterLibraryStorageRoi(fullRoi, true, new Set(['srv-1:1', 'srv-1:2']));
+		expect(allExcluded.sections).toEqual([]);
+		expect(allExcluded.totalSizeBytes).toBe(0);
+		expect(allExcluded.watchHoursPerTiB).toBeNull();
+		expect(allExcluded.activePercent).toBeNull();
+		expect(allExcluded.qualityTiers).toEqual([]);
 	});
 });

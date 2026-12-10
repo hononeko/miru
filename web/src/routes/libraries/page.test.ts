@@ -593,4 +593,271 @@ describe('Libraries page', () => {
 		const photosCard = screen.getByRole('link', { name: /Photos/ });
 		expect(photosCard.textContent).toContain('Synced section');
 	});
+
+	it('provides a Hide 0 B libraries switch disabled by default that filters sections, overview totals, ROI, hygiene, and recent items', async () => {
+		const moviesLib = makeLibrary('srv-plex', '1', 'Movies', {
+			sectionType: 'movie',
+			itemCount: 120,
+			leafCount: 120,
+			totalSizeBytes: 600 * 1024 ** 3,
+			totalDurationMs: 360_000_000
+		});
+		const emptyLib = makeLibrary('srv-jf', '2', 'Empty Photos', {
+			sectionType: 'photo',
+			itemCount: 50,
+			leafCount: 50,
+			totalSizeBytes: 0,
+			totalDurationMs: 0
+		});
+		const recentItems: RecentMediaItemResponse[] = [
+			{
+				ratingKey: 'rk-1',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				sectionKey: '1',
+				sectionTitle: 'Movies',
+				mediaType: 'movie',
+				title: 'Spirited Away',
+				addedAtMs: Date.now() - 3_600_000
+			},
+			{
+				ratingKey: 'rk-2',
+				serverId: 'srv-jf',
+				serverName: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				sectionKey: '2',
+				sectionTitle: 'Empty Photos',
+				mediaType: 'photo',
+				title: 'Vacation Snapshot',
+				addedAtMs: Date.now() - 1_800_000
+			}
+		];
+		const hygieneSummary: LibraryHygieneSummaryResponse = {
+			unwatchedDays: 180,
+			totalStaleCount: 7,
+			totalReclaimableBytes: 42 * 1024 ** 3,
+			neverPlayedCount: 4,
+			sections: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Movies',
+					sectionType: 'movie',
+					staleCount: 5,
+					reclaimableBytes: 42 * 1024 ** 3,
+					neverPlayedCount: 3,
+					totalSizeBytes: moviesLib.totalSizeBytes
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: '2',
+					title: 'Empty Photos',
+					sectionType: 'photo',
+					staleCount: 2,
+					reclaimableBytes: 0,
+					neverPlayedCount: 1,
+					totalSizeBytes: 0
+				}
+			]
+		};
+		const storageRoiSummary: LibraryStorageRoiResponse = {
+			range: '90d',
+			totalSizeBytes: moviesLib.totalSizeBytes,
+			itemCount: 170,
+			watchDurationSec: 21_600,
+			playCount: 15,
+			watchHoursPerTiB: 11,
+			activeSizeBytes: 300 * 1024 ** 3,
+			archiveSizeBytes: 0,
+			neverPlayedSizeBytes: 300 * 1024 ** 3,
+			dormantSizeBytes: 300 * 1024 ** 3,
+			activePercent: 50,
+			archivePercent: 0,
+			neverPlayedPercent: 50,
+			sections: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Movies',
+					sectionType: 'movie',
+					itemCount: 120,
+					totalSizeBytes: moviesLib.totalSizeBytes,
+					watchDurationSec: 18_000,
+					playCount: 10,
+					watchHoursPerTiB: 9.16,
+					activeSizeBytes: 300 * 1024 ** 3,
+					archiveSizeBytes: 0,
+					neverPlayedSizeBytes: 300 * 1024 ** 3,
+					dormantSizeBytes: 300 * 1024 ** 3,
+					activePercent: 50,
+					archivePercent: 0,
+					neverPlayedPercent: 50
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: '2',
+					title: 'Empty Photos',
+					sectionType: 'photo',
+					itemCount: 50,
+					totalSizeBytes: 0,
+					watchDurationSec: 3_600,
+					playCount: 5,
+					watchHoursPerTiB: null,
+					activeSizeBytes: 0,
+					archiveSizeBytes: 0,
+					neverPlayedSizeBytes: 0,
+					dormantSizeBytes: 0,
+					activePercent: null,
+					archivePercent: null,
+					neverPlayedPercent: null
+				}
+			],
+			qualityTiers: []
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/servers') {
+				return Promise.resolve({
+					data: { servers: [], maxServers: 10, activeCount: 2, encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: recentItems }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({ data: hygieneSummary, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({ data: storageRoiSummary, response: new Response(null, { status: 200 }) });
+			}
+			return Promise.resolve({
+				data: { libraries: [moviesLib, emptyLib] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibrariesPage);
+		await screen.findByRole('heading', { name: 'Movies' });
+
+		// Switch is disabled by default and 0 B library is shown everywhere
+		const hideZeroSwitch = screen.getByRole('switch', { name: 'Hide 0 B libraries' });
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(screen.getByRole('heading', { name: 'Empty Photos' })).toBeTruthy();
+		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('50 photos');
+		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('7 stale items');
+		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('Empty Photos');
+		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('15 plays');
+		expect(screen.getByRole('region', { name: 'Recently added across libraries' }).textContent).toContain(
+			'Vacation Snapshot'
+		);
+
+		// Turning the switch ON hides 0 B libraries across every section on /libraries
+		await fireEvent.click(hideZeroSwitch);
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(screen.queryByRole('heading', { name: 'Empty Photos' })).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Movies' })).toBeTruthy();
+
+		const overview = screen.getByRole('region', { name: 'Library overview' });
+		expect(overview.textContent).toContain('Across 1 section');
+		expect(overview.textContent).not.toContain('50 photos');
+		expect(overview.textContent).toContain('5 stale items');
+
+		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
+		expect(roiSection.textContent).not.toContain('Empty Photos');
+		expect(roiSection.textContent).toContain('10 plays');
+
+		const recentSection = screen.getByRole('region', { name: 'Recently added across libraries' });
+		expect(recentSection.textContent).toContain('Spirited Away');
+		expect(recentSection.textContent).not.toContain('Vacation Snapshot');
+
+		// Turning the switch back OFF restores 0 B libraries
+		await fireEvent.click(hideZeroSwitch);
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(screen.getByRole('heading', { name: 'Empty Photos' })).toBeTruthy();
+		expect(screen.getByRole('region', { name: 'Recently added across libraries' }).textContent).toContain(
+			'Vacation Snapshot'
+		);
+	});
+
+	it('shows a clear recovery empty state when all libraries have size 0 and Hide 0 B libraries is enabled', async () => {
+		const emptyMovies = makeLibrary('srv-plex', '1', 'Empty Movies', {
+			itemCount: 0,
+			leafCount: 0,
+			totalSizeBytes: 0,
+			totalDurationMs: 0
+		});
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/servers') {
+				return Promise.resolve({
+					data: { servers: [], maxServers: 10, activeCount: 1, encryptionKeyConfigured: true },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { libraries: [emptyMovies] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibrariesPage);
+		await screen.findByRole('heading', { name: 'Empty Movies' });
+
+		const hideZeroSwitch = screen.getByRole('switch', { name: 'Hide 0 B libraries' });
+		await fireEvent.click(hideZeroSwitch);
+
+		expect(screen.getByText('All libraries have 0 B size')).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Empty Movies' })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Show 0 B libraries' }));
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(screen.getByRole('heading', { name: 'Empty Movies' })).toBeTruthy();
+	});
 });

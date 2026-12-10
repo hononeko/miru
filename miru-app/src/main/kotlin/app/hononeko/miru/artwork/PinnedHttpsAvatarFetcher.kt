@@ -16,7 +16,13 @@ import io.ktor.http.contentType
 import io.ktor.http.isSuccess
 import io.ktor.utils.io.readAvailable
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.ByteArrayOutputStream
 import java.io.InputStream
@@ -26,6 +32,8 @@ import java.net.Proxy
 import java.net.Socket
 import java.net.SocketAddress
 import java.net.URI
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SNIHostName
 import javax.net.ssl.SSLContext
@@ -174,11 +182,17 @@ class PinnedHttpsAvatarFetcher(
             var lastFailure: Exception? = null
 
             for (address in pinnedAddresses) {
+                currentCoroutineContext().ensureActive()
                 try {
-                    return@withContext executePinnedGet(uri = uri, expectedHost = expectedHost, pinnedAddress = address)
+                    return@withContext executePinnedGet(
+                        uri = uri,
+                        expectedHost = expectedHost,
+                        pinnedAddress = address,
+                    )
                 } catch (e: CancellationException) {
                     throw e
                 } catch (e: Exception) {
+                    currentCoroutineContext().ensureActive()
                     lastFailure = e
                 }
             }
@@ -191,72 +205,86 @@ class PinnedHttpsAvatarFetcher(
                 ).left()
         }
 
-    private fun executePinnedGet(
+    private suspend fun executePinnedGet(
         uri: URI,
         expectedHost: String,
         pinnedAddress: InetAddress,
     ): Either<MiruError, ExternalAvatarHttpResponse> {
         val connection = uri.toURL().openConnection(Proxy.NO_PROXY) as HttpsURLConnection
-        try {
-            connection.instanceFollowRedirects = false
-            connection.requestMethod = "GET"
-            connection.connectTimeout = connectTimeoutMs
-            connection.readTimeout = requestTimeoutMs
-            connection.useCaches = false
-            connection.setRequestProperty(HttpHeaders.Accept, ARTWORK_ACCEPT_HEADER)
-            connection.setRequestProperty(HttpHeaders.Connection, "close")
-            connection.sslSocketFactory =
-                PinnedIpSSLSocketFactory(
-                    delegate = sslContext.socketFactory,
-                    pinnedAddress = pinnedAddress,
-                    expectedHost = expectedHost,
-                    connectTimeoutMs = connectTimeoutMs,
-                )
-            connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
+        val socketFactory =
+            PinnedIpSSLSocketFactory(
+                delegate = sslContext.socketFactory,
+                pinnedAddress = pinnedAddress,
+                expectedHost = expectedHost,
+                connectTimeoutMs = connectTimeoutMs,
+            )
+        return coroutineScope {
+            val completed = AtomicBoolean(false)
+            val watcher =
+                launch(Dispatchers.IO, start = CoroutineStart.UNDISPATCHED) {
+                    try {
+                        awaitCancellation()
+                    } finally {
+                        if (!completed.get()) {
+                            socketFactory.cancelActiveSockets()
+                        }
+                    }
+                }
+            try {
+                connection.instanceFollowRedirects = false
+                connection.requestMethod = "GET"
+                connection.connectTimeout = connectTimeoutMs
+                connection.readTimeout = requestTimeoutMs
+                connection.useCaches = false
+                connection.setRequestProperty(HttpHeaders.Accept, ARTWORK_ACCEPT_HEADER)
+                connection.setRequestProperty(HttpHeaders.Connection, "close")
+                connection.sslSocketFactory = socketFactory
+                connection.hostnameVerifier = HttpsURLConnection.getDefaultHostnameVerifier()
 
-            connection.connect()
+                connection.connect()
 
-            val statusCode = connection.responseCode
-            val contentType = connection.contentType
-            val contentLength = connection.contentLengthLong.takeIf { it >= 0L }
-            val locationHeader = connection.getHeaderField(HttpHeaders.Location)
+                val statusCode = connection.responseCode
+                val contentType = connection.contentType
+                val contentLength = connection.contentLengthLong.takeIf { it >= 0L }
+                val locationHeader = connection.getHeaderField(HttpHeaders.Location)
 
-            if (statusCode in REDIRECT_MIN..REDIRECT_MAX || statusCode > HTTP_OK_MAX) {
-                return ExternalAvatarHttpResponse(
-                    statusCode = statusCode,
-                    contentType = contentType,
-                    contentLength = contentLength,
-                    locationHeader = locationHeader,
-                    bytes = ByteArray(0),
-                ).right()
+                if (statusCode in REDIRECT_MIN..REDIRECT_MAX || statusCode > HTTP_OK_MAX) {
+                    ExternalAvatarHttpResponse(
+                        statusCode = statusCode,
+                        contentType = contentType,
+                        contentLength = contentLength,
+                        locationHeader = locationHeader,
+                        bytes = ByteArray(0),
+                    ).right()
+                } else if (contentLength != null && contentLength > maxBytes) {
+                    MiruError
+                        .UpstreamUnavailable(
+                            provider = EXTERNAL_AVATAR_PROVIDER,
+                            message = "External avatar payload exceeds maximum size",
+                        ).left()
+                } else {
+                    val bytes = readBoundedBytes(connection.inputStream, maxBytes)
+                    if (bytes == null) {
+                        MiruError
+                            .UpstreamUnavailable(
+                                provider = EXTERNAL_AVATAR_PROVIDER,
+                                message = "External avatar payload exceeds maximum size",
+                            ).left()
+                    } else {
+                        ExternalAvatarHttpResponse(
+                            statusCode = statusCode,
+                            contentType = contentType,
+                            contentLength = contentLength,
+                            locationHeader = locationHeader,
+                            bytes = bytes,
+                        ).right()
+                    }
+                }
+            } finally {
+                completed.set(true)
+                watcher.cancel()
+                connection.disconnect()
             }
-
-            if (contentLength != null && contentLength > maxBytes) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = EXTERNAL_AVATAR_PROVIDER,
-                        message = "External avatar payload exceeds maximum size",
-                    ).left()
-            }
-
-            val bytes = readBoundedBytes(connection.inputStream, maxBytes)
-            if (bytes == null) {
-                return MiruError
-                    .UpstreamUnavailable(
-                        provider = EXTERNAL_AVATAR_PROVIDER,
-                        message = "External avatar payload exceeds maximum size",
-                    ).left()
-            }
-
-            return ExternalAvatarHttpResponse(
-                statusCode = statusCode,
-                contentType = contentType,
-                contentLength = contentLength,
-                locationHeader = locationHeader,
-                bytes = bytes,
-            ).right()
-        } finally {
-            connection.disconnect()
         }
     }
 
@@ -311,6 +339,24 @@ internal class PinnedIpSSLSocketFactory(
     private val expectedHost: String,
     private val connectTimeoutMs: Int,
 ) : SSLSocketFactory() {
+    private val cancelled = AtomicBoolean(false)
+    private val activeSockets = CopyOnWriteArrayList<Socket>()
+
+    fun cancelActiveSockets() {
+        cancelled.set(true)
+        activeSockets.forEach { socket ->
+            runCatching { socket.close() }
+        }
+    }
+
+    private fun <T : Socket> track(socket: T): T {
+        activeSockets += socket
+        if (cancelled.get()) {
+            runCatching { socket.close() }
+        }
+        return socket
+    }
+
     override fun getDefaultCipherSuites(): Array<String> = delegate.defaultCipherSuites
 
     override fun getSupportedCipherSuites(): Array<String> = delegate.supportedCipherSuites
@@ -320,14 +366,14 @@ internal class PinnedIpSSLSocketFactory(
      * and then wraps the connected socket in `HttpsClient.afterConnect()` using the 4-arg overload below.
      * Returning [PinnedPlainSocket] ensures `doConnect` connects directly to [pinnedAddress] without DNS resolution.
      */
-    override fun createSocket(): Socket = PinnedPlainSocket(pinnedAddress)
+    override fun createSocket(): Socket = track(PinnedPlainSocket(pinnedAddress))
 
     override fun createSocket(
         s: Socket,
         host: String,
         port: Int,
         autoClose: Boolean,
-    ): Socket = configureSsl(delegate.createSocket(s, expectedHost, port, autoClose) as SSLSocket)
+    ): Socket = track(configureSsl(delegate.createSocket(s, expectedHost, port, autoClose) as SSLSocket))
 
     override fun createSocket(
         host: String,
@@ -358,13 +404,13 @@ internal class PinnedIpSSLSocketFactory(
         localAddress: InetAddress?,
         localPort: Int,
     ): SSLSocket {
-        val raw = PinnedPlainSocket(pinnedAddress, fallbackPort = port)
+        val raw = track(PinnedPlainSocket(pinnedAddress, fallbackPort = port))
         try {
             if (localAddress != null) {
                 raw.bind(InetSocketAddress(localAddress, localPort))
             }
             raw.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
-            return configureSsl(delegate.createSocket(raw, expectedHost, port, true) as SSLSocket)
+            return track(configureSsl(delegate.createSocket(raw, expectedHost, port, true) as SSLSocket))
         } catch (e: Exception) {
             runCatching { raw.close() }
             throw e

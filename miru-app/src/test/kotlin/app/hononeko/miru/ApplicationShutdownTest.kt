@@ -23,6 +23,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.importer.TautulliImportJobManager
 import app.hononeko.miru.importer.TautulliImporterService
 import app.hononeko.miru.importer.core.MiruCanonicalHistoryImportPort
+import app.hononeko.miru.leadership.LeaderElectionCoordinator
+import app.hononeko.miru.leadership.LeaderLock
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -561,6 +563,93 @@ class ApplicationShutdownTest :
                 httpClient.close()
                 handle.close()
                 dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("stopLeaderCoordinatorWithBudget bounds a stalled leader stop and LeaderElectionCoordinator bounds release") {
+            val acquired = CompletableDeferred<Unit>()
+            val releaseGate = CompletableDeferred<Unit>()
+            val stalledLock =
+                object : LeaderLock {
+                    override suspend fun tryAcquire(): Boolean {
+                        acquired.complete(Unit)
+                        return true
+                    }
+
+                    override suspend fun verifyHeld(): Boolean = true
+
+                    override suspend fun release() {
+                        releaseGate.await()
+                    }
+                }
+            val coordinator =
+                LeaderElectionCoordinator(
+                    leaderLock = stalledLock,
+                    retryInterval = 20.milliseconds,
+                    healthCheckInterval = 10.seconds,
+                    onLeadershipAcquired = {},
+                    onLeadershipLost = {},
+                    releaseTimeout = 100.milliseconds,
+                )
+
+            try {
+                coordinator.start()
+                withTimeout(5.seconds) { acquired.await() }
+                val startMs = System.currentTimeMillis()
+                val completed =
+                    stopLeaderCoordinatorWithBudget(
+                        coordinator = coordinator,
+                        budget = 2.seconds,
+                        phase = "unit test",
+                    )
+                val elapsedMs = System.currentTimeMillis() - startMs
+
+                // releaseTimeout bounds the stalled leaderLock.release() inside NonCancellable so stop completes promptly.
+                completed shouldBe true
+                elapsedMs shouldBeLessThan 1_500L
+            } finally {
+                releaseGate.complete(Unit)
+                coordinator.stop()
+            }
+
+            // Also verify stopLeaderCoordinatorWithBudget returns false when coordinator.stop() exceeds budget.
+            val lostEntered = CompletableDeferred<Unit>()
+            val slowCoordinator =
+                LeaderElectionCoordinator(
+                    leaderLock =
+                        object : LeaderLock {
+                            override suspend fun tryAcquire(): Boolean = true
+
+                            override suspend fun verifyHeld(): Boolean = true
+
+                            override suspend fun release() = Unit
+                        },
+                    retryInterval = 20.milliseconds,
+                    healthCheckInterval = 10.seconds,
+                    onLeadershipAcquired = {},
+                    onLeadershipLost = {
+                        lostEntered.complete(Unit)
+                        delay(300.milliseconds)
+                    },
+                    releaseTimeout = 200.milliseconds,
+                )
+            try {
+                slowCoordinator.start()
+                withTimeout(5.seconds) {
+                    while (!slowCoordinator.isLeader) {
+                        delay(15.milliseconds)
+                    }
+                }
+                val completedWithinTightBudget =
+                    stopLeaderCoordinatorWithBudget(
+                        coordinator = slowCoordinator,
+                        budget = 50.milliseconds,
+                        phase = "unit test timeout",
+                    )
+                completedWithinTightBudget shouldBe false
+                lostEntered.isCompleted shouldBe true
+            } finally {
+                slowCoordinator.stop()
             }
         }
     })

@@ -907,4 +907,34 @@ class MiruMetricsServiceTest :
                 metricsScope.cancel()
             }
         }
+
+        test("subscribes to multi-server websocketStateEvents before initial snapshot so concurrent transitions are not lost") {
+            val wsStates = MutableSharedFlow<ServerWebsocketStateEvent>(extraBufferCapacity = 16)
+            val metricsScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+            val subscriptionCountDuringSnapshot = java.util.concurrent.atomic.AtomicInteger(0)
+            val service =
+                MiruMetricsService(
+                    allServerNamesProvider = { mapOf("srv-1" to "Main Plex") },
+                    serverNameByIdProvider = { "Main Plex" },
+                    websocketStateEvents = wsStates,
+                    currentWebsocketStatesProvider = {
+                        subscriptionCountDuringSnapshot.set(wsStates.subscriptionCount.value)
+                        // Emit a state change concurrently while snapshot is still being computed.
+                        wsStates.tryEmit(ServerWebsocketStateEvent("rt-1", "srv-1", "Main Plex", connected = true))
+                        listOf(ServerWebsocketStateEvent("rt-1", "srv-1", "Main Plex", connected = false))
+                    },
+                    scope = metricsScope,
+                )
+            service.start()
+            try {
+                eventually(2.seconds) {
+                    subscriptionCountDuringSnapshot.get() shouldBeGreaterThan 0
+                    service.scrape() shouldContain """miru_websocket_connected{server="Main Plex"} 1.0"""
+                }
+            } finally {
+                service.stop()
+                service.close()
+                metricsScope.cancel()
+            }
+        }
     })

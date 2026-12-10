@@ -18,7 +18,12 @@ import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.utils.io.ByteReadChannel
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.withTimeout
 import java.io.ByteArrayOutputStream
 import java.nio.file.Files
@@ -423,6 +428,41 @@ class TautulliImportJobManagerTest :
                         .shouldBeInstanceOf<MiruError.Conflict>()
                 } finally {
                     manager.stop()
+                }
+            }
+        }
+
+        test("stop cancels child scope without cancelling injected parent scope and preserves restartability") {
+            createJobManagerHarness().use { harness ->
+                val validDb = buildTautulliDbBytes(harness.tempDir, fileName = "restart.db", rowCount = 1)
+                val parentScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                val manager =
+                    TautulliImportJobManager(
+                        tautulliImporterService = harness.importerService,
+                        stagingDir = harness.stagingDir,
+                        clock = { harness.nowMs.get() },
+                        scope = parentScope,
+                    )
+                try {
+                    val upload1 = manager.createUpload("first.db", "identity", validDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload1.uploadId, 0, ByteReadChannel(validDb), validDb.size.toLong()).shouldBeRight()
+                    manager.finalizeUpload(upload1.uploadId).shouldBeRight()
+                    val job1 = manager.startJob(upload1.uploadId, dryRun = true).shouldBeRight()
+                    awaitTerminalJob(manager, job1.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
+
+                    manager.stop()
+                    parentScope.isActive shouldBe true
+
+                    // Restarting after stop preserves parentScope and runs new jobs cleanly.
+                    manager.start()
+                    val upload2 = manager.createUpload("second.db", "identity", validDb.size.toLong()).shouldBeRight()
+                    manager.appendChunk(upload2.uploadId, 0, ByteReadChannel(validDb), validDb.size.toLong()).shouldBeRight()
+                    manager.finalizeUpload(upload2.uploadId).shouldBeRight()
+                    val job2 = manager.startJob(upload2.uploadId, dryRun = true).shouldBeRight()
+                    awaitTerminalJob(manager, job2.jobId).status shouldBe TautulliImportJobStatus.COMPLETED
+                } finally {
+                    manager.stop()
+                    parentScope.cancel()
                 }
             }
         }

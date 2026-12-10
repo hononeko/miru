@@ -26,6 +26,7 @@ import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.supervisorScope
 import kotlinx.coroutines.sync.Semaphore
 import org.slf4j.LoggerFactory
 import java.net.URI
@@ -213,19 +214,20 @@ class WebhookDispatcher(
         }
 
     private suspend fun runWorker() {
-        while (true) {
-            // A slot before a job, so that jobs wait in the bounded queue and not in coroutines
-            semaphore.acquire()
-            val job =
-                try {
-                    queue.receive()
-                } catch (e: CancellationException) {
-                    semaphore.release()
-                    throw e
-                }
-            scope
-                .launch(CoroutineName("webhook-delivery")) { deliverLogged(job) }
-                .invokeOnCompletion { semaphore.release() }
+        supervisorScope {
+            while (true) {
+                // A slot before a job, so that jobs wait in the bounded queue and not in coroutines
+                semaphore.acquire()
+                val job =
+                    try {
+                        queue.receive()
+                    } catch (t: Throwable) {
+                        semaphore.release()
+                        throw t
+                    }
+                launch(CoroutineName("webhook-delivery")) { deliverLogged(job) }
+                    .invokeOnCompletion { semaphore.release() }
+            }
         }
     }
 

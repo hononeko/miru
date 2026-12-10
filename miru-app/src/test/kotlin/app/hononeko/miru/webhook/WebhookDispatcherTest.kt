@@ -13,9 +13,12 @@ import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.assertions.nondeterministic.eventually
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.booleans.shouldBeTrue
 import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.longs.shouldBeLessThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
@@ -27,12 +30,15 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.content.TextContent
 import io.ktor.http.headersOf
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeout
 import java.io.IOException
 import java.net.InetAddress
@@ -40,8 +46,10 @@ import java.net.ServerSocket
 import java.net.UnknownHostException
 import java.nio.file.Files
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.seconds
 
 private const val DISPATCHER_TEST_ENC_KEY = "webhook-dispatcher-test-encryption-key-32chars"
 private val LAN_DNS = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) }
@@ -577,6 +585,142 @@ class WebhookDispatcherTest :
                 rawRequest shouldContain "X-Miru-Event: webhook.test"
                 rawRequest shouldContain "Authorization: Bearer tok"
                 rawRequest shouldContain """{"hello":"world"}"""
+            }
+        }
+
+        test("stop cancels and awaits in-flight deliveries without cancelling caller scope and remains restartable") {
+            val dir = Files.createTempDirectory("miru-wh-stop-structured-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val firstStarted = CompletableDeferred<Unit>()
+            val firstCancelledAndExited = AtomicBoolean(false)
+            val deliveriesCompleted = AtomicInteger(0)
+            val attempts = AtomicInteger(0)
+
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-stop",
+                        name = "Stop Hook",
+                        url = "http://notifier.local:8080/hook",
+                        subscribedEvents = listOf(WebhookEventType.TRANSCODE_STARTED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                targetRepo.insert(target).shouldBeRight()
+
+                val dispatcher =
+                    WebhookDispatcher(
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        maxConcurrentDeliveries = 1,
+                        retryDelaysMs = emptyList(),
+                        httpPoster =
+                            WebhookHttpPoster { _, _ ->
+                                if (attempts.incrementAndGet() == 1) {
+                                    firstStarted.complete(Unit)
+                                    try {
+                                        CompletableDeferred<Unit>().await()
+                                        WebhookHttpResponse(200, "")
+                                    } catch (e: CancellationException) {
+                                        firstCancelledAndExited.set(true)
+                                        throw e
+                                    }
+                                } else {
+                                    deliveriesCompleted.incrementAndGet()
+                                    WebhookHttpResponse(200, "")
+                                }
+                            },
+                    )
+
+                dispatcher.start()
+                dispatcher.enqueue(target, buildTestWebhookPayload(null, 1_000L, eventId = "evt-1")).shouldBeTrue()
+                withTimeout(5.seconds) { firstStarted.await() }
+
+                dispatcher.stop()
+                firstCancelledAndExited.get().shouldBeTrue()
+                scope.isActive.shouldBeTrue()
+
+                // Semaphore permit was cleanly returned; restarting processes new deliveries.
+                dispatcher.start()
+                dispatcher.enqueue(target, buildTestWebhookPayload(null, 2_000L, eventId = "evt-2")).shouldBeTrue()
+                eventually(5.seconds) {
+                    deliveriesCompleted.get() shouldBe 1
+                }
+                dispatcher.stop()
+            } finally {
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("PinnedWebhookHttpPoster aborts stalled HTTP socket on cancellation without retrying remaining addresses") {
+            val loopback = InetAddress.getLoopbackAddress()
+            val poster = PinnedWebhookHttpPoster(connectTimeoutMs = 5_000, requestTimeoutMs = 10_000)
+
+            ServerSocket(0, 4, loopback).use { server ->
+                val port = server.localPort
+                val accepted = CompletableDeferred<Unit>()
+                val acceptCount = AtomicInteger(0)
+                val acceptedSocket = java.util.concurrent.atomic.AtomicReference<java.net.Socket?>()
+                val serverThread =
+                    Thread {
+                        while (!server.isClosed) {
+                            val client =
+                                try {
+                                    server.accept()
+                                } catch (_: IOException) {
+                                    break
+                                }
+                            acceptCount.incrementAndGet()
+                            acceptedSocket.set(client)
+                            accepted.complete(Unit)
+                            // Hold socket open without replying so client blocks in read().
+                            runCatching { client.getInputStream().read() }
+                        }
+                    }.apply { start() }
+
+                try {
+                    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+                    val cancelled = AtomicBoolean(false)
+                    val job =
+                        scope.launch {
+                            try {
+                                poster.post(
+                                    request =
+                                        WebhookHttpRequest(
+                                            url = "http://stalled.webhook.invalid:$port/hook",
+                                            body = """{"ok":true}""",
+                                            headers = emptyMap(),
+                                        ),
+                                    pinnedAddresses = listOf(loopback, loopback),
+                                )
+                            } catch (e: CancellationException) {
+                                cancelled.set(true)
+                                throw e
+                            }
+                        }
+                    withTimeout(5.seconds) { accepted.await() }
+                    val cancelStartMs = System.currentTimeMillis()
+                    job.cancel()
+                    withTimeout(2.seconds) { job.join() }
+                    val elapsedMs = System.currentTimeMillis() - cancelStartMs
+
+                    cancelled.get().shouldBeTrue()
+                    elapsedMs shouldBeLessThan 2_000L
+                    acceptCount.get() shouldBe 1
+                    scope.cancel()
+                } finally {
+                    runCatching { acceptedSocket.get()?.close() }
+                    server.close()
+                    serverThread.join(2_000L)
+                }
             }
         }
     })

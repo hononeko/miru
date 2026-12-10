@@ -13,6 +13,7 @@ import io.ktor.client.plugins.HttpTimeout
 import io.ktor.client.request.forms.submitForm
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpHeaders
 import io.ktor.http.isSuccess
@@ -20,6 +21,7 @@ import io.ktor.http.parameters
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
 
@@ -139,7 +141,7 @@ class OidcClient(
                     )
                 }
 
-            val body = response.bodyAsText()
+            val body = readBodyText(response, "token").bind()
             if (!response.status.isSuccess()) {
                 val parsedError = runCatching { MiruJson.decodeFromString<OidcErrorResponse>(body) }.getOrNull()
                 val detail =
@@ -155,7 +157,14 @@ class OidcClient(
 
             try {
                 MiruJson.decodeFromString<OidcTokenResponse>(body)
-            } catch (_: Exception) {
+            } catch (_: SerializationException) {
+                raise(
+                    MiruError.UpstreamAuthError(
+                        provider = PROVIDER_NAME,
+                        message = "OIDC token endpoint returned invalid JSON",
+                    ),
+                )
+            } catch (_: IllegalArgumentException) {
                 raise(
                     MiruError.UpstreamAuthError(
                         provider = PROVIDER_NAME,
@@ -197,9 +206,17 @@ class OidcClient(
                 )
             }
 
+            val body = readBodyText(response, "userinfo", extraSecret = accessToken).bind()
             try {
-                MiruJson.parseToJsonElement(response.bodyAsText()).jsonObject
-            } catch (_: Exception) {
+                MiruJson.parseToJsonElement(body).jsonObject
+            } catch (_: SerializationException) {
+                raise(
+                    MiruError.UpstreamAuthError(
+                        provider = PROVIDER_NAME,
+                        message = "OIDC userinfo endpoint returned invalid JSON",
+                    ),
+                )
+            } catch (_: IllegalArgumentException) {
                 raise(
                     MiruError.UpstreamAuthError(
                         provider = PROVIDER_NAME,
@@ -236,10 +253,18 @@ class OidcClient(
                 )
             }
 
+            val body = readBodyText(response, "discovery").bind()
             val document =
                 try {
-                    MiruJson.decodeFromString<OidcDiscoveryDocument>(response.bodyAsText())
-                } catch (_: Exception) {
+                    MiruJson.decodeFromString<OidcDiscoveryDocument>(body)
+                } catch (_: SerializationException) {
+                    raise(
+                        MiruError.UpstreamAuthError(
+                            provider = PROVIDER_NAME,
+                            message = "OIDC discovery endpoint returned invalid JSON",
+                        ),
+                    )
+                } catch (_: IllegalArgumentException) {
                     raise(
                         MiruError.UpstreamAuthError(
                             provider = PROVIDER_NAME,
@@ -297,9 +322,17 @@ class OidcClient(
                 )
             }
 
+            val body = readBodyText(response, "JWKS").bind()
             try {
-                MiruJson.decodeFromString<JwkSet>(response.bodyAsText())
-            } catch (_: Exception) {
+                MiruJson.decodeFromString<JwkSet>(body)
+            } catch (_: SerializationException) {
+                raise(
+                    MiruError.UpstreamAuthError(
+                        provider = PROVIDER_NAME,
+                        message = "OIDC JWKS endpoint returned invalid JSON",
+                    ),
+                )
+            } catch (_: IllegalArgumentException) {
                 raise(
                     MiruError.UpstreamAuthError(
                         provider = PROVIDER_NAME,
@@ -307,6 +340,25 @@ class OidcClient(
                     ),
                 )
             }
+        }
+
+    private suspend fun readBodyText(
+        response: HttpResponse,
+        endpointLabel: String,
+        extraSecret: String? = null,
+    ): Either<MiruError, String> =
+        try {
+            Either.Right(response.bodyAsText())
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            Either.Left(
+                MiruError.UpstreamUnavailable(
+                    provider = PROVIDER_NAME,
+                    message = redactSecrets("Failed to read OIDC $endpointLabel response: ${e.message ?: "network error"}", extraSecret),
+                    cause = e,
+                ),
+            )
         }
 
     private fun redactSecrets(

@@ -1,21 +1,31 @@
 package app.hononeko.miru.auth.oidc
 
 import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.domain.error.MiruError
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
+import io.ktor.utils.io.ByteChannel
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import java.io.IOException
 import java.math.BigInteger
 import java.security.KeyPairGenerator
 import java.security.PrivateKey
@@ -24,6 +34,7 @@ import java.security.interfaces.RSAPublicKey
 import java.util.Base64
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.time.Duration.Companion.seconds
 
 private val b64Url = Base64.getUrlEncoder().withoutPadding()
 
@@ -157,6 +168,164 @@ class OidcClientJwksRotationTest :
                 val claims = client.verifyIdToken(rotatedToken, "nonce-xyz").shouldBeRight()
                 claims.subject shouldBe "user-123"
                 jwksFetches.get() shouldBe 2
+            }
+        }
+
+        test("propagates CancellationException during response body reads and maps invalid JSON or I/O errors cleanly") {
+            val jsonFormat = Json { encodeDefaults = true }
+            val validDiscovery =
+                jsonFormat.encodeToString(
+                    OidcDiscoveryDocument(
+                        issuer = "https://idp.example.com",
+                        authorizationEndpoint = "https://idp.example.com/auth",
+                        tokenEndpoint = "https://idp.example.com/token",
+                        userinfoEndpoint = "https://idp.example.com/userinfo",
+                        jwksUri = "https://idp.example.com/jwks",
+                    ),
+                )
+
+            // 1) Cancellation while reading discovery, userinfo, and JWKS bodies must propagate as CancellationException.
+            suspend fun assertBodyReadCancellationPropagates(
+                pathToStall: String,
+                invoke: suspend (OidcClient) -> Unit,
+            ) {
+                val bodyRequested = CompletableDeferred<Unit>()
+                val stalledChannel = ByteChannel(autoFlush = true)
+                val engine =
+                    MockEngine { request ->
+                        when (request.url.encodedPath) {
+                            pathToStall -> {
+                                bodyRequested.complete(Unit)
+                                respond(
+                                    content = stalledChannel,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            }
+
+                            "/.well-known/openid-configuration" ->
+                                respond(
+                                    content = validDiscovery,
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+
+                            else -> respond("not found", HttpStatusCode.NotFound)
+                        }
+                    }
+
+                OidcClient(
+                    config =
+                        OidcConfig(
+                            enabled = true,
+                            issuerUrl = "https://idp.example.com",
+                            clientId = "miru-client",
+                            redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                            adminGroups = setOf("miru-admins"),
+                        ),
+                    engine = engine,
+                ).use { client ->
+                    var caughtCancellation = false
+                    var returnedNormally = false
+                    val job =
+                        launch(Dispatchers.Default) {
+                            try {
+                                invoke(client)
+                                returnedNormally = true
+                            } catch (e: CancellationException) {
+                                caughtCancellation = true
+                                throw e
+                            }
+                        }
+                    withTimeout(5.seconds) { bodyRequested.await() }
+                    job.cancel()
+                    withTimeout(5.seconds) { job.join() }
+                    caughtCancellation shouldBe true
+                    returnedNormally shouldBe false
+                    stalledChannel.close()
+                }
+            }
+
+            assertBodyReadCancellationPropagates("/.well-known/openid-configuration") { it.getDiscovery() }
+            assertBodyReadCancellationPropagates("/userinfo") { it.fetchUserInfo("access-tok") }
+            assertBodyReadCancellationPropagates("/jwks") { it.verifyIdToken("a.b.c", null) }
+            assertBodyReadCancellationPropagates("/token") { it.exchangeCode("code-1", "verifier-1") }
+
+            // 2) Invalid JSON vs body-read I/O failures map to UpstreamAuthError / UpstreamUnavailable.
+            val invalidJsonEngine =
+                MockEngine { request ->
+                    when (request.url.encodedPath) {
+                        "/.well-known/openid-configuration" ->
+                            respond(
+                                content = validDiscovery,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+
+                        "/userinfo" ->
+                            respond(
+                                content = "[]",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+
+                        "/jwks" ->
+                            respond(
+                                content = "{not-json",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+
+                        "/token" -> {
+                            val broken = ByteChannel(autoFlush = true).apply { cancel(IOException("stream reset")) }
+                            respond(
+                                content = broken,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        }
+
+                        else -> respond("not found", HttpStatusCode.NotFound)
+                    }
+                }
+
+            OidcClient(
+                config =
+                    OidcConfig(
+                        enabled = true,
+                        issuerUrl = "https://idp.example.com",
+                        clientId = "miru-client",
+                        redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                        adminGroups = setOf("miru-admins"),
+                    ),
+                engine = invalidJsonEngine,
+            ).use { client ->
+                client.fetchUserInfo("tok").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                client.verifyIdToken("a.b.c", null).shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                client.exchangeCode("c", "v").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            }
+
+            // 3) Invalid discovery JSON -> UpstreamAuthError
+            val badDiscoveryEngine =
+                MockEngine {
+                    respond(
+                        content = "{bad",
+                        status = HttpStatusCode.OK,
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                }
+            OidcClient(
+                config =
+                    OidcConfig(
+                        enabled = true,
+                        issuerUrl = "https://idp.example.com",
+                        clientId = "miru-client",
+                        redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                        adminGroups = setOf("miru-admins"),
+                    ),
+                engine = badDiscoveryEngine,
+            ).use { client ->
+                client.getDiscovery().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
             }
         }
     })

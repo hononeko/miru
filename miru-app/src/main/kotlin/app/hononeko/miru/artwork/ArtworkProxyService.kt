@@ -231,9 +231,11 @@ class ArtworkProxyService(
                 if (cacheNegativeNotFound && result is Either.Left && result.value is MiruError.NotFound) {
                     tieredCache.putNegative(key)
                 }
+                inFlight.remove(key, mine)
                 mine.complete(result)
                 result
             } catch (e: Throwable) {
+                inFlight.remove(key, mine)
                 mine.completeExceptionally(e)
                 throw e
             } finally {

@@ -1407,6 +1407,28 @@ class SiloMediaServerAdapterTest :
                                 headers = jsonHeaders(),
                             )
 
+                        "/api/v2/item-posters/series-unavailable" ->
+                            respond(
+                                content = """{"status":503,"detail":"The poster service is not available."}""",
+                                status = HttpStatusCode.ServiceUnavailable,
+                                headers =
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf("application/problem+json"),
+                                        HttpHeaders.RetryAfter to listOf("30"),
+                                    ),
+                            )
+
+                        "/api/v2/artwork/storage-down.webp" ->
+                            respond(
+                                content = """{"status":503,"detail":"The artwork storage service is not available."}""",
+                                status = HttpStatusCode.ServiceUnavailable,
+                                headers =
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf("application/problem+json"),
+                                        HttpHeaders.RetryAfter to listOf("5"),
+                                    ),
+                            )
+
                         "/api/v2/admin/sessions" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
 
                         else -> respond("", status = HttpStatusCode.NotFound)
@@ -1428,10 +1450,19 @@ class SiloMediaServerAdapterTest :
             busyCalls shouldBe 3
             sleeps shouldContainExactly listOf(3_000L, 3_000L)
 
-            // 503 without Retry-After fails immediately with no sleep
+            // 503 without Retry-After, 503 with long Retry-After (30s unavailable), and 503 on /api/v2/artwork/*
+            // all fail immediately with no sleep
             val sleepsBeforeDown = sleeps.size
             adapter
                 .fetchArtwork("/api/v2/item-posters/series-down?exp=9999&sig=ok")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter
+                .fetchArtwork("/api/v2/item-posters/series-unavailable?exp=9999&sig=ok")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            adapter
+                .fetchArtwork("/api/v2/artwork/storage-down.webp?exp=9999&sig=ok")
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
             sleeps.size shouldBe sleepsBeforeDown

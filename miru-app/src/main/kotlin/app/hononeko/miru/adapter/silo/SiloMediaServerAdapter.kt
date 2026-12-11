@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -167,6 +168,7 @@ class SiloMediaServerAdapter(
     private val sleepMs: suspend (Long) -> Unit = { delay(it) },
 ) : MediaServerAdapter {
     override val serverType: String = PROVIDER_NAME
+    override val capabilities: MediaServerCapabilities = SiloMediaServerProvider.CAPABILITIES
 
     private val logger = LoggerFactory.getLogger(SiloMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

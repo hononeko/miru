@@ -119,6 +119,10 @@ class LibraryStatsCollector(
     val syncEvents: SharedFlow<LibrarySyncSummary> = _syncEvents.asSharedFlow()
 
     override fun start() {
+        if (!adapter.capabilities.supportsLibraries) {
+            logger.debug("Skipping LibraryStatsCollector start for {}: libraries not supported", adapter.serverType)
+            return
+        }
         synchronized(lifecycleLock) {
             if (job?.isActive == true) return
             job = scope.launch(CoroutineName("library-stats-collector")) { run() }
@@ -158,6 +162,7 @@ class LibraryStatsCollector(
      */
     suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> =
         syncMutex.withLock {
+            if (!adapter.capabilities.supportsLibraries) return@withLock Either.Right(null)
             withBackgroundWritePriority {
                 either {
                     val serverId = serverIdProvider().bind()
@@ -187,6 +192,9 @@ class LibraryStatsCollector(
      */
     suspend fun syncInitial(): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
+            if (!adapter.capabilities.supportsLibraries) {
+                return@withLock Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
+            }
             either {
                 val counted = syncFastCountsLocked(sectionKeyFilter = null).bind()
                 val serverId = serverIdProvider().bind()
@@ -205,6 +213,9 @@ class LibraryStatsCollector(
 
     private suspend fun syncLibraryAccessLocked(): Either<MiruError, Int> =
         either {
+            if (!adapter.capabilities.supportsLibraryAccess) {
+                return@either 0
+            }
             val serverId = serverIdProvider().bind()
             val entries = adapter.fetchUserLibraryAccess().bind()
             val nowMs = clock()
@@ -229,6 +240,7 @@ class LibraryStatsCollector(
         }
 
     private suspend fun syncLibraryAccessBestEffort(serverId: String) {
+        if (!adapter.capabilities.supportsLibraryAccess) return
         try {
             val entries =
                 adapter.fetchUserLibraryAccess().fold(
@@ -266,6 +278,9 @@ class LibraryStatsCollector(
 
     private suspend fun syncFastCountsLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
         either {
+            if (!adapter.capabilities.supportsLibraries) {
+                return@either emptySyncSummary(LibrarySyncMode.FAST)
+            }
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
@@ -343,6 +358,9 @@ class LibraryStatsCollector(
 
     private suspend fun syncDeepLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
         either {
+            if (!adapter.capabilities.supportsLibraries) {
+                return@either emptySyncSummary(LibrarySyncMode.DEEP)
+            }
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
@@ -416,6 +434,9 @@ class LibraryStatsCollector(
 
     private suspend fun syncTimelineIncrementalLocked(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
         either {
+            if (!adapter.capabilities.supportsLibraries) {
+                return@either emptySyncSummary(LibrarySyncMode.FAST)
+            }
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
@@ -918,10 +939,12 @@ class LibraryStatsCollector(
                     }
                 }
 
-                launch(CoroutineName("library-periodic-access-sync")) {
-                    while (true) {
-                        delay(accessSyncInterval)
-                        accessSyncSignals.send(Unit)
+                if (adapter.capabilities.supportsLibraryAccess) {
+                    launch(CoroutineName("library-periodic-access-sync")) {
+                        while (true) {
+                            delay(accessSyncInterval)
+                            accessSyncSignals.send(Unit)
+                        }
                     }
                 }
             }
@@ -1157,6 +1180,17 @@ class LibraryStatsCollector(
             )
         }
     }
+
+    private fun emptySyncSummary(mode: LibrarySyncMode): LibrarySyncSummary =
+        LibrarySyncSummary(
+            mode = mode,
+            syncedSections = 0,
+            failedSections = 0,
+            totalItemsSynced = 0,
+            snapshotsCreated = 0,
+            prunedItems = 0,
+            syncedAtMs = clock(),
+        )
 
     companion object {
         val DEFAULT_DEEP_SCAN_INTERVAL: Duration = 6.hours

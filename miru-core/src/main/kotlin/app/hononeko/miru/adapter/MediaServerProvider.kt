@@ -115,16 +115,99 @@ fun interface SecretDecryptor {
 }
 
 /**
- * Plugin contract implemented by each media server backend (e.g. Plex, Jellyfin) so
+ * Declares which optional features and media types a [MediaServerProvider] supports so runtime
+ * orchestration, sync workers, guardrails, access checks, and the frontend UI can adapt cleanly
+ * without provider-specific switches or noisy errors for unsupported operations.
+ */
+data class MediaServerCapabilities(
+    val supportsLibraries: Boolean = true,
+    val supportsLibraryAccess: Boolean = true,
+    val supportsUserRoster: Boolean = true,
+    val supportsTermination: Boolean = true,
+    val supportsRealtime: Boolean = true,
+    val supportsDeepLinks: Boolean = true,
+    val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
+) {
+    companion object {
+        val FULL_MEDIA_TYPES: Set<MediaType> =
+            setOf(
+                MediaType.MOVIE,
+                MediaType.EPISODE,
+                MediaType.SEASON,
+                MediaType.SHOW,
+                MediaType.ARTIST,
+                MediaType.ALBUM,
+                MediaType.TRACK,
+                MediaType.CLIP,
+                MediaType.LIVE_TV,
+            )
+
+        val VOD_MEDIA_TYPES: Set<MediaType> =
+            setOf(
+                MediaType.MOVIE,
+                MediaType.EPISODE,
+                MediaType.SEASON,
+                MediaType.SHOW,
+                MediaType.CLIP,
+            )
+
+        /** Default full-featured capability set for VOD servers and test stubs. */
+        val FULL: MediaServerCapabilities = MediaServerCapabilities()
+    }
+}
+
+/**
+ * Canonical catalog of built-in media server provider types.
+ *
+ * Used as the single shared default for configuration parsing before provider instances are wired;
+ * at runtime [app.hononeko.miru.adapter.runtime.MediaServerRegistry] derives supported types and
+ * ordering directly from its registered [MediaServerProvider] instances.
+ */
+object MediaServerProviderCatalog {
+    const val PLEX = "plex"
+    const val JELLYFIN = "jellyfin"
+    const val SILO = "silo"
+
+    val BUILT_IN_SERVER_TYPES: Set<String> = linkedSetOf(PLEX, JELLYFIN, SILO)
+}
+
+/**
+ * Plugin contract implemented by each media server backend (e.g. Plex, Jellyfin, Silo) so
  * [ServerInstanceRuntime], [MediaServerRegistry], and management/status services remain
  * provider-agnostic.
  */
 interface MediaServerProvider {
-    /** Stable lowercase provider identifier (e.g. `"plex"`, `"jellyfin"`). */
+    /** Stable lowercase provider identifier (e.g. `"plex"`, `"jellyfin"`, `"silo"`). */
     val serverType: String
 
-    /** Human-readable provider display name (e.g. `"Plex"`, `"Jellyfin"`). */
+    /** Human-readable provider display name (e.g. `"Plex"`, `"Jellyfin"`, `"Silo"`). */
     val displayName: String
+
+    /**
+     * Declared capabilities for this media server backend. Specialized providers (e.g. Live TV or
+     * music-only servers) override this to disable unsupported features and narrow media types.
+     */
+    val capabilities: MediaServerCapabilities
+        get() = MediaServerCapabilities.FULL
+
+    /**
+     * Deterministic display order priority used by [app.hononeko.miru.adapter.runtime.MediaServerRegistry].
+     * Lower values appear first.
+     */
+    val sortOrder: Int
+        get() = DEFAULT_SORT_ORDER
+
+    /**
+     * Builds a browser-reachable deep-link URL to open a media item directly in this provider's
+     * web UI, given a validated normalized [externalUrl] (without trailing slash), optional
+     * [machineId], and trimmed non-blank [ratingKey]. Returns `null` when deep links are
+     * unsupported or required server identity fields are missing.
+     */
+    fun buildMediaItemUrl(
+        externalUrl: String,
+        machineId: String,
+        ratingKey: String,
+    ): String? = null
 
     /**
      * Opens a live [MediaServerAdapter] and optional [MediaServerNotificationSource] bound to
@@ -143,4 +226,8 @@ interface MediaServerProvider {
         record: MediaServerRecord,
         plainSecret: String?,
     ): CredentialRevocationResult = CredentialRevocationResult(revoked = false, notice = null)
+
+    companion object {
+        const val DEFAULT_SORT_ORDER = 100
+    }
 }

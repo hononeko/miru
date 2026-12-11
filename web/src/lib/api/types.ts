@@ -161,6 +161,7 @@ export type TracearrServerImportReport = Schemas['TracearrServerImportReport'];
 export type TracearrImportReport = Schemas['TracearrImportReport'];
 export type TracearrImportJobResponse = Schemas['TracearrImportJobResponse'];
 
+export type MediaServerCapabilitiesDto = Schemas['MediaServerCapabilitiesDto'];
 export type MediaServerSummaryDto = Schemas['MediaServerSummaryDto'];
 export type MediaServersResponse = Schemas['MediaServersResponse'];
 export type ServerDataSummaryDto = Schemas['ServerDataSummaryDto'];

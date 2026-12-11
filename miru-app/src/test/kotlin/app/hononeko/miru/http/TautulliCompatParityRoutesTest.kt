@@ -127,6 +127,11 @@ private class FakeHealthPlexAdapter(
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         MiruError.NotFound("media", ratingKey).left()
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

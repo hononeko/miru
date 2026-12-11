@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -29,6 +30,7 @@ class MediaSectionAccessChecker(
     private val cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
     maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
     private val isCacheActive: () -> Boolean = { true },
+    private val userRepository: UserRepository? = null,
 ) {
     constructor(
         libraryRepository: LibraryRepository?,
@@ -37,6 +39,7 @@ class MediaSectionAccessChecker(
         cacheTtlMs: Long = DEFAULT_CACHE_TTL_MS,
         maxCacheEntries: Int = DEFAULT_MAX_CACHE_ENTRIES,
         isCacheActive: () -> Boolean = { true },
+        userRepository: UserRepository? = null,
     ) : this(
         libraryRepository = libraryRepository,
         adapterResolver = ServerAdapterResolver.single(adapter),
@@ -44,6 +47,7 @@ class MediaSectionAccessChecker(
         cacheTtlMs = cacheTtlMs,
         maxCacheEntries = maxCacheEntries,
         isCacheActive = isCacheActive,
+        userRepository = userRepository,
     )
 
     private data class CachedEntry<T>(
@@ -127,7 +131,7 @@ class MediaSectionAccessChecker(
             val accessKey = principal.linkedMediaUserIds.toSet()
             val access =
                 getCached(accessCache, accessKey, nowMs)?.value
-                    ?: repo.findAccessibleLibrariesForMediaUsers(accessKey).bind().also {
+                    ?: resolveEffectiveAccess(repo, accessKey).bind().also {
                         putCached(accessCache, accessKey, it, nowMs)
                     }
             ensure(access.allLibrariesServerIds.isNotEmpty() || access.allowedSections.isNotEmpty()) {
@@ -167,6 +171,11 @@ class MediaSectionAccessChecker(
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
             if (normalizedServerId != null && !access.hasAnyAccessToServer(normalizedServerId)) {
                 raise(forbiddenError(ratingKey))
+            }
+            if (normalizedServerId != null &&
+                !adapterResolver.capabilitiesForServer(normalizedServerId).supportsLibraryAccess
+            ) {
+                return@either
             }
 
             val nowMs = clock()
@@ -246,6 +255,12 @@ class MediaSectionAccessChecker(
             for ((candidateServerId, candidateAdapter) in candidates) {
                 val normalizedCandidateId = candidateServerId?.trim()?.takeIf { it.isNotEmpty() }
                 if (normalizedCandidateId != null && !access.hasAnyAccessToServer(normalizedCandidateId)) {
+                    continue
+                }
+                if (!candidateAdapter.capabilities.supportsLibraryAccess) {
+                    if (normalizedCandidateId == null || normalizedCandidateId in access.allLibrariesServerIds) {
+                        return@either true
+                    }
                     continue
                 }
                 val fetched =
@@ -377,6 +392,47 @@ class MediaSectionAccessChecker(
                 access.allLibrariesServerIds.isNotEmpty() ||
                     access.allowedSections.any { it.second == normalized }
             }
+        }
+
+    private suspend fun resolveEffectiveAccess(
+        repo: LibraryRepository,
+        mediaUserIds: Set<String>,
+    ): Either<MiruError, ResolvedLibraryAccess> =
+        either {
+            val baseAccess = repo.findAccessibleLibrariesForMediaUsers(mediaUserIds).bind()
+            val unrestrictedServerIds = resolveUnrestrictedServerIds(mediaUserIds).bind()
+            if (unrestrictedServerIds.isEmpty()) {
+                baseAccess
+            } else {
+                baseAccess.copy(allLibrariesServerIds = baseAccess.allLibrariesServerIds + unrestrictedServerIds)
+            }
+        }
+
+    private suspend fun resolveUnrestrictedServerIds(
+        mediaUserIds: Set<String>,
+    ): Either<MiruError, Set<String>> =
+        either {
+            val candidateServerIds =
+                if (userRepository != null) {
+                    userRepository
+                        .findByIds(mediaUserIds)
+                        .bind()
+                        .filterNot { it.isDeactivated }
+                        .mapTo(linkedSetOf()) { it.serverId }
+                } else {
+                    adapterResolver
+                        .activeServerAdapters()
+                        .mapNotNullTo(linkedSetOf()) { (sid, adapter) ->
+                            sid?.trim()?.takeIf { it.isNotEmpty() && !adapter.capabilities.supportsLibraryAccess }
+                        }
+                }
+            val unrestricted = linkedSetOf<String>()
+            for (serverId in candidateServerIds) {
+                if (!adapterResolver.capabilitiesForServer(serverId).supportsLibraryAccess) {
+                    unrestricted += serverId
+                }
+            }
+            unrestricted
         }
 
     private fun forbiddenError(ratingKey: String): MiruError.Forbidden =

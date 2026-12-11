@@ -22,6 +22,9 @@ data class ArtworkFetchOptions(
 interface MediaServerAdapter {
     val serverType: String
 
+    val capabilities: MediaServerCapabilities
+        get() = MediaServerCapabilities.FULL
+
     suspend fun checkHealth(): Either<MiruError, ServerIdentity>
 
     suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>>
@@ -107,10 +110,15 @@ interface MediaServerAdapter {
             ),
         )
 
+    /**
+     * Returns the upstream relative path used to fetch poster (`isBackdrop = false`) or backdrop
+     * (`isBackdrop = true`) artwork for [ratingKey], or `null` when this adapter cannot derive a
+     * direct artwork path.
+     */
     fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
-    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
+    ): String?
 
     suspend fun terminateSession(
         sessionId: String,

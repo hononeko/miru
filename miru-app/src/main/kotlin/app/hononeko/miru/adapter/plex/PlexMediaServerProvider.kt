@@ -1,7 +1,10 @@
 package app.hononeko.miru.adapter.plex
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
@@ -16,6 +19,7 @@ import io.ktor.client.engine.HttpClientEngine
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.flow.emptyFlow
 import org.slf4j.LoggerFactory
+import java.net.URI
 
 private val plexProviderLogger = LoggerFactory.getLogger("app.hononeko.miru.adapter.plex.PlexMediaServerProvider")
 
@@ -49,6 +53,26 @@ class PlexMediaServerProvider(
 ) : MediaServerProvider {
     override val serverType: String = PROVIDER_NAME
     override val displayName: String = DISPLAY_NAME
+    override val capabilities: MediaServerCapabilities = CAPABILITIES
+    override val sortOrder: Int = SORT_ORDER
+
+    override fun buildMediaItemUrl(
+        externalUrl: String,
+        machineId: String,
+        ratingKey: String,
+    ): String? {
+        val trimmedMachineId = machineId.trim()
+        if (trimmedMachineId.isEmpty()) return null
+        val host = runCatching { URI(externalUrl).host }.getOrNull()
+        val encodedMachineId = MediaServerExternalUrl.encodeComponent(trimmedMachineId)
+        val encodedRatingKey = MediaServerExternalUrl.encodeComponent(ratingKey)
+        val detailsSuffix = "server/$encodedMachineId/details?key=%2Flibrary%2Fmetadata%2F$encodedRatingKey"
+        return if (host.equals("app.plex.tv", ignoreCase = true)) {
+            "https://app.plex.tv/desktop/#!/$detailsSuffix"
+        } else {
+            "$externalUrl/web/index.html#!/$detailsSuffix"
+        }
+    }
 
     override fun openConnection(
         config: ServerInstanceConnectionConfig,
@@ -123,8 +147,10 @@ class PlexMediaServerProvider(
         )
 
     companion object {
-        const val PROVIDER_NAME = "plex"
+        const val PROVIDER_NAME = MediaServerProviderCatalog.PLEX
         const val DISPLAY_NAME = "Plex"
+        const val SORT_ORDER = 0
+        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

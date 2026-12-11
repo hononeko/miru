@@ -144,6 +144,11 @@ private class FakeUserAdapter(
         itemType: LibraryItemType?,
     ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, 0, emptyList()).right()
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

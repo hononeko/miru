@@ -1,27 +1,39 @@
 package app.hononeko.miru.adapter
 
 import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerAdapter
+import app.hononeko.miru.adapter.jellyfin.JellyfinMediaServerProvider
 import app.hononeko.miru.adapter.jellyfin.createJellyfinHttpClient
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
+import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
 import app.hononeko.miru.adapter.silo.SiloConfig
 import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
+import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
 import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.config.JellyfinConfig
 import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import arrow.core.Either
+import arrow.core.left
+import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.HttpClient
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.MockRequestHandleScope
 import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.HttpRequestData
 import io.ktor.client.request.HttpResponseData
+import io.ktor.client.request.get
+import io.ktor.client.request.header
+import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpMethod
@@ -370,6 +382,83 @@ class MediaServerAdapterContractTest :
         include(MediaServerAdapterContractSpec.tests("Plex", PlexContractHarness))
         include(MediaServerAdapterContractSpec.tests("Jellyfin", JellyfinContractHarness))
         include(MediaServerAdapterContractSpec.tests("Silo", SiloContractHarness))
+        include(MediaServerAdapterContractSpec.tests("CapabilityRestrictedLiveTv", CapabilityRestrictedLiveTvHarness))
+
+        test("built-in providers expose capabilities, sort order, catalog parity, and deep-link URLs") {
+            val plex = PlexMediaServerProvider()
+            val jellyfin = JellyfinMediaServerProvider()
+            val silo = SiloMediaServerProvider()
+            val providers = listOf(plex, jellyfin, silo)
+
+            providers.map { it.serverType }.toSet() shouldBe MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES
+            providers.sortedBy { it.sortOrder }.map { it.serverType } shouldBe listOf("plex", "jellyfin", "silo")
+            providers.forEach { provider ->
+                provider.capabilities shouldBe MediaServerCapabilities.FULL
+            }
+
+            fun serverRecord(
+                type: String,
+                machineId: String,
+                externalUrl: String?,
+            ) = MediaServerRecord(
+                id = "srv-$type",
+                name = type,
+                serverType = type,
+                machineId = machineId,
+                baseUrl = "http://internal:8080",
+                externalUrl = externalUrl,
+                createdAtMs = 1_000L,
+                updatedAtMs = 1_000L,
+            )
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("plex", "mach-plex-1", "https://plex.example.com/"),
+                "12345",
+                plex,
+            ) shouldBe "https://plex.example.com/web/index.html#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("plex", "mach-plex-1", "https://plex.example.com/plex"),
+                "12345",
+                plex,
+            ) shouldBe "https://plex.example.com/plex/web/index.html#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("PLEX", "mach-plex-1", "https://APP.PLEX.TV"),
+                "12345",
+                plex,
+            ) shouldBe "https://app.plex.tv/desktop/#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("plex", "   ", "https://plex.example.com"),
+                "12345",
+                plex,
+            ).shouldBeNull()
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("jellyfin", "jf-mach-1", "https://media.example.com/jellyfin"),
+                "item 1",
+                jellyfin,
+            ) shouldBe "https://media.example.com/jellyfin/web/#/details?id=item%201&serverId=jf-mach-1"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("JELLYFIN", "   ", "https://jf.example.com/"),
+                "abc123",
+                jellyfin,
+            ) shouldBe "https://jf.example.com/web/#/details?id=abc123"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("silo", "silo-mach-1", "https://silo.example.com/"),
+                "movie-tmdb-438631",
+                silo,
+            ) shouldBe "https://silo.example.com/item/movie-tmdb-438631"
+
+            MediaServerExternalUrl.buildMediaItemUrl(
+                serverRecord("SILO", "silo-mach-1", "https://media.example.com/silo"),
+                "movie:heat 1995",
+                silo,
+            ) shouldBe "https://media.example.com/silo/item/movie%3Aheat%201995"
+        }
 
         test("DelegatingMediaServerAdapter forwards fetchRecentLibraryItems and fetchMediaChildren to its active delegate") {
             val (plexDelegate, recorded) = PlexContractHarness.createHealthyAdapter()
@@ -1061,3 +1150,174 @@ private val SILO_CONTRACT_SHOW_JSON =
       "library_ids": ["silo-shows"]
     }
     """.trimIndent()
+
+private const val LIVETV_CONTRACT_URL = "http://livetv.contract.local:9191"
+private const val LIVETV_CONTRACT_TOKEN = "livetv-secret-token-555"
+
+private val LIVE_TV_ONLY_CAPABILITIES =
+    MediaServerCapabilities(
+        supportsLibraries = false,
+        supportsLibraryAccess = false,
+        supportsUserRoster = false,
+        supportsTermination = false,
+        supportsRealtime = false,
+        supportsDeepLinks = false,
+        supportedMediaTypes = setOf(MediaType.LIVE_TV),
+    )
+
+private class SyntheticLiveTvAdapter(
+    private val httpClient: HttpClient,
+) : MediaServerAdapter {
+    override val serverType: String = "livetv"
+    override val capabilities: MediaServerCapabilities = LIVE_TV_ONLY_CAPABILITIES
+
+    override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
+        executeGet("/api/health") { body ->
+            if (!body.contains("livetv-mid")) {
+                MiruError.UpstreamUnavailable(serverType, "Malformed health response").left()
+            } else {
+                ServerIdentity(
+                    machineIdentifier = "livetv-mid",
+                    friendlyName = "Contract LiveTV",
+                    version = "1.0.0",
+                    platform = "Linux",
+                ).right()
+            }
+        }
+
+    override suspend fun fetchActiveSessions(): Either<MiruError, List<ActiveStreamSnapshot>> =
+        executeGet("/api/streams") { body ->
+            when {
+                body.contains("empty") -> emptyList<ActiveStreamSnapshot>().right()
+                body.contains("Evening News") ->
+                    listOf(
+                        ActiveStreamSnapshot(
+                            sessionId = "ltv-1",
+                            sessionKey = "ltv-1",
+                            state = PlaybackState.PLAYING,
+                            viewOffsetMs = 30_000L,
+                            media = StreamMedia(ratingKey = "ch-4", mediaType = MediaType.LIVE_TV, title = "Evening News"),
+                            user = StreamUser(externalId = "guest", username = "guest"),
+                            player =
+                                StreamPlayer(
+                                    machineIdentifier = "p-tv",
+                                    product = "TiviMate",
+                                    location = StreamLocation.LAN,
+                                    isLocal = true,
+                                ),
+                            technical = StreamTechnicalInfo(decision = StreamDecision.DIRECT_PLAY),
+                        ),
+                    ).right()
+                else -> MiruError.UpstreamUnavailable(serverType, "Malformed stream payload").left()
+            }
+        }
+
+    override suspend fun fetchUsers(): Either<MiruError, List<MediaUser>> = emptyList<MediaUser>().right()
+
+    override suspend fun fetchLibrarySections(): Either<MiruError, List<LibrarySectionInfo>> =
+        emptyList<LibrarySectionInfo>().right()
+
+    override suspend fun fetchLibraryCount(
+        sectionKey: String,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, Int> = 0.right()
+
+    override suspend fun fetchLibraryItems(
+        sectionKey: String,
+        start: Int,
+        size: Int,
+        itemType: LibraryItemType?,
+    ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(0, start, emptyList()).right()
+
+    override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
+        MiruError.UpstreamUnavailable(serverType, "Media details unsupported").left()
+
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
+    override suspend fun fetchArtwork(
+        path: String,
+        width: Int?,
+        height: Int?,
+    ): Either<MiruError, ArtworkData> = MiruError.NotFound("Artwork", path).left()
+
+    override suspend fun terminateSession(
+        sessionId: String,
+        reason: String,
+    ): Either<MiruError, Unit> = MiruError.Conflict("LiveTV server does not support stream termination").left()
+
+    private suspend fun <T> executeGet(
+        path: String,
+        parse: (String) -> Either<MiruError, T>,
+    ): Either<MiruError, T> =
+        Either
+            .catch {
+                val resp =
+                    httpClient.get("$LIVETV_CONTRACT_URL$path") {
+                        header(HttpHeaders.Authorization, "Bearer $LIVETV_CONTRACT_TOKEN")
+                    }
+                resp.status to resp.bodyAsText()
+            }.fold(
+                ifLeft = { ex ->
+                    val sanitized = (ex.message ?: ex::class.simpleName.orEmpty()).replace(LIVETV_CONTRACT_TOKEN, "***")
+                    MiruError.UpstreamUnavailable(serverType, sanitized).left()
+                },
+                ifRight = { (status, body) ->
+                    when (status) {
+                        HttpStatusCode.Unauthorized, HttpStatusCode.Forbidden ->
+                            MiruError.UpstreamAuthError(serverType, "Auth failed").left()
+                        HttpStatusCode.OK -> parse(body)
+                        else -> MiruError.UpstreamUnavailable(serverType, "HTTP ${status.value}").left()
+                    }
+                },
+            )
+}
+
+private object CapabilityRestrictedLiveTvHarness : MediaServerAdapterContractSpec.Harness {
+    override val expectedServerType = "livetv"
+    override val secretToken = LIVETV_CONTRACT_TOKEN
+    override val moviesSectionKey = ""
+    override val showsSectionKey = ""
+    override val movieRatingKey = ""
+    override val episodeRatingKey = ""
+    override val seasonRatingKey = ""
+    override val showRatingKey = ""
+    override val terminateSessionId = "ltv-1"
+    override val expectedCapabilities: MediaServerCapabilities = LIVE_TV_ONLY_CAPABILITIES
+
+    override fun assertAuthHeader(request: HttpRequestData) {
+        request.headers[HttpHeaders.Authorization] shouldBe "Bearer $LIVETV_CONTRACT_TOKEN"
+    }
+
+    override fun assertRecentItemsQueryParams(request: HttpRequestData) = Unit
+
+    override fun createHealthyAdapter(): Pair<MediaServerAdapter, () -> List<HttpRequestData>> {
+        val recorded = mutableListOf<HttpRequestData>()
+        val engine =
+            MockEngine { req ->
+                recorded += req
+                when (req.url.encodedPath) {
+                    "/api/health" -> respondJson("""{"id":"livetv-mid"}""")
+                    "/api/streams" -> respondJson("""{"streams":[{"title":"Evening News"}]}""")
+                    else -> respond("", HttpStatusCode.NotFound)
+                }
+            }
+        return SyntheticLiveTvAdapter(HttpClient(engine)) to { recorded.toList() }
+    }
+
+    override fun createEmptySessionsAdapter(): MediaServerAdapter =
+        SyntheticLiveTvAdapter(HttpClient(MockEngine { respondJson("""{"empty":true}""") }))
+
+    override fun createMissingParentDetailsAdapter(): MediaServerAdapter = createHealthyAdapter().first
+
+    override fun createStatusErrorAdapter(status: HttpStatusCode): MediaServerAdapter =
+        SyntheticLiveTvAdapter(HttpClient(MockEngine { respond("", status) }))
+
+    override fun createMalformedJsonAdapter(): MediaServerAdapter =
+        SyntheticLiveTvAdapter(HttpClient(MockEngine { respondJson("{not-valid") }))
+
+    override fun createIoErrorAdapter(messageWithSecret: String): MediaServerAdapter =
+        SyntheticLiveTvAdapter(HttpClient(MockEngine { throw IOException(messageWithSecret) }))
+}

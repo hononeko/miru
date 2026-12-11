@@ -1,7 +1,6 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.MediaItemDetails
-import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.domain.PlayerPlatformNormalizer
 import app.hononeko.miru.adapter.SeasonDetailsInfo
@@ -253,12 +252,13 @@ fun MediaItemDetails.toResponse(
     seriesPlaySummary: MediaPlaySummary? = null,
     recentPlays: List<MediaRecentPlayDto> = emptyList(),
     server: MediaServerRecord? = null,
+    externalUrl: String? = null,
 ): MediaDetailsResponse =
     MediaDetailsResponse(
         serverId = server?.id,
         serverName = server?.name?.normalizedDisplayName(),
         serverType = server?.serverType?.lowercase(),
-        externalUrl = MediaServerExternalUrl.buildMediaItemUrl(server, ratingKey),
+        externalUrl = externalUrl,
         ratingKey = ratingKey,
         mediaType = mediaType.name.lowercase(),
         title = title,
@@ -300,6 +300,7 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
                 server = server,
+                externalUrl = externalUrl,
             )
 
         is MediaDetailsResult.Archived ->

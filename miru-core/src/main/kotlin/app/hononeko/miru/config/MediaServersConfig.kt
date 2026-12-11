@@ -1,6 +1,7 @@
 package app.hononeko.miru.config
 
 import app.hononeko.miru.adapter.MediaServerExternalUrl
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import java.util.Locale
 
@@ -13,7 +14,6 @@ private const val ASCII_DEL = 0x7F
 private const val UPGRADE_GUIDE_REF = "See docs/upgrading/2.0.md"
 
 private val VALID_SERVER_KEY_REGEX = Regex("^[A-Z0-9]+(?:_[A-Z0-9]+)*$")
-private val SUPPORTED_SERVER_TYPES = setOf("plex", "jellyfin", "silo")
 
 private enum class DeclaredServerField(
     val suffix: String,
@@ -115,6 +115,7 @@ internal fun parseMediaServersConfig(
     get: (String, String, String?) -> String?,
     isValidHttpUrl: (String) -> Boolean,
     errors: MutableMap<String, String>,
+    supportedServerTypes: Set<String> = MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES,
 ): MediaServersConfig {
     rejectRemovedV1ServerEnvVars(env, errors)
 
@@ -161,7 +162,7 @@ internal fun parseMediaServersConfig(
     }
 
     val effectiveMaxServers = maxServers ?: MediaServersConfig.DEFAULT_MAX_SERVERS
-    val declaredServers = parseDeclaredServers(env, isValidHttpUrl, errors)
+    val declaredServers = parseDeclaredServers(env, isValidHttpUrl, supportedServerTypes, errors)
     if (declaredServers.size > effectiveMaxServers) {
         errors["MIRU_MAX_MEDIA_SERVERS"] =
             "declared ${declaredServers.size} MEDIA_SERVER_* server(s), which exceeds MIRU_MAX_MEDIA_SERVERS ($effectiveMaxServers)"
@@ -192,6 +193,7 @@ private fun rejectRemovedV1ServerEnvVars(
 private fun parseDeclaredServers(
     env: Map<String, String>,
     isValidHttpUrl: (String) -> Boolean,
+    supportedServerTypes: Set<String>,
     errors: MutableMap<String, String>,
 ): List<DeclaredMediaServerConfig> {
     val fieldsByKey = linkedMapOf<String, MutableMap<DeclaredServerField, String>>()
@@ -218,8 +220,18 @@ private fun parseDeclaredServers(
     val seenTypeUrls = linkedMapOf<Pair<String, String>, String>()
     val parsedServers = mutableListOf<DeclaredMediaServerConfig>()
 
+    val normalizedSupportedTypes = supportedServerTypes.mapTo(linkedSetOf()) { it.trim().lowercase(Locale.ROOT) }
     for ((serverKey, fields) in fieldsByKey) {
-        val parsed = parseSingleDeclaredServer(serverKey, fields, isValidHttpUrl, seenSlugs, seenTypeUrls, errors)
+        val parsed =
+            parseSingleDeclaredServer(
+                serverKey = serverKey,
+                fields = fields,
+                isValidHttpUrl = isValidHttpUrl,
+                supportedServerTypes = normalizedSupportedTypes,
+                seenSlugs = seenSlugs,
+                seenTypeUrls = seenTypeUrls,
+                errors = errors,
+            )
         if (parsed != null) {
             parsedServers += parsed
         }
@@ -233,6 +245,7 @@ private fun parseSingleDeclaredServer(
     serverKey: String,
     fields: Map<DeclaredServerField, String>,
     isValidHttpUrl: (String) -> Boolean,
+    supportedServerTypes: Set<String>,
     seenSlugs: MutableMap<String, String>,
     seenTypeUrls: MutableMap<Pair<String, String>, String>,
     errors: MutableMap<String, String>,
@@ -241,9 +254,9 @@ private fun parseSingleDeclaredServer(
 
     var valid = true
     val rawType = fields[DeclaredServerField.TYPE]?.trim()?.lowercase(Locale.ROOT).orEmpty()
-    if (rawType !in SUPPORTED_SERVER_TYPES) {
+    if (rawType !in supportedServerTypes) {
         errors[varName(DeclaredServerField.TYPE)] =
-            "is required and must be one of: ${SUPPORTED_SERVER_TYPES.joinToString(", ")}"
+            "is required and must be one of: ${supportedServerTypes.joinToString(", ")}"
         valid = false
     }
 

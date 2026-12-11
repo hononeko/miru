@@ -191,6 +191,11 @@ private class VirtualTimeResilienceAdapter(
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,
@@ -312,6 +317,11 @@ private class ResiliencePlexAdapter(
     ): Either<MiruError, LibraryItemsPage> = LibraryItemsPage(totalSize = 0, offset = start, items = emptyList()).right()
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
+
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
 
     override suspend fun fetchArtwork(
         path: String,

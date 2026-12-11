@@ -477,6 +477,11 @@ class MiruMetricsServiceTest :
                         override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
                             MediaItemDetails("1", MediaType.MOVIE, "Film").right()
 
+                        override fun mediaArtworkPath(
+                            ratingKey: String,
+                            isBackdrop: Boolean,
+                        ): String? = null
+
                         override suspend fun fetchArtwork(
                             path: String,
                             width: Int?,

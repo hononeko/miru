@@ -17,8 +17,12 @@ import java.util.concurrent.atomic.AtomicReference
 class DelegatingMediaServerAdapter(
     initialDelegate: MediaServerAdapter? = null,
     override val serverType: String = DEFAULT_SERVER_TYPE,
+    private val defaultCapabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
 ) : MediaServerAdapter {
     private val delegateRef = AtomicReference<MediaServerAdapter?>(initialDelegate)
+
+    override val capabilities: MediaServerCapabilities
+        get() = delegateRef.get()?.capabilities ?: defaultCapabilities
     private val _events =
         MutableSharedFlow<MediaServerEvent>(
             extraBufferCapacity = EVENT_BUFFER_CAPACITY,
@@ -90,7 +94,7 @@ class DelegatingMediaServerAdapter(
     override fun mediaArtworkPath(
         ratingKey: String,
         isBackdrop: Boolean,
-    ): String = delegateRef.get()?.mediaArtworkPath(ratingKey, isBackdrop) ?: super.mediaArtworkPath(ratingKey, isBackdrop)
+    ): String? = delegateRef.get()?.mediaArtworkPath(ratingKey, isBackdrop)
 
     override suspend fun fetchArtwork(
         path: String,

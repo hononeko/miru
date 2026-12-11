@@ -1,6 +1,7 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.service.AdminServerStatus
 import app.hononeko.miru.service.AdminServersListResult
 import app.hononeko.miru.service.ConnectMediaServerCommand
@@ -13,6 +14,17 @@ import app.hononeko.miru.service.ServerDataSummary
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class MediaServerCapabilitiesDto(
+    val supportsLibraries: Boolean = true,
+    val supportsLibraryAccess: Boolean = true,
+    val supportsUserRoster: Boolean = true,
+    val supportsTermination: Boolean = true,
+    val supportsRealtime: Boolean = true,
+    val supportsDeepLinks: Boolean = true,
+    val supportedMediaTypes: List<String> = emptyList(),
+)
+
+@Serializable
 data class MediaServerSummaryDto(
     val id: String,
     val slug: String? = null,
@@ -23,6 +35,7 @@ data class MediaServerSummaryDto(
     val websocketEnabled: Boolean,
     val websocketState: String,
     val externalUrl: String? = null,
+    val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
 )
 
 @Serializable
@@ -60,6 +73,7 @@ data class AdminServerStatusDto(
     val canRemove: Boolean = false,
     val dataSummary: ServerDataSummaryDto? = null,
     val tautulliBasePath: String? = null,
+    val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
 )
 
 @Serializable
@@ -126,6 +140,17 @@ data class RemoveServerResponse(
     val deletedLibraries: Long,
 )
 
+fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
+    MediaServerCapabilitiesDto(
+        supportsLibraries = supportsLibraries,
+        supportsLibraryAccess = supportsLibraryAccess,
+        supportsUserRoster = supportsUserRoster,
+        supportsTermination = supportsTermination,
+        supportsRealtime = supportsRealtime,
+        supportsDeepLinks = supportsDeepLinks,
+        supportedMediaTypes = supportedMediaTypes.sortedBy { it.ordinal }.map { it.name.lowercase() },
+    )
+
 fun MediaServerSummary.toDto(): MediaServerSummaryDto =
     MediaServerSummaryDto(
         id = id,
@@ -137,6 +162,7 @@ fun MediaServerSummary.toDto(): MediaServerSummaryDto =
         websocketEnabled = websocketEnabled,
         websocketState = websocketState,
         externalUrl = externalUrl,
+        capabilities = capabilities.toDto(),
     )
 
 fun MediaServersListResult.toResponse(): MediaServersResponse =
@@ -172,6 +198,7 @@ fun AdminServerStatus.toDto(): AdminServerStatusDto =
         canRemove = canRemove,
         dataSummary = dataSummary?.toDto(),
         tautulliBasePath = tautulliBasePath,
+        capabilities = capabilities.toDto(),
     )
 
 fun AdminServersListResult.toResponse(): AdminServersResponse =

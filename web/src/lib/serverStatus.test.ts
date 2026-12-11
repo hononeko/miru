@@ -58,4 +58,27 @@ describe('getServerStatus', () => {
 			expect(status.textClass).toMatch(/^text-/);
 		}
 	});
+
+	it('treats reachable polling-only providers (supportsRealtime=false) as healthy polling without flagging WebSocket disconnect', () => {
+		const pollingOnlyCaps = {
+			supportsLibraries: false,
+			supportsLibraryAccess: false,
+			supportsUserRoster: false,
+			supportsTermination: false,
+			supportsRealtime: false,
+			supportsDeepLinks: false,
+			supportedMediaTypes: ['live_tv'] as const
+		};
+		const status = getServerStatus({
+			reachable: true,
+			websocketEnabled: true,
+			websocketState: 'BACKOFF',
+			capabilities: { ...pollingOnlyCaps, supportedMediaTypes: ['live_tv'] }
+		});
+		expect(status.kind).toBe('polling');
+		expect(status.label).toBe('Polling');
+		expect(status.tone).toBe('direct-stream');
+		expect(status.description).toContain('does not support real-time updates');
+		expect(status.description).not.toContain('WebSocket is off');
+	});
 });

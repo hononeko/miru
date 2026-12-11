@@ -106,6 +106,7 @@ private fun mockArtworkAdapter(
 ): MediaServerAdapter {
     val adapter = mockk<MediaServerAdapter>(relaxed = true)
     every { adapter.serverType } returns type
+    every { adapter.capabilities } returns MediaServerCapabilities.FULL
     every { adapter.mediaArtworkPath(any(), any()) } answers {
         val key = firstArg<String>()
         if (thumbPathPrefix == "plex") "/library/metadata/$key/thumb" else "/Items/$key/Images/Primary"

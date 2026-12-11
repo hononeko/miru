@@ -198,6 +198,7 @@
 	const playerLabel = $derived(
 		[stream.player.name || stream.player.product, stream.player.platform].filter(Boolean).join(' · ')
 	);
+	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
 
 	function openMedia() {
 		const sid = stream.serverId?.trim();
@@ -424,7 +425,7 @@
 					{/if}
 				</span>
 			</div>
-			{#if authStore.isAdmin && onTerminate}
+			{#if authStore.isAdmin && onTerminate && canTerminate}
 				<Button
 					variant="destructive"
 					size="sm"

@@ -58,57 +58,21 @@ object MediaServerExternalUrl {
     fun buildMediaItemUrl(
         server: MediaServerRecord?,
         ratingKey: String,
+        provider: MediaServerProvider?,
     ): String? {
-        val normalizedExternalUrl = validate(server?.externalUrl).getOrNull() ?: return null
+        if (server == null || provider == null || !provider.capabilities.supportsDeepLinks) return null
+        val normalizedExternalUrl = validate(server.externalUrl).getOrNull() ?: return null
         val trimmedRatingKey = ratingKey.trim()
         if (trimmedRatingKey.isEmpty()) return null
 
-        return when (server?.serverType?.lowercase()) {
-            "jellyfin" -> buildJellyfinItemUrl(normalizedExternalUrl, server.machineId, trimmedRatingKey)
-            "plex" -> buildPlexItemUrl(normalizedExternalUrl, server.machineId, trimmedRatingKey)
-            "silo" -> buildSiloItemUrl(normalizedExternalUrl, trimmedRatingKey)
-            else -> null
-        }
+        return provider.buildMediaItemUrl(
+            externalUrl = normalizedExternalUrl,
+            machineId = server.machineId,
+            ratingKey = trimmedRatingKey,
+        )
     }
 
-    private fun buildSiloItemUrl(
-        externalUrl: String,
-        ratingKey: String,
-    ): String = "$externalUrl/item/${encodeComponent(ratingKey)}"
-
-    private fun buildJellyfinItemUrl(
-        externalUrl: String,
-        machineId: String,
-        ratingKey: String,
-    ): String {
-        val base = "$externalUrl/web/#/details?id=${encodeComponent(ratingKey)}"
-        val trimmedMachineId = machineId.trim()
-        return if (trimmedMachineId.isNotEmpty()) {
-            "$base&serverId=${encodeComponent(trimmedMachineId)}"
-        } else {
-            base
-        }
-    }
-
-    private fun buildPlexItemUrl(
-        externalUrl: String,
-        machineId: String,
-        ratingKey: String,
-    ): String? {
-        val trimmedMachineId = machineId.trim()
-        if (trimmedMachineId.isEmpty()) return null
-        val host = runCatching { URI(externalUrl).host }.getOrNull()
-        val encodedMachineId = encodeComponent(trimmedMachineId)
-        val encodedRatingKey = encodeComponent(ratingKey)
-        val detailsSuffix = "server/$encodedMachineId/details?key=%2Flibrary%2Fmetadata%2F$encodedRatingKey"
-        return if (host.equals("app.plex.tv", ignoreCase = true)) {
-            "https://app.plex.tv/desktop/#!/$detailsSuffix"
-        } else {
-            "$externalUrl/web/index.html#!/$detailsSuffix"
-        }
-    }
-
-    private fun encodeComponent(value: String): String =
+    fun encodeComponent(value: String): String =
         URLEncoder.encode(value, StandardCharsets.UTF_8).replace("+", "%20")
 
     private fun validationError(reason: String): MiruError.ValidationError =

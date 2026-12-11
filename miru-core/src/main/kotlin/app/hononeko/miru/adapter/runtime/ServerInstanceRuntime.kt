@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerNotificationSource
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
@@ -267,7 +268,12 @@ class ServerInstanceRuntime(
 
     override val serverType: String = provider.serverType
     override val displayName: String = provider.displayName
-    override val adapter: DelegatingMediaServerAdapter = DelegatingMediaServerAdapter(serverType = provider.serverType)
+    override val capabilities: MediaServerCapabilities = provider.capabilities
+    override val adapter: DelegatingMediaServerAdapter =
+        DelegatingMediaServerAdapter(
+            serverType = provider.serverType,
+            defaultCapabilities = provider.capabilities,
+        )
 
     private val _reconcileHealth =
         MutableSharedFlow<ReconcileHealthSignal>(
@@ -319,7 +325,7 @@ class ServerInstanceRuntime(
     private var activePollIntervalSeconds: Int = options.pollIntervalSeconds
 
     @Volatile
-    private var activeWebsocketEnabled: Boolean = options.websocketEnabled
+    private var activeWebsocketEnabled: Boolean = options.websocketEnabled && provider.capabilities.supportsRealtime
 
     private val reachabilityTracker = ServerReachabilityTracker()
 
@@ -375,15 +381,17 @@ class ServerInstanceRuntime(
         libraryStatsCollector: LibraryStatsCollector?,
         userSyncService: MediaUserSyncService?,
     ) {
+        val effectiveCollector = if (capabilities.supportsLibraries) libraryStatsCollector else null
+        val effectiveUserSync = if (capabilities.supportsUserRoster) userSyncService else null
         val shouldStart =
             synchronized(lifecycleLock) {
-                _libraryStatsCollector = libraryStatsCollector
-                _userSyncService = userSyncService
+                _libraryStatsCollector = effectiveCollector
+                _userSyncService = effectiveUserSync
                 started
             }
         if (shouldStart) {
-            libraryStatsCollector?.start()
-            userSyncService?.start()
+            effectiveCollector?.start()
+            effectiveUserSync?.start()
         }
     }
 
@@ -605,7 +613,7 @@ class ServerInstanceRuntime(
         reachabilityTracker.reset()
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
         activePollIntervalSeconds = options.pollIntervalSeconds
-        activeWebsocketEnabled = options.websocketEnabled
+        activeWebsocketEnabled = options.websocketEnabled && capabilities.supportsRealtime
         _websocketConnected.value = false
     }
 
@@ -670,18 +678,19 @@ class ServerInstanceRuntime(
         stopActivePipelineLocked()
 
         val normalizedBaseUrl = baseUrl.trim().trimEnd('/')
+        val effectiveWebsocketEnabled = websocketEnabled && capabilities.supportsRealtime
         val connectionConfig =
             ServerInstanceConnectionConfig(
                 baseUrl = normalizedBaseUrl,
                 secret = secret,
                 pollIntervalSeconds = pollIntervalSeconds,
-                websocketEnabled = websocketEnabled,
+                websocketEnabled = effectiveWebsocketEnabled,
                 clientIdentifier = clientIdentifier ?: options.defaultClientIdentifier,
                 requestTimeoutSeconds = options.staticConfig?.requestTimeoutOverrideSeconds ?: options.requestTimeoutSeconds,
             )
         val pipelineScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("$serverType-realtime-$runtimeKey"))
         val connection = provider.openConnection(connectionConfig, pipelineScope)
-        val notificationSource = connection.notificationSource
+        val notificationSource = if (capabilities.supportsRealtime) connection.notificationSource else null
         val wsDisconnectSignals =
             MutableSharedFlow<Unit>(extraBufferCapacity = 1, onBufferOverflow = BufferOverflow.DROP_OLDEST)
         val wsConnectSignals =
@@ -715,7 +724,7 @@ class ServerInstanceRuntime(
         activeMachineId = machineId
         activeCredentialSource = source
         activePollIntervalSeconds = pollIntervalSeconds
-        activeWebsocketEnabled = websocketEnabled
+        activeWebsocketEnabled = effectiveWebsocketEnabled
         cachedServerId = serverId
         reachabilityTracker.reset()
         adapter.setDelegate(connection.adapter)
@@ -738,8 +747,8 @@ class ServerInstanceRuntime(
 
     private fun launchPostReloadSync() {
         val customCallback = onReloadLibrarySync
-        val collector = _libraryStatsCollector
-        val userSync = _userSyncService
+        val collector = if (capabilities.supportsLibraries) _libraryStatsCollector else null
+        val userSync = if (capabilities.supportsUserRoster) _userSyncService else null
         val syncAction: (suspend () -> Unit) =
             customCallback ?: if (collector != null || userSync != null) {
                 {

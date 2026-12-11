@@ -124,6 +124,11 @@ private class StubMultiServerAdapter(
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = detailsLookup(ratingKey)
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

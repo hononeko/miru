@@ -3578,6 +3578,22 @@ export interface components {
             /** Format: int64 */
             totalWatchDurationSec: number;
         };
+        MediaServerCapabilitiesDto: {
+            /** @description True when the server exposes browseable library sections and items. */
+            supportsLibraries: boolean;
+            /** @description True when the server exposes per-user library-section access grants. */
+            supportsLibraryAccess: boolean;
+            /** @description True when the server exposes a syncable user roster. */
+            supportsUserRoster: boolean;
+            /** @description True when Miru can remotely terminate active playback sessions on this server. */
+            supportsTermination: boolean;
+            /** @description True when the server supports push/WebSocket realtime notifications (false for polling-only servers). */
+            supportsRealtime: boolean;
+            /** @description True when the server supports item deep links constructed from externalUrl. */
+            supportsDeepLinks: boolean;
+            /** @description Media types reported by this server provider. */
+            supportedMediaTypes: ("movie" | "episode" | "season" | "show" | "artist" | "album" | "track" | "clip" | "live_tv")[];
+        };
         MediaServerSummaryDto: {
             id: string;
             /** @description Persistent, URL-safe server slug for stable external integrations. */
@@ -3589,6 +3605,7 @@ export interface components {
             websocketEnabled: boolean;
             websocketState: string;
             externalUrl?: string | null;
+            capabilities?: components["schemas"]["MediaServerCapabilitiesDto"];
         };
         MediaServersResponse: {
             servers: components["schemas"]["MediaServerSummaryDto"][];
@@ -3629,6 +3646,7 @@ export interface components {
             dataSummary?: components["schemas"]["ServerDataSummaryDto"] | null;
             /** @description Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise. */
             tautulliBasePath?: string | null;
+            capabilities?: components["schemas"]["MediaServerCapabilitiesDto"];
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];

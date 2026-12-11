@@ -860,4 +860,75 @@ describe('Libraries page', () => {
 		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
 		expect(screen.getByRole('heading', { name: 'Empty Movies' })).toBeTruthy();
 	});
+
+	it('excludes non-library servers from ServerFilterBar and disables Sync Libraries when no connected server supports libraries', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-ltv',
+				name: 'Dispatcharr TV',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: false,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: false,
+					supportedMediaTypes: ['live_tv']
+				}
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({ data: { libraries: [] }, response: new Response(null, { status: 200 }) });
+		}) as never);
+
+		render(LibrariesPage);
+		await screen.findByText('Libraries not supported by connected servers');
+		const syncBtn = screen.getByRole('button', { name: 'Sync Libraries' }) as HTMLButtonElement;
+		expect(syncBtn.disabled).toBe(true);
+		expect(screen.queryByRole('group', { name: 'Filter by media server' })).toBeNull();
+	});
 });

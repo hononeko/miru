@@ -110,6 +110,11 @@ private class FakeAdapter(
 
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> = error("unused")
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

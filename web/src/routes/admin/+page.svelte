@@ -839,6 +839,7 @@
 		tone: 'success' | 'warning' | 'danger' | 'cyan' | 'neutral';
 		label: string;
 	} {
+		if (server.capabilities?.supportsRealtime === false) return { tone: 'neutral', label: 'Polling only' };
 		if (!server.configured) return { tone: 'neutral', label: 'WS off' };
 		if (!server.websocketEnabled) return { tone: 'neutral', label: 'Polling only' };
 		const st = server.websocketState.toUpperCase();
@@ -881,7 +882,11 @@
 			};
 		}
 		const ws = server.websocketState.toUpperCase();
-		if (server.websocketEnabled && (ws === 'CONNECTING' || ws === 'RECONNECTING')) {
+		if (
+			server.capabilities?.supportsRealtime !== false &&
+			server.websocketEnabled &&
+			(ws === 'CONNECTING' || ws === 'RECONNECTING')
+		) {
 			return {
 				label: server.reachable
 					? 'Connecting realtime socket…'
@@ -2344,7 +2349,9 @@
 						? 'e.g. Living Room Plex'
 						: editServerTarget.serverType === 'silo'
 							? 'e.g. Home Silo'
-							: 'e.g. Home Jellyfin'}
+							: editServerTarget.serverType === 'jellyfin'
+								? 'e.g. Home Jellyfin'
+								: 'e.g. Home Media Server'}
 					bind:value={editServerNameInput}
 					aria-invalid={editServerNameValidationError ? 'true' : undefined}
 					class={cn(
@@ -2404,7 +2411,9 @@
 						? 'https://plex.example.com'
 						: editServerTarget.serverType === 'silo'
 							? 'https://silo.example.com'
-							: 'https://jellyfin.example.com'}
+							: editServerTarget.serverType === 'jellyfin'
+								? 'https://jellyfin.example.com'
+								: 'https://media.example.com'}
 					bind:value={editServerExternalUrlInput}
 					class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				/>
@@ -2413,8 +2422,10 @@
 						Browser-reachable URL (e.g. <code class="font-mono">https://plex.example.com</code> or <code class="font-mono">https://app.plex.tv</code>). Leave blank to clear.
 					{:else if editServerTarget.serverType === 'silo'}
 						Browser-reachable URL (e.g. <code class="font-mono">https://silo.example.com</code>). Leave blank to clear.
-					{:else}
+					{:else if editServerTarget.serverType === 'jellyfin'}
 						Browser-reachable URL (e.g. <code class="font-mono">https://jellyfin.example.com</code>). Leave blank to clear.
+					{:else}
+						Browser-reachable URL (e.g. <code class="font-mono">https://media.example.com</code>). Leave blank to clear.
 					{/if}
 				</span>
 			</label>
@@ -2496,8 +2507,10 @@
 						Miru will also revoke its API key on Jellyfin (or show manual cleanup instructions if unreachable).
 					{:else if disconnectTarget.serverType === 'silo'}
 						Stored credentials are deleted from Miru; to revoke the API key on Silo, delete it under Admin → API Keys in Silo.
-					{:else}
+					{:else if disconnectTarget.serverType === 'plex'}
 						Stored credentials are deleted from Miru; to revoke Plex authorization, remove Miru under Settings → Authorized Devices in Plex.
+					{:else}
+						Stored credentials are deleted from Miru.
 					{/if}
 				</li>
 			</ul>

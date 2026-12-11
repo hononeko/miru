@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ReconcileHealthSignal
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.runtime.ManagedMediaServerRuntime
@@ -104,6 +105,14 @@ class MediaServerStatusService(
                 } else {
                     false
                 }
+            val capabilities = runtime.capabilities
+            val effectiveWebsocketEnabled = configured && capabilities.supportsRealtime && runtime.websocketEnabled()
+            val effectiveWebsocketState =
+                if (configured && capabilities.supportsRealtime) {
+                    runtime.connectionState().toStatusLabel()
+                } else {
+                    "DISCONNECTED"
+                }
             summaries +=
                 MediaServerSummary(
                     id = resolvedId ?: runtime.runtimeKey,
@@ -112,9 +121,10 @@ class MediaServerStatusService(
                     serverType = runtime.serverType,
                     configured = configured,
                     reachable = reachable,
-                    websocketEnabled = if (configured) runtime.websocketEnabled() else false,
-                    websocketState = if (configured) runtime.connectionState().toStatusLabel() else "DISCONNECTED",
+                    websocketEnabled = effectiveWebsocketEnabled,
+                    websocketState = effectiveWebsocketState,
                     externalUrl = matchedRecord?.externalUrl,
+                    capabilities = capabilities,
                 )
         }
 
@@ -131,6 +141,7 @@ class MediaServerStatusService(
                         websocketEnabled = false,
                         websocketState = "DISCONNECTED",
                         externalUrl = record.externalUrl,
+                        capabilities = resolveCapabilitiesForType(record.serverType),
                     )
             }
         }
@@ -302,12 +313,18 @@ class MediaServerStatusService(
         dataCounts: Map<String, ServerDataCounts>,
         healthResult: Either<MiruError, ServerIdentity>?,
     ): AdminServerStatus {
+        val capabilities = runtime.capabilities
         val configured = runtime.isConfigured()
         val credentialSource = resolveCredentialSource(runtime, matchedRecord)
         val baseUrl = runtime.currentBaseUrl() ?: matchedRecord?.baseUrl
         val machineId = runtime.currentMachineId() ?: matchedRecord?.machineId
         val lastHealth = runtime.lastReconcileHealth()
-        val wsState = if (configured) runtime.connectionState() else ConnectionState.Disconnected
+        val wsState =
+            if (configured && capabilities.supportsRealtime) {
+                runtime.connectionState()
+            } else {
+                ConnectionState.Disconnected
+            }
 
         val reachable =
             when {
@@ -352,7 +369,7 @@ class MediaServerStatusService(
             externalUrl = matchedRecord?.externalUrl,
             pollIntervalSeconds = if (configured) runtime.pollIntervalSeconds() else matchedRecord?.pollIntervalSeconds,
             reachable = reachable,
-            websocketEnabled = if (configured) runtime.websocketEnabled() else false,
+            websocketEnabled = configured && capabilities.supportsRealtime && runtime.websocketEnabled(),
             websocketState = wsState.toStatusLabel(),
             statusMessage = statusMessage,
             lastCheckedAtMs = lastHealth?.timestampMs,
@@ -360,6 +377,7 @@ class MediaServerStatusService(
             canRemove = canRemove,
             dataSummary = resolvedId?.let { (dataCounts[it] ?: ServerDataCounts()).toSummaryDto() },
             tautulliBasePath = resolveTautulliBasePath(runtime.serverType, resolvedSlug, resolvedId),
+            capabilities = capabilities,
         )
     }
 
@@ -426,8 +444,12 @@ class MediaServerStatusService(
             canRemove = !envManaged && !hasStoredToken,
             dataSummary = (dataCounts[record.id] ?: ServerDataCounts()).toSummaryDto(),
             tautulliBasePath = resolveTautulliBasePath(record.serverType, resolvedSlug, record.id),
+            capabilities = resolveCapabilitiesForType(record.serverType),
         )
     }
+
+    private fun resolveCapabilitiesForType(serverType: String): MediaServerCapabilities =
+        mediaServerRegistry.providerForType(serverType)?.capabilities ?: MediaServerCapabilities.FULL
 
     private fun resolveTautulliBasePath(
         serverType: String,

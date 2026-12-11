@@ -102,6 +102,11 @@ private class DelegatingTestStubAdapter(
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         MediaItemDetails(ratingKey = ratingKey, mediaType = MediaType.MOVIE, title = "Stub Movie").right()
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

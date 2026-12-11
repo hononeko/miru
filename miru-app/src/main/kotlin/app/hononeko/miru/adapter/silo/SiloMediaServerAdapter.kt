@@ -75,7 +75,9 @@ private const val LIBRARIES_FORBIDDEN_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
 private const val CONTENT_IDS_BATCH_SIZE = 50
 private const val MAX_RATE_LIMIT_RETRIES = 6
-private const val MAX_ARTWORK_BUSY_RETRIES = 3
+private const val MAX_ARTWORK_BUSY_RETRIES = 2
+private const val MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS = 10L
+private const val ARTWORK_BUSY_MAX_DELAY_MS = 5_000L
 private const val MAX_RATE_LIMIT_BACKOFF_SHIFT = 4
 private const val RATE_LIMIT_BASE_DELAY_MS = 500L
 private const val RATE_LIMIT_MAX_DELAY_MS = 15_000L
@@ -1069,12 +1071,20 @@ class SiloMediaServerAdapter(
             Either.catch { response.bodyAsText() }
             return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = true)
         }
-        val busyRetryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.takeIf { it.isNotEmpty() }
-        if (response.status == HttpStatusCode.ServiceUnavailable &&
-            busyRetryAfter != null &&
-            busyAttempt < MAX_ARTWORK_BUSY_RETRIES
-        ) {
-            val delayMs = computeRateLimitDelayMs(busyRetryAfter, busyAttempt)
+        val busyRetryAfterSeconds =
+            if (response.status == HttpStatusCode.ServiceUnavailable &&
+                path.startsWith(ITEM_POSTERS_PREFIX) &&
+                busyAttempt < MAX_ARTWORK_BUSY_RETRIES
+            ) {
+                response.headers[HttpHeaders.RetryAfter]
+                    ?.trim()
+                    ?.toLongOrNull()
+                    ?.takeIf { it in 1L..MAX_ARTWORK_BUSY_RETRY_AFTER_SECONDS }
+            } else {
+                null
+            }
+        if (busyRetryAfterSeconds != null) {
+            val delayMs = (busyRetryAfterSeconds * MILLIS_PER_SECOND).coerceIn(RATE_LIMIT_MIN_DELAY_MS, ARTWORK_BUSY_MAX_DELAY_MS)
             Either.catch { response.bodyAsText() }
             return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = false)
         }

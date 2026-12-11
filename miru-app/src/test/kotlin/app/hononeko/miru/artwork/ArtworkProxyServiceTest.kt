@@ -695,4 +695,48 @@ class ArtworkProxyServiceTest :
             coVerify(exactly = 1) { adapter.fetchArtwork("/library/metadata/rk-missing/art", null, null) }
             coVerify(exactly = 0) { adapter.fetchArtwork("/library/metadata/rk-missing/art", 960, any()) }
         }
+
+        test("local transcode mode does not retry resized fetch on upstream HTTP 5xx or 429 errors") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            every { adapter.serverType } returns "silo"
+            every { adapter.mediaArtworkPath("series-tvdb-251085", false) } returns
+                "/api/v2/item-posters/series-tvdb-251085"
+            coEvery { adapter.fetchArtwork("/api/v2/item-posters/series-tvdb-251085", null, null) } returns
+                MiruError.UpstreamUnavailable("silo", "Silo returned HTTP 503 during fetch artwork").left()
+
+            val transcoder =
+                object : ImageTranscoder {
+                    override val isAvailable: Boolean = true
+
+                    override suspend fun transcode(
+                        input: ByteArray,
+                        maxWidth: Int?,
+                        maxHeight: Int?,
+                        format: ImageOutputFormat,
+                        quality: Int,
+                    ): Either<MiruError, TranscodedImage> =
+                        error("transcoder must not be invoked on upstream 503")
+                }
+
+            val service =
+                ArtworkProxyService(
+                    adapterResolver = ServerAdapterResolver.single(adapter = adapter, serverId = "srv-silo"),
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    imageTranscoder = transcoder,
+                )
+
+            service
+                .getMediaArtwork(
+                    principal = adminPrincipal,
+                    ratingKey = "series-tvdb-251085",
+                    kind = ArtworkKind.THUMB,
+                    width = 160,
+                    serverId = "srv-silo",
+                    preferredFormat = ImageOutputFormat.WEBP,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+            coVerify(exactly = 1) { adapter.fetchArtwork("/api/v2/item-posters/series-tvdb-251085", null, null) }
+            coVerify(exactly = 0) { adapter.fetchArtwork("/api/v2/item-posters/series-tvdb-251085", 160, any()) }
+        }
     })

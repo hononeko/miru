@@ -25,6 +25,7 @@ import app.hononeko.miru.adapter.http.createHardenedMediaServerHttpClient
 import app.hononeko.miru.adapter.http.readBoundedArtworkBytes
 import app.hononeko.miru.adapter.http.validateHttpOriginBeforeCredentials
 import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.deriveSiloSeriesId
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import arrow.core.left
@@ -74,6 +75,7 @@ private const val LIBRARIES_FORBIDDEN_CACHE_TTL_MS = 10L * 60L * 1_000L
 private const val MAX_PENDING_CHANGED_IDS_PER_SECTION = 200
 private const val CONTENT_IDS_BATCH_SIZE = 50
 private const val MAX_RATE_LIMIT_RETRIES = 6
+private const val MAX_ARTWORK_BUSY_RETRIES = 3
 private const val MAX_RATE_LIMIT_BACKOFF_SHIFT = 4
 private const val RATE_LIMIT_BASE_DELAY_MS = 500L
 private const val RATE_LIMIT_MAX_DELAY_MS = 15_000L
@@ -202,8 +204,9 @@ class SiloMediaServerAdapter(
             val result: Either<MiruError, ArtworkData>,
         ) : ArtworkAttemptOutcome
 
-        data class RateLimited(
+        data class RetryAfter(
             val delayMs: Long,
+            val recordGlobalCooldown: Boolean,
         ) : ArtworkAttemptOutcome
 
         data class Redirect(
@@ -591,7 +594,16 @@ class SiloMediaServerAdapter(
             validateId(ratingKey, "ratingKey").bind()
             val normalizedKey = ratingKey.trim()
             val item = fetchCatalogItemById(normalizedKey, includePeople = false).bind()
-            item?.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
+            val directSection = item?.libraryIds?.firstOrNull { it.isNotBlank() }?.trim()
+            if (directSection != null || item != null) {
+                return@either directSection
+            }
+            val fallbackSeriesId = deriveSiloSeriesId(normalizedKey) ?: return@either null
+            fetchCatalogItemById(fallbackSeriesId, includePeople = false)
+                .bind()
+                ?.libraryIds
+                ?.firstOrNull { it.isNotBlank() }
+                ?.trim()
         }
 
     override fun mediaArtworkPath(
@@ -921,7 +933,7 @@ class SiloMediaServerAdapter(
                         operation = "fetch media items",
                         notFoundResource = "Media",
                     ) {
-                        parameter("content_ids", chunk.joinToString(","))
+                        chunk.forEach { id -> parameter("content_ids", id) }
                         parameter("limit", chunk.size)
                         if (includePeople) {
                             parameter("include_people", true)
@@ -934,18 +946,21 @@ class SiloMediaServerAdapter(
 
     private suspend fun resolveFreshPosterPath(contentId: String): Either<MiruError, String?> =
         either {
-            val item = fetchCatalogItemById(contentId, includePeople = false).bind() ?: return@either null
-            val direct = sanitizeRelativePosterPath(item.posterUrl)
+            val item = fetchCatalogItemById(contentId, includePeople = false).bind()
+            val direct = sanitizeRelativePosterPath(item?.posterUrl)
             if (direct != null) return@either direct
             val seriesId =
-                if (SiloMapper.mapMediaType(item.type) == MediaType.EPISODE) {
-                    item.seriesId?.trim()?.takeIf { it.isNotEmpty() && it != contentId }
-                } else {
-                    null
+                when {
+                    item != null && SiloMapper.mapMediaType(item.type) == MediaType.EPISODE ->
+                        item.seriesId?.trim()?.takeIf { it.isNotEmpty() && it != contentId }
+                            ?: deriveSiloSeriesId(contentId)
+
+                    item == null -> deriveSiloSeriesId(contentId)
+                    else -> null
                 }
             seriesId?.let { parentId ->
                 fetchCatalogItemById(parentId, includePeople = false)
-                    .getOrNull()
+                    .bind()
                     ?.posterUrl
                     ?.let(::sanitizeRelativePosterPath)
             }
@@ -978,7 +993,8 @@ class SiloMediaServerAdapter(
                 ).left()
         }
 
-        var attempt = 0
+        var rateLimitAttempt = 0
+        var busyAttempt = 0
         while (true) {
             awaitRateLimitCooldown()
             val outcome =
@@ -990,7 +1006,13 @@ class SiloMediaServerAdapter(
                                 header(HttpHeaders.Accept, acceptHeader)
                                 header(HttpHeaders.Authorization, authHeaderValue)
                             }.execute { response ->
-                                classifyArtworkResponse(response, path, redirectDepth, attempt)
+                                classifyArtworkResponse(
+                                    response = response,
+                                    path = path,
+                                    redirectDepth = redirectDepth,
+                                    rateLimitAttempt = rateLimitAttempt,
+                                    busyAttempt = busyAttempt,
+                                )
                             }
                     }.fold(
                         ifLeft = { e ->
@@ -1010,15 +1032,25 @@ class SiloMediaServerAdapter(
                         redirectDepth = redirectDepth + 1,
                     )
 
-                is ArtworkAttemptOutcome.RateLimited -> {
-                    recordRateLimitCooldown(outcome.delayMs)
-                    attempt++
-                    logger.debug(
-                        "Silo rate-limited fetch artwork (HTTP 429); retrying attempt {}/{} after {}ms",
-                        attempt,
-                        MAX_RATE_LIMIT_RETRIES,
-                        outcome.delayMs,
-                    )
+                is ArtworkAttemptOutcome.RetryAfter -> {
+                    if (outcome.recordGlobalCooldown) {
+                        recordRateLimitCooldown(outcome.delayMs)
+                        rateLimitAttempt++
+                        logger.debug(
+                            "Silo rate-limited fetch artwork (HTTP 429); retrying attempt {}/{} after {}ms",
+                            rateLimitAttempt,
+                            MAX_RATE_LIMIT_RETRIES,
+                            outcome.delayMs,
+                        )
+                    } else {
+                        busyAttempt++
+                        logger.debug(
+                            "Silo artwork fetch busy (HTTP 503); retrying attempt {}/{} after {}ms",
+                            busyAttempt,
+                            MAX_ARTWORK_BUSY_RETRIES,
+                            outcome.delayMs,
+                        )
+                    }
                     sleepMs(outcome.delayMs)
                 }
             }
@@ -1029,12 +1061,22 @@ class SiloMediaServerAdapter(
         response: HttpResponse,
         path: String,
         redirectDepth: Int,
-        attempt: Int,
+        rateLimitAttempt: Int,
+        busyAttempt: Int,
     ): ArtworkAttemptOutcome {
-        if (response.status == HttpStatusCode.TooManyRequests && attempt < MAX_RATE_LIMIT_RETRIES) {
-            val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], attempt)
+        if (response.status == HttpStatusCode.TooManyRequests && rateLimitAttempt < MAX_RATE_LIMIT_RETRIES) {
+            val delayMs = computeRateLimitDelayMs(response.headers[HttpHeaders.RetryAfter], rateLimitAttempt)
             Either.catch { response.bodyAsText() }
-            return ArtworkAttemptOutcome.RateLimited(delayMs)
+            return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = true)
+        }
+        val busyRetryAfter = response.headers[HttpHeaders.RetryAfter]?.trim()?.takeIf { it.isNotEmpty() }
+        if (response.status == HttpStatusCode.ServiceUnavailable &&
+            busyRetryAfter != null &&
+            busyAttempt < MAX_ARTWORK_BUSY_RETRIES
+        ) {
+            val delayMs = computeRateLimitDelayMs(busyRetryAfter, busyAttempt)
+            Either.catch { response.bodyAsText() }
+            return ArtworkAttemptOutcome.RetryAfter(delayMs = delayMs, recordGlobalCooldown = false)
         }
         if (response.status in ARTWORK_REDIRECT_STATUSES && redirectDepth == 0) {
             val location = response.headers[HttpHeaders.Location]?.trim()

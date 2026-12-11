@@ -15,6 +15,27 @@ private val JELLYFIN_ARTWORK_PATH =
     Regex("^/Items/([A-Za-z0-9_-]+)/Images/(Primary|Backdrop)(?:/[^/?#]+)?/?(?:\\?(.*))?$")
 private val SILO_ARTWORK_PATH =
     Regex("^/api/v2/item-posters/([A-Za-z0-9_-]+)/?(?:\\?(.*))?$")
+private val SILO_CACHED_ARTWORK_PATH =
+    Regex("^/api/v2/artwork/([^?#]+)(?:\\?(.*))?$")
+private val SILO_ANCHORED_EPISODE_ID =
+    Regex("^episode-((?:(?:tvdb|tmdb)-[0-9]+)|(?:imdb-tt[0-9]+))-[0-9]+-[0-9]+$")
+private val SILO_ANCHORED_SEASON_ID =
+    Regex("^season-((?:(?:tvdb|tmdb)-[0-9]+)|(?:imdb-tt[0-9]+))-[0-9]+$")
+
+/**
+ * Derives the owning Silo series `content_id` (`series-<provider>-<seriesId>`) from a deterministic
+ * provider-anchored Silo episode or season `content_id` without a catalog lookup.
+ *
+ * Returns `null` for movies, series, local (`local-*`), legacy numeric, or malformed identifiers.
+ */
+fun deriveSiloSeriesId(contentId: String): String? {
+    val trimmed = contentId.trim()
+    val match =
+        SILO_ANCHORED_EPISODE_ID.matchEntire(trimmed)
+            ?: SILO_ANCHORED_SEASON_ID.matchEntire(trimmed)
+            ?: return null
+    return "series-${match.groupValues[1]}"
+}
 
 private val sha256ThreadLocal: ThreadLocal<MessageDigest> =
     ThreadLocal.withInitial { MessageDigest.getInstance("SHA-256") }
@@ -71,16 +92,10 @@ fun buildMediaArtworkUrl(
                 }
                 jfMatch.groupValues[1]
             } else {
-                val siloMatch = SILO_ARTWORK_PATH.matchEntire(path)
-                val siloQuery = siloMatch?.groupValues?.getOrNull(2)
-                val siloKind =
-                    if (extractQueryParam(siloQuery, "kind").equals("backdrop", ignoreCase = true)) "art" else "thumb"
-                if (siloMatch != null && siloKind == kind) {
-                    val stableRevision = extractQueryParam(siloQuery, "v") ?: extractQueryParam(siloQuery, "tag")
-                    if (stableRevision != null) {
-                        versionTag = shortArtworkVersionHash(stableRevision)
-                    }
-                    siloMatch.groupValues[1]
+                val siloTarget = resolveSiloArtworkTarget(ratingKey = ratingKey, path = path, kind = kind)
+                if (siloTarget != null) {
+                    versionTag = siloTarget.second
+                    siloTarget.first
                 } else {
                     ratingKey
                 }
@@ -107,6 +122,44 @@ fun shortArtworkVersionHash(rawRevision: String): String {
 }
 
 fun String?.normalizedDisplayName(): String? = this?.trim()?.takeIf { it.isNotEmpty() }
+
+private fun resolveSiloArtworkTarget(
+    ratingKey: String,
+    path: String,
+    kind: String,
+): Pair<String, String?>? {
+    val itemPosterMatch = SILO_ARTWORK_PATH.matchEntire(path)
+    if (itemPosterMatch != null) {
+        val query = itemPosterMatch.groupValues[2]
+        val siloKind = if (extractQueryParam(query, "kind").equals("backdrop", ignoreCase = true)) "art" else "thumb"
+        if (siloKind != kind) return null
+        val rawId = itemPosterMatch.groupValues[1]
+        val targetKey = if (kind == "thumb") deriveSiloSeriesId(rawId) ?: rawId else rawId
+        val stableRevision = extractQueryParam(query, "v") ?: extractQueryParam(query, "tag")
+        return targetKey to stableRevision?.let(::shortArtworkVersionHash)
+    }
+    if (kind == "thumb") {
+        val cachedMatch = SILO_CACHED_ARTWORK_PATH.matchEntire(path)
+        if (cachedMatch != null) {
+            val artworkKey = cachedMatch.groupValues[1]
+            val query = cachedMatch.groupValues[2]
+            val targetKey =
+                if (!isSiloEpisodeStillPath(artworkKey)) {
+                    deriveSiloSeriesId(ratingKey) ?: ratingKey
+                } else {
+                    ratingKey
+                }
+            val stableRevision = extractQueryParam(query, "v") ?: extractQueryParam(query, "tag")
+            return targetKey to stableRevision?.let(::shortArtworkVersionHash)
+        }
+    }
+    return null
+}
+
+private fun isSiloEpisodeStillPath(artworkKey: String): Boolean {
+    val segments = artworkKey.split('/')
+    return segments.size >= 2 && segments[segments.lastIndex - 1].equals("still", ignoreCase = true)
+}
 
 private fun extractQueryParam(
     rawQuery: String?,

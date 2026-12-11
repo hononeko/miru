@@ -1307,4 +1307,189 @@ class SiloMediaServerAdapterTest :
             session.media.durationMs shouldBe 3_400_750L
             session.viewOffsetMs shouldBe 12_500L
         }
+
+        test("derives parent series fallback for missing anchored episodes and seasons in fetchArtwork and fetchMediaSectionKey") {
+            val (adapter, _) =
+                buildAdapter { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/admin/catalog/items" ->
+                            when (req.url.parameters["content_ids"]) {
+                                // Episode and season are missing from admin/catalog/items (e.g. removed after watch)
+                                "episode-tvdb-81189-1-2",
+                                "season-tvdb-81189-1",
+                                -> respondJson("""{"items":[]}""")
+
+                                // Episode exists without poster_url or series_id -> derives series-tmdb-1396
+                                "episode-tmdb-1396-2-3" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"episode-tmdb-1396-2-3",""" +
+                                            """"type":"episode","title":"Bit by a Dead Bee"}]}""",
+                                    )
+
+                                "series-tvdb-81189" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"series-tvdb-81189","type":"series","title":"Breaking Bad",""" +
+                                            """"library_ids":["lib-tv"],"poster_url":"/api/v2/artwork/bb-poster.webp"}]}""",
+                                    )
+
+                                "series-tmdb-1396" ->
+                                    respondJson(
+                                        """{"items":[{"content_id":"series-tmdb-1396","type":"series","title":"Breaking Bad",""" +
+                                            """"library_ids":["lib-tv-2"],"poster_url":"/api/v2/artwork/bb-poster.webp"}]}""",
+                                    )
+
+                                else -> respondJson("""{"items":[]}""")
+                            }
+
+                        "/api/v2/artwork/bb-poster.webp" ->
+                            respond(
+                                content = byteArrayOf(3, 1, 4),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                            )
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+
+            adapter
+                .fetchArtwork(adapter.mediaArtworkPath("episode-tvdb-81189-1-2", isBackdrop = false))
+                .shouldBeRight()
+                .bytes shouldBe byteArrayOf(3, 1, 4)
+
+            adapter
+                .fetchArtwork(adapter.mediaArtworkPath("season-tvdb-81189-1", isBackdrop = false))
+                .shouldBeRight()
+                .bytes shouldBe byteArrayOf(3, 1, 4)
+
+            adapter
+                .fetchArtwork(adapter.mediaArtworkPath("episode-tmdb-1396-2-3", isBackdrop = false))
+                .shouldBeRight()
+                .bytes shouldBe byteArrayOf(3, 1, 4)
+
+            adapter.fetchMediaSectionKey("episode-tvdb-81189-1-2").shouldBeRight() shouldBe "lib-tv"
+            adapter.fetchMediaSectionKey("season-tvdb-81189-1").shouldBeRight() shouldBe "lib-tv"
+            adapter.fetchMediaSectionKey("unanchored-missing").shouldBeRight().shouldBeNull()
+        }
+
+        test("retries HTTP 503 with Retry-After on busy artwork fetches and fails fast without Retry-After") {
+            val sleeps = mutableListOf<Long>()
+            var nowMs = 10_000L
+            var busyCalls = 0
+            val engine =
+                MockEngine { req ->
+                    when (req.url.encodedPath) {
+                        "/api/v2/item-posters/series-busy" -> {
+                            busyCalls++
+                            if (busyCalls <= 2) {
+                                respond(
+                                    content = """{"status":503,"detail":"Poster fetches are busy."}""",
+                                    status = HttpStatusCode.ServiceUnavailable,
+                                    headers =
+                                        headersOf(
+                                            HttpHeaders.ContentType to listOf("application/problem+json"),
+                                            HttpHeaders.RetryAfter to listOf("3"),
+                                        ),
+                                )
+                            } else {
+                                respond(
+                                    content = byteArrayOf(4, 5, 6),
+                                    status = HttpStatusCode.OK,
+                                    headers = headersOf(HttpHeaders.ContentType, "image/webp"),
+                                )
+                            }
+                        }
+
+                        "/api/v2/item-posters/series-down" ->
+                            respond(
+                                content = """{"status":503,"detail":"Storage unavailable"}""",
+                                status = HttpStatusCode.ServiceUnavailable,
+                                headers = jsonHeaders(),
+                            )
+
+                        "/api/v2/admin/sessions" -> respondJson("""{"items":[],"page":{"has_more":false}}""")
+
+                        else -> respond("", status = HttpStatusCode.NotFound)
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    clockMs = { nowMs },
+                    sleepMs = { ms ->
+                        sleeps += ms
+                        nowMs += ms
+                    },
+                )
+
+            val art = adapter.fetchArtwork("/api/v2/item-posters/series-busy?exp=9999&sig=ok").shouldBeRight()
+            art.bytes shouldBe byteArrayOf(4, 5, 6)
+            busyCalls shouldBe 3
+            sleeps shouldContainExactly listOf(3_000L, 3_000L)
+
+            // 503 without Retry-After fails immediately with no sleep
+            val sleepsBeforeDown = sleeps.size
+            adapter
+                .fetchArtwork("/api/v2/item-posters/series-down?exp=9999&sig=ok")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            sleeps.size shouldBe sleepsBeforeDown
+
+            // Unrelated API calls do not observe a global cooldown from artwork 503s
+            adapter.fetchActiveSessions().shouldBeRight().shouldBeEmpty()
+            sleeps.size shouldBe sleepsBeforeDown
+        }
+
+        test("sends repeated content_ids query parameters when fetching multiple WS-changed items") {
+            val eventBus = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 8)
+            val batchContentIdParams = mutableListOf<List<String>>()
+            val engine =
+                MockEngine { req ->
+                    val ids = req.url.parameters.getAll("content_ids")
+                    if (ids != null) {
+                        batchContentIdParams += ids
+                        respondJson(
+                            """{"items":[""" +
+                                """{"content_id":"ep-a","type":"episode","title":"Ep A","series_id":"s-1"},""" +
+                                """{"content_id":"ep-b","type":"episode","title":"Ep B","series_id":"s-1"}""" +
+                                """]}""",
+                        )
+                    } else {
+                        respondJson(
+                            """{"items":[{"content_id":"ep-old","type":"episode","title":"Old","series_id":"s-1"}],""" +
+                                """"page":{"has_more":false}}""",
+                        )
+                    }
+                }
+            val adapter =
+                SiloMediaServerAdapter(
+                    config = SiloConfig(baseUrl = SILO_BASE_URL, apiKey = SILO_API_KEY),
+                    httpClient = createSiloHttpClient(engine = engine),
+                    eventSource = eventBus,
+                )
+
+            val seenEvents = mutableListOf<MediaServerEvent>()
+            val collector =
+                launch {
+                    adapter.events().collect { ev ->
+                        seenEvents += ev
+                        if (seenEvents.size == 2) throw kotlinx.coroutines.CancellationException()
+                    }
+                }
+            while (eventBus.subscriptionCount.value == 0) {
+                kotlinx.coroutines.yield()
+            }
+            eventBus.tryEmit(MediaServerEvent.TimelineEvent(itemId = "ep-a", sectionId = "2", metadataState = "created"))
+            eventBus.tryEmit(MediaServerEvent.TimelineEvent(itemId = "ep-b", sectionId = "2", metadataState = "created"))
+            collector.join()
+
+            val recent =
+                adapter
+                    .fetchRecentLibraryItems("2", start = 0, size = 10, itemType = LibraryItemType.EPISODE)
+                    .shouldBeRight()
+            recent.items.map { it.ratingKey }.toSet() shouldBe setOf("ep-a", "ep-b", "ep-old")
+            batchContentIdParams shouldHaveSize 1
+            batchContentIdParams.single().toSet() shouldBe setOf("ep-a", "ep-b")
+        }
     })

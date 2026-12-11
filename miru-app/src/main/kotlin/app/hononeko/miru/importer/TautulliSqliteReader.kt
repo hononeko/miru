@@ -427,7 +427,7 @@ internal class TautulliSqliteSession(
         }
 
     override fun close() {
-        runCatching { conn.close() }
+        runCatching { conn.close() }.fold(onSuccess = {}, onFailure = {})
     }
 
     private inline fun <T> runSqlite(block: () -> T): Either<MiruError.ValidationError, T> =
@@ -470,18 +470,18 @@ object TautulliSqliteReader : TautulliDataSource {
                     conn.createStatement().use { stmt ->
                         stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
                     }
-                }
+                }.fold(onSuccess = {}, onFailure = {})
                 val tableColumns = inspectRequiredTables(conn).bind()
                 TautulliSqliteSession(conn = conn, tableColumns = tableColumns)
             } catch (ex: SQLException) {
-                runCatching { conn?.close() }
+                runCatching { conn?.close() }.fold(onSuccess = {}, onFailure = {})
                 raise(
                     MiruError.ValidationError(
                         message = "Failed to read Tautulli SQLite database: ${ex.message ?: "SQLite error"}",
                     ),
                 )
             } catch (ex: Throwable) {
-                runCatching { conn?.close() }
+                runCatching { conn?.close() }.fold(onSuccess = {}, onFailure = {})
                 throw ex
             }
         }

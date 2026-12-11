@@ -412,7 +412,7 @@ internal class PinnedIpSSLSocketFactory(
             raw.connect(InetSocketAddress(pinnedAddress, port), connectTimeoutMs)
             return track(configureSsl(delegate.createSocket(raw, expectedHost, port, true) as SSLSocket))
         } catch (e: Exception) {
-            runCatching { raw.close() }
+            runCatching { raw.close() }.fold(onSuccess = {}, onFailure = {})
             throw e
         }
     }

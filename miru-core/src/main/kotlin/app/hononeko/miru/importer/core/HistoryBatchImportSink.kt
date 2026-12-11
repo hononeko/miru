@@ -54,7 +54,7 @@ class HistoryBatchImportSink(
         either {
             buffer += record
             if (buffer.size >= batchSize) {
-                flush().bind()
+                flush().map {}.bind()
                 true
             } else {
                 false

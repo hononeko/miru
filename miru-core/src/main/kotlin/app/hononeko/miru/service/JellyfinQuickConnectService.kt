@@ -125,7 +125,7 @@ class JellyfinQuickConnectService(
     ): Either<MiruError, JellyfinQuickConnectStartResult> =
         either {
             probeRateLimiter.checkAndRecord(JELLYFIN_QC_START_SCOPE, ownerAccountId).bind()
-            onboarding.validateEncryptionKey().bind()
+            onboarding.validateEncryptionKey().map {}.bind()
             val normalizedUrl =
                 MediaServerUrlSafety
                     .validateAndResolveBaseUrl(

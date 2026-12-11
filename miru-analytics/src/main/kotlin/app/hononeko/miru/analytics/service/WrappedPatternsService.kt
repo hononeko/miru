@@ -255,7 +255,8 @@ class WrappedPatternsService(
                                     sourcePlayCount = plays.size.toLong(),
                                     sourceMaxStoppedAtMs = plays.maxOfOrNull { it.stoppedAtMs },
                                 ),
-                            ).bind()
+                            ).map {}
+                            .bind()
                     }
                     stored
                 }
@@ -330,7 +331,7 @@ class WrappedPatternsService(
                     year = accountYear,
                     timeZone = timeZone,
                     forceRefresh = true,
-                ).bind()
+                ).map {}.bind()
                 refreshed++
             }
             val noun = if (refreshed == 1) "snapshot" else "snapshots"

@@ -30,12 +30,14 @@ fun createPostImportInvalidator(
         wrappedSnapshotRepository?.deleteAll()?.fold(
             ifLeft = { error ->
                 logger?.warn("Failed to invalidate Wrapped snapshots after import: {}", error.message)
+                Unit
             },
             ifRight = {},
         )
         personalHighlightsSnapshotRepository?.deleteAll()?.fold(
             ifLeft = { error ->
                 logger?.warn("Failed to invalidate Personal Highlights snapshots after import: {}", error.message)
+                Unit
             },
             ifRight = {},
         )

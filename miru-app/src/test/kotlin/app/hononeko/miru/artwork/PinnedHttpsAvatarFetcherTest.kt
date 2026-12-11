@@ -390,7 +390,7 @@ private fun serveLoopbackTlsRequests(
                 break
             }
         accepted.use { socket ->
-            runCatching { handleLoopbackTlsConnection(socket, okBytes) }
+            runCatching { handleLoopbackTlsConnection(socket, okBytes) }.fold(onSuccess = {}, onFailure = {})
         }
     }
 }

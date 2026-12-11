@@ -652,10 +652,10 @@ class PostgresLeaderElectionIntegrationTest :
                 verifyFollowerFreshnessAndIsolation(ctx, createdHook.id)
                 verifyFollower503AndFailover(ctx) { rt1Ref.set(null) }
             } finally {
-                rt1Ref.get()?.let { runCatching { it.server.stop(100, 500) } }
-                rt2Ref.get()?.let { runCatching { it.server.stop(100, 500) } }
-                runCatching { handle1.close() }
-                runCatching { handle2.close() }
+                rt1Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }
+                rt2Ref.get()?.let { runCatching { it.server.stop(100, 500) }.fold(onSuccess = {}, onFailure = {}) }
+                runCatching { handle1.close() }.fold(onSuccess = {}, onFailure = {})
+                runCatching { handle2.close() }.fold(onSuccess = {}, onFailure = {})
                 http.close()
                 webhookReceiver.close()
                 plexServer.close()

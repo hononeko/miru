@@ -755,7 +755,7 @@ class TautulliImportJobManager(
             } catch (ex: IOException) {
                 runCatching {
                     FileChannel.open(targetPath, StandardOpenOption.WRITE).use { it.truncate(previousBytes) }
-                }
+                }.fold(onSuccess = {}, onFailure = {})
                 ChunkWriteOutcome.Error(
                     error = MiruError.InternalError("Failed to write Tautulli upload chunk: ${ex.message ?: "I/O error"}", ex),
                     deleteUpload = false,

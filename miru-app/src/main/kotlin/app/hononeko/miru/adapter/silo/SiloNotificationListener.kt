@@ -465,6 +465,7 @@ class SiloNotificationListener(
 
                     SiloWsParseResult.Ignored -> Unit
                 }
+                Unit
             },
         )
         return accessChanged

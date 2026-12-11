@@ -78,60 +78,63 @@ class MediaServerExternalUrlTest :
             }
         }
 
-        test("buildMediaItemUrl builds Jellyfin item URLs with optional path prefix and machineId") {
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "jellyfin", machineId = "jf-mach-1", externalUrl = "https://media.example.com/jellyfin"),
-                ratingKey = "item 1",
-            ) shouldBe "https://media.example.com/jellyfin/web/#/details?id=item%201&serverId=jf-mach-1"
+        fun stubProvider(
+            serverType: String = "custom",
+            supportsDeepLinks: Boolean = true,
+            urlBuilder: (externalUrl: String, machineId: String, ratingKey: String) -> String? = { ext, mid, rk ->
+                "$ext/items/${MediaServerExternalUrl.encodeComponent(rk)}?server=${MediaServerExternalUrl.encodeComponent(mid)}"
+            },
+        ): MediaServerProvider =
+            object : MediaServerProvider {
+                override val serverType: String = serverType
+                override val displayName: String = serverType.replaceFirstChar(Char::uppercase)
+                override val capabilities: MediaServerCapabilities =
+                    MediaServerCapabilities(supportsDeepLinks = supportsDeepLinks)
 
+                override fun buildMediaItemUrl(
+                    externalUrl: String,
+                    machineId: String,
+                    ratingKey: String,
+                ): String? = urlBuilder(externalUrl, machineId, ratingKey)
+
+                override fun openConnection(
+                    config: ServerInstanceConnectionConfig,
+                    pipelineScope: kotlinx.coroutines.CoroutineScope,
+                ): OpenedServerConnection = error("unused in unit test")
+            }
+
+        test("buildMediaItemUrl delegates normalized externalUrl and trimmed ratingKey to MediaServerProvider") {
+            val provider = stubProvider()
             MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "JELLYFIN", machineId = "   ", externalUrl = "https://jf.example.com/"),
-                ratingKey = "abc123",
-            ) shouldBe "https://jf.example.com/web/#/details?id=abc123"
+                server = server(serverType = "custom", machineId = "mach 1", externalUrl = "  https://media.example.com/sub/  "),
+                ratingKey = " item:42 ",
+                provider = provider,
+            ) shouldBe "https://media.example.com/sub/items/item%3A42?server=mach%201"
         }
 
-        test("buildMediaItemUrl builds Plex item URLs for self-hosted and app.plex.tv") {
+        test("buildMediaItemUrl returns null when provider disables supportsDeepLinks or returns null") {
+            val disabledProvider = stubProvider(supportsDeepLinks = false)
             MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "plex", machineId = "mach-plex-1", externalUrl = "https://plex.example.com/"),
+                server = server(externalUrl = "https://media.example.com"),
                 ratingKey = "12345",
-            ) shouldBe "https://plex.example.com/web/index.html#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
-
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "plex", machineId = "mach-plex-1", externalUrl = "https://plex.example.com/plex"),
-                ratingKey = "12345",
-            ) shouldBe "https://plex.example.com/plex/web/index.html#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
-
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "PLEX", machineId = "mach-plex-1", externalUrl = "https://APP.PLEX.TV"),
-                ratingKey = "12345",
-            ) shouldBe "https://app.plex.tv/desktop/#!/server/mach-plex-1/details?key=%2Flibrary%2Fmetadata%2F12345"
-        }
-
-        test("buildMediaItemUrl builds Silo item URLs with optional path prefix") {
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "silo", machineId = "silo-mach-1", externalUrl = "https://silo.example.com/"),
-                ratingKey = "movie-tmdb-438631",
-            ) shouldBe "https://silo.example.com/item/movie-tmdb-438631"
-
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server = server(serverType = "SILO", machineId = "silo-mach-1", externalUrl = "https://media.example.com/silo"),
-                ratingKey = "movie:heat 1995",
-            ) shouldBe "https://media.example.com/silo/item/movie%3Aheat%201995"
-        }
-
-        test("buildMediaItemUrl returns null when server, externalUrl, ratingKey, plex machineId, or serverType is missing/unsupported") {
-            MediaServerExternalUrl.buildMediaItemUrl(null, "12345").shouldBeNull()
-            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = null), "12345").shouldBeNull()
-            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "  "), "12345").shouldBeNull()
-            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "javascript:alert(1)"), "12345").shouldBeNull()
-            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "https://plex.example.com"), "  ").shouldBeNull()
-            MediaServerExternalUrl.buildMediaItemUrl(
-                server(serverType = "plex", machineId = " ", externalUrl = "https://plex.example.com"),
-                "12345",
+                provider = disabledProvider,
             ).shouldBeNull()
+
+            val nullBuilderProvider = stubProvider(urlBuilder = { _, _, _ -> null })
             MediaServerExternalUrl.buildMediaItemUrl(
-                server(serverType = "emby", machineId = "m-1", externalUrl = "https://emby.example.com"),
-                "12345",
+                server = server(externalUrl = "https://media.example.com"),
+                ratingKey = "12345",
+                provider = nullBuilderProvider,
             ).shouldBeNull()
+        }
+
+        test("buildMediaItemUrl returns null when server, externalUrl, ratingKey, or provider is missing or invalid") {
+            val provider = stubProvider()
+            MediaServerExternalUrl.buildMediaItemUrl(null, "12345", provider).shouldBeNull()
+            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = null), "12345", provider).shouldBeNull()
+            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "  "), "12345", provider).shouldBeNull()
+            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "javascript:alert(1)"), "12345", provider).shouldBeNull()
+            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "https://plex.example.com"), "  ", provider).shouldBeNull()
+            MediaServerExternalUrl.buildMediaItemUrl(server(externalUrl = "https://plex.example.com"), "12345", null).shouldBeNull()
         }
     })

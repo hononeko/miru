@@ -9989,6 +9989,42 @@ components:
           type: integer
           format: int64
 
+    MediaServerCapabilitiesDto:
+      type: object
+      required:
+        - supportsLibraries
+        - supportsLibraryAccess
+        - supportsUserRoster
+        - supportsTermination
+        - supportsRealtime
+        - supportsDeepLinks
+        - supportedMediaTypes
+      properties:
+        supportsLibraries:
+          type: boolean
+          description: True when the server exposes browseable library sections and items.
+        supportsLibraryAccess:
+          type: boolean
+          description: True when the server exposes per-user library-section access grants.
+        supportsUserRoster:
+          type: boolean
+          description: True when the server exposes a syncable user roster.
+        supportsTermination:
+          type: boolean
+          description: True when Miru can remotely terminate active playback sessions on this server.
+        supportsRealtime:
+          type: boolean
+          description: True when the server supports push/WebSocket realtime notifications (false for polling-only servers).
+        supportsDeepLinks:
+          type: boolean
+          description: True when the server supports item deep links constructed from externalUrl.
+        supportedMediaTypes:
+          type: array
+          items:
+            type: string
+            enum: [movie, episode, season, show, artist, album, track, clip, live_tv]
+          description: Media types reported by this server provider.
+
     MediaServerSummaryDto:
       type: object
       required: [id, name, serverType, configured, reachable, websocketEnabled, websocketState]
@@ -10017,6 +10053,8 @@ components:
         externalUrl:
           type: string
           nullable: true
+        capabilities:
+          $ref: '#/components/schemas/MediaServerCapabilitiesDto'
 
     MediaServersResponse:
       type: object
@@ -10108,6 +10146,8 @@ components:
           type: string
           nullable: true
           description: Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise.
+        capabilities:
+          $ref: '#/components/schemas/MediaServerCapabilitiesDto'
 
     AdminServersResponse:
       type: object

@@ -60,6 +60,15 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 	}
 };
 
+const POLLING_ONLY_STATUS: ServerStatus = {
+	kind: 'polling',
+	label: 'Polling',
+	description: 'Reachable; this server does not support real-time updates, so Miru polls on a timer',
+	dotClass: 'bg-direct-stream',
+	textClass: 'text-direct-stream',
+	tone: 'direct-stream'
+};
+
 /**
  * Maps a media server summary to the status shown in the shell.
  *
@@ -67,11 +76,12 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
  * may no longer describe the server.
  */
 export function getServerStatus(
-	server: Pick<MediaServerSummaryDto, 'reachable' | 'websocketEnabled' | 'websocketState'>,
+	server: Pick<MediaServerSummaryDto, 'reachable' | 'websocketEnabled' | 'websocketState' | 'capabilities'>,
 	options: { stale?: boolean } = {}
 ): ServerStatus {
 	if (options.stale) return STATUSES.unknown;
 	if (!server.reachable) return STATUSES.offline;
+	if (server.capabilities?.supportsRealtime === false) return POLLING_ONLY_STATUS;
 	if (server.websocketEnabled) {
 		const state = server.websocketState.trim().toUpperCase();
 		if (state === 'CONNECTED') return STATUSES.live;

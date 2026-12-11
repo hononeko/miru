@@ -1,6 +1,8 @@
 package app.hononeko.miru.adapter.jellyfin
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
@@ -58,6 +60,22 @@ class JellyfinMediaServerProvider(
 ) : MediaServerProvider {
     override val serverType: String = JellyfinMediaServerAdapter.PROVIDER_NAME
     override val displayName: String = DISPLAY_NAME
+    override val capabilities: MediaServerCapabilities = CAPABILITIES
+    override val sortOrder: Int = SORT_ORDER
+
+    override fun buildMediaItemUrl(
+        externalUrl: String,
+        machineId: String,
+        ratingKey: String,
+    ): String {
+        val base = "$externalUrl/web/#/details?id=${MediaServerExternalUrl.encodeComponent(ratingKey)}"
+        val trimmedMachineId = machineId.trim()
+        return if (trimmedMachineId.isNotEmpty()) {
+            "$base&serverId=${MediaServerExternalUrl.encodeComponent(trimmedMachineId)}"
+        } else {
+            base
+        }
+    }
 
     override fun openConnection(
         config: ServerInstanceConnectionConfig,
@@ -156,6 +174,8 @@ class JellyfinMediaServerProvider(
 
     companion object {
         const val DISPLAY_NAME = "Jellyfin"
+        const val SORT_ORDER = 1
+        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

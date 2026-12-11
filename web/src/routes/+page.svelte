@@ -504,7 +504,9 @@
 								<StreamCard
 									{stream}
 									stale={!connection.live}
-									onTerminate={authStore.isAdmin ? openTerminateSheet : undefined}
+									onTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+										? openTerminateSheet
+										: undefined}
 									terminating={terminations.isTerminating(streamKey(stream))}
 								/>
 							</div>

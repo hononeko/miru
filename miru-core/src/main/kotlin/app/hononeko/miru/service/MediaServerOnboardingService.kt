@@ -327,8 +327,12 @@ class MediaServerOnboardingService(
             val supportedTypes = mediaServerRegistry.supportedServerTypes()
             val normalizedType = request.serverType.trim().lowercase(Locale.ROOT)
             if (normalizedType.isEmpty() || normalizedType !in supportedTypes) {
-                val allowed = supportedTypes.ifEmpty { listOf("plex", "jellyfin", "silo") }.joinToString(", ")
-                errors["serverType"] = "must be one of: $allowed"
+                errors["serverType"] =
+                    if (supportedTypes.isEmpty()) {
+                        "no media server providers are registered"
+                    } else {
+                        "must be one of: ${supportedTypes.joinToString(", ")}"
+                    }
             }
 
             val normalizedBaseUrl =

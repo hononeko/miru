@@ -9,6 +9,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
@@ -122,6 +123,7 @@ class PlexMediaServerAdapter(
     private val clock: () -> Long = { System.currentTimeMillis() },
 ) : MediaServerAdapter {
     override val serverType: String = PROVIDER_NAME
+    override val capabilities: MediaServerCapabilities = PlexMediaServerProvider.CAPABILITIES
 
     private val logger = LoggerFactory.getLogger(PlexMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')
@@ -650,6 +652,11 @@ class PlexMediaServerAdapter(
             ifRight = { it.mediaContainer.metadata?.firstOrNull() },
         )
     }
+
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
 
     override suspend fun fetchArtwork(
         path: String,

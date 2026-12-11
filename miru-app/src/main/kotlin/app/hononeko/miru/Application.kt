@@ -654,6 +654,7 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             adapterResolver = mediaServerRegistry,
             isCacheActive = isCacheActive,
+            userRepository = userRepository,
         )
     val plexOAuthHttpClient =
         LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }
@@ -1281,26 +1282,34 @@ internal fun createSyncServices(
 
     mediaServerRegistry.setSyncWorkerAttacher { runtime ->
         val collector =
-            LibraryStatsCollector(
-                adapter = runtime.adapter,
-                serverIdProvider = runtime.serverIdProvider,
-                libraryRepository = libraryRepository,
-                scope = libraryCollectorScope,
-                webhookEmitter = webhookEmitter,
-                enablePeriodicLoop = enablePeriodicLoops,
-                onLibrarySynced = onLibrarySynced,
-                onDeepSyncCompleted = onDeepLibrarySynced,
-            )
+            if (runtime.capabilities.supportsLibraries) {
+                LibraryStatsCollector(
+                    adapter = runtime.adapter,
+                    serverIdProvider = runtime.serverIdProvider,
+                    libraryRepository = libraryRepository,
+                    scope = libraryCollectorScope,
+                    webhookEmitter = webhookEmitter,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                    onLibrarySynced = onLibrarySynced,
+                    onDeepSyncCompleted = onDeepLibrarySynced,
+                )
+            } else {
+                null
+            }
         val userSync =
-            MediaUserSyncService(
-                adapter = runtime.adapter,
-                serverIdProvider = runtime.serverIdProvider,
-                userRepository = userRepository,
-                scope = userSyncScope,
-                onUsersSynced = afterUserSync,
-                webhookEmitter = webhookEmitter,
-                enablePeriodicLoop = enablePeriodicLoops,
-            )
+            if (runtime.capabilities.supportsUserRoster) {
+                MediaUserSyncService(
+                    adapter = runtime.adapter,
+                    serverIdProvider = runtime.serverIdProvider,
+                    userRepository = userRepository,
+                    scope = userSyncScope,
+                    onUsersSynced = afterUserSync,
+                    webhookEmitter = webhookEmitter,
+                    enablePeriodicLoop = enablePeriodicLoops,
+                )
+            } else {
+                null
+            }
         runtime.attachSyncWorkers(libraryStatsCollector = collector, userSyncService = userSync)
     }
 

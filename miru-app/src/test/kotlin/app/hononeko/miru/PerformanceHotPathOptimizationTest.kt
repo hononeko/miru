@@ -741,6 +741,7 @@ class PerformanceHotPathOptimizationTest :
                             libraries.findAccessibleLibrariesForMediaUsers(mediaUserIds).also { accessReads.incrementAndGet() }
                     }
                 val adapter = mockk<MediaServerAdapter>()
+                every { adapter.capabilities } returns app.hononeko.miru.adapter.MediaServerCapabilities.FULL
                 coEvery { adapter.fetchMediaSectionKey("rk-9") } returns "1".right()
                 val checker = MediaSectionAccessChecker(countingLibs, ServerAdapterResolver.single(adapter, "srv-1"))
                 val userPrincipal =

@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.MediaServerCapabilities
 
 data class MediaServerSummary(
     val id: String,
@@ -12,6 +13,7 @@ data class MediaServerSummary(
     val websocketEnabled: Boolean,
     val websocketState: String,
     val externalUrl: String? = null,
+    val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
 )
 
 data class MediaServersListResult(
@@ -46,6 +48,7 @@ data class AdminServerStatus(
     val canRemove: Boolean = false,
     val dataSummary: ServerDataSummary? = null,
     val tautulliBasePath: String? = null,
+    val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
 )
 
 data class AdminServersListResult(

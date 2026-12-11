@@ -1,6 +1,7 @@
 import { cleanup, render, screen } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
+import { authStore } from '$stores/auth.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import StreamCard from './StreamCard.svelte';
@@ -323,5 +324,58 @@ describe('StreamCard layout with a long server name', () => {
 		expect(trackArt.getAttribute('width')).toBe('88');
 		expect(trackArt.getAttribute('height')).toBe('88');
 		expect(trackArt.getAttribute('sizes')).toBe('(min-width: 640px) 88px, 80px');
+	});
+
+	it('hides the Terminate button when the server declares supportsTermination=false', () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		serversStore.servers = [
+			{
+				id: 'srv-1',
+				name: 'Live TV',
+				serverType: 'dispatcharr',
+				configured: true,
+				reachable: true,
+				websocketEnabled: false,
+				websocketState: 'DISCONNECTED',
+				capabilities: {
+					supportsLibraries: false,
+					supportsLibraryAccess: false,
+					supportsUserRoster: false,
+					supportsTermination: false,
+					supportsRealtime: false,
+					supportsDeepLinks: false,
+					supportedMediaTypes: ['live_tv']
+				}
+			}
+		];
+		serversStore.loaded = true;
+
+		render(StreamCard, { props: { stream: makeStream('playing'), onTerminate: vi.fn() } });
+		expect(screen.queryByRole('button', { name: /terminate/i })).toBeNull();
+
+		cleanup();
+		serversStore.servers = [
+			{
+				...serversStore.servers[0],
+				capabilities: {
+					...serversStore.servers[0].capabilities!,
+					supportsTermination: true
+				}
+			}
+		];
+		render(StreamCard, { props: { stream: makeStream('playing'), onTerminate: vi.fn() } });
+		expect(screen.getByRole('button', { name: /terminate/i })).toBeTruthy();
+
+		serversStore.reset();
+		authStore.principal = null;
 	});
 });

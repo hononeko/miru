@@ -150,6 +150,11 @@ class StreamControlService(
                         )
                 }
 
+            val capabilities = adapterResolver.capabilitiesForServer(session.serverId)
+            ensure(capabilities.supportsTermination) {
+                MiruError.Conflict(TERMINATION_NOT_SUPPORTED_MESSAGE)
+            }
+
             val outcome = terminateOnServer(session, effectiveReason)
             val targetUsername = shownNamesOf(listOf(session.userId))[session.userId]
             val audit =
@@ -357,6 +362,17 @@ class StreamControlService(
         targetUsername: String?,
     ) {
         val session = decision.session
+        if (decision.mode == GuardrailMode.ENFORCE &&
+            !adapterResolver.capabilitiesForServer(session.serverId).supportsTermination
+        ) {
+            logger.debug(
+                "Skipping guardrail termination for server that does not support stream termination {} {} {}",
+                kv("rule", decision.ruleType.name),
+                kv("serverId", session.serverId),
+                kv("sessionKey", session.sessionKey),
+            )
+            return
+        }
         val terminatedKey = guardrailIdempotencyKey(decision.ruleType, session, TerminationAuditAction.TERMINATED)
         if (decision.mode == GuardrailMode.ENFORCE &&
             auditRepository.existsByIdempotencyKey(terminatedKey).getOrNull() == true
@@ -406,6 +422,17 @@ class StreamControlService(
             return
         }
 
+        logGuardrailOutcome(decision, session, audit, outcome, targetUsername)
+        emitGuardrailWebhook(decision, session, audit, outcome)
+    }
+
+    private fun logGuardrailOutcome(
+        decision: GuardrailDecision,
+        session: ActiveSessionRecord,
+        audit: StreamTerminationAuditRecord,
+        outcome: Either<MiruError, Unit>?,
+        targetUsername: String?,
+    ) {
         when (outcome) {
             null ->
                 logger.warn(
@@ -437,7 +464,14 @@ class StreamControlService(
                     kv("mediaTitle", audit.mediaTitle),
                 )
         }
+    }
 
+    private fun emitGuardrailWebhook(
+        decision: GuardrailDecision,
+        session: ActiveSessionRecord,
+        audit: StreamTerminationAuditRecord,
+        outcome: Either<MiruError, Unit>?,
+    ) {
         when (audit.action) {
             TerminationAuditAction.TERMINATED ->
                 webhookEmitter.emit(
@@ -491,6 +525,9 @@ class StreamControlService(
         reason: String,
     ): Either<MiruError, Unit> =
         either {
+            ensure(adapterResolver.capabilitiesForServer(session.serverId).supportsTermination) {
+                MiruError.Conflict(TERMINATION_NOT_SUPPORTED_MESSAGE)
+            }
             val sessionId =
                 ensureNotNull(session.sessionId?.takeIf { it.isNotBlank() }) {
                     MiruError.Conflict("The media server has not reported a session ID for this stream, so it cannot be stopped")
@@ -758,5 +795,6 @@ class StreamControlService(
 
     companion object {
         const val DEFAULT_MANUAL_TERMINATION_REASON = "Stream terminated by administrator"
+        const val TERMINATION_NOT_SUPPORTED_MESSAGE = "This media server does not support remote stream termination"
     }
 }

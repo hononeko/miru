@@ -336,7 +336,9 @@ class ArtworkProxyService(
                         notFoundId = ratingKey,
                     ) {
                         either {
-                            val artworkPath = targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
+                            val artworkPath =
+                                targetAdapter.mediaArtworkPath(ratingKey, isBackdrop = kind == ArtworkKind.ART)
+                                    ?: raise(MiruError.NotFound(resource = "Artwork", id = ratingKey))
                             val quality = mediaTranscodeQuality(bucketW, bucketH)
                             val artwork =
                                 fetchUpstreamMediaArtwork(

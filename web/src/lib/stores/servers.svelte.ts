@@ -1,9 +1,32 @@
 import { api } from '$api/client';
-import type { MediaServerSummaryDto } from '$api/types';
+import type { MediaServerCapabilitiesDto, MediaServerSummaryDto } from '$api/types';
 import { formatDisambiguatedServerName } from '$lib/serverLabels';
 
 /** How often the shell refreshes server status while the app is visible */
 export const SERVER_STATUS_POLL_INTERVAL_MS = 30_000;
+
+function sameCapabilities(
+	a: MediaServerCapabilitiesDto | undefined,
+	b: MediaServerCapabilitiesDto | undefined
+): boolean {
+	if (a === b) return true;
+	if (!a || !b) return false;
+	if (
+		a.supportsLibraries !== b.supportsLibraries ||
+		a.supportsLibraryAccess !== b.supportsLibraryAccess ||
+		a.supportsUserRoster !== b.supportsUserRoster ||
+		a.supportsTermination !== b.supportsTermination ||
+		a.supportsRealtime !== b.supportsRealtime ||
+		a.supportsDeepLinks !== b.supportsDeepLinks ||
+		a.supportedMediaTypes.length !== b.supportedMediaTypes.length
+	) {
+		return false;
+	}
+	for (let i = 0; i < a.supportedMediaTypes.length; i++) {
+		if (a.supportedMediaTypes[i] !== b.supportedMediaTypes[i]) return false;
+	}
+	return true;
+}
 
 function sameServerSummary(a: MediaServerSummaryDto, b: MediaServerSummaryDto): boolean {
 	return (
@@ -15,7 +38,8 @@ function sameServerSummary(a: MediaServerSummaryDto, b: MediaServerSummaryDto): 
 		a.reachable === b.reachable &&
 		a.websocketEnabled === b.websocketEnabled &&
 		a.websocketState === b.websocketState &&
-		a.externalUrl === b.externalUrl
+		a.externalUrl === b.externalUrl &&
+		sameCapabilities(a.capabilities, b.capabilities)
 	);
 }
 
@@ -53,6 +77,12 @@ export class ServersStore {
 		return map;
 	});
 	readonly configuredServers = $derived(this.servers.filter((server) => server.configured));
+	readonly libraryServers = $derived(
+		this.servers.filter((server) => server.capabilities?.supportsLibraries ?? true)
+	);
+	readonly configuredLibraryServers = $derived(
+		this.configuredServers.filter((server) => server.capabilities?.supportsLibraries ?? true)
+	);
 	readonly hasMultipleServers = $derived(this.configuredServers.length > 1);
 	readonly allOffline = $derived(
 		!this.stale &&
@@ -77,6 +107,21 @@ export class ServersStore {
 	isDisconnected(serverId: string | null | undefined): boolean {
 		const srv = this.byId(serverId);
 		return srv !== null && !srv.configured;
+	}
+
+	supportsTermination(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsTermination ?? true;
+	}
+
+	supportsLibraries(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsLibraries ?? true;
+	}
+
+	supportsRealtime(serverId: string | null | undefined): boolean {
+		const srv = this.byId(serverId);
+		return srv?.capabilities?.supportsRealtime ?? true;
 	}
 
 	/** Applies an authoritative server status snapshot pushed over SSE, superseding older in-flight polls. */

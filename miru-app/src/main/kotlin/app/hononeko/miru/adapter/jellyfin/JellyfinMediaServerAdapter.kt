@@ -10,6 +10,7 @@ import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -149,6 +150,7 @@ class JellyfinMediaServerAdapter(
     appVersion: String = "1.0.0",
 ) : MediaServerAdapter {
     override val serverType: String = PROVIDER_NAME
+    override val capabilities: MediaServerCapabilities = JellyfinMediaServerProvider.CAPABILITIES
 
     private val logger = LoggerFactory.getLogger(JellyfinMediaServerAdapter::class.java)
     private val baseUrl: String = config.baseUrl.trimEnd('/')

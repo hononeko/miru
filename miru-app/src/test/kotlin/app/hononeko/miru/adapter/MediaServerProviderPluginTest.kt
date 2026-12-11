@@ -149,6 +149,11 @@ private class CustomEmbyAdapter(
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
         sectionKeyByRatingKey[ratingKey].right()
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String = "/emby/Items/$ratingKey/Images/${if (isBackdrop) "Backdrop" else "Primary"}"
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

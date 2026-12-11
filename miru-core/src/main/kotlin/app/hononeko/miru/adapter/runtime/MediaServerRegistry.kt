@@ -4,6 +4,7 @@ import app.hononeko.miru.adapter.ConnectionState
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.DelegatingMediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.RealtimeConnectionSignal
 import app.hononeko.miru.adapter.RealtimeLifecycle
@@ -104,6 +105,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     val serverType: String
     val provider: MediaServerProvider?
         get() = null
+    val capabilities: MediaServerCapabilities
+        get() = provider?.capabilities ?: MediaServerCapabilities.FULL
     val displayName: String
         get() = provider?.displayName ?: serverType.replaceFirstChar { it.uppercase() }
     val adapter: DelegatingMediaServerAdapter
@@ -238,13 +241,12 @@ class MediaServerRegistry(
                     .sortedWith(
                         compareBy<Map.Entry<String, ManagedMediaServerRuntime>>(
                             {
-                                when (it.value.serverType.lowercase(Locale.ROOT)) {
-                                    "plex" -> 0
-                                    "jellyfin" -> 1
-                                    "silo" -> 2
-                                    else -> 3
-                                }
+                                val normalizedType = it.value.serverType.lowercase(Locale.ROOT)
+                                it.value.provider?.sortOrder
+                                    ?: providersByType[normalizedType]?.sortOrder
+                                    ?: MediaServerProvider.DEFAULT_SORT_ORDER
                             },
+                            { it.value.serverType.lowercase(Locale.ROOT) },
                             { it.key },
                         ),
                     ).map { it.value }
@@ -325,7 +327,7 @@ class MediaServerRegistry(
 
     suspend fun currentWebsocketStates(): List<ServerWebsocketStateEvent> =
         activeRuntimes.values
-            .filter { it.isConfigured() }
+            .filter { it.isConfigured() && it.capabilities.supportsRealtime }
             .map { runtime ->
                 ServerWebsocketStateEvent(
                     runtimeKey = runtime.runtimeKey,
@@ -336,36 +338,52 @@ class MediaServerRegistry(
             }
 
     suspend fun runDeepLibraryScanAll(): Either<MiruError, String> {
-        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        val collectors =
+            runtimes
+                .filter { it.capabilities.supportsLibraries }
+                .mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
         return if (collectors.isEmpty()) {
-            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+            val hasConfigured = runtimes.any { it.isConfigured() }
+            Either.Right(if (hasConfigured) NO_LIBRARY_CAPABLE_SERVERS_MESSAGE else NO_CONFIGURED_SERVERS_MESSAGE)
         } else {
             runDeepLibraryScanAcrossServers(collectors)
         }
     }
 
     suspend fun runLibraryAccessSyncAll(): Either<MiruError, String> {
-        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        val collectors =
+            runtimes
+                .filter { it.capabilities.supportsLibraries && it.capabilities.supportsLibraryAccess }
+                .mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
         return if (collectors.isEmpty()) {
-            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+            val hasConfigured = runtimes.any { it.isConfigured() }
+            Either.Right(if (hasConfigured) NO_LIBRARY_ACCESS_SERVERS_MESSAGE else NO_CONFIGURED_SERVERS_MESSAGE)
         } else {
             runLibraryAccessSyncAcrossServers(collectors)
         }
     }
 
     suspend fun runUserSyncAll(): Either<MiruError, String> {
-        val userSyncs = runtimes.mapNotNull { runtime -> runtime.userSyncService?.let { runtime to it } }
+        val userSyncs =
+            runtimes
+                .filter { it.capabilities.supportsUserRoster }
+                .mapNotNull { runtime -> runtime.userSyncService?.let { runtime to it } }
         return if (userSyncs.isEmpty()) {
-            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+            val hasConfigured = runtimes.any { it.isConfigured() }
+            Either.Right(if (hasConfigured) NO_USER_ROSTER_SERVERS_MESSAGE else NO_CONFIGURED_SERVERS_MESSAGE)
         } else {
             runUserSyncAcrossServers(userSyncs)
         }
     }
 
     suspend fun runLibraryMetadataEnrichAll(): Either<MiruError, String> {
-        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        val collectors =
+            runtimes
+                .filter { it.capabilities.supportsLibraries }
+                .mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
         return if (collectors.isEmpty()) {
-            Either.Right(NO_CONFIGURED_SERVERS_MESSAGE)
+            val hasConfigured = runtimes.any { it.isConfigured() }
+            Either.Right(if (hasConfigured) NO_LIBRARY_CAPABLE_SERVERS_MESSAGE else NO_CONFIGURED_SERVERS_MESSAGE)
         } else {
             runLibraryMetadataEnrichAcrossServers(collectors)
         }
@@ -375,6 +393,7 @@ class MediaServerRegistry(
     suspend fun syncUsersOf(serverId: String) {
         val candidates = runtimeForServerId(serverId)?.let { listOf(it) } ?: runtimes
         for (runtime in candidates) {
+            if (!runtime.capabilities.supportsUserRoster) continue
             val userSync = runtime.userSyncService ?: continue
             val served =
                 userSync.syncIfServes(serverId).fold(
@@ -399,14 +418,10 @@ class MediaServerRegistry(
         sectionKey: String?,
         serverId: String?,
     ): Either<MiruError, LibrarySyncSummary> {
-        val collectors = runtimes.mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
-        if (collectors.isEmpty()) {
-            return Either.Left(MiruError.UpstreamUnavailable("media_server", NO_CONFIGURED_SERVERS_MESSAGE))
-        }
         val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
         if (normalizedServerId != null) {
-            val match =
-                collectors.firstOrNull { (runtime, _) ->
+            val matchedRuntime =
+                runtimes.firstOrNull { runtime ->
                     runtime.isConfigured() &&
                         (
                             runtime.cachedServerIdOrNull() == normalizedServerId ||
@@ -414,7 +429,30 @@ class MediaServerRegistry(
                             )
                 }
                     ?: return Either.Left(MiruError.NotFound(resource = "Media server", id = normalizedServerId))
-            return match.second.triggerSync(deep = deep, sectionKey = sectionKey)
+            if (!matchedRuntime.capabilities.supportsLibraries) {
+                return Either.Left(
+                    MiruError.Conflict(
+                        "Media server '${matchedRuntime.displayName}' does not support library syncing",
+                    ),
+                )
+            }
+            val collector =
+                matchedRuntime.libraryStatsCollector
+                    ?: return Either.Left(MiruError.UpstreamUnavailable("media_server", NO_CONFIGURED_SERVERS_MESSAGE))
+            return collector.triggerSync(deep = deep, sectionKey = sectionKey)
+        }
+
+        val collectors =
+            runtimes
+                .filter { it.capabilities.supportsLibraries }
+                .mapNotNull { runtime -> runtime.libraryStatsCollector?.let { runtime to it } }
+        if (collectors.isEmpty()) {
+            val hasConfigured = runtimes.any { it.isConfigured() }
+            return if (hasConfigured) {
+                Either.Left(MiruError.Conflict(NO_LIBRARY_CAPABLE_SERVERS_MESSAGE))
+            } else {
+                Either.Left(MiruError.UpstreamUnavailable("media_server", NO_CONFIGURED_SERVERS_MESSAGE))
+            }
         }
 
         val active = collectors.filter { (runtime, _) -> runtime.isConfigured() }
@@ -659,7 +697,7 @@ class MediaServerRegistry(
                     runtime.libraryStatsCollector?.start()
                     runtime.userSyncService?.start()
                 }
-                if (runtime.isConfigured()) {
+                if (runtime.isConfigured() && runtime.capabilities.supportsRealtime) {
                     _websocketStateChanges.tryEmit(
                         ServerWebsocketStateEvent(
                             runtimeKey = runtime.runtimeKey,
@@ -831,7 +869,18 @@ class MediaServerRegistry(
         activeRuntimes[record.id]
             ?: runtimes.firstOrNull { matchesRuntimeRecord(it, record) }
 
-    fun providerForType(serverType: String): MediaServerProvider? =
+    override suspend fun capabilitiesForServer(serverId: String?): MediaServerCapabilities {
+        val normalizedId = serverId?.trim()?.takeIf { it.isNotEmpty() } ?: return MediaServerCapabilities.FULL
+        runtimeForServerId(normalizedId)?.let { return it.capabilities }
+        val record = mediaServerRepository.findById(normalizedId).getOrNull()
+        if (record != null) {
+            runtimeForRecord(record)?.let { return it.capabilities }
+            providerForType(record.serverType)?.let { return it.capabilities }
+        }
+        return super.capabilitiesForServer(normalizedId)
+    }
+
+    override fun providerForType(serverType: String): MediaServerProvider? =
         providersByType[serverType.lowercase(Locale.ROOT)]
             ?: runtimeForServerType(serverType)?.provider
 
@@ -956,7 +1005,7 @@ class MediaServerRegistry(
     ) {
         val targetScope = synchronized(scopeLock) { if (started) ensureScopeLocked() else null }
         activeRuntimes[runtimeKey]?.let { resolvedRuntime ->
-            if (resolvedRuntime.isConfigured()) {
+            if (resolvedRuntime.isConfigured() && resolvedRuntime.capabilities.supportsRealtime) {
                 _websocketStateChanges.tryEmit(
                     ServerWebsocketStateEvent(
                         runtimeKey = runtimeKey,
@@ -1081,32 +1130,34 @@ class MediaServerRegistry(
                     }
                 }
         }
-        jobs +=
-            targetScope.launch(CoroutineName("registry-ws-state-$key")) {
-                runtime.websocketConnected.collect { connected ->
-                    if (!runtime.isConfigured() && !connected) return@collect
-                    _websocketStateChanges.emit(
-                        ServerWebsocketStateEvent(
-                            runtimeKey = key,
-                            serverId = runtime.cachedServerIdOrNull(),
-                            serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
-                            connected = connected,
-                        ),
-                    )
+        if (runtime.capabilities.supportsRealtime) {
+            jobs +=
+                targetScope.launch(CoroutineName("registry-ws-state-$key")) {
+                    runtime.websocketConnected.collect { connected ->
+                        if (!runtime.isConfigured() && !connected) return@collect
+                        _websocketStateChanges.emit(
+                            ServerWebsocketStateEvent(
+                                runtimeKey = key,
+                                serverId = runtime.cachedServerIdOrNull(),
+                                serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                                connected = connected,
+                            ),
+                        )
+                    }
                 }
-            }
-        jobs +=
-            targetScope.launch(CoroutineName("registry-ws-reconnect-$key")) {
-                runtime.websocketReconnected.collect {
-                    _websocketReconnected.emit(
-                        ServerWebsocketReconnectEvent(
-                            runtimeKey = key,
-                            serverId = runtime.cachedServerIdOrNull(),
-                            serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
-                        ),
-                    )
+            jobs +=
+                targetScope.launch(CoroutineName("registry-ws-reconnect-$key")) {
+                    runtime.websocketReconnected.collect {
+                        _websocketReconnected.emit(
+                            ServerWebsocketReconnectEvent(
+                                runtimeKey = key,
+                                serverId = runtime.cachedServerIdOrNull(),
+                                serverName = runtime.currentServerName() ?: runtime.configuredEnvName() ?: runtime.displayName,
+                            ),
+                        )
+                    }
                 }
-            }
+        }
         runtimeCollectorJobs[key] = jobs
     }
 
@@ -1149,6 +1200,9 @@ class MediaServerRegistry(
         private const val MERGED_EVENT_BUFFER_CAPACITY = 256
         private const val MERGED_HEALTH_BUFFER_CAPACITY = 64
         private const val NO_CONFIGURED_SERVERS_MESSAGE = "No configured media servers"
+        private const val NO_LIBRARY_CAPABLE_SERVERS_MESSAGE = "No configured media servers support library syncing"
+        private const val NO_LIBRARY_ACCESS_SERVERS_MESSAGE = "No configured media servers support library access syncing"
+        private const val NO_USER_ROSTER_SERVERS_MESSAGE = "No configured media servers support user roster syncing"
         private const val ENV_RUNTIME_KEY_PREFIX = "env:"
 
         fun envRuntimeKey(envKey: String): String = "$ENV_RUNTIME_KEY_PREFIX$envKey"

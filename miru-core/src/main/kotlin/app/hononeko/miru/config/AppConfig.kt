@@ -1,5 +1,6 @@
 package app.hononeko.miru.config
 
+import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.domain.error.MiruError
@@ -522,6 +523,7 @@ object AppConfigLoader {
     fun load(
         env: Map<String, String> = System.getenv(),
         hocon: ConfigSource? = null,
+        supportedServerTypes: Set<String> = MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES,
     ): Either<MiruError.ValidationError, AppConfig> =
         either {
             val errors = linkedMapOf<String, String>()
@@ -530,7 +532,7 @@ object AppConfigLoader {
             val server = parseServerConfig(get, errors)
             val database = parseDatabaseConfig(get, errors)
             val security = parseSecurityConfig(get, errors)
-            val mediaServers = parseMediaServersConfig(env, get, ::isValidHttpUrl, errors)
+            val mediaServers = parseMediaServersConfig(env, get, ::isValidHttpUrl, errors, supportedServerTypes)
             val session = parseSessionConfig(get, errors)
             val auth = parseAuthConfig(get, errors)
             val guardrails = parseGuardrailsConfig(get, errors)

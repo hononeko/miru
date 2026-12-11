@@ -1,6 +1,8 @@
 package app.hononeko.miru.adapter.silo
 
 import app.hononeko.miru.adapter.CredentialRevocationResult
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
 import app.hononeko.miru.adapter.OpenedServerConnection
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
@@ -27,6 +29,14 @@ class SiloMediaServerProvider(
 ) : MediaServerProvider {
     override val serverType: String = SiloMediaServerAdapter.PROVIDER_NAME
     override val displayName: String = DISPLAY_NAME
+    override val capabilities: MediaServerCapabilities = CAPABILITIES
+    override val sortOrder: Int = SORT_ORDER
+
+    override fun buildMediaItemUrl(
+        externalUrl: String,
+        machineId: String,
+        ratingKey: String,
+    ): String = "$externalUrl/item/${MediaServerExternalUrl.encodeComponent(ratingKey)}"
 
     override fun openConnection(
         config: ServerInstanceConnectionConfig,
@@ -102,6 +112,8 @@ class SiloMediaServerProvider(
 
     companion object {
         const val DISPLAY_NAME = "Silo"
+        const val SORT_ORDER = 2
+        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

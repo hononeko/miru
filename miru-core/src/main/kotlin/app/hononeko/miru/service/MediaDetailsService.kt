@@ -2,6 +2,7 @@ package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
@@ -43,6 +44,7 @@ sealed interface MediaDetailsResult {
         override val seriesPlaySummary: MediaPlaySummary? = null,
         override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
         val server: MediaServerRecord? = null,
+        val externalUrl: String? = null,
     ) : MediaDetailsResult {
         override val serverId: String? get() = server?.id
         override val ratingKey: String get() = details.ratingKey
@@ -235,6 +237,19 @@ class MediaDetailsService(
                 seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays,
                 server = serverRecord,
+                externalUrl = resolveExternalUrl(serverRecord, details.ratingKey),
+            )
+        }
+
+    private fun resolveExternalUrl(
+        serverRecord: MediaServerRecord?,
+        ratingKey: String,
+    ): String? =
+        serverRecord?.let { rec ->
+            MediaServerExternalUrl.buildMediaItemUrl(
+                server = rec,
+                ratingKey = ratingKey,
+                provider = adapterResolver.providerForType(rec.serverType),
             )
         }
 

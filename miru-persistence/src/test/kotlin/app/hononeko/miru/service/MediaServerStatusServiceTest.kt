@@ -77,6 +77,11 @@ private class StubProbeAdapter(
     override suspend fun fetchMediaDetails(ratingKey: String): Either<MiruError, MediaItemDetails> =
         MiruError.NotFound("Media", ratingKey).left()
 
+    override fun mediaArtworkPath(
+        ratingKey: String,
+        isBackdrop: Boolean,
+    ): String? = null
+
     override suspend fun fetchArtwork(
         path: String,
         width: Int?,

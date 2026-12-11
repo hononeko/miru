@@ -6,6 +6,7 @@
 	import Server from '@lucide/svelte/icons/server';
 	import X from '@lucide/svelte/icons/x';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import type { MediaServerSummaryDto } from '$api/types';
 	import { serversStore } from '$stores/servers.svelte';
 	import { formatDisambiguatedServerName, getServerDisambiguator } from '$lib/serverLabels';
 	import { getServerStatus } from '$lib/serverStatus';
@@ -20,14 +21,17 @@
 	type Props = {
 		selectedServerId: string | null;
 		onchange: (serverId: string | null) => void;
+		/** Optional subset of servers to display (defaults to all servers in `serversStore`). */
+		servers?: MediaServerSummaryDto[];
 		class?: string;
 	};
 
-	let { selectedServerId, onchange, class: className = '' }: Props = $props();
+	let { selectedServerId, onchange, servers: serversProp, class: className = '' }: Props = $props();
 
+	const availableServers = $derived(serversProp ?? serversStore.servers);
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 	const usePicker = $derived(
-		isMobile.current || serversStore.servers.length > INLINE_DESKTOP_MAX_SERVERS
+		isMobile.current || availableServers.length > INLINE_DESKTOP_MAX_SERVERS
 	);
 
 	// Inline segmented bar indicator state (desktop with 2–3 servers)
@@ -46,12 +50,12 @@
 
 	const activeIndex = $derived.by(() => {
 		if (selectedServerId === null) return 0;
-		const serverIdx = serversStore.servers.findIndex((s) => s.id === selectedServerId);
+		const serverIdx = availableServers.findIndex((s) => s.id === selectedServerId);
 		return serverIdx >= 0 ? serverIdx + 1 : 0;
 	});
 
 	const selectedServer = $derived(
-		selectedServerId ? (serversStore.servers.find((s) => s.id === selectedServerId) ?? null) : null
+		selectedServerId ? (availableServers.find((s) => s.id === selectedServerId) ?? null) : null
 	);
 	const selectedServerStatus = $derived(
 		selectedServer?.configured
@@ -59,10 +63,10 @@
 			: null
 	);
 
-	const configuredServers = $derived(serversStore.servers.filter((s) => s.configured));
+	const configuredServers = $derived(availableServers.filter((s) => s.configured));
 	const allServersStatusSummary = $derived.by(() => {
 		if (configuredServers.length === 0) {
-			return `${serversStore.servers.length} servers`;
+			return `${availableServers.length} servers`;
 		}
 		const statuses = configuredServers.map((s) => getServerStatus(s, { stale: serversStore.stale }));
 		const allUnknown =
@@ -76,12 +80,12 @@
 		return `${upCount}/${configuredServers.length} up`;
 	});
 
-	const showSearch = $derived(serversStore.servers.length > SEARCH_THRESHOLD);
+	const showSearch = $derived(availableServers.length > SEARCH_THRESHOLD);
 	const trimmedQuery = $derived(searchQuery.trim().toLowerCase());
 	const showAllOption = $derived(!trimmedQuery || 'all servers'.includes(trimmedQuery));
 	const filteredServers = $derived.by(() => {
-		if (!trimmedQuery) return serversStore.servers;
-		return serversStore.servers.filter(
+		if (!trimmedQuery) return availableServers;
+		return availableServers.filter(
 			(server) =>
 				server.name.toLowerCase().includes(trimmedQuery) ||
 				server.serverType.toLowerCase().includes(trimmedQuery) ||
@@ -200,14 +204,14 @@
 			return;
 		}
 		void activeIndex;
-		void serversStore.servers.length;
+		void availableServers.length;
 		measureIndicator(true);
 	});
 
 	$effect(() => {
 		if (usePicker) return;
 		const el = scrollerEl;
-		void serversStore.servers.length;
+		void availableServers.length;
 		if (!el) return;
 		updateOverflow();
 		measureIndicator(false);
@@ -258,7 +262,7 @@
 	<span class="flex shrink-0 items-center gap-2">
 		{#if !selectedServer}
 			<span class="text-xs font-medium text-fg-muted">
-				<span class="font-mono tabular-nums">{serversStore.servers.length}</span> servers
+				<span class="font-mono tabular-nums">{availableServers.length}</span> servers
 			</span>
 		{/if}
 		<ChevronDown
@@ -428,7 +432,7 @@
 	{/if}
 {/snippet}
 
-{#if serversStore.servers.length > 1}
+{#if availableServers.length > 1}
 	{#if usePicker}
 		<div
 			role="group"
@@ -537,7 +541,7 @@
 				>
 					All Servers
 				</button>
-				{#each serversStore.servers as server, i (server.id)}
+				{#each availableServers as server, i (server.id)}
 					{@const active = selectedServerId === server.id}
 					{@const status = server.configured ? getServerStatus(server, { stale: serversStore.stale }) : null}
 					{@const displayName = formatDisambiguatedServerName(server, serversStore.servers)}

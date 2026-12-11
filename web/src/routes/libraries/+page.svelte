@@ -329,8 +329,26 @@
 		}
 	}
 
+	const libraryCapableServers = $derived(serversStore.libraryServers);
+	const configuredLibraryServers = $derived(serversStore.configuredLibraryServers);
+	const hasOnlyNonLibraryServers = $derived(
+		serversStore.loaded &&
+			serversStore.configuredServers.length > 0 &&
+			configuredLibraryServers.length === 0
+	);
+	const selectedServerSupportsLibraries = $derived(
+		!selectedServerId || serversStore.supportsLibraries(selectedServerId)
+	);
+	const canSyncLibraries = $derived(
+		(!serversStore.loaded || configuredLibraryServers.length > 0) && selectedServerSupportsLibraries
+	);
+
 	$effect(() => {
-		if (selectedServerId && serversStore.loaded && !serversStore.byId(selectedServerId)) {
+		if (
+			selectedServerId &&
+			serversStore.loaded &&
+			(!serversStore.byId(selectedServerId) || !serversStore.supportsLibraries(selectedServerId))
+		) {
 			selectedServerId = null;
 		}
 	});
@@ -657,7 +675,15 @@
 				</span>
 			{/if}
 			{#if authStore.isAdmin}
-				<Button variant="primary" size="md" disabled={syncing} onclick={triggerSync}>
+				<Button
+					variant="primary"
+					size="md"
+					disabled={syncing || !canSyncLibraries}
+					title={!canSyncLibraries
+						? 'Connected media servers do not support library syncing'
+						: undefined}
+					onclick={triggerSync}
+				>
 					<RefreshCw aria-hidden="true" class={cn('h-3.5 w-3.5', syncing && 'animate-spin motion-reduce:animate-none')} />
 					{syncing ? 'Syncing…' : 'Sync Libraries'}
 				</Button>
@@ -665,10 +691,11 @@
 		{/snippet}
 	</PageHeader>
 
-	{#if serversStore.servers.length > 1 || (!authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
+	{#if libraryCapableServers.length > 1 || (!authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
 		<div class="flex flex-wrap items-center justify-between gap-3">
 			<ServerFilterBar
 				{selectedServerId}
+				servers={libraryCapableServers}
 				onchange={(serverId) => {
 					if (serverId === selectedServerId) return;
 					selectedServerId = serverId;
@@ -804,11 +831,20 @@
 						}
 					}}
 				/>
+			{:else if authStore.isAdmin && hasOnlyNonLibraryServers}
+				<EmptyState
+					title="Libraries not supported by connected servers"
+					description="Your connected media servers do not expose browseable libraries to sync."
+				/>
 			{:else if authStore.isAdmin}
 				<EmptyState
 					title="No library sections yet"
 					description="Miru lists a server's libraries after it syncs them."
-					action={{ label: syncing ? 'Syncing…' : 'Sync Libraries', onclick: triggerSync, disabled: syncing }}
+					action={{
+						label: syncing ? 'Syncing…' : 'Sync Libraries',
+						onclick: triggerSync,
+						disabled: syncing || !canSyncLibraries
+					}}
 				/>
 			{:else}
 				<EmptyState

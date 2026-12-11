@@ -1289,6 +1289,11 @@ class PlexMediaServerAdapterTest :
                             ),
                         )
 
+                    override fun mediaArtworkPath(
+                        ratingKey: String,
+                        isBackdrop: Boolean,
+                    ): String = "/library/metadata/$ratingKey/${if (isBackdrop) "art" else "thumb"}"
+
                     override suspend fun fetchArtwork(
                         path: String,
                         width: Int?,

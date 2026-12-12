@@ -50,13 +50,12 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
 import kotlinx.coroutines.CompletableDeferred
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.async
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 import java.net.InetAddress
@@ -223,6 +222,7 @@ private val TEST_ADMIN =
         authSource = AuthSource.API_KEY,
     )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DynamicMultiInstanceRegistryTest :
     FunSpec({
         test(
@@ -484,18 +484,17 @@ class DynamicMultiInstanceRegistryTest :
         }
 
         test("webhook sources clearServerState cancels pending debounce timers on server disconnect") {
-            val emitted = mutableListOf<WebhookEvent>()
-            val emitter =
-                WebhookEmitter { event ->
-                    emitted += event
-                    true
-                }
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
+            runTest {
+                val emitted = mutableListOf<WebhookEvent>()
+                val emitter =
+                    WebhookEmitter { event ->
+                        emitted += event
+                        true
+                    }
                 val rtSource =
                     RealtimeConnectionWebhookSource(
                         emitter = emitter,
-                        scope = scope,
+                        scope = backgroundScope,
                         degradedThreshold = 150.milliseconds,
                         clock = { 1_000L },
                     )
@@ -522,11 +521,10 @@ class DynamicMultiInstanceRegistryTest :
                 healthSource.onHealthSignal(
                     ReconcileHealthSignal(reachable = false, timestampMs = 1_100L, errorMessage = "err2", serverId = "srv-1"),
                 )
-                delay(220)
+                advanceTimeBy(220.milliseconds)
+                runCurrent()
 
                 emitted shouldHaveSize 0
-            } finally {
-                scope.cancel()
             }
         }
 

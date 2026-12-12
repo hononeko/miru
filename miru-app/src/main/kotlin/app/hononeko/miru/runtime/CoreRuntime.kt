@@ -16,6 +16,7 @@ import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
@@ -88,6 +89,9 @@ internal class CoreRuntime(
 
     val libraryQueryService: LibraryQueryService
         get() = wiring.libraryQueryService
+
+    val libraryExclusionService: LibraryExclusionService
+        get() = wiring.libraryExclusionService
 
     val webhookBundle: WebhookServicesBundle
         get() = wiring.webhookBundle
@@ -231,6 +235,7 @@ internal fun createCoreRuntime(
             },
             statsCache = analyticsRuntime.statsCache,
             libraryRepository = persistenceRuntime.libraryRepository,
+            libraryExclusionRepository = persistenceRuntime.libraryExclusionRepository,
             identityCache = persistenceRuntime.identityCache,
             sessionCleanupScopeOverride = authRuntime.sessionCleanupScope,
             sessionCleanupServiceOverride = authRuntime.sessionCleanupService,

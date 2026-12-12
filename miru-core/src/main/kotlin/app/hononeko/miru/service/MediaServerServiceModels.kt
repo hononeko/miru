@@ -49,6 +49,7 @@ data class AdminServerStatus(
     val dataSummary: ServerDataSummary? = null,
     val tautulliBasePath: String? = null,
     val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
+    val excludedLibraryCount: Int = 0,
 )
 
 data class AdminServersListResult(

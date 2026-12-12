@@ -16,6 +16,7 @@
 	import Check from '@lucide/svelte/icons/check';
 	import Copy from '@lucide/svelte/icons/copy';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
+	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
@@ -50,7 +51,8 @@
 		SystemUpdateStatusResponse,
 		TerminationAuditAction,
 		TerminationAuditEntryDto,
-		TerminationAuditSource
+		TerminationAuditSource,
+		UpdateExcludedLibrariesResponse
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -78,6 +80,7 @@
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import type { AddServerMode } from '$components/miru/AddServerModal.svelte';
+	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
 	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
@@ -89,6 +92,7 @@
 		API_KEY_EXPIRY_PRESETS,
 		cn,
 		formatApiKeyExpiry,
+		formatCount,
 		formatStreamDecision,
 		formatTimestamp,
 		getApiKeyStatus,
@@ -235,6 +239,8 @@
 	let removeConfirmName = $state('');
 	let removeSubmitting = $state(false);
 	let removeError = $state<string | null>(null);
+	let librariesTarget = $state<AdminServerStatusDto | null>(null);
+	let librariesModalOpen = $state(false);
 	let auditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	let loadedAuditSourceFilter = $state<'ALL' | TerminationAuditSource>('ALL');
 	const AUDIT_PAGE_SIZE = 20;
@@ -487,16 +493,26 @@
 		envManaged: boolean,
 		excludeRemove = false
 	): ActionMenuItem[] {
-		if (!srv.id || envManaged) return [];
-		const items: ActionMenuItem[] = [
-			{
-				id: 'edit-server',
-				label: 'Edit server',
-				icon: Pencil,
+		if (!srv.id) return [];
+		const items: ActionMenuItem[] = [];
+		if (srv.capabilities?.supportsLibraries !== false) {
+			items.push({
+				id: 'manage-libraries',
+				label: 'Manage libraries…',
+				icon: FolderCog,
 				opensDialog: true,
-				onselect: () => openEditServerSheet(srv)
-			}
-		];
+				onselect: () => openManageLibrariesModal(srv)
+			});
+		}
+		if (envManaged) return items;
+		items.push({
+			id: 'edit-server',
+			label: 'Edit server',
+			icon: Pencil,
+			separatorBefore: items.length > 0,
+			opensDialog: true,
+			onselect: () => openEditServerSheet(srv)
+		});
 		if (srv.canDisconnect) {
 			items.push({
 				id: 'disconnect',
@@ -519,6 +535,39 @@
 			});
 		}
 		return items;
+	}
+
+	function openManageLibrariesModal(srv: AdminServerStatusDto) {
+		librariesTarget = srv;
+		librariesModalOpen = true;
+	}
+
+	async function handleExcludedLibrariesSaved(result: UpdateExcludedLibrariesResponse) {
+		const excludedCount = result.libraries.filter((lib) => lib.excluded).length;
+		const details: string[] = [];
+		details.push(
+			excludedCount === 0
+				? 'all libraries monitored'
+				: formatCount(excludedCount, 'library excluded', 'libraries excluded')
+		);
+		if (result.discardedStreamCount > 0) {
+			details.push(
+				`stopped tracking ${formatCount(result.discardedStreamCount, 'active stream', 'active streams')}`
+			);
+		}
+		if (result.reEnabledSectionKeys.length > 0) {
+			const reEnabledTitles = result.reEnabledSectionKeys
+				.map((key) => result.libraries.find((lib) => lib.sectionKey === key)?.title ?? key)
+				.slice(0, 3)
+				.join(', ');
+			details.push(`syncing re-enabled ${reEnabledTitles} in background`);
+		}
+		serverNotice = `Updated libraries for '${result.serverName}' (${details.join(' · ')}).`;
+		await Promise.all([
+			serversStore.refresh(true),
+			streamsStore.refresh(),
+			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console')
+		]);
 	}
 
 	// Create API Key Modal
@@ -1299,7 +1348,7 @@
 							<div>
 								<p class="font-heading font-semibold text-cyan-hi">Environment-managed server configuration active (MEDIA_SERVER_*)</p>
 								<p class="mt-0.5 text-xs text-pretty">
-									Servers declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are read-only in the Admin UI. Update or remove those environment variables to change them.
+									Connection settings declared via <code class="font-mono text-fg-primary">MEDIA_SERVER_&lt;KEY&gt;_*</code> are managed by config. Monitoring policies (such as excluded libraries) can still be configured in the Admin UI.
 								</p>
 							</div>
 						</div>
@@ -1404,7 +1453,22 @@
 									{/if}
 									{#if envManaged}
 										<p class="mt-1 text-xs text-fg-muted">
-											Read-only — configured via environment variables.
+											Connection settings managed via environment variables.
+										</p>
+									{/if}
+									{#if srv.id && srv.capabilities?.supportsLibraries !== false && (srv.excludedLibraryCount ?? 0) > 0}
+										<p class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
+											<span class="font-mono tabular-nums">
+												{formatCount(srv.excludedLibraryCount ?? 0, 'library excluded', 'libraries excluded')}
+											</span>
+											<span aria-hidden="true" class="text-fg-muted">·</span>
+											<button
+												type="button"
+												onclick={() => openManageLibrariesModal(srv)}
+												class="cursor-pointer font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											>
+												Manage
+											</button>
 										</p>
 									{/if}
 									{#if connectingState}
@@ -2706,3 +2770,13 @@
 		</div>
 	{/if}
 </Sheet>
+
+<ExcludedLibrariesModal
+	open={librariesModalOpen}
+	server={librariesTarget}
+	onOpenChange={(next) => {
+		librariesModalOpen = next;
+		if (!next) librariesTarget = null;
+	}}
+	onSaved={handleExcludedLibrariesSaved}
+/>

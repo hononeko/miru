@@ -3191,6 +3191,110 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/servers/{id}/libraries:
+    get:
+      tags: [Admin, Servers]
+      operationId: listAdminServerLibraries
+      summary: List live and synced library sections for a media server along with monitoring exclusion status (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Server libraries with monitoring exclusion and live stream counts
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AdminServerLibrariesResponse'
+        '400':
+          description: Invalid server ID
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/servers/{id}/excluded-libraries:
+    put:
+      tags: [Admin, Servers]
+      operationId: updateAdminServerExcludedLibraries
+      summary: Replace excluded library sections for a media server (admin only, applies to both UI-managed and env-managed servers)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateExcludedLibrariesRequest'
+      responses:
+        '200':
+          description: Updated library exclusion state, discarded active stream count, and re-enabled section keys
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UpdateExcludedLibrariesResponse'
+        '400':
+          description: Invalid server ID or excluded section keys
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/servers/{id}:
     patch:
       tags: [Admin, Servers]
@@ -10148,6 +10252,93 @@ components:
           description: Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise.
         capabilities:
           $ref: '#/components/schemas/MediaServerCapabilitiesDto'
+        excludedLibraryCount:
+          type: integer
+          minimum: 0
+          description: Number of library sections currently excluded from monitoring and library analytics for this server.
+
+    AdminServerLibraryDto:
+      type: object
+      required: [sectionKey, title, sectionType, itemCount, childCount, leafCount, totalSizeBytes, synced, excluded, activeStreamCount]
+      properties:
+        sectionKey:
+          type: string
+        title:
+          type: string
+        sectionType:
+          type: string
+        itemCount:
+          type: integer
+        childCount:
+          type: integer
+        leafCount:
+          type: integer
+        totalSizeBytes:
+          type: integer
+          format: int64
+        lastSyncedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        synced:
+          type: boolean
+        excluded:
+          type: boolean
+        activeStreamCount:
+          type: integer
+          minimum: 0
+
+    AdminServerLibrariesResponse:
+      type: object
+      required: [serverId, serverName, serverType, liveFetchUnavailable, libraries]
+      properties:
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        liveFetchUnavailable:
+          type: boolean
+        libraries:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminServerLibraryDto'
+
+    UpdateExcludedLibrariesRequest:
+      type: object
+      required: [excludedSectionKeys]
+      properties:
+        excludedSectionKeys:
+          type: array
+          items:
+            type: string
+            minLength: 1
+            maxLength: 256
+
+    UpdateExcludedLibrariesResponse:
+      type: object
+      required: [serverId, serverName, serverType, liveFetchUnavailable, libraries, discardedStreamCount, reEnabledSectionKeys]
+      properties:
+        serverId:
+          type: string
+        serverName:
+          type: string
+        serverType:
+          type: string
+        liveFetchUnavailable:
+          type: boolean
+        libraries:
+          type: array
+          items:
+            $ref: '#/components/schemas/AdminServerLibraryDto'
+        discardedStreamCount:
+          type: integer
+          minimum: 0
+        reEnabledSectionKeys:
+          type: array
+          items:
+            type: string
 
     AdminServersResponse:
       type: object

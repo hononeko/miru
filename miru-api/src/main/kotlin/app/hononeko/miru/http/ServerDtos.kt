@@ -2,6 +2,8 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.service.AdminServerLibrariesResult
+import app.hononeko.miru.service.AdminServerLibraryEntry
 import app.hononeko.miru.service.AdminServerStatus
 import app.hononeko.miru.service.AdminServersListResult
 import app.hononeko.miru.service.ConnectMediaServerCommand
@@ -11,6 +13,7 @@ import app.hononeko.miru.service.MediaServerSummary
 import app.hononeko.miru.service.MediaServersListResult
 import app.hononeko.miru.service.RemoveServerResult
 import app.hononeko.miru.service.ServerDataSummary
+import app.hononeko.miru.service.UpdateExcludedLibrariesResult
 import kotlinx.serialization.Serializable
 
 @Serializable
@@ -74,6 +77,7 @@ data class AdminServerStatusDto(
     val dataSummary: ServerDataSummaryDto? = null,
     val tautulliBasePath: String? = null,
     val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
+    val excludedLibraryCount: Int = 0,
 )
 
 @Serializable
@@ -140,6 +144,46 @@ data class RemoveServerResponse(
     val deletedLibraries: Long,
 )
 
+@Serializable
+data class AdminServerLibraryDto(
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+    val totalSizeBytes: Long,
+    val lastSyncedAtMs: Long? = null,
+    val synced: Boolean,
+    val excluded: Boolean,
+    val activeStreamCount: Int = 0,
+)
+
+@Serializable
+data class AdminServerLibrariesResponse(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val liveFetchUnavailable: Boolean,
+    val libraries: List<AdminServerLibraryDto>,
+)
+
+@Serializable
+data class UpdateExcludedLibrariesRequest(
+    val excludedSectionKeys: List<String> = emptyList(),
+)
+
+@Serializable
+data class UpdateExcludedLibrariesResponse(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val liveFetchUnavailable: Boolean,
+    val libraries: List<AdminServerLibraryDto>,
+    val discardedStreamCount: Int,
+    val reEnabledSectionKeys: List<String>,
+)
+
 fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
     MediaServerCapabilitiesDto(
         supportsLibraries = supportsLibraries,
@@ -199,6 +243,7 @@ fun AdminServerStatus.toDto(): AdminServerStatusDto =
         dataSummary = dataSummary?.toDto(),
         tautulliBasePath = tautulliBasePath,
         capabilities = capabilities.toDto(),
+        excludedLibraryCount = excludedLibraryCount,
     )
 
 fun AdminServersListResult.toResponse(): AdminServersResponse =
@@ -252,4 +297,39 @@ fun RemoveServerResult.toResponse(): RemoveServerResponse =
         deletedPlays = deletedPlays,
         deletedUsers = deletedUsers,
         deletedLibraries = deletedLibraries,
+    )
+
+fun AdminServerLibraryEntry.toDto(): AdminServerLibraryDto =
+    AdminServerLibraryDto(
+        sectionKey = sectionKey,
+        title = title,
+        sectionType = sectionType,
+        itemCount = itemCount,
+        childCount = childCount,
+        leafCount = leafCount,
+        totalSizeBytes = totalSizeBytes,
+        lastSyncedAtMs = lastSyncedAtMs,
+        synced = synced,
+        excluded = excluded,
+        activeStreamCount = activeStreamCount,
+    )
+
+fun AdminServerLibrariesResult.toResponse(): AdminServerLibrariesResponse =
+    AdminServerLibrariesResponse(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        liveFetchUnavailable = liveFetchUnavailable,
+        libraries = libraries.map { it.toDto() },
+    )
+
+fun UpdateExcludedLibrariesResult.toResponse(): UpdateExcludedLibrariesResponse =
+    UpdateExcludedLibrariesResponse(
+        serverId = serverId,
+        serverName = serverName,
+        serverType = serverType,
+        liveFetchUnavailable = liveFetchUnavailable,
+        libraries = libraries.map { it.toDto() },
+        discardedStreamCount = discardedStreamCount,
+        reEnabledSectionKeys = reEnabledSectionKeys,
     )

@@ -172,6 +172,10 @@ export type ConnectMediaServerRequest = Schemas['ConnectMediaServerRequest'];
 export type ConnectMediaServerResponse = Schemas['ConnectMediaServerResponse'];
 export type DisconnectServerResponse = Schemas['DisconnectServerResponse'];
 export type RemoveServerResponse = Schemas['RemoveServerResponse'];
+export type AdminServerLibraryDto = Schemas['AdminServerLibraryDto'];
+export type AdminServerLibrariesResponse = Schemas['AdminServerLibrariesResponse'];
+export type UpdateExcludedLibrariesRequest = Schemas['UpdateExcludedLibrariesRequest'];
+export type UpdateExcludedLibrariesResponse = Schemas['UpdateExcludedLibrariesResponse'];
 
 export type PlexCredentialSource = Schemas['PlexCredentialSource'];
 export type PlexOAuthPinStatus = Schemas['PlexOAuthPinStatus'];

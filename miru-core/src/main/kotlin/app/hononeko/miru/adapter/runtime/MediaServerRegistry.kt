@@ -173,6 +173,13 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
 
     suspend fun disconnect(serverId: String? = null): Either<MiruError, Int> = Either.Right(0)
 
+    /** Drops live sessions belonging to [excludedSectionKeys] without recording them to playback history. */
+    suspend fun discardExcludedSessions(
+        serverId: String,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, Int> =
+        sessionEngine.discardSessionsForSections(serverId, excludedSectionKeys).map { it.size }
+
     /**
      * Records a live health probe result into the runtime's latest reachability snapshot without
      * emitting onto [reconcileHealth] (which feeds consecutive-failure webhooks).
@@ -504,6 +511,54 @@ class MediaServerRegistry(
 
     fun notifyServerStatusChanged() {
         _serverStatusChanges.tryEmit(Unit)
+    }
+
+    /**
+     * Immediately drops active sessions belonging to [excludedSectionKeys] on [serverId] without
+     * recording them to playback history, returning the number of discarded live streams.
+     */
+    suspend fun discardExcludedSessions(
+        serverId: String,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, Int> {
+        if (excludedSectionKeys.isEmpty()) return Either.Right(0)
+        val runtime = runtimeForServerId(serverId) ?: return Either.Right(0)
+        return runtime.discardExcludedSessions(serverId, excludedSectionKeys)
+    }
+
+    /**
+     * Triggers an asynchronous best-effort catch-up sync (fast counts followed by deep sync) for
+     * previously excluded sections that an admin just re-enabled on [serverId].
+     */
+    fun triggerSectionsCatchUpSyncAsync(
+        serverId: String,
+        sectionKeys: Set<String>,
+    ) {
+        if (sectionKeys.isEmpty()) return
+        val runtime = runtimeForServerId(serverId) ?: return
+        val collector = runtime.libraryStatsCollector ?: return
+        if (!runtime.isConfigured() || !runtime.capabilities.supportsLibraries) return
+        val targetScope = synchronized(scopeLock) { ensureScopeLocked() }
+        targetScope.launch(CoroutineName("reenable-library-sync-$serverId")) {
+            for (sectionKey in sectionKeys) {
+                collector.triggerSync(deep = false, sectionKey = sectionKey).onLeft { err ->
+                    registryLogger.warn(
+                        "Fast catch-up sync after re-enabling section '{}' on server '{}' failed: {}",
+                        sectionKey,
+                        serverId,
+                        err.message,
+                    )
+                }
+                collector.triggerSync(deep = true, sectionKey = sectionKey).onLeft { err ->
+                    registryLogger.warn(
+                        "Deep catch-up sync after re-enabling section '{}' on server '{}' failed: {}",
+                        sectionKey,
+                        serverId,
+                        err.message,
+                    )
+                }
+            }
+        }
     }
 
     override fun start() {

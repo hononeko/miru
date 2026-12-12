@@ -1,0 +1,266 @@
+package app.hononeko.miru.service
+
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import org.slf4j.LoggerFactory
+
+private const val MAX_SECTION_KEY_LENGTH = 256
+private const val ASCII_SPACE = 0x20
+private const val ASCII_DEL = 0x7F
+
+data class AdminServerLibraryEntry(
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+    val totalSizeBytes: Long,
+    val lastSyncedAtMs: Long? = null,
+    val synced: Boolean,
+    val excluded: Boolean,
+    val activeStreamCount: Int = 0,
+)
+
+data class AdminServerLibrariesResult(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val liveFetchUnavailable: Boolean,
+    val libraries: List<AdminServerLibraryEntry>,
+)
+
+data class UpdateExcludedLibrariesResult(
+    val serverId: String,
+    val serverName: String,
+    val serverType: String,
+    val liveFetchUnavailable: Boolean,
+    val libraries: List<AdminServerLibraryEntry>,
+    val discardedStreamCount: Int,
+    val reEnabledSectionKeys: List<String>,
+)
+
+/**
+ * Manages per-server library monitoring exclusions (MRU-246) for both UI-configured and
+ * env-managed media servers.
+ */
+@Suppress("LongParameterList")
+class LibraryExclusionService(
+    private val mediaServerRegistry: MediaServerRegistry,
+    private val mediaServerRepository: MediaServerRepository,
+    private val libraryRepository: LibraryRepository,
+    private val libraryExclusionRepository: LibraryExclusionRepository,
+    private val onExclusionsChanged: suspend (String) -> Unit = {},
+    private val clock: () -> Long = System::currentTimeMillis,
+) {
+    private val logger = LoggerFactory.getLogger(LibraryExclusionService::class.java)
+
+    suspend fun listServerLibraries(serverId: String): Either<MiruError, AdminServerLibrariesResult> =
+        either {
+            val record = loadServer(serverId).bind()
+            val (liveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
+            val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val excludedKeys = libraryExclusionRepository.findByServer(record.id).bind()
+            val activeStreamsBySection = countActiveStreamsBySection(record.id)
+
+            val entries =
+                mergeServerLibraryEntries(
+                    liveSections = liveSections,
+                    cachedSections = cachedSections,
+                    excludedKeys = excludedKeys,
+                    activeStreamsBySection = activeStreamsBySection,
+                )
+
+            AdminServerLibrariesResult(
+                serverId = record.id,
+                serverName = record.name,
+                serverType = record.serverType.lowercase(),
+                liveFetchUnavailable = liveFetchUnavailable,
+                libraries = entries,
+            )
+        }
+
+    suspend fun replaceExcludedLibraries(
+        principal: MiruPrincipal,
+        serverId: String,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, UpdateExcludedLibrariesResult> =
+        either {
+            val record = loadServer(serverId).bind()
+            val normalizedRequested = validateSectionKeys(excludedSectionKeys).bind()
+            val previousExcluded = libraryExclusionRepository.findByServer(record.id).bind()
+
+            val persisted = libraryExclusionRepository.replaceForServer(record.id, normalizedRequested, clock()).bind()
+            val newlyExcluded = persisted - previousExcluded
+            val reEnabled = previousExcluded - persisted
+
+            val discardedStreamCount =
+                if (newlyExcluded.isNotEmpty()) {
+                    mediaServerRegistry.discardExcludedSessions(record.id, newlyExcluded).fold(
+                        ifLeft = { err ->
+                            logger.warn(
+                                "Failed to discard active sessions for newly excluded sections on server '{}': {}",
+                                record.id,
+                                err.message,
+                            )
+                            0
+                        },
+                        ifRight = { it },
+                    )
+                } else {
+                    0
+                }
+
+            if (reEnabled.isNotEmpty()) {
+                mediaServerRegistry.triggerSectionsCatchUpSyncAsync(record.id, reEnabled)
+            }
+
+            onExclusionsChanged(record.id)
+
+            logger.info(
+                "Admin action=update_excluded_libraries admin={} serverId={} serverName={} serverType={} " +
+                    "excludedCount={} newlyExcluded={} reEnabled={} discardedStreams={}",
+                principal.username,
+                record.id,
+                record.name,
+                record.serverType.lowercase(),
+                persisted.size,
+                newlyExcluded.size,
+                reEnabled.size,
+                discardedStreamCount,
+            )
+
+            val (liveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
+            val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
+            val activeStreamsBySection = countActiveStreamsBySection(record.id)
+            val entries =
+                mergeServerLibraryEntries(
+                    liveSections = liveSections,
+                    cachedSections = cachedSections,
+                    excludedKeys = persisted,
+                    activeStreamsBySection = activeStreamsBySection,
+                )
+
+            UpdateExcludedLibrariesResult(
+                serverId = record.id,
+                serverName = record.name,
+                serverType = record.serverType.lowercase(),
+                liveFetchUnavailable = liveFetchUnavailable,
+                libraries = entries,
+                discardedStreamCount = discardedStreamCount,
+                reEnabledSectionKeys = reEnabled.sorted(),
+            )
+        }
+
+    private suspend fun loadServer(serverId: String): Either<MiruError, MediaServerRecord> =
+        either {
+            val trimmedId = serverId.trim()
+            ensure(trimmedId.isNotEmpty()) {
+                MiruError.ValidationError(
+                    message = "Server ID must not be empty",
+                    fieldErrors = mapOf("id" to "must not be empty"),
+                )
+            }
+            mediaServerRepository.findById(trimmedId).bind()
+                ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
+        }
+
+    private fun validateSectionKeys(rawKeys: Set<String>): Either<MiruError.ValidationError, Set<String>> =
+        either {
+            val normalized = LinkedHashSet<String>(rawKeys.size)
+            for (raw in rawKeys) {
+                val trimmed = raw.trim()
+                ensure(trimmed.isNotEmpty() && trimmed.length <= MAX_SECTION_KEY_LENGTH && !hasControlChars(raw)) {
+                    MiruError.ValidationError(
+                        message = "Invalid excluded library section key",
+                        fieldErrors =
+                            mapOf(
+                                "excludedSectionKeys" to
+                                    "each section key must be 1..$MAX_SECTION_KEY_LENGTH characters without control characters",
+                            ),
+                    )
+                }
+                normalized += trimmed
+            }
+            normalized
+        }
+
+    private fun hasControlChars(value: String): Boolean =
+        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+
+    private suspend fun fetchLiveSections(serverId: String): Pair<List<LibrarySectionInfo>, Boolean> {
+        val runtime = mediaServerRegistry.runtimeForServerId(serverId)
+        if (runtime == null || !runtime.isConfigured() || !runtime.capabilities.supportsLibraries) {
+            return emptyList<LibrarySectionInfo>() to true
+        }
+        return runtime.adapter.fetchLibrarySections().fold(
+            ifLeft = { err ->
+                logger.debug("Live library section fetch unavailable for server '{}': {}", serverId, err.message)
+                emptyList<LibrarySectionInfo>() to true
+            },
+            ifRight = { sections -> sections to false },
+        )
+    }
+
+    private suspend fun countActiveStreamsBySection(serverId: String): Map<String, Int> {
+        val counts = LinkedHashMap<String, Int>()
+        val sessions = mediaServerRegistry.currentSessions().filter { it.serverId == serverId }
+        for (session in sessions) {
+            val sectionKey =
+                session.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: libraryRepository
+                        .findSectionKeyForRatingKey(serverId, session.media.ratingKey)
+                        .getOrNull()
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                    ?: continue
+            counts[sectionKey] = (counts[sectionKey] ?: 0) + 1
+        }
+        return counts
+    }
+
+    private fun mergeServerLibraryEntries(
+        liveSections: List<LibrarySectionInfo>,
+        cachedSections: List<LibrarySectionRecord>,
+        excludedKeys: Set<String>,
+        activeStreamsBySection: Map<String, Int>,
+    ): List<AdminServerLibraryEntry> {
+        val liveByKey = liveSections.associateBy { it.sectionKey }
+        val cachedByKey = cachedSections.associateBy { it.sectionKey }
+        val allKeys = linkedSetOf<String>()
+        allKeys += liveByKey.keys
+        allKeys += cachedByKey.keys
+        allKeys += excludedKeys
+
+        return allKeys
+            .map { key ->
+                val live = liveByKey[key]
+                val cached = cachedByKey[key]
+                AdminServerLibraryEntry(
+                    sectionKey = key,
+                    title = live?.title?.takeIf { it.isNotBlank() } ?: cached?.title?.takeIf { it.isNotBlank() } ?: key,
+                    sectionType = live?.type?.name?.lowercase() ?: cached?.sectionType ?: "other",
+                    itemCount = cached?.itemCount ?: live?.count ?: 0,
+                    childCount = cached?.childCount ?: 0,
+                    leafCount = cached?.leafCount ?: live?.count ?: 0,
+                    totalSizeBytes = cached?.totalSizeBytes ?: 0L,
+                    lastSyncedAtMs = cached?.lastSyncedAtMs,
+                    synced = cached != null,
+                    excluded = key in excludedKeys,
+                    activeStreamCount = activeStreamsBySection[key] ?: 0,
+                )
+            }.sortedWith(
+                compareBy<AdminServerLibraryEntry>({ it.title.lowercase() }, { it.sectionKey }),
+            )
+    }
+}

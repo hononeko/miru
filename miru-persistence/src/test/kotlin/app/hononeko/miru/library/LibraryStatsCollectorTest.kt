@@ -28,6 +28,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -1613,6 +1614,76 @@ class LibraryStatsCollectorTest :
                 itemFetches.get() shouldBe 2
 
                 collector.stop()
+            }
+        }
+
+        test("skips excluded sections during fast, deep, explicit, and timeline syncs and syncs cleanly after re-enable") {
+            runTest {
+                createCollectorHarness().use { harness ->
+                    val exclusionRepo = ExposedLibraryExclusionRepository(harness.dbHandle)
+                    exclusionRepo.replaceForServer(harness.serverId, setOf("2"), 500L).shouldBeRight()
+
+                    val eventStream = MutableSharedFlow<MediaServerEvent>(extraBufferCapacity = 32)
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult =
+                                listOf(
+                                    LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE, count = 1),
+                                    LibrarySectionInfo("2", "Home Videos", LibrarySectionType.MOVIE, count = 1),
+                                ).right(),
+                            eventsFlow = eventStream,
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { sectionKey, _, _, _ ->
+                                val item = movieItem(if (sectionKey == "1") "m-1" else "m-2")
+                                LibraryItemsPage(totalSize = 1, offset = 0, items = listOf(item)).right()
+                            },
+                        )
+
+                    val dispatcher = StandardTestDispatcher(testScheduler)
+                    val scope = CoroutineScope(SupervisorJob() + dispatcher)
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = scope,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                            timelineDebounceWindow = 1.seconds,
+                            timelineMaxWait = 2.seconds,
+                            excludedSectionsProvider = { sid -> exclusionRepo.findByServer(sid).getOrNull().orEmpty() },
+                        )
+
+                    // Fast sync skips excluded section "2"
+                    collector.syncFastCounts().shouldBeRight().syncedSections shouldBe 1
+                    adapter.countCalls.map { it.first } shouldContainExactly listOf("1")
+
+                    // Deep sync also skips excluded section "2"
+                    adapter.itemsCalls.clear()
+                    collector.syncDeep().shouldBeRight().syncedSections shouldBe 1
+                    adapter.itemsCalls.map { it.first } shouldContainExactly listOf("1")
+
+                    // Explicit single-section sync on excluded section returns 409 Conflict
+                    collector.syncDeep(sectionKeyFilter = "2").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+                    collector.syncFastCounts(sectionKeyFilter = "2").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
+
+                    // Timeline events for excluded section "2" are dropped without calling upstream
+                    adapter.itemsCalls.clear()
+                    collector.start()
+                    runCurrent()
+                    eventStream.emit(MediaServerEvent.TimelineEvent(itemId = "m-2", sectionId = "2"))
+                    advanceTimeBy(3_000)
+                    runCurrent()
+                    adapter.itemsCalls.shouldBeEmpty()
+
+                    // Re-enabling section "2" allows catch-up sync to populate it immediately
+                    exclusionRepo.replaceForServer(harness.serverId, emptySet(), 600L).shouldBeRight()
+                    collector.syncDeep(sectionKeyFilter = "2").shouldBeRight().syncedSections shouldBe 1
+                    harness.libraryRepository.findSection(harness.serverId, "2").shouldBeRight().shouldNotBeNull().title shouldBe
+                        "Home Videos"
+
+                    collector.stop()
+                }
             }
         }
     })

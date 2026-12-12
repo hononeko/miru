@@ -94,13 +94,18 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 
 		const serversSection = page.locator('section').filter({ hasText: 'Media Servers & Readiness' });
 
-		// 1. Env-managed Plex #1 displays Managed by config, persistent slug, copyable /tautulli/<slug>, and is strictly read-only
+		// 1. Env-managed Plex #1 displays Managed by config, persistent slug, copyable /tautulli/<slug>, and only allows Manage libraries in overflow menu
 		const envPlexRow = serversSection.getByTestId('admin-server-row').first();
 		await expect(envPlexRow).toContainText('Media Server');
 		await expect(envPlexRow).toContainText('Managed by config');
 		await expect(envPlexRow).toContainText('Environment');
 		await expect(envPlexRow.getByTestId('server-tautulli-base-path')).toHaveText('/tautulli/media-server');
-		await expect(envPlexRow.getByRole('button', { name: /More actions/i })).toHaveCount(0);
+		await envPlexRow.getByRole('button', { name: /More actions/i }).click();
+		await expect(page.getByRole('menuitem', { name: 'Manage libraries…' })).toBeVisible();
+		await expect(page.getByRole('menuitem', { name: 'Edit server' })).toHaveCount(0);
+		await expect(page.getByRole('menuitem', { name: 'Disconnect' })).toHaveCount(0);
+		await expect(page.getByRole('menuitem', { name: 'Remove' })).toHaveCount(0);
+		await page.keyboard.press('Escape');
 		await expect(serversSection).toContainText('1/4 active');
 
 		// 2. Add 2nd Plex server via Plex OAuth — Plex #1 is greyed out as Already connected; set custom slug "plex-second"

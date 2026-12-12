@@ -173,6 +173,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V61 creates server_excluded_libraries with composite PK and cascade delete when upgrading from V60") {
+            val dir = Files.createTempDirectory("miru-sqlite-excluded-libraries-upgrade-")
+            try {
+                assertServerExcludedLibrariesUpgradeFromV60(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 
@@ -467,6 +476,7 @@ class SqliteRepositoryTest :
         }
 
         include(repositoryContractSpec { requireHandle() })
+        include(libraryExclusionContractSpec { requireHandle() })
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })

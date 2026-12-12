@@ -28,11 +28,13 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
 import app.hononeko.miru.persistence.model.findActiveStoredServer
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.ActiveSessionsSink
+import app.hononeko.miru.session.ExcludedLibrarySessionFilter
 import app.hononeko.miru.session.ReconcileTrigger
 import app.hononeko.miru.session.SessionReconciler
 import app.hononeko.miru.session.SessionStateEngine
@@ -242,6 +244,8 @@ class ServerInstanceRuntime(
         options.staticConfig?.envKey?.let { "env:$it" } ?: targetServerId ?: provider.serverType,
     private val onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
     onReconcileCompleted: ((trigger: ReconcileTrigger, durationNanos: Long) -> Unit)? = null,
+    private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+    private val libraryRepository: LibraryRepository? = null,
 ) : RealtimeLifecycle,
     ManagedMediaServerRuntime {
     private data class ActivePipeline(
@@ -343,6 +347,9 @@ class ServerInstanceRuntime(
 
     @Volatile
     private var activePipeline: ActivePipeline? = null
+
+    @Volatile
+    private var activeSessionFilter: ExcludedLibrarySessionFilter? = null
     private var startupJob: Job? = null
     private var postReloadSyncJob: Job? = null
 
@@ -521,6 +528,24 @@ class ServerInstanceRuntime(
         }
     }
 
+    override suspend fun discardExcludedSessions(
+        serverId: String,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, Int> {
+        val filter = activeSessionFilter
+        filter?.clearCache()
+        return sessionEngine
+            .discardSessionsForSections(
+                serverId = serverId,
+                excludedSectionKeys = excludedSectionKeys,
+                resolveSectionKey = { ratingKey ->
+                    filter?.resolveSectionKeyForRatingKey(serverId, ratingKey)
+                        ?: libraryRepository?.findSectionKeyForRatingKey(serverId, ratingKey)?.getOrNull()
+                        ?: adapter.fetchMediaSectionKey(ratingKey).getOrNull()
+                },
+            ).map { it.size }
+    }
+
     override suspend fun disconnect(serverId: String?): Either<MiruError, Int> {
         val (pendingStartup, pendingSync) =
             synchronized(lifecycleLock) {
@@ -607,6 +632,7 @@ class ServerInstanceRuntime(
 
     private fun clearActiveStateLocked() {
         adapter.setDelegate(null)
+        activeSessionFilter = null
         activeBaseUrl = null
         activeMachineId = null
         cachedServerId = targetServerId
@@ -700,7 +726,17 @@ class ServerInstanceRuntime(
         if (notificationSource == null) {
             _websocketConnected.value = false
         }
-        val sink: ActiveSessionsSink = sessionEngine
+        val sessionFilter =
+            ExcludedLibrarySessionFilter(
+                delegate = sessionEngine,
+                serverIdProvider = serverIdProvider,
+                excludedSectionsProvider = excludedSectionsProvider,
+                adapter = connection.adapter,
+                libraryRepository = libraryRepository,
+                clock = clock,
+            )
+        activeSessionFilter = sessionFilter
+        val sink: ActiveSessionsSink = sessionFilter
         val reconciler =
             createReconciler(
                 concreteAdapter = connection.adapter,

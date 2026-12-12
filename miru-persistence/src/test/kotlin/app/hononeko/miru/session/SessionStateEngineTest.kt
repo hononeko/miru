@@ -1989,4 +1989,48 @@ class SessionStateEngineTest :
                 }
             }
         }
+
+        test("discardSessionsForSections removes excluded active sessions without writing playback_history") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine = env.createEngine()
+
+                    val keptSnap = sampleSnapshot(sessionKey = "keep-1", ratingKey = "mov-keep", title = "Kept Movie")
+                    val excludedDirectSnap =
+                        sampleSnapshot(sessionKey = "excl-direct", ratingKey = "mov-excl-1", title = "Home Video").let { snap ->
+                            snap.copy(media = snap.media.copy(librarySectionId = "sec-home"))
+                        }
+                    val excludedResolvedSnap =
+                        sampleSnapshot(sessionKey = "excl-resolved", ratingKey = "jf-excl-2", title = "Jellyfin Home Video").let { snap ->
+                            snap.copy(media = snap.media.copy(librarySectionId = null))
+                        }
+
+                    env.nowMs = 10_000L
+                    engine
+                        .reconcile(listOf(keptSnap, excludedDirectSnap, excludedResolvedSnap), ReconcileTrigger.NOTIFICATION)
+                        .shouldBeRight()
+                    engine.currentSessions() shouldHaveSize 3
+
+                    env.nowMs = 120_000L
+                    val events =
+                        engine
+                            .discardSessionsForSections(
+                                serverId = DEFAULT_SERVER_ID,
+                                excludedSectionKeys = setOf("sec-home"),
+                                resolveSectionKey = { ratingKey -> if (ratingKey == "jf-excl-2") "sec-home" else null },
+                            ).shouldBeRight()
+
+                    events shouldHaveSize 2
+                    events.forEach { ev ->
+                        val stopped = ev.shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                        stopped.historyRecord.shouldBeNull()
+                        stopped.mergedIntoHistory shouldBe false
+                    }
+                    engine.currentSessions().map { it.sessionKey } shouldBe listOf("keep-1")
+                    env.sessions.findAll().shouldBeRight().map { it.sessionKey } shouldBe listOf("keep-1")
+                    env.history.query(HistoryFilter(serverId = DEFAULT_SERVER_ID)).shouldBeRight().totalCount shouldBe 0L
+                }
+            }
+        }
     })

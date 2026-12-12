@@ -15,6 +15,7 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -675,6 +676,13 @@
 				</span>
 			{/if}
 			{#if authStore.isAdmin}
+				<a
+					href="/admin#servers"
+					class={buttonVariants({ variant: 'outline', size: 'md' })}
+				>
+					<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
+					Manage libraries
+				</a>
 				<Button
 					variant="primary"
 					size="md"

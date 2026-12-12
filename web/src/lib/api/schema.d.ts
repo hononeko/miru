@@ -1067,6 +1067,40 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/servers/{id}/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List live and synced library sections for a media server along with monitoring exclusion status (admin only) */
+        get: operations["listAdminServerLibraries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/servers/{id}/excluded-libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /** Replace excluded library sections for a media server (admin only, applies to both UI-managed and env-managed servers) */
+        put: operations["updateAdminServerExcludedLibraries"];
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/servers/{id}": {
         parameters: {
             query?: never;
@@ -3647,6 +3681,42 @@ export interface components {
             /** @description Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise. */
             tautulliBasePath?: string | null;
             capabilities?: components["schemas"]["MediaServerCapabilitiesDto"];
+            /** @description Number of library sections currently excluded from monitoring and library analytics for this server. */
+            excludedLibraryCount?: number;
+        };
+        AdminServerLibraryDto: {
+            sectionKey: string;
+            title: string;
+            sectionType: string;
+            itemCount: number;
+            childCount: number;
+            leafCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            synced: boolean;
+            excluded: boolean;
+            activeStreamCount: number;
+        };
+        AdminServerLibrariesResponse: {
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            liveFetchUnavailable: boolean;
+            libraries: components["schemas"]["AdminServerLibraryDto"][];
+        };
+        UpdateExcludedLibrariesRequest: {
+            excludedSectionKeys: string[];
+        };
+        UpdateExcludedLibrariesResponse: {
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            liveFetchUnavailable: boolean;
+            libraries: components["schemas"]["AdminServerLibraryDto"][];
+            discardedStreamCount: number;
+            reEnabledSectionKeys: string[];
         };
         AdminServersResponse: {
             servers: components["schemas"]["AdminServerStatusDto"][];
@@ -7770,6 +7840,128 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    listAdminServerLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Server libraries with monitoring exclusion and live stream counts */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminServerLibrariesResponse"];
+                };
+            };
+            /** @description Invalid server ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateAdminServerExcludedLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateExcludedLibrariesRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated library exclusion state, discarded active stream count, and re-enabled section keys */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UpdateExcludedLibrariesResponse"];
+                };
+            };
+            /** @description Invalid server ID or excluded section keys */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };

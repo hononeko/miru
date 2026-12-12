@@ -73,6 +73,7 @@ class LibraryStatsCollector(
     private val enablePeriodicLoop: Boolean = true,
     private val onLibrarySynced: (suspend () -> Unit)? = null,
     private val onDeepSyncCompleted: (suspend () -> Unit)? = null,
+    private val excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
 ) : RealtimeLifecycle,
     LibrarySyncTrigger {
     init {
@@ -284,14 +285,15 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(sectionKeyFilter).fold(
+                resolveTargetSections(serverId, sectionKeyFilter).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
                     },
                     ifRight = { it },
                 )
-            val existingByKey = libraryRepository.findSectionsByServer(serverId).bind().associateBy { it.sectionKey }
+            val existingByKey =
+                libraryRepository.findSectionsByServerIncludingExcluded(serverId).bind().associateBy { it.sectionKey }
 
             var syncedSections = 0
             var failedSections = 0
@@ -364,7 +366,7 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(sectionKeyFilter).fold(
+                resolveTargetSections(serverId, sectionKeyFilter).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
@@ -440,7 +442,7 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(sectionKeyFilter).fold(
+                resolveTargetSections(serverId, sectionKeyFilter).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.FAST, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
@@ -819,12 +821,23 @@ class LibraryStatsCollector(
             )
         }
 
-    private suspend fun resolveTargetSections(sectionKeyFilter: String?): Either<MiruError, List<LibrarySectionInfo>> =
+    private suspend fun resolveTargetSections(
+        serverId: String,
+        sectionKeyFilter: String?,
+    ): Either<MiruError, List<LibrarySectionInfo>> =
         either {
             val normalizedFilter = sectionKeyFilter?.trim()?.takeIf { it.isNotEmpty() }
+            val excludedKeys = excludedSectionsProvider(serverId)
+            if (normalizedFilter != null && normalizedFilter in excludedKeys) {
+                raise(MiruError.Conflict("Library section '$normalizedFilter' is excluded from syncing"))
+            }
             val allSections = adapter.fetchLibrarySections().bind()
             if (normalizedFilter == null) {
-                allSections
+                if (excludedKeys.isEmpty()) {
+                    allSections
+                } else {
+                    allSections.filterNot { it.sectionKey in excludedKeys }
+                }
             } else {
                 val filtered = allSections.filter { it.sectionKey == normalizedFilter }
                 ensure(filtered.isNotEmpty()) {
@@ -923,7 +936,14 @@ class LibraryStatsCollector(
                     .filterIsInstance<MediaServerEvent.TimelineEvent>()
                     .catch { e -> logger.warn("Timeline event stream failed: {}", e.message) }
                     .collect { event ->
-                        dirtySections.send(event.sectionId?.trim()?.takeIf { it.isNotEmpty() })
+                        val sectionId = event.sectionId?.trim()?.takeIf { it.isNotEmpty() }
+                        if (sectionId != null) {
+                            val serverId = serverIdProvider().getOrNull()
+                            if (serverId != null && sectionId in excludedSectionsProvider(serverId)) {
+                                return@collect
+                            }
+                        }
+                        dirtySections.send(sectionId)
                     }
             }
 

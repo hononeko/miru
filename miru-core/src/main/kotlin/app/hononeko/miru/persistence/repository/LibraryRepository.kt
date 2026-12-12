@@ -34,6 +34,11 @@ interface LibraryRepository {
 
     suspend fun findSectionsByServer(serverId: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>>
 
+    /** Returns every synced section for [serverId], including sections marked excluded in `server_excluded_libraries`. */
+    suspend fun findSectionsByServerIncludingExcluded(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> = findSectionsByServer(serverId)
+
     suspend fun insertSnapshot(snapshot: LibrarySnapshotRecord): Either<MiruError.PersistenceError, Unit>
 
     suspend fun findSnapshots(
@@ -146,6 +151,16 @@ interface LibraryRepository {
     suspend fun findSectionKeysByRatingKey(
         ratingKey: String,
     ): Either<MiruError.PersistenceError, Set<Pair<String, String>>> = Either.Right(emptySet())
+
+    /**
+     * Fast single-server lookup resolving a cached `section_key` for `(serverId, ratingKey)` from
+     * `media_items_cache` (matching `rating_key` or `grandparent_rating_key`). Returns `null` when uncached.
+     */
+    suspend fun findSectionKeyForRatingKey(
+        serverId: String,
+        ratingKey: String,
+    ): Either<MiruError.PersistenceError, String?> =
+        findSectionKeysByRatingKey(ratingKey).map { pairs -> pairs.firstOrNull { it.first == serverId }?.second }
 
     /** Cached rating keys already recorded for ([serverId], [sectionKey]), used to detect newly added items. */
     suspend fun findCachedRatingKeys(

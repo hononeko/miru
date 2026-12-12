@@ -8,6 +8,7 @@ import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
 import app.hononeko.miru.persistence.model.NameUpdate
 import app.hononeko.miru.persistence.model.SlugUpdate
+import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -21,6 +22,7 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
@@ -29,6 +31,7 @@ fun Route.serverRoutes(
     mediaServerStatusService: MediaServerStatusService,
     mediaServerManagementService: MediaServerManagementService? = null,
     mediaServerOnboardingService: MediaServerOnboardingService? = null,
+    libraryExclusionService: LibraryExclusionService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAuth {
@@ -130,6 +133,54 @@ fun Route.serverRoutes(
                     }
                 call.respondEither(result)
             }
+        }
+
+        registerAdminServerLibraryRoutes(
+            libraryExclusionService = libraryExclusionService,
+            leadershipState = leadershipState,
+        )
+    }
+}
+
+private fun Route.registerAdminServerLibraryRoutes(
+    libraryExclusionService: LibraryExclusionService?,
+    leadershipState: LeadershipState,
+) {
+    get("/api/v1/admin/servers/{id}/libraries") {
+        call.response.header(HttpHeaders.CacheControl, "no-store")
+        val service =
+            libraryExclusionService
+                ?: return@get call.respondError(MiruError.InternalError("Library exclusion service is not configured"))
+        val result =
+            either {
+                call.requireMiruPrincipal().bind()
+                service.listServerLibraries(call.parameters["id"].orEmpty()).bind().toResponse()
+            }
+        call.respondEither(result)
+    }
+
+    leaderOnly(
+        leadershipState = leadershipState,
+        detail = "Updating excluded libraries is temporarily unavailable while this instance is standing by " +
+            "during a rolling update; please retry shortly.",
+    ) {
+        put("/api/v1/admin/servers/{id}/excluded-libraries") {
+            val service =
+                libraryExclusionService
+                    ?: return@put call.respondError(MiruError.InternalError("Library exclusion service is not configured"))
+            val request = call.receive<UpdateExcludedLibrariesRequest>()
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    service
+                        .replaceExcludedLibraries(
+                            principal = principal,
+                            serverId = call.parameters["id"].orEmpty(),
+                            excludedSectionKeys = request.excludedSectionKeys.toSet(),
+                        ).bind()
+                        .toResponse()
+                }
+            call.respondEither(result)
         }
     }
 }

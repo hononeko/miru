@@ -53,14 +53,28 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
 
-		// Initial fast-synced sections appear as links to detail pages
+		// Hide 0 B libraries is enabled by default, so fast-synced 0 B sections show the recovery empty state until shown or deep-synced
+		const hideZeroSwitch = page.getByRole('switch', { name: 'Hide 0 B libraries' });
+		await expect(hideZeroSwitch).toHaveAttribute('aria-checked', 'true');
+		await expect(page.getByText('All libraries have 0 B size')).toBeVisible();
+
+		await page.getByRole('button', { name: 'Show 0 B libraries' }).click();
+		await expect(hideZeroSwitch).toHaveAttribute('aria-checked', 'false');
+
+		// Initial fast-synced sections appear as links to detail pages once 0 B libraries are shown
 		const sectionsRegion = page.getByRole('region', { name: 'Library sections' });
 		await expect(sectionsRegion.getByRole('link', { name: /Movies/ })).toBeVisible();
 		await expect(sectionsRegion.getByRole('link', { name: /TV Shows/ })).toBeVisible();
 
+		// Re-enable Hide 0 B libraries before deep sync; deep sync populates sizes so both sections appear
+		await hideZeroSwitch.click();
+		await expect(hideZeroSwitch).toHaveAttribute('aria-checked', 'true');
+		await expect(page.getByText('All libraries have 0 B size')).toBeVisible();
+
 		// Admin triggers deep sync
 		await page.getByRole('button', { name: 'Sync Libraries' }).click();
 		await expect(page.getByText(/Synced 2 sections \(5 items\)/)).toBeVisible();
+		await expect(sectionsRegion.getByRole('link', { name: /Movies/ })).toBeVisible();
 		await expect(sectionsRegion.getByRole('link', { name: /TV Shows/ })).toContainText('1 season · 2 episodes');
 
 		// Overview hero card, Storage ROI section & cross-library Recently Added populate after deep sync

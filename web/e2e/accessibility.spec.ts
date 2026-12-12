@@ -44,6 +44,7 @@ const test = base.extend<Record<string, never>, { a11yEnv: A11yEnv }>({
 				const rawCookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 				await miru.waitForUsers(rawCookie, 2);
 				await miru.waitForLibraries(rawCookie, 2);
+				await miru.apiTriggerLibrarySync(rawCookie, true);
 				await miru.apiImportTautulli(rawCookie, fixture.filePath, false);
 
 				const session: MockPlexSession = {

@@ -928,7 +928,6 @@ class ServerInstanceRuntime(
                     existing = existing,
                     explicitEnvSlug = explicitEnvSlug,
                 ).map { saved ->
-                    cachedServerId = saved.id
                     syncEnvConfiguredFields(
                         saved = saved,
                         existing = existing,
@@ -936,6 +935,7 @@ class ServerInstanceRuntime(
                         staticConfig = staticConfig,
                         nowMs = nowMs,
                     )
+                    cachedServerId = saved.id
                     onServerIdResolved?.invoke(runtimeKey, saved.id, resolvedMachineId)
                     saved.id
                 }

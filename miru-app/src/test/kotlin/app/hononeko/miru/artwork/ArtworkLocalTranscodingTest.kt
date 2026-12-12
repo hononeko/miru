@@ -284,7 +284,7 @@ class ArtworkLocalTranscodingTest :
                             kind = ArtworkKind.THUMB,
                             preferredFormat = ImageOutputFormat.WEBP,
                         ).shouldBeRight()
-                svgFallback.contentType shouldBe "image/svg+xml"
+                svgFallback.contentType shouldBe "application/octet-stream"
             } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()

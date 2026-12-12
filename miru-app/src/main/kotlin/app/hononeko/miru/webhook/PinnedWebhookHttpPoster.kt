@@ -3,7 +3,7 @@ package app.hononeko.miru.webhook
 import app.hononeko.miru.artwork.PinnedIpSSLSocketFactory
 import io.ktor.client.HttpClient
 import io.ktor.client.request.header
-import io.ktor.client.request.post
+import io.ktor.client.request.preparePost
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.HttpResponse
 import io.ktor.client.statement.bodyAsChannel
@@ -71,24 +71,24 @@ internal class HttpClientWebhookPoster(
     override suspend fun post(
         request: WebhookHttpRequest,
         pinnedAddresses: List<InetAddress>,
-    ): WebhookHttpResponse {
-        val response =
-            httpClientProvider().post(request.url) {
+    ): WebhookHttpResponse =
+        httpClientProvider()
+            .preparePost(request.url) {
                 contentType(ContentType.Application.Json.withParameter("charset", "utf-8"))
                 for ((name, value) in request.headers) {
                     header(name, value)
                 }
                 setBody(request.body)
+            }.execute { response ->
+                val statusCode = response.status.value
+                val snippet =
+                    if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
+                        ""
+                    } else {
+                        readTruncatedBodySnippet(response, request.maxErrorSnippetBytes)
+                    }
+                WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
             }
-        val statusCode = response.status.value
-        val snippet =
-            if (statusCode in HTTP_OK_MIN..HTTP_OK_MAX) {
-                ""
-            } else {
-                readTruncatedBodySnippet(response, request.maxErrorSnippetBytes)
-            }
-        return WebhookHttpResponse(statusCode = statusCode, bodySnippet = snippet)
-    }
 
     private suspend fun readTruncatedBodySnippet(
         response: HttpResponse,

@@ -1152,15 +1152,24 @@ class PlexMediaServerAdapter(
         val hasUnsafeToken =
             path.contains("..") ||
                 lowered.contains("%2e%2e") ||
+                lowered.contains(".%2e") ||
+                lowered.contains("%2e.") ||
+                lowered.contains("%2f") ||
+                lowered.contains("%5c") ||
                 path.contains("://") ||
                 path.contains('?') ||
                 path.contains('#') ||
                 path.contains('\\')
-        if (hasUnsafeToken) {
+        if (hasUnsafeToken || path.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }) {
             return false
         }
-        return path.none { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+        return isAllowedPlexImagePath(path)
     }
+
+    private fun isAllowedPlexImagePath(path: String): Boolean =
+        path == PLEX_TRANSCODE_PATH ||
+            path.startsWith("$PLEX_TRANSCODE_PATH/") ||
+            ALLOWED_PLEX_IMAGE_PATH_PREFIXES.any { prefix -> path.startsWith(prefix) }
 
     private fun validateTerminateParams(
         sessionId: String,
@@ -1218,6 +1227,14 @@ class PlexMediaServerAdapter(
                 "Check that the server owner has Plex Pass and that Miru is connected with the owner's account."
         private const val TERMINATION_SESSION_REJECTED_DETAIL =
             "Plex refused to stop the stream because it did not accept its session ID."
+        private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
+        private val ALLOWED_PLEX_IMAGE_PATH_PREFIXES =
+            listOf(
+                "/library/metadata/",
+                "/library/sections/",
+                "/:/resources/",
+                "/users/",
+            )
         private val SECTION_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val MACHINE_ID_REGEX = Regex("^[A-Za-z0-9._-]+$")
         private const val PLEX_TYPE_MOVIE = 1

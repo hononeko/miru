@@ -142,9 +142,17 @@ private suspend fun ApplicationCall.respondArtworkEither(
             if (ArtworkProxy.matchesIfNoneMatch(ifNoneMatch, cached.etag)) {
                 respond(HttpStatusCode.NotModified)
             } else {
+                val isSafeRaster = ArtworkProxy.isSafeRasterImageContentType(cached.contentType)
                 val parsedContentType =
-                    runCatching { ContentType.parse(cached.contentType) }
-                        .getOrDefault(ContentType.Application.OctetStream)
+                    if (isSafeRaster) {
+                        runCatching { ContentType.parse(cached.contentType) }
+                            .getOrDefault(ContentType.Application.OctetStream)
+                    } else {
+                        ContentType.Application.OctetStream
+                    }
+                if (!isSafeRaster) {
+                    response.header(HttpHeaders.ContentDisposition, "attachment")
+                }
                 respondBytes(
                     bytes = cached.bytes,
                     contentType = parsedContentType,

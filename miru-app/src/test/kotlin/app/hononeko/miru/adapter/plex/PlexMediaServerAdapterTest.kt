@@ -871,9 +871,16 @@ class PlexMediaServerAdapterTest :
                     "/library/metadata/123\r\nX-Injected: 1",
                     "/library/metadata/123\u0000",
                     "/library\\metadata\\123",
+                    "/:/prefs",
+                    "/accounts",
+                    "/status/sessions",
+                    "/library/all",
+                    "/photo/:/transcodeEvil",
+                    "/users/1%2f..%2faccounts",
                 )
             unsafePaths.forEach { badPath ->
                 adapter.fetchArtwork(badPath).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                adapter.fetchScaledImage(badPath, maxDimension = 128).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
             }
             adapter
                 .fetchArtwork("/library/metadata/123/thumb/1", width = 0)
@@ -885,6 +892,67 @@ class PlexMediaServerAdapterTest :
                 .shouldBeInstanceOf<MiruError.ValidationError>()
             // None of the invalid validation calls should hit the network
             requests shouldHaveSize 2
+        }
+
+        test("fetchArtwork enforces allowlisted Plex image path prefixes and 8 MiB payload byte cap") {
+            val tinyPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47)
+            val oversized = ByteArray(8 * 1024 * 1024 + 1) { 0x42 }
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    when (request.url.encodedPath) {
+                        "/library/sections/1/thumb",
+                        "/:/resources/avatar.png",
+                        "/users/42/avatar",
+                        "/photo/:/transcode",
+                        ->
+                            respond(
+                                content = tinyPng,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+
+                        "/library/metadata/oversized-header/thumb" ->
+                            respond(
+                                content = tinyPng,
+                                status = HttpStatusCode.OK,
+                                headers =
+                                    headersOf(
+                                        HttpHeaders.ContentType to listOf("image/png"),
+                                        HttpHeaders.ContentLength to listOf((8 * 1024 * 1024 + 1024).toString()),
+                                    ),
+                            )
+
+                        "/library/metadata/oversized-body/thumb" ->
+                            respond(
+                                content = oversized,
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/png"),
+                            )
+
+                        else -> respond(ByteArray(0), HttpStatusCode.NotFound)
+                    }
+                }
+
+            listOf(
+                "/library/sections/1/thumb",
+                "/:/resources/avatar.png",
+                "/users/42/avatar",
+                "/photo/:/transcode",
+            ).forEach { allowedPath ->
+                adapter.fetchArtwork(allowedPath).shouldBeRight() shouldBe ArtworkData(tinyPng, "image/png")
+            }
+
+            adapter
+                .fetchArtwork("/library/metadata/oversized-header/thumb")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                .message shouldContain "exceeds maximum size"
+
+            adapter
+                .fetchArtwork("/library/metadata/oversized-body/thumb")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                .message shouldContain "exceeds maximum size"
         }
 
         test("fetchArtwork sends both width and height to Plex photo transcoder when only one dimension is requested") {

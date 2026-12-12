@@ -39,6 +39,27 @@ interface ArtworkProxy {
     ): Either<MiruError, CachedArtwork>
 
     companion object {
+        val SAFE_RASTER_IMAGE_CONTENT_TYPES: Set<String> =
+            setOf(
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/gif",
+                "image/avif",
+                "image/bmp",
+            )
+
+        fun isSafeRasterImageContentType(raw: String?): Boolean {
+            val normalized =
+                raw
+                    ?.trim()
+                    ?.substringBefore(';')
+                    ?.trim()
+                    ?.lowercase()
+                    ?: return false
+            return normalized in SAFE_RASTER_IMAGE_CONTENT_TYPES
+        }
+
         fun matchesIfNoneMatch(
             headerValue: String?,
             etag: String,

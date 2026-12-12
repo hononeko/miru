@@ -24,6 +24,7 @@ import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -48,12 +49,14 @@ import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.headersOf
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.CompletableDeferred
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlin.time.Duration.Companion.milliseconds
 import java.net.InetAddress
 import java.nio.file.Files
@@ -112,7 +115,7 @@ private fun createMultiNodeMockEngine(nodes: List<MockMediaNode>): MockEngine {
 private class MultiInstanceHarness(
     val tempDir: Path,
     val dbHandle: DatabaseHandle,
-    val serverRepo: ExposedMediaServerRepository,
+    val serverRepo: MediaServerRepository,
     val userRepo: ExposedUserRepository,
     val registry: MediaServerRegistry,
     val statusService: MediaServerStatusService,
@@ -135,12 +138,13 @@ private fun createMultiInstanceHarness(
     encryptionKey: String? = MULTI_ENC_KEY,
     existingHandle: DatabaseHandle? = null,
     existingDir: Path? = null,
+    serverRepoDecorator: (MediaServerRepository) -> MediaServerRepository = { it },
 ): MultiInstanceHarness {
     val dir = existingDir ?: Files.createTempDirectory("miru-multi-instance-")
     val handle =
         existingHandle ?: DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
     val nowMs = AtomicLong(1_700_000_000_000L)
-    val serverRepo = ExposedMediaServerRepository(handle)
+    val serverRepo = serverRepoDecorator(ExposedMediaServerRepository(handle))
     val userRepo = ExposedUserRepository(handle)
     val engine = createMultiNodeMockEngine(nodes)
     val decryptor = mediaServerSecretDecryptor(encryptionKey)
@@ -218,6 +222,7 @@ private val TEST_ADMIN =
         authSource = AuthSource.API_KEY,
     )
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class DynamicMultiInstanceRegistryTest :
     FunSpec({
         test(
@@ -479,18 +484,17 @@ class DynamicMultiInstanceRegistryTest :
         }
 
         test("webhook sources clearServerState cancels pending debounce timers on server disconnect") {
-            val emitted = mutableListOf<WebhookEvent>()
-            val emitter =
-                WebhookEmitter { event ->
-                    emitted += event
-                    true
-                }
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
+            runTest {
+                val emitted = mutableListOf<WebhookEvent>()
+                val emitter =
+                    WebhookEmitter { event ->
+                        emitted += event
+                        true
+                    }
                 val rtSource =
                     RealtimeConnectionWebhookSource(
                         emitter = emitter,
-                        scope = scope,
+                        scope = backgroundScope,
                         degradedThreshold = 150.milliseconds,
                         clock = { 1_000L },
                     )
@@ -517,11 +521,10 @@ class DynamicMultiInstanceRegistryTest :
                 healthSource.onHealthSignal(
                     ReconcileHealthSignal(reachable = false, timestampMs = 1_100L, errorMessage = "err2", serverId = "srv-1"),
                 )
-                delay(220)
+                advanceTimeBy(220.milliseconds)
+                runCurrent()
 
                 emitted shouldHaveSize 0
-            } finally {
-                scope.cancel()
             }
         }
 
@@ -631,6 +634,76 @@ class DynamicMultiInstanceRegistryTest :
                 harness.registry.bootConfiguredServers()
                 val refreshed = harness.serverRepo.findById("srv-home").shouldBeRight().shouldNotBeNull()
                 refreshed.externalUrl shouldBe null
+            }
+        }
+
+        test("serverIdProvider does not publish cachedServerId before env-managed external_url sync finishes") {
+            val nodes =
+                listOf(
+                    MockMediaNode("192.168.10.31:32400", "plex", "mach-home-sync", "Home Plex", "tok-home"),
+                )
+            val configWithoutExternalUrl =
+                MediaServersConfig(
+                    websocketEnabled = false,
+                    servers =
+                        listOf(
+                            DeclaredMediaServerConfig(
+                                key = "HOME",
+                                serverType = "plex",
+                                baseUrl = "http://192.168.10.31:32400",
+                                token = "tok-home",
+                                externalUrl = null,
+                            ),
+                        ),
+                )
+            val enteredExternalUrlUpdate = CompletableDeferred<Unit>()
+            val releaseExternalUrlUpdate = CompletableDeferred<Unit>()
+            createMultiInstanceHarness(
+                nodes = nodes,
+                mediaServersConfig = configWithoutExternalUrl,
+                serverRepoDecorator = { delegate ->
+                    object : MediaServerRepository by delegate {
+                        override suspend fun updateExternalUrl(
+                            id: String,
+                            externalUrl: String?,
+                            updatedAtMs: Long,
+                        ) = run {
+                            enteredExternalUrlUpdate.complete(Unit)
+                            releaseExternalUrlUpdate.await()
+                            delegate.updateExternalUrl(id, externalUrl, updatedAtMs)
+                        }
+                    }
+                },
+            ).use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-home-sync",
+                            slug = "home-plex-sync",
+                            name = "Home Plex",
+                            serverType = "plex",
+                            machineId = "mach-home-sync",
+                            baseUrl = "http://192.168.10.31:32400",
+                            externalUrl = "https://old-plex.example.com",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val bootJob = async { harness.registry.bootConfiguredServers() }
+                try {
+                    enteredExternalUrlUpdate.await()
+                    val runtime = harness.registry.runtimes.single()
+                    runtime.cachedServerIdOrNull().shouldBeNull()
+                    withTimeoutOrNull(100.milliseconds) { runtime.serverIdProvider() }.shouldBeNull()
+                    bootJob.isCompleted shouldBe false
+                } finally {
+                    releaseExternalUrlUpdate.complete(Unit)
+                }
+
+                bootJob.await()
+                val refreshed = harness.serverRepo.findById("srv-home-sync").shouldBeRight().shouldNotBeNull()
+                refreshed.externalUrl.shouldBeNull()
             }
         }
     })

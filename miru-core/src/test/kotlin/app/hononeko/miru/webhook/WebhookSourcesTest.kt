@@ -14,11 +14,10 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.maps.shouldNotContainKey
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.cancel
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.test.advanceTimeBy
+import kotlinx.coroutines.test.runCurrent
+import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.boolean
 import kotlinx.serialization.json.double
 import kotlinx.serialization.json.int
@@ -95,6 +94,7 @@ private class SynchronousSessionRailHarness(
     }
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class WebhookSourcesTest :
     FunSpec({
         test("SessionWebhookSource emits transcode.started once per video transcode transition and honors transcode4kOnly + cooldown") {
@@ -716,14 +716,13 @@ class WebhookSourcesTest :
         }
 
         test("RealtimeConnectionWebhookSource suppresses brief drops, emits degraded/restored per server, and stops cleanly") {
-            val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
-            try {
+            runTest {
                 var nowMs = 10_000L
                 val emitter = RecordingWebhookEmitter()
                 val source =
                     RealtimeConnectionWebhookSource(
                         emitter = emitter,
-                        scope = scope,
+                        scope = backgroundScope,
                         degradedThreshold = 60.milliseconds,
                         clock = { nowMs },
                     )
@@ -741,11 +740,13 @@ class WebhookSourcesTest :
                         reconnectAttempt = 1,
                     ),
                 )
-                delay(15.milliseconds)
+                advanceTimeBy(15.milliseconds)
+                runCurrent()
                 source.onSignal(
                     RealtimeConnectionSignal(connected = true, stateLabel = "CONNECTED", timestampMs = 12_000L, serverId = "srv-1"),
                 )
-                delay(80.milliseconds)
+                advanceTimeBy(80.milliseconds)
+                runCurrent()
                 emitter.events.shouldBeEmpty()
 
                 // Sustained disconnect on srv-1 -> emits server.realtime_degraded
@@ -759,7 +760,12 @@ class WebhookSourcesTest :
                         reconnectAttempt = 3,
                     ),
                 )
-                delay(100.milliseconds)
+                advanceTimeBy(59.milliseconds)
+                runCurrent()
+                emitter.events.shouldBeEmpty()
+
+                advanceTimeBy(1.milliseconds)
+                runCurrent()
                 emitter.events shouldHaveSize 1
                 val degraded = emitter.events[0] as WebhookEvent.ServerRealtimeDegraded
                 degraded.serverId shouldBe "srv-1"
@@ -777,8 +783,6 @@ class WebhookSourcesTest :
                 restored.degradedDurationSec shouldBe 120L
 
                 source.stop()
-            } finally {
-                scope.cancel()
             }
         }
     })

@@ -85,7 +85,7 @@
 	const RECENT_COLLAPSED_COUNT = 6;
 
 	let selectedServerId = $state<string | null>(null);
-	let hideZeroSize = $state(false);
+	let hideZeroSize = $state(true);
 	let sortBy = $state<LibrarySortMode>('size');
 	let roiRange = $state<StorageRoiRange>('90d');
 	let roiSortField = $state<StorageRoiSortField>('size');

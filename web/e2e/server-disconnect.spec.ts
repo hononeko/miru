@@ -56,6 +56,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await mockJellyfin.waitForWsClient(15_000);
 		const cookie = await miru.apiLogin(E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 		await miru.waitForLibraries(cookie, 4);
+		await miru.apiTriggerLibrarySync(cookie, true);
 
 		// Multi-server sidebar indicator appears when both Plex & Jellyfin are configured
 		const sidebarStatus = page.getByTestId('sidebar-server-status');

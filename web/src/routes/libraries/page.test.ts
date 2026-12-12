@@ -594,7 +594,7 @@ describe('Libraries page', () => {
 		expect(photosCard.textContent).toContain('Synced section');
 	});
 
-	it('provides a Hide 0 B libraries switch disabled by default that filters sections, overview totals, ROI, hygiene, and recent items', async () => {
+	it('enables Hide 0 B libraries switch by default and filters sections, overview totals, ROI, hygiene, and recent items', async () => {
 		const moviesLib = makeLibrary('srv-plex', '1', 'Movies', {
 			sectionType: 'movie',
 			itemCount: 120,
@@ -749,20 +749,8 @@ describe('Libraries page', () => {
 		render(LibrariesPage);
 		await screen.findByRole('heading', { name: 'Movies' });
 
-		// Switch is disabled by default and 0 B library is shown everywhere
+		// Switch is enabled by default and hides 0 B libraries across every section on /libraries
 		const hideZeroSwitch = screen.getByRole('switch', { name: 'Hide 0 B libraries' });
-		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
-		expect(screen.getByRole('heading', { name: 'Empty Photos' })).toBeTruthy();
-		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('50 photos');
-		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('7 stale items');
-		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('Empty Photos');
-		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('15 plays');
-		expect(screen.getByRole('region', { name: 'Recently added across libraries' }).textContent).toContain(
-			'Vacation Snapshot'
-		);
-
-		// Turning the switch ON hides 0 B libraries across every section on /libraries
-		await fireEvent.click(hideZeroSwitch);
 		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('true');
 		expect(screen.queryByRole('heading', { name: 'Empty Photos' })).toBeNull();
 		expect(screen.getByRole('heading', { name: 'Movies' })).toBeTruthy();
@@ -780,11 +768,23 @@ describe('Libraries page', () => {
 		expect(recentSection.textContent).toContain('Spirited Away');
 		expect(recentSection.textContent).not.toContain('Vacation Snapshot');
 
-		// Turning the switch back OFF restores 0 B libraries
+		// Turning the switch OFF restores 0 B libraries everywhere
 		await fireEvent.click(hideZeroSwitch);
 		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
 		expect(screen.getByRole('heading', { name: 'Empty Photos' })).toBeTruthy();
+		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('50 photos');
+		expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain('7 stale items');
+		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('Empty Photos');
+		expect(screen.getByRole('region', { name: 'Storage ROI' }).textContent).toContain('15 plays');
 		expect(screen.getByRole('region', { name: 'Recently added across libraries' }).textContent).toContain(
+			'Vacation Snapshot'
+		);
+
+		// Turning the switch back ON hides 0 B libraries again
+		await fireEvent.click(hideZeroSwitch);
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(screen.queryByRole('heading', { name: 'Empty Photos' })).toBeNull();
+		expect(screen.getByRole('region', { name: 'Recently added across libraries' }).textContent).not.toContain(
 			'Vacation Snapshot'
 		);
 	});
@@ -848,17 +848,20 @@ describe('Libraries page', () => {
 		}) as never);
 
 		render(LibrariesPage);
-		await screen.findByRole('heading', { name: 'Empty Movies' });
+		await screen.findByText('All libraries have 0 B size');
 
 		const hideZeroSwitch = screen.getByRole('switch', { name: 'Hide 0 B libraries' });
-		await fireEvent.click(hideZeroSwitch);
-
-		expect(screen.getByText('All libraries have 0 B size')).toBeTruthy();
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('true');
 		expect(screen.queryByRole('heading', { name: 'Empty Movies' })).toBeNull();
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Show 0 B libraries' }));
 		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('false');
 		expect(screen.getByRole('heading', { name: 'Empty Movies' })).toBeTruthy();
+
+		await fireEvent.click(hideZeroSwitch);
+		expect(hideZeroSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByText('All libraries have 0 B size')).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Empty Movies' })).toBeNull();
 	});
 
 	it('excludes non-library servers from ServerFilterBar and disables Sync Libraries when no connected server supports libraries', async () => {

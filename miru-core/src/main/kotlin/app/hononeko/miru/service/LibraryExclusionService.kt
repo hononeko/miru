@@ -4,8 +4,10 @@ import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.LibraryBundleRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -30,6 +32,9 @@ data class AdminServerLibraryEntry(
     val synced: Boolean,
     val excluded: Boolean,
     val activeStreamCount: Int = 0,
+    val bundleId: String? = null,
+    val bundleName: String? = null,
+    val bundleActiveMemberCount: Int? = null,
 )
 
 data class AdminServerLibrariesResult(
@@ -60,6 +65,7 @@ class LibraryExclusionService(
     private val mediaServerRepository: MediaServerRepository,
     private val libraryRepository: LibraryRepository,
     private val libraryExclusionRepository: LibraryExclusionRepository,
+    private val libraryBundleRepository: LibraryBundleRepository? = null,
     private val onExclusionsChanged: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
@@ -72,6 +78,7 @@ class LibraryExclusionService(
             val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
             val excludedKeys = libraryExclusionRepository.findByServer(record.id).bind()
             val activeStreamsBySection = countActiveStreamsBySection(record.id)
+            val bundleMembership = loadBundleMembershipForServer(record.id).bind()
 
             val entries =
                 mergeServerLibraryEntries(
@@ -79,6 +86,7 @@ class LibraryExclusionService(
                     cachedSections = cachedSections,
                     excludedKeys = excludedKeys,
                     activeStreamsBySection = activeStreamsBySection,
+                    bundleMembership = bundleMembership,
                 )
 
             AdminServerLibrariesResult(
@@ -143,12 +151,14 @@ class LibraryExclusionService(
             val (liveSections, liveFetchUnavailable) = fetchLiveSections(record.id)
             val cachedSections = libraryRepository.findSectionsByServerIncludingExcluded(record.id).bind()
             val activeStreamsBySection = countActiveStreamsBySection(record.id)
+            val bundleMembership = loadBundleMembershipForServer(record.id).bind()
             val entries =
                 mergeServerLibraryEntries(
                     liveSections = liveSections,
                     cachedSections = cachedSections,
                     excludedKeys = persisted,
                     activeStreamsBySection = activeStreamsBySection,
+                    bundleMembership = bundleMembership,
                 )
 
             UpdateExcludedLibrariesResult(
@@ -229,11 +239,47 @@ class LibraryExclusionService(
         return counts
     }
 
+    private data class SectionBundleInfo(
+        val bundleId: String,
+        val bundleName: String,
+        val activeMemberCount: Int,
+    )
+
+    private suspend fun loadBundleMembershipForServer(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Map<String, SectionBundleInfo>> =
+        either {
+            val repo = libraryBundleRepository ?: return@either emptyMap()
+            val bundles = repo.findAll().bind()
+            if (bundles.isEmpty()) return@either emptyMap()
+            val excludedByServer =
+                libraryExclusionRepository
+                    .findAll()
+                    .bind()
+                    .groupBy({ it.serverId }, { it.sectionKey })
+                    .mapValues { it.value.toSet() }
+            val result = LinkedHashMap<String, SectionBundleInfo>()
+            for (bundle: LibraryBundleRecord in bundles) {
+                val matchingMembers = bundle.members.filter { it.serverId == serverId }
+                if (matchingMembers.isEmpty()) continue
+                val activeMemberCount =
+                    bundle.members.count { member ->
+                        member.sectionKey !in excludedByServer[member.serverId].orEmpty()
+                    }
+                val info = SectionBundleInfo(bundle.id, bundle.name, activeMemberCount)
+                for (member in matchingMembers) {
+                    result[member.sectionKey] = info
+                }
+            }
+            result
+        }
+
     private fun mergeServerLibraryEntries(
         liveSections: List<LibrarySectionInfo>,
         cachedSections: List<LibrarySectionRecord>,
         excludedKeys: Set<String>,
         activeStreamsBySection: Map<String, Int>,
+        bundleMembership: Map<String, SectionBundleInfo> = emptyMap(),
     ): List<AdminServerLibraryEntry> {
         val liveByKey = liveSections.associateBy { it.sectionKey }
         val cachedByKey = cachedSections.associateBy { it.sectionKey }
@@ -246,6 +292,7 @@ class LibraryExclusionService(
             .map { key ->
                 val live = liveByKey[key]
                 val cached = cachedByKey[key]
+                val bundle = bundleMembership[key]
                 AdminServerLibraryEntry(
                     sectionKey = key,
                     title = live?.title?.takeIf { it.isNotBlank() } ?: cached?.title?.takeIf { it.isNotBlank() } ?: key,
@@ -258,6 +305,9 @@ class LibraryExclusionService(
                     synced = cached != null,
                     excluded = key in excludedKeys,
                     activeStreamCount = activeStreamsBySection[key] ?: 0,
+                    bundleId = bundle?.bundleId,
+                    bundleName = bundle?.bundleName,
+                    bundleActiveMemberCount = bundle?.activeMemberCount,
                 )
             }.sortedWith(
                 compareBy<AdminServerLibraryEntry>({ it.title.lowercase() }, { it.sectionKey }),

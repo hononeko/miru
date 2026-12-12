@@ -81,6 +81,7 @@
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import type { AddServerMode } from '$components/miru/AddServerModal.svelte';
 	import ExcludedLibrariesModal from '$components/miru/ExcludedLibrariesModal.svelte';
+	import LibraryBundlesPanel from '$components/miru/LibraryBundlesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
 	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
@@ -537,6 +538,11 @@
 		return items;
 	}
 
+	let bundlesPanelRef = $state<LibraryBundlesPanel | null>(null);
+	const highlightBundlesPanel = $derived(
+		typeof window !== 'undefined' && new URLSearchParams(window.location.search).get('manage') === 'bundles'
+	);
+
 	function openManageLibrariesModal(srv: AdminServerStatusDto) {
 		librariesTarget = srv;
 		librariesModalOpen = true;
@@ -566,7 +572,8 @@
 		await Promise.all([
 			serversStore.refresh(true),
 			streamsStore.refresh(),
-			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console')
+			bundlesPanelRef?.refresh(),
+			invalidateMiruQueries('live:adminServers', 'libraries:', 'admin:console', 'admin:bundles')
 		]);
 	}
 
@@ -1657,6 +1664,15 @@
 					</div>
 				{/if}
 			</section>
+
+			<!-- Cross-Server Library Bundles -->
+			{#if adminServers.length >= 2}
+				<LibraryBundlesPanel
+					bind:this={bundlesPanelRef}
+					servers={adminServers}
+					highlighted={highlightBundlesPanel}
+				/>
+			{/if}
 
 			<!-- System Health (/readyz & /healthz) -->
 			{#if readiness || health}

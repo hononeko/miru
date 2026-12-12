@@ -1,0 +1,419 @@
+<script lang="ts">
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
+	import Disc3 from '@lucide/svelte/icons/disc-3';
+	import Film from '@lucide/svelte/icons/film';
+	import Folder from '@lucide/svelte/icons/folder';
+	import Image from '@lucide/svelte/icons/image';
+	import Layers from '@lucide/svelte/icons/layers';
+	import Plus from '@lucide/svelte/icons/plus';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import Tv from '@lucide/svelte/icons/tv';
+	import { api, MiruApiError, unwrap } from '$api/client';
+	import type {
+		AdminLibraryBundleDto,
+		AdminServerStatusDto,
+		LibraryBundleSuggestionDto
+	} from '$api/types';
+	import LibraryBundleModal from '$components/miru/LibraryBundleModal.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import Button from '$components/ui/Button.svelte';
+	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { formatCount, pluralize } from '$lib/utils';
+
+	type Props = {
+		servers: AdminServerStatusDto[];
+		highlighted?: boolean;
+	};
+
+	let { servers, highlighted = false }: Props = $props();
+
+	let loading = $state(false);
+	let loadError = $state<string | null>(null);
+	let bundles = $state.raw<AdminLibraryBundleDto[]>([]);
+	let suggestions = $state.raw<LibraryBundleSuggestionDto[]>([]);
+	let notice = $state<string | null>(null);
+	let undoBundle = $state.raw<AdminLibraryBundleDto | null>(null);
+	let actionError = $state<string | null>(null);
+	let quickBundlingKey = $state<string | null>(null);
+	let undoing = $state(false);
+
+	let modalOpen = $state(false);
+	let editingBundle = $state.raw<AdminLibraryBundleDto | null>(null);
+	let prefillSuggestion = $state.raw<LibraryBundleSuggestionDto | null>(null);
+	let loadedOnce = false;
+
+	const canCreate = $derived(servers.filter((s) => s.id).length >= 2);
+
+	function sectionIcon(sectionType: string) {
+		switch (sectionType.toLowerCase()) {
+			case 'movie':
+				return Film;
+			case 'show':
+				return Tv;
+			case 'artist':
+				return Disc3;
+			case 'photo':
+				return Image;
+			default:
+				return Folder;
+		}
+	}
+
+	function suggestionKey(s: LibraryBundleSuggestionDto): string {
+		return `${s.sectionType}:${s.members.map((m) => `${m.serverId}:${m.sectionKey}`).join('|')}`;
+	}
+
+	function memberStatusNote(status: AdminLibraryBundleDto['members'][number]['status']): string | null {
+		switch (status) {
+			case 'EXCLUDED':
+				return 'Excluded';
+			case 'DISCONNECTED':
+				return 'Disconnected';
+			case 'MISSING':
+				return 'Missing';
+			default:
+				return null;
+		}
+	}
+
+	export async function refresh() {
+		loading = !loadedOnce;
+		loadError = null;
+		try {
+			const [bundlesData, suggestionsData] = await Promise.all([
+				api.GET('/api/v1/admin/library-bundles').then(unwrap),
+				api.GET('/api/v1/admin/library-bundles/suggestions').then(unwrap)
+			]);
+			bundles = bundlesData?.bundles ?? [];
+			suggestions = suggestionsData?.suggestions ?? [];
+			loadedOnce = true;
+		} catch (err) {
+			loadError = err instanceof MiruApiError ? err.detail : 'Failed to load library bundles';
+		} finally {
+			loading = false;
+		}
+	}
+
+	$effect(() => {
+		const serverCount = servers.length;
+		if (serverCount > 0 || !loadedOnce) {
+			void refresh();
+		}
+	});
+
+	function openCreateModal() {
+		editingBundle = null;
+		prefillSuggestion = null;
+		modalOpen = true;
+	}
+
+	function openEditModal(bundle: AdminLibraryBundleDto) {
+		editingBundle = bundle;
+		prefillSuggestion = null;
+		modalOpen = true;
+	}
+
+	function openReviewSuggestion(suggestion: LibraryBundleSuggestionDto) {
+		editingBundle = null;
+		prefillSuggestion = suggestion;
+		modalOpen = true;
+	}
+
+	async function quickAcceptSuggestion(suggestion: LibraryBundleSuggestionDto) {
+		const key = suggestionKey(suggestion);
+		quickBundlingKey = key;
+		actionError = null;
+		notice = null;
+		undoBundle = null;
+		try {
+			const created = unwrap(
+				await api.POST('/api/v1/admin/library-bundles', {
+					body: {
+						name: suggestion.suggestedName,
+						members: suggestion.members.map((m) => ({
+							serverId: m.serverId,
+							sectionKey: m.sectionKey
+						}))
+					}
+				})
+			);
+			undoBundle = created;
+			notice = `Bundled '${created.name}' across ${formatCount(created.members.length, 'server', 'servers')}.`;
+			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+		} catch (err) {
+			actionError = err instanceof MiruApiError ? err.detail : 'Failed to create library bundle';
+		} finally {
+			quickBundlingKey = null;
+		}
+	}
+
+	async function undoLastBundle() {
+		const target = undoBundle;
+		if (!target || undoing) return;
+		undoing = true;
+		actionError = null;
+		try {
+			const res = await api.DELETE('/api/v1/admin/library-bundles/{id}', {
+				params: { path: { id: target.id } }
+			});
+			if (res.error) {
+				throw new MiruApiError(res.response.status, res.error);
+			}
+			undoBundle = null;
+			notice = `Undid '${target.name}' bundle.`;
+			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+		} catch (err) {
+			actionError = err instanceof MiruApiError ? err.detail : 'Failed to undo library bundle';
+		} finally {
+			undoing = false;
+		}
+	}
+
+	async function handleDeleteBundle(bundle: AdminLibraryBundleDto): Promise<string | null> {
+		actionError = null;
+		notice = null;
+		undoBundle = null;
+		try {
+			const res = await api.DELETE('/api/v1/admin/library-bundles/{id}', {
+				params: { path: { id: bundle.id } }
+			});
+			if (res.error) {
+				return res.error.detail ?? 'Failed to remove library bundle';
+			}
+			notice = `Removed '${bundle.name}' bundle.`;
+			await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+			return null;
+		} catch (err) {
+			return err instanceof MiruApiError ? err.detail : 'Failed to remove library bundle';
+		}
+	}
+
+	async function handleModalSaved(bundle: AdminLibraryBundleDto, mode: 'create' | 'edit') {
+		actionError = null;
+		undoBundle = mode === 'create' ? bundle : null;
+		notice =
+			mode === 'create'
+				? `Created '${bundle.name}' bundle across ${formatCount(bundle.members.length, 'library', 'libraries')}.`
+				: `Updated '${bundle.name}' bundle.`;
+		await Promise.all([refresh(), invalidateMiruQueries('libraries:', 'admin:bundles')]);
+	}
+</script>
+
+<section
+	id="library-bundles"
+	data-testid="library-bundles-panel"
+	class="rounded-xl border {highlighted ? 'border-cyan/60' : 'border-border'} bg-surface p-5"
+>
+	<div class="flex flex-wrap items-start justify-between gap-3">
+		<div class="min-w-0 flex-1">
+			<div class="flex items-center gap-2">
+				<Layers class="h-4 w-4 shrink-0 text-cyan" aria-hidden="true" />
+				<h2 class="font-heading text-base font-semibold text-fg-primary">Library Bundles</h2>
+			</div>
+			<p class="mt-1 text-xs text-fg-secondary text-pretty">
+				Group overlapping libraries across media servers sharing the same files so Storage ROI, footprint, hygiene, and Recently Added deduplicate cleanly.
+			</p>
+		</div>
+		<Button
+			variant="primary"
+			size="sm"
+			disabled={!canCreate}
+			onclick={openCreateModal}
+			title={canCreate ? undefined : 'Connect at least two media servers to bundle libraries'}
+		>
+			<Plus class="h-3.5 w-3.5" aria-hidden="true" />
+			New bundle
+		</Button>
+	</div>
+
+	{#if notice}
+		<div
+			role="status"
+			class="mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-border bg-elevated/70 px-3.5 py-2.5 text-xs text-fg-primary"
+		>
+			<span>{notice}</span>
+			<div class="flex items-center gap-2">
+				{#if undoBundle}
+					<Button variant="outline" size="sm" disabled={undoing} onclick={undoLastBundle}>
+						{undoing ? 'Undoing…' : 'Undo'}
+					</Button>
+					<a
+						href="/libraries"
+						class="inline-flex items-center gap-1 rounded-md px-2 py-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-subtle focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						View on Libraries
+						<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+					</a>
+				{/if}
+			</div>
+		</div>
+	{/if}
+
+	{#if actionError}
+		<div role="alert" class="mt-4 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+			{actionError}
+		</div>
+	{/if}
+
+	{#if loading}
+		<div role="status" class="mt-4 flex flex-col divide-y divide-border">
+			<span class="sr-only">Loading library bundles…</span>
+			{#each [0, 1] as idx (idx)}
+				<div class="flex items-center justify-between py-3">
+					<div class="h-4 w-40 animate-pulse rounded bg-subtle"></div>
+					<div class="h-7 w-20 animate-pulse rounded bg-subtle"></div>
+				</div>
+			{/each}
+		</div>
+	{:else if loadError}
+		<div role="alert" class="mt-4 rounded-lg border border-danger/40 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+			{loadError}
+		</div>
+	{:else}
+		{#if suggestions.length > 0}
+			<div class="mt-4 rounded-lg border border-border bg-elevated/50 px-4 py-3">
+				<div class="flex items-center gap-1.5 text-xs font-semibold text-fg-primary">
+					<Sparkles class="h-3.5 w-3.5 text-cyan" aria-hidden="true" />
+					<span>Detected overlapping libraries</span>
+				</div>
+				<div class="mt-2 divide-y divide-border">
+					{#each suggestions as suggestion (suggestionKey(suggestion))}
+						{@const key = suggestionKey(suggestion)}
+						{@const highConfidence = suggestion.overlapPercent >= 80}
+						<div
+							data-testid="bundle-suggestion-row"
+							class="flex flex-wrap items-center justify-between gap-3 py-2.5 first:pt-1 last:pb-0"
+						>
+							<div class="min-w-0 flex-1">
+								<div class="flex flex-wrap items-center gap-2">
+									<span class="font-heading text-sm font-semibold text-fg-primary">
+										{suggestion.suggestedName}
+									</span>
+									<span class="font-mono text-xs text-fg-muted tabular-nums">
+										{suggestion.overlapPercent.toFixed(0)}% overlap · {suggestion.sharedEntityCount.toLocaleString()} shared {pluralize(suggestion.sharedEntityCount, 'item', 'items')}
+									</span>
+								</div>
+								<div class="mt-1.5 flex flex-wrap items-center gap-1.5">
+									{#each suggestion.members as member (`${member.serverId}:${member.sectionKey}`)}
+										<ServerBadge
+											serverId={member.serverId}
+											serverName={member.serverName}
+											serverType={member.serverType}
+											compact
+										/>
+									{/each}
+								</div>
+							</div>
+
+							<div class="flex shrink-0 items-center gap-2">
+								{#if highConfidence}
+									<Button
+										variant="outline"
+										size="sm"
+										disabled={quickBundlingKey === key}
+										onclick={() => quickAcceptSuggestion(suggestion)}
+									>
+										{quickBundlingKey === key ? 'Bundling…' : 'Bundle'}
+									</Button>
+								{:else}
+									<Button variant="outline" size="sm" onclick={() => openReviewSuggestion(suggestion)}>
+										Review &amp; bundle
+									</Button>
+								{/if}
+							</div>
+						</div>
+					{/each}
+				</div>
+			</div>
+		{/if}
+
+		{#if bundles.length === 0}
+			<p class="mt-4 text-xs text-fg-muted">
+				{#if canCreate}
+					No bundles configured yet. Libraries remain tracked independently until you opt in.
+				{:else}
+					Connect at least two media servers to bundle overlapping libraries.
+				{/if}
+			</p>
+		{:else}
+			<div class="mt-4 divide-y divide-border border-t border-border">
+				{#each bundles as bundle (bundle.id)}
+					{@const Icon = sectionIcon(bundle.sectionType)}
+					<div
+						data-testid="admin-bundle-row"
+						class="flex flex-wrap items-center justify-between gap-3 py-3.5"
+					>
+						<div class="min-w-0 flex-1">
+							<div class="flex flex-wrap items-center gap-2">
+								<Icon class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+								<span class="font-heading text-sm font-semibold text-fg-primary">
+									{bundle.name}
+								</span>
+								{#if bundle.degraded}
+									<Tag tone="warning">
+										<span class="inline-flex items-center gap-1">
+											<AlertTriangle class="h-3 w-3" aria-hidden="true" />
+											Inactive · {formatCount(bundle.activeMemberCount, 'active server', 'active servers')}
+										</span>
+									</Tag>
+								{/if}
+							</div>
+							<div class="mt-1.5 flex flex-wrap items-center gap-2">
+								{#each bundle.members as member (`${member.serverId}:${member.sectionKey}`)}
+									{@const statusNote = memberStatusNote(member.status)}
+									<span class="inline-flex items-center gap-1 text-xs {statusNote ? 'opacity-65' : ''}">
+										<ServerBadge
+											serverId={member.serverId}
+											serverName={member.serverName}
+											serverType={member.serverType}
+											compact
+										/>
+										<span class="text-fg-secondary">{member.title}</span>
+										{#if statusNote}
+											<span class="text-fg-muted">({statusNote})</span>
+										{/if}
+									</span>
+								{/each}
+							</div>
+						</div>
+
+						<div class="flex shrink-0 items-center gap-2">
+							<Button variant="outline" size="sm" onclick={() => openEditModal(bundle)}>
+								Edit
+							</Button>
+							<ConfirmDestructiveButton
+								id={`delete-bundle-${bundle.id}`}
+								title={`Remove '${bundle.name}' bundle?`}
+								description="Member libraries remain monitored independently. No playback history or cached media is deleted."
+								confirmLabel="Remove bundle"
+								busyLabel="Removing…"
+								triggerLabel={`Remove ${bundle.name} bundle`}
+								onconfirm={() => handleDeleteBundle(bundle)}
+							>
+								Remove
+							</ConfirmDestructiveButton>
+						</div>
+					</div>
+				{/each}
+			</div>
+		{/if}
+	{/if}
+</section>
+
+<LibraryBundleModal
+	bind:open={modalOpen}
+	{servers}
+	{editingBundle}
+	{prefillSuggestion}
+	onOpenChange={(next) => {
+		modalOpen = next;
+		if (!next) {
+			editingBundle = null;
+			prefillSuggestion = null;
+		}
+	}}
+	onSaved={handleModalSaved}
+/>

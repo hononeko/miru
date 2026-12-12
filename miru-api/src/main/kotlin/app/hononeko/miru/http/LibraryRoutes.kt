@@ -63,12 +63,21 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
-                val sections =
+                val listed =
                     libraryQueryService
-                        .listLibraries(principal = principal, serverId = serverId)
+                        .listLibrariesWithBundles(principal = principal, serverId = serverId)
                         .bind()
                 val serversById = libraryQueryService.loadServersById()
-                LibraryListResponse(libraries = sections.map { it.toResponse(serversById[it.serverId]) })
+                LibraryListResponse(
+                    libraries =
+                        listed.sections.map { section ->
+                            section.toResponse(
+                                server = serversById[section.serverId],
+                                bundleId = listed.bundleIdBySection[section.serverId to section.sectionKey],
+                            )
+                        },
+                    bundles = listed.bundles.map { it.toResponse() },
+                )
             }
         call.respondEither(result)
     }
@@ -80,6 +89,7 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
                 val principal = call.requireMiruPrincipal().bind()
                 val limit =
                     parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_CROSS_LIBRARY_RECENT_LIMIT).bind()
+                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
                 val serverId = query["serverId"]
                 val recent =
                     libraryQueryService
@@ -87,12 +97,15 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
                             principal = principal,
                             serverId = serverId,
                             limit = limit,
+                            bundled = bundled,
                         ).bind()
                 val serversById = libraryQueryService.loadServersById()
                 recent.toResponse(serversById)
             }
         call.respondEither(result)
     }
+
+    registerLibraryBundleReadRoutes(libraryQueryService)
 
     get("/{id}") {
         val sectionId = call.parameters["id"].orEmpty()
@@ -164,6 +177,37 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
     }
 }
 
+private fun Route.registerLibraryBundleReadRoutes(libraryQueryService: LibraryQueryService) {
+    get("/bundles/{id}") {
+        val bundleId = call.parameters["id"].orEmpty()
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val detail = libraryQueryService.getBundleDetail(principal = principal, bundleId = bundleId).bind()
+                val serversById = libraryQueryService.loadServersById()
+                detail.toResponse(serversById)
+            }
+        call.respondEither(result)
+    }
+
+    get("/bundles/{id}/recent") {
+        val bundleId = call.parameters["id"].orEmpty()
+        val query = call.request.queryParameters
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val limit = parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_RECENT_LIMIT).bind()
+                val recent =
+                    libraryQueryService
+                        .getBundleRecent(principal = principal, bundleId = bundleId, limit = limit)
+                        .bind()
+                val serversById = libraryQueryService.loadServersById()
+                recent.toResponse(serversById)
+            }
+        call.respondEither(result)
+    }
+}
+
 private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQueryService) {
     get("/hygiene") {
         val query = call.request.queryParameters
@@ -176,6 +220,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         "unwatchedDays",
                         LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
                     ).bind()
+                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
                 val serverId = query["serverId"]
                 val summary =
                     libraryQueryService
@@ -183,6 +228,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                             principal = principal,
                             serverId = serverId,
                             unwatchedDays = unwatchedDays,
+                            bundled = bundled,
                         ).bind()
                 val serversById = libraryQueryService.loadServersById()
                 summary.toResponse(serversById)
@@ -195,15 +241,19 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
+                val bundled = parseOptionalBooleanParam(query, "bundled", defaultValue = true).bind()
                 libraryQueryService
                     .getStorageRoiEncoded(
                         principal = principal,
                         serverId = query["serverId"],
                         rangeRaw = query["range"],
+                        bundled = bundled,
                     ).bind()
             }
         call.respondCachedStats(result) { it.toResponse() }
     }
+
+    registerLibraryBundleAdminRoutes(libraryQueryService)
 
     get("/{id}/storage-roi") {
         val sectionId = call.parameters["id"].orEmpty()
@@ -252,6 +302,56 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         ).bind()
                 val serversById = libraryQueryService.loadServersById()
                 stale.toResponse(serversById[stale.section.serverId])
+            }
+        call.respondEither(result)
+    }
+}
+
+private fun Route.registerLibraryBundleAdminRoutes(libraryQueryService: LibraryQueryService) {
+    get("/bundles/{id}/storage-roi") {
+        val bundleId = call.parameters["id"].orEmpty()
+        val query = call.request.queryParameters
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                libraryQueryService
+                    .getBundleStorageRoiEncoded(
+                        principal = principal,
+                        bundleId = bundleId,
+                        rangeRaw = query["range"],
+                    ).bind()
+            }
+        call.respondCachedStats(result) { it.toResponse() }
+    }
+
+    get("/bundles/{id}/stale") {
+        val bundleId = call.parameters["id"].orEmpty()
+        val query = call.request.queryParameters
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val unwatchedDays =
+                    parseOptionalIntParam(
+                        query,
+                        "unwatchedDays",
+                        LibraryQueryService.DEFAULT_STALE_UNWATCHED_DAYS,
+                    ).bind()
+                val limit =
+                    parseOptionalIntParam(query, "limit", LibraryQueryService.DEFAULT_STALE_LIMIT).bind()
+                val offset = parseOptionalIntParam(query, "offset", 0).bind()
+                val sort = query["sort"]
+                val stale =
+                    libraryQueryService
+                        .getBundleStaleMedia(
+                            principal = principal,
+                            bundleId = bundleId,
+                            unwatchedDays = unwatchedDays,
+                            sortRaw = sort,
+                            limit = limit,
+                            offset = offset,
+                        ).bind()
+                val serversById = libraryQueryService.loadServersById()
+                stale.toResponse(serversById)
             }
         call.respondEither(result)
     }

@@ -7,6 +7,8 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.AvatarMutation
 import app.hononeko.miru.persistence.model.DisplayNameMutation
 import app.hononeko.miru.persistence.model.ExternalUrlUpdate
+import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
+import app.hononeko.miru.persistence.model.LibraryBundleRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
@@ -18,6 +20,7 @@ import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -458,6 +461,47 @@ fun LibraryRepository.invalidatingStats(cache: StatsResultCache): LibraryReposit
 
 fun LibraryExclusionRepository.invalidatingStats(cache: StatsResultCache): LibraryExclusionRepository =
     StatsInvalidatingLibraryExclusionRepository(
+        delegate = this,
+        invalidate = cache::invalidateAll,
+    )
+
+class StatsInvalidatingLibraryBundleRepository(
+    private val delegate: LibraryBundleRepository,
+    private val invalidate: () -> Unit,
+) : LibraryBundleRepository {
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<LibraryBundleRecord>> = delegate.findAll()
+
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, LibraryBundleRecord?> = delegate.findById(id)
+
+    override suspend fun create(
+        id: String,
+        name: String,
+        sectionType: String,
+        members: List<LibraryBundleMemberRefRecord>,
+        nowMs: Long,
+    ): Either<MiruError, LibraryBundleRecord> =
+        invalidatingAfter(invalidate) { delegate.create(id, name, sectionType, members, nowMs) }
+
+    override suspend fun update(
+        id: String,
+        name: String,
+        sectionType: String,
+        members: List<LibraryBundleMemberRefRecord>,
+        nowMs: Long,
+    ): Either<MiruError, LibraryBundleRecord> =
+        invalidatingAfter(invalidate) { delegate.update(id, name, sectionType, members, nowMs) }
+
+    override suspend fun delete(id: String): Either<MiruError.PersistenceError, Boolean> =
+        invalidatingWhen(
+            onMatch = invalidate,
+            onFailure = invalidate,
+            shouldInvalidate = { it },
+            write = { delegate.delete(id) },
+        )
+}
+
+fun LibraryBundleRepository.invalidatingStats(cache: StatsResultCache): LibraryBundleRepository =
+    StatsInvalidatingLibraryBundleRepository(
         delegate = this,
         invalidate = cache::invalidateAll,
     )

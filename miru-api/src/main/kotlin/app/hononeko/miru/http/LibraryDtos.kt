@@ -37,11 +37,13 @@ data class LibrarySectionResponse(
     val totalDurationMs: Long,
     val lastSyncedAtMs: Long? = null,
     val updatedAtMs: Long,
+    val bundleId: String? = null,
 )
 
 @Serializable
 data class LibraryListResponse(
     val libraries: List<LibrarySectionResponse>,
+    val bundles: List<LibraryBundleSummaryResponse> = emptyList(),
 )
 
 @Serializable
@@ -95,6 +97,7 @@ data class RecentMediaItemResponse(
     val videoCodec: String? = null,
     val audioCodec: String? = null,
     val addedAtMs: Long,
+    val bundleId: String? = null,
 )
 
 @Serializable
@@ -129,6 +132,7 @@ data class LibraryHygieneSummaryResponse(
     val totalReclaimableBytes: Long,
     val neverPlayedCount: Int,
     val sections: List<SectionHygieneSummaryResponse>,
+    val bundles: List<BundleHygieneSummaryResponse> = emptyList(),
 )
 
 @Serializable
@@ -193,6 +197,7 @@ data class LibraryStorageRoiResponse(
     val archivePercent: Double? = null,
     val neverPlayedPercent: Double? = null,
     val sections: List<SectionStorageRoiSummaryResponse>,
+    val bundles: List<BundleStorageRoiSummaryResponse> = emptyList(),
     val qualityTiers: List<StorageRoiQualityTierResponse>,
 )
 
@@ -265,7 +270,10 @@ data class LibrarySyncResponse(
     val syncedAtMs: Long,
 )
 
-fun LibrarySectionRecord.toResponse(server: MediaServerRecord? = null): LibrarySectionResponse =
+fun LibrarySectionRecord.toResponse(
+    server: MediaServerRecord? = null,
+    bundleId: String? = null,
+): LibrarySectionResponse =
     LibrarySectionResponse(
         id = sectionKey,
         serverId = serverId,
@@ -281,6 +289,7 @@ fun LibrarySectionRecord.toResponse(server: MediaServerRecord? = null): LibraryS
         totalDurationMs = totalDurationMs,
         lastSyncedAtMs = lastSyncedAtMs,
         updatedAtMs = updatedAtMs,
+        bundleId = bundleId,
     )
 
 fun LibrarySnapshotRecord.toResponse(): LibrarySnapshotResponse =
@@ -315,6 +324,7 @@ fun LibraryStatsResult.toResponse(server: MediaServerRecord? = null): LibrarySta
 fun MediaItemCacheRecord.toRecentResponse(
     server: MediaServerRecord? = null,
     sectionTitle: String? = null,
+    bundleId: String? = null,
 ): RecentMediaItemResponse =
     RecentMediaItemResponse(
         ratingKey = ratingKey,
@@ -335,6 +345,7 @@ fun MediaItemCacheRecord.toRecentResponse(
         videoCodec = tech.videoCodec,
         audioCodec = tech.audioCodec,
         addedAtMs = addedAtMs,
+        bundleId = bundleId,
     )
 
 fun LibraryRecentResult.toResponse(server: MediaServerRecord? = null): RecentMediaListResponse =
@@ -353,6 +364,7 @@ fun CrossLibraryRecentResult.toResponse(
                 item.toRecentResponse(
                     server = serversById[item.serverId],
                     sectionTitle = section?.title,
+                    bundleId = bundleIdByItemKey[item.serverId to item.ratingKey],
                 )
             },
     )
@@ -380,6 +392,7 @@ fun LibraryHygieneSummaryResult.toResponse(
         totalReclaimableBytes = totalReclaimableBytes,
         neverPlayedCount = neverPlayedCount,
         sections = sections.map { it.toResponse(serversById[it.section.serverId]) },
+        bundles = bundles.map { it.toResponse() },
     )
 
 fun StaleMediaItemRecord.toResponse(server: MediaServerRecord? = null): StaleMediaItemResponse =
@@ -489,6 +502,7 @@ fun LibraryStorageRoi.toResponse(): LibraryStorageRoiResponse =
         archivePercent = archivePercent,
         neverPlayedPercent = neverPlayedPercent,
         sections = sections.map { it.toResponse() },
+        bundles = bundles.map { it.toResponse() },
         qualityTiers = qualityTiers.map { it.toResponse() },
     )
 

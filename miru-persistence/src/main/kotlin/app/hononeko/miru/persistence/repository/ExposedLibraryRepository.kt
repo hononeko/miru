@@ -8,7 +8,13 @@ import app.hononeko.miru.persistence.DatabaseTelemetryRegistry
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.runAfterTransactionCommit
+import app.hononeko.miru.persistence.model.BundleHygieneSummaryRecord
+import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
+import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
+import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
+import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
+import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -1736,6 +1742,48 @@ class ExposedLibraryRepository(
             }
         }
     }
+
+    private val bundleQueries = ExposedLibraryBundleQueries(readDatabase)
+
+    override suspend fun summarizeBundledCatalog(
+        bundleSpecs: List<Triple<String, String, Set<Pair<String, String>>>>,
+    ): Either<MiruError.PersistenceError, Map<String, BundledLibrarySummaryRecord>> =
+        bundleQueries.summarizeBundledCatalog(bundleSpecs)
+
+    override suspend fun summarizeBundleStorageRoi(
+        members: Set<Pair<String, String>>,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, BundleStorageRoiQueryResult> =
+        bundleQueries.summarizeBundleStorageRoi(members, fromMs)
+
+    override suspend fun summarizeBundledStaleMedia(
+        bundleMembers: Map<String, Set<Pair<String, String>>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+    ): Either<MiruError.PersistenceError, Map<String, BundleHygieneSummaryRecord>> =
+        bundleQueries.summarizeBundledStaleMedia(bundleMembers, unwatchedCutoffMs, neverPlayedOnly)
+
+    override suspend fun findBundledStaleMedia(
+        members: Set<Pair<String, String>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean,
+        sort: StaleMediaSort,
+        limit: Int,
+        offset: Int,
+    ): Either<MiruError.PersistenceError, BundledStaleMediaReportRecord> =
+        bundleQueries.findBundledStaleMedia(members, unwatchedCutoffMs, neverPlayedOnly, sort, limit, offset)
+
+    override suspend fun findBundledRecentlyAdded(
+        standaloneSections: Set<Pair<String, String>>,
+        bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> =
+        bundleQueries.findBundledRecentlyAdded(standaloneSections, bundleMembersByBundleId, limit)
+
+    override suspend fun findBundleOverlapPairs(
+        candidateSections: List<Triple<String, String, String>>,
+    ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> =
+        bundleQueries.findBundleOverlapPairs(candidateSections)
 
     private companion object {
         const val BATCH_SIZE = 500

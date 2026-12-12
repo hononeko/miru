@@ -1,4 +1,6 @@
 import type {
+	BundleMemberRefResponse,
+	BundleStorageRoiSummaryResponse,
 	LibraryStorageRoiResponse,
 	SectionStorageRoiSummaryResponse,
 	StorageRoiRange
@@ -182,16 +184,127 @@ function computeNullablePercent(part: number, total: number): number | null {
 	return Math.round(clamped * 10) / 10;
 }
 
+export type StorageRoiRowItem =
+	| {
+			kind: 'section';
+			key: string;
+			title: string;
+			sectionType: string;
+			serverId: string;
+			serverName: string | null;
+			serverType: string | null;
+			sectionKey: string;
+			itemCount: number;
+			totalSizeBytes: number;
+			watchDurationSec: number;
+			playCount: number;
+			watchHoursPerTiB: number | null;
+			activePercent: number | null;
+			neverPlayedPercent: number | null;
+	  }
+	| {
+			kind: 'bundle';
+			key: string;
+			bundleId: string;
+			title: string;
+			sectionType: string;
+			members: BundleMemberRefResponse[];
+			itemCount: number;
+			totalSizeBytes: number;
+			watchDurationSec: number;
+			playCount: number;
+			watchHoursPerTiB: number | null;
+			activePercent: number | null;
+			neverPlayedPercent: number | null;
+	  };
+
+export function sortStorageRoiRows(
+	sections: ReadonlyArray<SectionStorageRoiSummaryResponse>,
+	bundles: ReadonlyArray<BundleStorageRoiSummaryResponse>,
+	field: StorageRoiSortField,
+	direction: StorageRoiSortDirection
+): StorageRoiRowItem[] {
+	const items: StorageRoiRowItem[] = [
+		...bundles.map(
+			(b): StorageRoiRowItem => ({
+				kind: 'bundle',
+				key: `bundle:${b.bundleId}`,
+				bundleId: b.bundleId,
+				title: b.name,
+				sectionType: b.sectionType,
+				members: b.members,
+				itemCount: b.itemCount,
+				totalSizeBytes: b.totalSizeBytes,
+				watchDurationSec: b.watchDurationSec,
+				playCount: b.playCount,
+				watchHoursPerTiB: b.watchHoursPerTiB ?? null,
+				activePercent: b.activePercent ?? null,
+				neverPlayedPercent: b.neverPlayedPercent ?? null
+			})
+		),
+		...sections.map(
+			(sec): StorageRoiRowItem => ({
+				kind: 'section',
+				key: `section:${sec.serverId}:${sec.sectionKey}`,
+				title: sec.title,
+				sectionType: sec.sectionType,
+				serverId: sec.serverId,
+				serverName: sec.serverName ?? null,
+				serverType: sec.serverType ?? null,
+				sectionKey: sec.sectionKey,
+				itemCount: sec.itemCount,
+				totalSizeBytes: sec.totalSizeBytes,
+				watchDurationSec: sec.watchDurationSec,
+				playCount: sec.playCount,
+				watchHoursPerTiB: sec.watchHoursPerTiB ?? null,
+				activePercent: sec.activePercent ?? null,
+				neverPlayedPercent: sec.neverPlayedPercent ?? null
+			})
+		)
+	];
+	const factor = direction === 'asc' ? 1 : -1;
+	return items.sort((a, b) => {
+		let primary = 0;
+		switch (field) {
+			case 'title':
+				primary = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' }) * factor;
+				break;
+			case 'size':
+				primary = (a.totalSizeBytes - b.totalSizeBytes) * factor;
+				break;
+			case 'watch':
+				primary = (a.watchDurationSec - b.watchDurationSec) * factor;
+				break;
+			case 'roi':
+				primary = compareNullableNumbers(a.watchHoursPerTiB, b.watchHoursPerTiB, direction);
+				break;
+			case 'active':
+				primary = compareNullableNumbers(a.activePercent, b.activePercent, direction);
+				break;
+			case 'neverPlayed':
+				primary = compareNullableNumbers(a.neverPlayedPercent, b.neverPlayedPercent, direction);
+				break;
+		}
+		if (primary !== 0) return primary;
+		if (b.totalSizeBytes !== a.totalSizeBytes) return b.totalSizeBytes - a.totalSizeBytes;
+		const titleCmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
+		if (titleCmp !== 0) return titleCmp;
+		return a.key.localeCompare(b.key);
+	});
+}
+
 export function filterLibraryStorageRoi(
 	roi: LibraryStorageRoiResponse,
 	excludeZeroSize: boolean,
 	excludedKeys?: ReadonlySet<string>
 ): LibraryStorageRoiResponse {
 	if (!excludeZeroSize) return roi;
+	const rawBundles = roi.bundles ?? [];
 	const sections = roi.sections.filter(
 		(sec) => sec.totalSizeBytes > 0 && !(excludedKeys?.has(`${sec.serverId}:${sec.sectionKey}`) ?? false)
 	);
-	if (sections.length === roi.sections.length) return roi;
+	const bundles = rawBundles.filter((b) => b.totalSizeBytes > 0);
+	if (sections.length === roi.sections.length && bundles.length === rawBundles.length) return roi;
 
 	let totalSizeBytes = 0;
 	let itemCount = 0;
@@ -212,6 +325,16 @@ export function filterLibraryStorageRoi(
 		neverPlayedSizeBytes += sec.neverPlayedSizeBytes;
 		dormantSizeBytes += sec.dormantSizeBytes;
 	}
+	for (const b of bundles) {
+		totalSizeBytes += b.totalSizeBytes;
+		itemCount += b.itemCount;
+		watchDurationSec += b.watchDurationSec;
+		playCount += b.playCount;
+		activeSizeBytes += b.activeSizeBytes;
+		archiveSizeBytes += b.archiveSizeBytes;
+		neverPlayedSizeBytes += b.neverPlayedSizeBytes;
+		dormantSizeBytes += b.dormantSizeBytes;
+	}
 
 	return {
 		...roi,
@@ -228,6 +351,7 @@ export function filterLibraryStorageRoi(
 		archivePercent: computeNullablePercent(archiveSizeBytes, totalSizeBytes),
 		neverPlayedPercent: computeNullablePercent(neverPlayedSizeBytes, totalSizeBytes),
 		sections,
-		qualityTiers: sections.length > 0 ? roi.qualityTiers.filter((t) => t.sizeBytes > 0) : []
+		bundles,
+		qualityTiers: sections.length + bundles.length > 0 ? roi.qualityTiers.filter((t) => t.sizeBytes > 0) : []
 	};
 }

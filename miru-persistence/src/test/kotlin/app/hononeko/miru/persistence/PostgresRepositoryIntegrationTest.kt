@@ -207,6 +207,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V62 creates library_bundles and library_bundle_members with unique member PK and cascade delete from V61") {
+            assertLibraryBundlesUpgradeFromV61(
+                SharedPostgresContainer.createDatabaseConfig("miru_library_bundles_upgrade", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory
@@ -355,6 +361,7 @@ class PostgresRepositoryIntegrationTest :
 
         include(repositoryContractSpec { requireHandle() })
         include(libraryExclusionContractSpec { requireHandle() })
+        include(libraryBundleContractSpec { requireHandle() })
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })

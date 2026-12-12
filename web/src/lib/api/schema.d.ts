@@ -1556,6 +1556,127 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/bundles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get deduplicated metadata and member sections for an active library bundle */
+        get: operations["getLibraryBundleDetail"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/bundles/{id}/recent": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List deduplicated recently added items across an active library bundle */
+        get: operations["listLibraryBundleRecentMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/bundles/{id}/storage-roi": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get deduplicated Storage ROI and per-server watch contribution for a library bundle (ADMIN only) */
+        get: operations["getLibraryBundleStorageRoi"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/libraries/bundles/{id}/stale": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get deduplicated stale media report across all member servers of a library bundle (ADMIN only) */
+        get: operations["getLibraryBundleStaleMedia"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/library-bundles": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List configured cross-server library bundles (ADMIN only) */
+        get: operations["listAdminLibraryBundles"];
+        put?: never;
+        /** Create a cross-server library bundle (ADMIN only) */
+        post: operations["createAdminLibraryBundle"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/library-bundles/suggestions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Suggest cross-server library bundles based on Canonical Media Graph overlap (ADMIN only) */
+        get: operations["listAdminLibraryBundleSuggestions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/library-bundles/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a cross-server library bundle (ADMIN only) */
+        delete: operations["deleteAdminLibraryBundle"];
+        options?: never;
+        head?: never;
+        /** Update a cross-server library bundle (ADMIN only) */
+        patch: operations["updateAdminLibraryBundle"];
+        trace?: never;
+    };
     "/api/v1/libraries/{id}": {
         parameters: {
             query?: never;
@@ -3020,9 +3141,11 @@ export interface components {
             lastSyncedAtMs?: number | null;
             /** Format: int64 */
             updatedAtMs: number;
+            bundleId?: string | null;
         };
         LibraryListResponse: {
             libraries: components["schemas"]["LibrarySectionResponse"][];
+            bundles?: components["schemas"]["LibraryBundleSummaryResponse"][];
         };
         LibrarySnapshotResponse: {
             id: string;
@@ -3087,6 +3210,7 @@ export interface components {
             audioCodec?: string | null;
             /** Format: int64 */
             addedAtMs: number;
+            bundleId?: string | null;
         };
         RecentMediaListResponse: {
             sectionKey: string;
@@ -3116,6 +3240,7 @@ export interface components {
             totalReclaimableBytes: number;
             neverPlayedCount: number;
             sections: components["schemas"]["SectionHygieneSummaryResponse"][];
+            bundles?: components["schemas"]["BundleHygieneSummaryResponse"][];
         };
         /**
          * @default 90d
@@ -3220,6 +3345,7 @@ export interface components {
             /** Format: double */
             neverPlayedPercent?: number | null;
             sections: components["schemas"]["SectionStorageRoiSummaryResponse"][];
+            bundles?: components["schemas"]["BundleStorageRoiSummaryResponse"][];
             qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
         };
         SectionStorageRoiResponse: {
@@ -3698,6 +3824,244 @@ export interface components {
             synced: boolean;
             excluded: boolean;
             activeStreamCount: number;
+            bundleId?: string | null;
+            bundleName?: string | null;
+            bundleActiveMemberCount?: number | null;
+        };
+        LibraryBundleMemberRequest: {
+            serverId: string;
+            sectionKey: string;
+        };
+        CreateLibraryBundleRequest: {
+            name: string;
+            members: components["schemas"]["LibraryBundleMemberRequest"][];
+        };
+        UpdateLibraryBundleRequest: {
+            name?: string | null;
+            members?: components["schemas"]["LibraryBundleMemberRequest"][] | null;
+        };
+        AdminBundleMemberDto: {
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            sectionKey: string;
+            title: string;
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** @enum {string} */
+            status: "ACTIVE" | "EXCLUDED" | "DISCONNECTED" | "MISSING";
+        };
+        AdminLibraryBundleDto: {
+            id: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["AdminBundleMemberDto"][];
+            activeMemberCount: number;
+            degraded: boolean;
+            /** Format: int64 */
+            createdAtMs: number;
+            /** Format: int64 */
+            updatedAtMs: number;
+        };
+        AdminLibraryBundlesResponse: {
+            bundles: components["schemas"]["AdminLibraryBundleDto"][];
+        };
+        BundleSuggestionMemberDto: {
+            serverId: string;
+            serverName: string;
+            serverType: string;
+            sectionKey: string;
+            title: string;
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+        };
+        LibraryBundleSuggestionDto: {
+            suggestedName: string;
+            sectionType: string;
+            members: components["schemas"]["BundleSuggestionMemberDto"][];
+            sharedEntityCount: number;
+            /** Format: double */
+            overlapPercent: number;
+        };
+        AdminLibraryBundleSuggestionsResponse: {
+            suggestions: components["schemas"]["LibraryBundleSuggestionDto"][];
+        };
+        BundleMemberRefResponse: {
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            sectionKey: string;
+            title: string;
+        };
+        LibraryBundleSummaryResponse: {
+            id: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["BundleMemberRefResponse"][];
+            itemCount: number;
+            childCount: number;
+            leafCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            totalDurationMs: number;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            unsyncedMemberCount: number;
+            unmatchedItemCount: number;
+        };
+        LibraryBundleDetailResponse: {
+            id: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["BundleMemberRefResponse"][];
+            itemCount: number;
+            childCount: number;
+            leafCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            totalDurationMs: number;
+            /** Format: int64 */
+            lastSyncedAtMs?: number | null;
+            unsyncedMemberCount: number;
+            unmatchedItemCount: number;
+            memberSections: components["schemas"]["LibrarySectionResponse"][];
+        };
+        BundleRecentListResponse: {
+            bundleId: string;
+            items: components["schemas"]["RecentMediaItemResponse"][];
+        };
+        BundleHygieneSummaryResponse: {
+            bundleId: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["BundleMemberRefResponse"][];
+            staleCount: number;
+            /** Format: int64 */
+            reclaimableBytes: number;
+            neverPlayedCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+        };
+        BundleServerWatchContributionResponse: {
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            sectionKey: string;
+            title: string;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: double */
+            watchSharePercent: number;
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+        };
+        BundleStorageRoiSummaryResponse: {
+            bundleId: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["BundleMemberRefResponse"][];
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+        };
+        BundleStorageRoiResponse: {
+            range: components["schemas"]["StorageRoiRange"];
+            bundleId: string;
+            name: string;
+            sectionType: string;
+            members: components["schemas"]["BundleMemberRefResponse"][];
+            itemCount: number;
+            /** Format: int64 */
+            totalSizeBytes: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: double */
+            watchHoursPerTiB?: number | null;
+            /** Format: int64 */
+            activeSizeBytes: number;
+            /** Format: int64 */
+            archiveSizeBytes: number;
+            /** Format: int64 */
+            neverPlayedSizeBytes: number;
+            /** Format: int64 */
+            dormantSizeBytes: number;
+            /** Format: double */
+            activePercent?: number | null;
+            /** Format: double */
+            archivePercent?: number | null;
+            /** Format: double */
+            neverPlayedPercent?: number | null;
+            qualityTiers: components["schemas"]["StorageRoiQualityTierResponse"][];
+            serverContributions: components["schemas"]["BundleServerWatchContributionResponse"][];
+        };
+        BundledStaleMediaItemResponse: {
+            ratingKey: string;
+            serverId?: string | null;
+            serverName?: string | null;
+            serverType?: string | null;
+            serverIds: string[];
+            serverNames: string[];
+            sectionKey: string;
+            mediaType: string;
+            title: string;
+            parentTitle?: string | null;
+            grandparentTitle?: string | null;
+            year?: number | null;
+            thumbUrl?: string | null;
+            /** Format: int64 */
+            durationMs?: number | null;
+            /** Format: int64 */
+            fileSizeBytes?: number | null;
+            videoResolution?: string | null;
+            videoCodec?: string | null;
+            audioCodec?: string | null;
+            /** Format: int64 */
+            addedAtMs: number;
+            /** Format: int64 */
+            lastPlayedAtMs?: number | null;
+            /** Format: int64 */
+            playCount: number;
+        };
+        BundleStaleMediaListResponse: {
+            bundleId: string;
+            name: string;
+            unwatchedDays: number;
+            /** @enum {string} */
+            sort: "size_desc" | "size_asc" | "age_desc" | "age_asc";
+            totalStaleCount: number;
+            /** Format: int64 */
+            totalReclaimableBytes: number;
+            neverPlayedCount: number;
+            items: components["schemas"]["BundledStaleMediaItemResponse"][];
         };
         AdminServerLibrariesResponse: {
             serverId: string;
@@ -9342,6 +9706,7 @@ export interface operations {
             query?: {
                 serverId?: string;
                 limit?: number;
+                bundled?: boolean;
             };
             header?: never;
             path?: never;
@@ -9383,6 +9748,7 @@ export interface operations {
             query?: {
                 serverId?: string;
                 unwatchedDays?: number;
+                bundled?: boolean;
             };
             header?: never;
             path?: never;
@@ -9433,6 +9799,7 @@ export interface operations {
             query?: {
                 range?: components["schemas"]["StorageRoiRange"];
                 serverId?: string;
+                bundled?: boolean;
             };
             header?: never;
             path?: never;
@@ -9469,6 +9836,528 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getLibraryBundleDetail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Active library bundle summary and member sections */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LibraryBundleDetailResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle is not accessible to the caller */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle not found or inactive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listLibraryBundleRecentMedia: {
+        parameters: {
+            query?: {
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deduplicated recently added media items in the bundle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BundleRecentListResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle is not accessible to the caller */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle not found or inactive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getLibraryBundleStorageRoi: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["StorageRoiRange"];
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deduplicated Storage ROI and watch contribution by server */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BundleStorageRoiResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle not found or inactive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getLibraryBundleStaleMedia: {
+        parameters: {
+            query?: {
+                unwatchedDays?: number;
+                sort?: "size_desc" | "size_asc" | "age_desc" | "age_asc";
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Deduplicated stale media report with multi-server attribution */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BundleStaleMediaListResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle not found or inactive */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listAdminLibraryBundles: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Configured library bundles with member statuses */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryBundlesResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createAdminLibraryBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateLibraryBundleRequest"];
+            };
+        };
+        responses: {
+            /** @description Created library bundle */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryBundleDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Referenced server or library section not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Library already belongs to another bundle or is excluded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by (follower) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listAdminLibraryBundleSuggestions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Suggested unbundled overlapping library groups */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryBundleSuggestionsResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteAdminLibraryBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Library bundle deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by (follower) */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateAdminLibraryBundle: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateLibraryBundleRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated library bundle */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AdminLibraryBundleDto"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Bundle, server, or section not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Library already belongs to another bundle or is excluded */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Instance is standing by (follower) */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

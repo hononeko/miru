@@ -1,0 +1,413 @@
+package app.hononeko.miru.persistence
+
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.cache.invalidatingStats
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.LibraryBundleMemberRefRecord
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.MediaMetadataRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
+import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.StaleMediaSort
+import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
+import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.factory.TestFactory
+import io.kotest.core.spec.style.funSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.collections.shouldContainExactlyInAnyOrder
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+
+/**
+ * Dual-DB (SQLite + PostgreSQL) contract spec for Cross-Server Library Bundles:
+ * CRUD, snapshot caching, stats cache invalidation, and 3-server (Plex + Jellyfin + Silo)
+ * Canonical Media Graph deduplication across catalog, Storage ROI, stale media, recent items,
+ * and overlap suggestions.
+ */
+@Suppress("LongMethod")
+internal fun libraryBundleContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
+    funSpec {
+        test("LibraryBundleRepository CRUD, snapshot caching, stats invalidation, and conflict checks") {
+            val db = handleProvider()
+            val servers = ExposedMediaServerRepository(db)
+            val statsCache = StatsResultCache(maxEntries = 16, ttlMs = 60_000L)
+            val baseRepo = ExposedLibraryBundleRepository(db)
+            val cachedRepo = CachingLibraryBundleRepository(baseRepo).invalidatingStats(statsCache)
+
+            val srvPlex = "srv-bun-crud-plex"
+            val srvJf = "srv-bun-crud-jf"
+            val srvSilo = "srv-bun-crud-silo"
+            listOf(
+                Triple(srvPlex, "bun-crud-plex", "PLEX"),
+                Triple(srvJf, "bun-crud-jf", "JELLYFIN"),
+                Triple(srvSilo, "bun-crud-silo", "SILO"),
+            ).forEach { (id, slug, type) ->
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = id,
+                            slug = slug,
+                            name = slug,
+                            serverType = type,
+                            machineId = "mach-$slug",
+                            baseUrl = "http://$slug.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            val gen0 = statsCache.currentGeneration()
+            val created =
+                cachedRepo
+                    .create(
+                        id = "bundle-crud-1",
+                        name = "Movies",
+                        sectionType = "movie",
+                        members =
+                            listOf(
+                                LibraryBundleMemberRefRecord(srvPlex, "1"),
+                                LibraryBundleMemberRefRecord(srvJf, "jf-mov"),
+                            ),
+                        nowMs = 2_000L,
+                    ).shouldBeRight()
+            created.members shouldHaveSize 2
+            (statsCache.currentGeneration() > gen0) shouldBe true
+
+            // Creating a second bundle containing an already-bundled member returns Conflict.
+            cachedRepo
+                .create(
+                    id = "bundle-crud-conflict",
+                    name = "Conflict",
+                    sectionType = "movie",
+                    members =
+                        listOf(
+                            LibraryBundleMemberRefRecord(srvPlex, "1"),
+                            LibraryBundleMemberRefRecord(srvSilo, "silo-mov"),
+                        ),
+                    nowMs = 2_500L,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Conflict>()
+
+            // Updating name and adding third server (Silo) refreshes snapshot and invalidates stats cache.
+            val gen1 = statsCache.currentGeneration()
+            val updated =
+                cachedRepo
+                    .update(
+                        id = "bundle-crud-1",
+                        name = "Shared Movies",
+                        sectionType = "movie",
+                        members =
+                            listOf(
+                                LibraryBundleMemberRefRecord(srvPlex, "1"),
+                                LibraryBundleMemberRefRecord(srvJf, "jf-mov"),
+                                LibraryBundleMemberRefRecord(srvSilo, "silo-mov"),
+                            ),
+                        nowMs = 3_000L,
+                    ).shouldBeRight()
+            updated.name shouldBe "Shared Movies"
+            updated.members shouldHaveSize 3
+            (statsCache.currentGeneration() > gen1) shouldBe true
+            cachedRepo.findById("bundle-crud-1").shouldBeRight()!!.members shouldHaveSize 3
+
+            // Updating a missing bundle returns NotFound.
+            cachedRepo
+                .update("missing-bundle", "X", "movie", listOf(LibraryBundleMemberRefRecord(srvPlex, "9")), 3_100L)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.NotFound>()
+
+            // Deleting removes bundle and invalidates stats cache.
+            val gen2 = statsCache.currentGeneration()
+            cachedRepo.delete("bundle-crud-1").shouldBeRight() shouldBe true
+            (statsCache.currentGeneration() > gen2) shouldBe true
+            cachedRepo.delete("bundle-crud-1").shouldBeRight() shouldBe false
+
+            listOf(srvPlex, srvJf, srvSilo).forEach { servers.delete(it).shouldBeRight() }
+        }
+
+        test("deduplicates 3-server (Plex + Jellyfin + Silo) catalog, Storage ROI, stale media, recent items, and overlap suggestions") {
+            val db = handleProvider()
+            val servers = ExposedMediaServerRepository(db)
+            val users = ExposedUserRepository(db)
+            val library = ExposedLibraryRepository(db)
+            val history = ExposedPlaybackHistoryRepository(db)
+
+            val srvPlex = "srv-bun-3-plex"
+            val srvJf = "srv-bun-3-jf"
+            val srvSilo = "srv-bun-3-silo"
+            listOf(
+                Triple(srvPlex, "b3-plex", "PLEX"),
+                Triple(srvJf, "b3-jf", "JELLYFIN"),
+                Triple(srvSilo, "b3-silo", "SILO"),
+            ).forEach { (id, slug, type) ->
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = id,
+                            slug = slug,
+                            name = slug,
+                            serverType = type,
+                            machineId = "mach-$slug",
+                            baseUrl = "http://$slug.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                users
+                    .upsert(
+                        UserRecord(
+                            id = "u-$slug",
+                            serverId = id,
+                            externalUserId = "ext-$slug",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                library
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = id,
+                            sectionKey = "sec-mov",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 2,
+                            leafCount = 2,
+                            totalSizeBytes = 30_000_000_000L,
+                            lastSyncedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            // Movie A ("Dune", 20 GB 4K): present on all 3 servers with same providerGuid ("tmdb://438631")
+            // Movie B ("Arrival", 10 GB 1080p): present on Plex + Jellyfin with same providerGuid ("tmdb://329865")
+            // Movie C ("Indie Short", 2 GB 720p): only on Silo (unmatched unique item)
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-dune",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            durationMs = 9_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://438631",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-dune",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            durationMs = 9_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 11_000L,
+                            updatedAtMs = 11_000L,
+                            providerGuid = "tmdb://438631",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-dune",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            durationMs = 9_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 12_000L,
+                            updatedAtMs = 12_000L,
+                            providerGuid = "tmdb://438631",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-arrival",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            durationMs = 7_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 10_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                            providerGuid = "tmdb://329865",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-arrival",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            durationMs = 7_000_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 10_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 6_000L,
+                            updatedAtMs = 6_000L,
+                            providerGuid = "tmdb://329865",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-indie",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Indie Short",
+                            year = 2024,
+                            durationMs = 1_800_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 2_000_000_000L, videoResolution = "720"),
+                            addedAtMs = 15_000L,
+                            updatedAtMs = 15_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Play Dune once on Plex (3600s) and once on Silo (1800s) -> combined 5400s, 2 plays, ZERO fan-out!
+            // Arrival has 0 plays -> stale on BOTH Plex & Jellyfin, reclaimable = 10 GB once!
+            history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "h-b3-plex-dune",
+                        serverId = srvPlex,
+                        userId = "u-b3-plex",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "p-dune",
+                                mediaType = "movie",
+                                title = "Dune",
+                                librarySectionKey = "sec-mov",
+                                durationMs = 9_000_000L,
+                            ),
+                        viewOffsetMs = 3_600_000L,
+                        watchedDurationSec = 3_600,
+                        completionPercent = 40.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV"),
+                        startedAtMs = 90_000L,
+                        stoppedAtMs = 93_600L,
+                    ),
+                ).shouldBeRight()
+            history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "h-b3-silo-dune",
+                        serverId = srvSilo,
+                        userId = "u-b3-silo",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "s-dune",
+                                mediaType = "movie",
+                                title = "Dune",
+                                librarySectionKey = "sec-mov",
+                                durationMs = 9_000_000L,
+                            ),
+                        viewOffsetMs = 1_800_000L,
+                        watchedDurationSec = 1_800,
+                        completionPercent = 20.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "transcode", videoDecision = "transcode"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 95_000L,
+                        stoppedAtMs = 96_800L,
+                    ),
+                ).shouldBeRight()
+
+            val members = setOf(srvPlex to "sec-mov", srvJf to "sec-mov", srvSilo to "sec-mov")
+
+            // 1. Deduplicated catalog: 3 movies (not 6!), 32 GB (not 82 GB!)
+            val catalog =
+                library.summarizeBundledCatalog(listOf(Triple("b-movies", "movie", members))).shouldBeRight()["b-movies"]!!
+            catalog.itemCount shouldBe 3
+            catalog.leafCount shouldBe 3
+            catalog.totalSizeBytes shouldBe 32_000_000_000L
+            catalog.totalDurationMs shouldBe 17_800_000L
+
+            // 2. Deduplicated Storage ROI + Watch Contribution by Server
+            val roi = library.summarizeBundleStorageRoi(members, fromMs = 50_000L).shouldBeRight()
+            roi.buckets.sumOf { it.itemCount } shouldBe 3
+            roi.buckets.sumOf { it.totalSizeBytes } shouldBe 32_000_000_000L
+            roi.buckets.sumOf { it.activeSizeBytes } shouldBe 20_000_000_000L
+            roi.buckets.sumOf { it.neverPlayedSizeBytes } shouldBe 12_000_000_000L
+            roi.buckets.sumOf { it.playCount } shouldBe 2L
+            roi.buckets.sumOf { it.watchDurationSec } shouldBe 5_400L
+            roi.buckets.first { it.videoResolution == "4k" }.let { fourK ->
+                fourK.itemCount shouldBe 1
+                fourK.totalSizeBytes shouldBe 20_000_000_000L
+                fourK.playCount shouldBe 2L
+                fourK.videoTranscodePlayCount shouldBe 1L
+            }
+            roi.serverShares.associate { it.serverId to it.watchDurationSec } shouldBe
+                mapOf(srvPlex to 3_600L, srvSilo to 1_800L, srvJf to 0L)
+
+            // 3. Bundled Stale Media: Dune was watched at 96_800 -> NOT stale! Arrival (10 GB) + Indie (2 GB) ARE stale!
+            val hygiene =
+                library
+                    .summarizeBundledStaleMedia(
+                        bundleMembers = mapOf("b-movies" to members),
+                        unwatchedCutoffMs = 80_000L,
+                        neverPlayedOnly = false,
+                    ).shouldBeRight()["b-movies"]!!
+            hygiene.staleCount shouldBe 2
+            hygiene.reclaimableBytes shouldBe 12_000_000_000L
+            hygiene.neverPlayedCount shouldBe 2
+
+            val staleReport =
+                library
+                    .findBundledStaleMedia(
+                        members = members,
+                        unwatchedCutoffMs = 80_000L,
+                        neverPlayedOnly = false,
+                        sort = StaleMediaSort.SIZE_DESC,
+                        limit = 10,
+                        offset = 0,
+                    ).shouldBeRight()
+            staleReport.totalStaleCount shouldBe 2
+            staleReport.totalReclaimableBytes shouldBe 12_000_000_000L
+            staleReport.items.map { it.item.title } shouldContainExactly listOf("Arrival", "Indie Short")
+            staleReport.items.first().serverIds shouldContainExactlyInAnyOrder listOf(srvPlex, srvJf)
+            staleReport.items[1].serverIds shouldContainExactly listOf(srvSilo)
+
+            // 4. Deduplicated Recently Added: Dune appears ONCE (not 3 times!)
+            val recent =
+                library
+                    .findBundledRecentlyAdded(
+                        standaloneSections = emptySet(),
+                        bundleMembersByBundleId = mapOf("b-movies" to members),
+                        limit = 10,
+                    ).shouldBeRight()
+            recent.map { it.item.title } shouldContainExactly listOf("Indie Short", "Dune", "Arrival")
+            recent.first { it.item.title == "Dune" }.serverIds shouldContainExactlyInAnyOrder listOf(srvPlex, srvJf, srvSilo)
+
+            // 5. Overlap pair detection across all 3 servers
+            val overlapPairs =
+                library
+                    .findBundleOverlapPairs(
+                        listOf(
+                            Triple(srvPlex, "sec-mov", "movie"),
+                            Triple(srvJf, "sec-mov", "movie"),
+                            Triple(srvSilo, "sec-mov", "movie"),
+                        ),
+                    ).shouldBeRight()
+            overlapPairs shouldHaveSize 3
+            overlapPairs.first { it.serverIdA == srvJf && it.serverIdB == srvPlex }.sharedEntityCount shouldBe 2
+
+            listOf(srvPlex, srvJf, srvSilo).forEach { servers.delete(it).shouldBeRight() }
+        }
+    }

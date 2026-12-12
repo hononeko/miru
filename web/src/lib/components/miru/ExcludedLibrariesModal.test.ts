@@ -198,4 +198,47 @@ describe('ExcludedLibrariesModal', () => {
 		expect(onSaved).not.toHaveBeenCalled();
 		expect(onOpenChange).not.toHaveBeenCalled();
 	});
+
+	it('displays bundle tags and warns before saving when excluding a library degrades a 2-member bundle', async () => {
+		const initial = makeLibrariesResponse({
+			libraries: [
+				{
+					sectionKey: '1',
+					title: 'Movies',
+					sectionType: 'movie',
+					itemCount: 120,
+					childCount: 0,
+					leafCount: 120,
+					totalSizeBytes: 500_000_000_000,
+					lastSyncedAtMs: 1_700_000_000_000,
+					synced: true,
+					excluded: false,
+					activeStreamCount: 0,
+					bundleId: 'b-movies',
+					bundleName: 'Shared Movies',
+					bundleActiveMemberCount: 2
+				}
+			]
+		});
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: initial,
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ExcludedLibrariesModal, {
+			open: true,
+			server: makeServer(),
+			onOpenChange: vi.fn(),
+			onSaved: vi.fn()
+		});
+
+		await screen.findByText('Movies');
+		expect(screen.getByText('Shared Movies')).toBeTruthy();
+
+		// Toggling Movies off triggers the pre-save bundle degradation warning
+		await fireEvent.click(screen.getByRole('switch', { name: 'Monitor Movies on Home Plex' }));
+		expect(
+			screen.getByText(/Part of 'Shared Movies' bundle — excluding leaves 1 active server/i)
+		).toBeTruthy();
+	});
 });

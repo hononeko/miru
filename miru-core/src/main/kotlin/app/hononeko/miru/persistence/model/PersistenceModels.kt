@@ -867,3 +867,101 @@ data class ReleaseCheckStateRecord(
     val checkedAtMs: Long,
     val updatedAtMs: Long = checkedAtMs,
 )
+
+data class LibraryBundleMemberRefRecord(
+    val serverId: String,
+    val sectionKey: String,
+)
+
+data class LibraryBundleMemberRecord(
+    val bundleId: String,
+    val serverId: String,
+    val sectionKey: String,
+    val createdAtMs: Long,
+)
+
+data class LibraryBundleRecord(
+    val id: String,
+    val name: String,
+    val sectionType: String,
+    val members: List<LibraryBundleMemberRecord>,
+    val createdAtMs: Long,
+    val updatedAtMs: Long,
+)
+
+data class BundledLibrarySummaryRecord(
+    val bundleId: String,
+    val itemCount: Int,
+    val childCount: Int,
+    val leafCount: Int,
+    val totalSizeBytes: Long,
+    val totalDurationMs: Long,
+    val unmatchedItemCount: Int,
+    val lastSyncedAtMs: Long? = null,
+)
+
+data class BundleStorageRoiBucketRecord(
+    val videoResolution: String?,
+    val itemCount: Int,
+    val totalSizeBytes: Long,
+    val activeSizeBytes: Long,
+    val archiveSizeBytes: Long,
+    val neverPlayedSizeBytes: Long,
+    val dormantSizeBytes: Long,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val videoTranscodePlayCount: Long,
+    val downscaledPlayCount: Long,
+)
+
+data class BundleServerWatchShareRecord(
+    val serverId: String,
+    val sectionKey: String,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val itemCount: Int,
+    val totalSizeBytes: Long,
+)
+
+data class BundleStorageRoiQueryResult(
+    val buckets: List<BundleStorageRoiBucketRecord>,
+    val serverShares: List<BundleServerWatchShareRecord>,
+)
+
+data class BundleHygieneSummaryRecord(
+    val bundleId: String,
+    val staleCount: Int,
+    val reclaimableBytes: Long,
+    val neverPlayedCount: Int,
+)
+
+data class BundledStaleMediaItemRecord(
+    val item: MediaItemCacheRecord,
+    val serverIds: List<String>,
+    val lastPlayedAtMs: Long?,
+    val playCount: Long,
+)
+
+data class BundledStaleMediaReportRecord(
+    val items: List<BundledStaleMediaItemRecord>,
+    val totalStaleCount: Int,
+    val totalReclaimableBytes: Long,
+    val neverPlayedCount: Int,
+)
+
+data class BundledRecentMediaItemRecord(
+    val item: MediaItemCacheRecord,
+    val bundleId: String?,
+    val serverIds: List<String>,
+)
+
+data class LibraryBundleOverlapPairRecord(
+    val serverIdA: String,
+    val sectionKeyA: String,
+    val serverIdB: String,
+    val sectionKeyB: String,
+    val sectionType: String,
+    val sharedEntityCount: Int,
+    val totalEntitiesA: Int,
+    val totalEntitiesB: Int,
+)

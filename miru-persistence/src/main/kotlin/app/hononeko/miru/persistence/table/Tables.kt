@@ -504,3 +504,22 @@ object ReleaseCheckStateTable : Table("release_check_state") {
 
     override val primaryKey = PrimaryKey(id)
 }
+
+object LibraryBundlesTable : Table("library_bundles") {
+    val id = text("id")
+    val name = text("name")
+    val sectionType = text("section_type")
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
+object LibraryBundleMembersTable : Table("library_bundle_members") {
+    val bundleId = text("bundle_id").references(LibraryBundlesTable.id, onDelete = ReferenceOption.CASCADE)
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val sectionKey = text("section_key")
+    val createdAtMs = long("created_at_ms")
+
+    override val primaryKey = PrimaryKey(serverId, sectionKey)
+}

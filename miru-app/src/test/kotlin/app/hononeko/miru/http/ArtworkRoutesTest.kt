@@ -430,6 +430,12 @@ class ArtworkRoutesTest :
                                 status = HttpStatusCode.OK,
                                 headers = headersOf(HttpHeaders.ContentType, "text/html; charset=utf-8"),
                             )
+                        "/library/metadata/svg-mime/thumb" ->
+                            respond(
+                                content = "<svg xmlns=\"http://www.w3.org/2000/svg\"><script>alert(1)</script></svg>".toByteArray(),
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, "image/svg+xml; charset=utf-8"),
+                            )
                         else -> respond(ByteArray(0), HttpStatusCode.OK)
                     }
                 },
@@ -465,6 +471,16 @@ class ArtworkRoutesTest :
                         }
                     sanitizedMime.status shouldBe HttpStatusCode.OK
                     sanitizedMime.headers[HttpHeaders.ContentType] shouldBe ContentType.Application.OctetStream.toString()
+                    sanitizedMime.headers[HttpHeaders.ContentDisposition] shouldBe "attachment"
+
+                    val svgMime =
+                        client.get("/api/v1/media/svg-mime/thumb") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    svgMime.status shouldBe HttpStatusCode.OK
+                    svgMime.headers[HttpHeaders.ContentType] shouldBe ContentType.Application.OctetStream.toString()
+                    svgMime.headers[HttpHeaders.ContentDisposition] shouldBe "attachment"
+                    svgMime.headers["X-Content-Type-Options"] shouldBe "nosniff"
                 }
             }
         }

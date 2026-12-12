@@ -739,4 +739,80 @@ class ArtworkProxyServiceTest :
             coVerify(exactly = 1) { adapter.fetchArtwork("/api/v2/item-posters/series-tvdb-251085", null, null) }
             coVerify(exactly = 0) { adapter.fetchArtwork("/api/v2/item-posters/series-tvdb-251085", 160, any()) }
         }
+
+        test("sanitizeImageContentType allows only safe raster image types and blocks SVG") {
+            val allowed =
+                listOf(
+                    "image/png" to "image/png",
+                    "IMAGE/JPEG; charset=utf-8" to "image/jpeg",
+                    "image/webp" to "image/webp",
+                    "image/gif" to "image/gif",
+                    "image/avif" to "image/avif",
+                    "image/bmp" to "image/bmp",
+                )
+            allowed.forEach { (raw, expected) ->
+                ArtworkProxyService.sanitizeImageContentType(raw) shouldBe expected
+            }
+
+            val blocked =
+                listOf(
+                    null,
+                    "",
+                    "image/svg+xml",
+                    "image/svg+xml; charset=utf-8",
+                    "IMAGE/SVG+XML",
+                    "image/x-icon",
+                    "text/html",
+                    "application/javascript",
+                    "image/png\r\nX-Injected: 1",
+                )
+            blocked.forEach { raw ->
+                ArtworkProxyService.sanitizeImageContentType(raw) shouldBe "application/octet-stream"
+            }
+        }
+
+        test("validateAvatarTarget enforces media server image path allowlist and blocks arbitrary Plex endpoints") {
+            val adapter = mockk<MediaServerAdapter>(relaxed = true)
+            val service =
+                ArtworkProxyService(
+                    adapter = adapter,
+                    userRepository = InMemoryUserRepository(emptyList()),
+                    plexBaseUrl = "http://plex.local:32400",
+                )
+
+            val allowedRelativePaths =
+                listOf(
+                    "/library/metadata/42/thumb",
+                    "/library/sections/1/thumb",
+                    "/photo/:/transcode",
+                    "/:/resources/avatar.png",
+                    "/users/101/avatar",
+                    "/Users/u1/Images/Primary",
+                    "/Items/i1/Images/Primary/0",
+                    "/avatars/presets/fox.png",
+                )
+            allowedRelativePaths.forEach { path ->
+                service.validateAvatarTarget(path).shouldBeRight() shouldBe AvatarTarget.ServerPath(path)
+            }
+
+            val rejectedRelativePaths =
+                listOf(
+                    "/:/prefs",
+                    "/accounts",
+                    "/status/sessions",
+                    "/library/all",
+                    "/photo/:/transcodeEvil",
+                    "/Users/u1/Policy",
+                    "http://plex.local:32400/:/prefs",
+                    "http://plex.local:32400/accounts",
+                    "http://plex.local:32400/status/sessions",
+                    "/users/1%2f..%2faccounts",
+                )
+            rejectedRelativePaths.forEach { path ->
+                service
+                    .validateAvatarTarget(path)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            }
+        }
     })

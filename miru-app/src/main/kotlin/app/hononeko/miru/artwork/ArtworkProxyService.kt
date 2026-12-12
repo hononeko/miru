@@ -20,7 +20,6 @@ import io.ktor.client.HttpClient
 import io.ktor.client.engine.HttpClientEngine
 import io.ktor.client.engine.java.Java
 import io.ktor.client.plugins.HttpTimeout
-import io.ktor.http.ContentType
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.isSuccess
 import kotlinx.coroutines.CancellationException
@@ -1034,12 +1033,28 @@ class ArtworkProxyService(
             normalizedAllowedHosts.any { allowed -> host.endsWith(".$allowed") }
     }
 
-    private fun isSafeRelativeServerPath(path: String): Boolean =
-        path.startsWith("/") &&
-            !path.startsWith("//") &&
-            !path.contains("://") &&
-            !path.contains('?') &&
-            !path.contains('@')
+    private fun isSafeRelativeServerPath(path: String): Boolean {
+        if (!path.startsWith("/") || path.startsWith("//")) {
+            return false
+        }
+        val lowered = path.lowercase()
+        val hasDisallowedDelimiter =
+            path.contains("://") ||
+                path.contains('?') ||
+                path.contains('@') ||
+                lowered.contains("%2f") ||
+                lowered.contains("%5c")
+        if (hasDisallowedDelimiter) {
+            return false
+        }
+        return isAllowedRelativeServerImagePath(path)
+    }
+
+    private fun isAllowedRelativeServerImagePath(path: String): Boolean =
+        path == PLEX_TRANSCODE_PATH ||
+            path.startsWith("$PLEX_TRANSCODE_PATH/") ||
+            ALLOWED_RELATIVE_SERVER_IMAGE_PREFIXES.any { prefix -> path.startsWith(prefix) } ||
+            JELLYFIN_IMAGE_PATH_REGEX.matches(path)
 
     private fun containsUnsafeChars(value: String): Boolean =
         value.contains('\\') ||
@@ -1105,6 +1120,17 @@ class ArtworkProxyService(
         }
 
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
+        private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
+        private val ALLOWED_RELATIVE_SERVER_IMAGE_PREFIXES =
+            listOf(
+                "/library/metadata/",
+                "/library/sections/",
+                "/:/resources/",
+                "/users/",
+                "/avatars/",
+            )
+        private val JELLYFIN_IMAGE_PATH_REGEX =
+            Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
         private val NON_RESIZABLE_UPSTREAM_STATUS_REGEX = Regex("""\bHTTP (?:429|5\d\d)\b""")
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val VERSION_TAG_REGEX = Regex("^[A-Za-z0-9_-]{1,32}$")
@@ -1120,12 +1146,8 @@ class ArtworkProxyService(
                     ?.lowercase()
                     ?.takeIf { it.isNotEmpty() && !it.contains('\r') && !it.contains('\n') }
                     ?: return DEFAULT_CONTENT_TYPE
-            if (!candidate.startsWith("image/")) {
-                return DEFAULT_CONTENT_TYPE
-            }
-            val parsed = runCatching { ContentType.parse(candidate) }.getOrNull() ?: return DEFAULT_CONTENT_TYPE
-            return if (parsed.contentType.equals("image", ignoreCase = true) && parsed.contentSubtype.isNotBlank()) {
-                "${parsed.contentType.lowercase()}/${parsed.contentSubtype.lowercase()}"
+            return if (candidate in ArtworkProxy.SAFE_RASTER_IMAGE_CONTENT_TYPES) {
+                candidate
             } else {
                 DEFAULT_CONTENT_TYPE
             }

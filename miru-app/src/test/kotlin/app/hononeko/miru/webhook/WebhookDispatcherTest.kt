@@ -35,7 +35,10 @@ import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -721,6 +724,127 @@ class WebhookDispatcherTest :
                     server.close()
                     serverThread.join(2_000L)
                 }
+            }
+        }
+
+        test("HttpClientWebhookPoster streams non-2xx snippet up to 1 KiB cap and discards 2xx response body") {
+            val largeBody = "E".repeat(8_192)
+            var callCount = 0
+            val client =
+                createWebhookHttpClient(
+                    engine =
+                        MockEngine {
+                            when (++callCount) {
+                                1 -> respond(largeBody, HttpStatusCode.OK)
+                                else -> respond(largeBody, HttpStatusCode.BadGateway)
+                            }
+                        },
+                )
+            try {
+                val poster = HttpClientWebhookPoster { client }
+                val okResp =
+                    poster.post(
+                        request =
+                            WebhookHttpRequest(
+                                url = "https://hooks.example.com/ok",
+                                body = """{"ok":true}""",
+                                headers = emptyMap(),
+                                maxErrorSnippetBytes = 1_024,
+                            ),
+                        pinnedAddresses = emptyList(),
+                    )
+                okResp.statusCode shouldBe 200
+                okResp.bodySnippet shouldBe ""
+
+                val errResp =
+                    poster.post(
+                        request =
+                            WebhookHttpRequest(
+                                url = "https://hooks.example.com/err",
+                                body = """{"ok":false}""",
+                                headers = emptyMap(),
+                                maxErrorSnippetBytes = 1_024,
+                            ),
+                        pinnedAddresses = emptyList(),
+                    )
+                errResp.statusCode shouldBe 502
+                errResp.bodySnippet.length shouldBe 1_024
+            } finally {
+                client.close()
+            }
+        }
+
+        test("dispatchTest and dispatchDraftTest enforce bounded semaphore concurrency") {
+            val dir = Files.createTempDirectory("miru-wh-test-concurrency-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            val active = AtomicInteger(0)
+            val maxActive = AtomicInteger(0)
+
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-conc",
+                        name = "Concurrency Hook",
+                        url = "http://notifier.local:8080/hook",
+                        subscribedEvents = listOf(WebhookEventType.TRANSCODE_STARTED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                targetRepo.insert(target).shouldBeRight()
+
+                val dispatcher =
+                    WebhookDispatcher(
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        maxConcurrentDeliveries = 1,
+                        retryDelaysMs = emptyList(),
+                        httpPoster =
+                            WebhookHttpPoster { _, _ ->
+                                val now = active.incrementAndGet()
+                                maxActive.accumulateAndGet(now, ::maxOf)
+                                try {
+                                    delay(50)
+                                    WebhookHttpResponse(200, "")
+                                } finally {
+                                    active.decrementAndGet()
+                                }
+                            },
+                    )
+
+                coroutineScope {
+                    val jobs =
+                        listOf(
+                            async(Dispatchers.IO) {
+                                dispatcher.dispatchTest(target, buildTestWebhookPayload(null, 1_000L, eventId = "t-1")).shouldBeRight()
+                            },
+                            async(Dispatchers.IO) {
+                                dispatcher
+                                    .dispatchDraftTest(
+                                        url = "http://notifier.local:8080/draft",
+                                        targetName = "Draft Hook",
+                                        signingSecret = null,
+                                        authHeaderName = null,
+                                        authHeaderValue = null,
+                                        payload = buildTestWebhookPayload(null, 2_000L, eventId = "t-2"),
+                                    ).shouldBeRight()
+                            },
+                            async(Dispatchers.IO) {
+                                dispatcher.dispatchTest(target, buildTestWebhookPayload(null, 3_000L, eventId = "t-3")).shouldBeRight()
+                            },
+                        )
+                    jobs.awaitAll()
+                }
+                maxActive.get() shouldBe 1
+            } finally {
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
             }
         }
     })

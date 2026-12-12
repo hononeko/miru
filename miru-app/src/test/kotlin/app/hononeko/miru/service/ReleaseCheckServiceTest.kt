@@ -441,4 +441,61 @@ class ReleaseCheckServiceTest :
             val defaultClient = createReleaseCheckHttpClient()
             defaultClient.close()
         }
+
+        test("rejects oversized release responses by Content-Length or streamed size and disables redirects") {
+            val oversizedJson = """{"tag_name":"v1.9.0","body":"${"x".repeat(DEFAULT_MAX_RELEASE_RESPONSE_BYTES + 128)}"}"""
+            val calls = AtomicInteger(0)
+            val client =
+                createReleaseCheckHttpClient(
+                    MockEngine { request ->
+                        when (calls.incrementAndGet()) {
+                            1 ->
+                                respond(
+                                    content = "{}",
+                                    status = HttpStatusCode.OK,
+                                    headers =
+                                        headersOf(
+                                            HttpHeaders.ContentType to listOf(ContentType.Application.Json.toString()),
+                                            HttpHeaders.ContentLength to listOf((DEFAULT_MAX_RELEASE_RESPONSE_BYTES + 1).toString()),
+                                        ),
+                                )
+
+                            2 ->
+                                respond(
+                                    content = oversizedJson,
+                                    status = HttpStatusCode.OK,
+                                    headers = jsonHeaders,
+                                )
+
+                            3 ->
+                                respond(
+                                    content = "",
+                                    status = HttpStatusCode.Found,
+                                    headers = headersOf(HttpHeaders.Location, "https://evil.example.com/release.json"),
+                                )
+
+                            else -> error("Unexpected request ${request.url}")
+                        }
+                    },
+                )
+            try {
+                val service = ReleaseCheckService(currentVersion = "1.6.0", enabled = true, httpClientProvider = { client })
+
+                val headerOversized = service.refreshUpdateStatus(force = true).shouldBeLeft()
+                headerOversized.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                headerOversized.message shouldContain "exceeds maximum size"
+
+                val bodyOversized = service.refreshUpdateStatus(force = true).shouldBeLeft()
+                bodyOversized.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                bodyOversized.message shouldContain "exceeds maximum size"
+
+                val redirectBlocked = service.refreshUpdateStatus(force = true).shouldBeLeft()
+                redirectBlocked.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                redirectBlocked.message shouldContain "HTTP 302"
+
+                calls.get() shouldBe 3
+            } finally {
+                client.close()
+            }
+        }
     })

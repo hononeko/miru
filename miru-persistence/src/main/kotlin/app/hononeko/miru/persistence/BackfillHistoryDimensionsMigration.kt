@@ -223,7 +223,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
             }
             stmt.executeBatch()
         }
-        fetchIntIdsByFingerprint(conn, "history_device_dim", missing.keys, cache)
+        fetchIntIdsByFingerprint(conn, IntDimensionTable.DEVICE, missing.keys, cache)
     }
 
     private fun resolveBatchProfiles(
@@ -261,7 +261,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
             }
             stmt.executeBatch()
         }
-        fetchIntIdsByFingerprint(conn, "history_stream_profile_dim", missing.keys, cache)
+        fetchIntIdsByFingerprint(conn, IntDimensionTable.STREAM_PROFILE, missing.keys, cache)
     }
 
     private fun bindProfileParams(
@@ -327,7 +327,7 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
             }
             stmt.executeBatch()
         }
-        fetchLongIdsByFingerprint(conn, "history_media_dim", missing.keys, cache)
+        fetchMediaDimIdsByFingerprint(conn, missing.keys, cache)
     }
 
     private fun bindMediaParams(
@@ -383,15 +383,22 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         }
     }
 
+    private enum class IntDimensionTable(
+        val tableName: String,
+    ) {
+        DEVICE("history_device_dim"),
+        STREAM_PROFILE("history_stream_profile_dim"),
+    }
+
     private fun fetchIntIdsByFingerprint(
         conn: Connection,
-        table: String,
+        table: IntDimensionTable,
         fingerprints: Collection<String>,
         target: MutableMap<String, Int>,
     ) {
         for (chunk in fingerprints.chunked(V50_LOOKUP_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
-            conn.prepareStatement("SELECT fingerprint, id FROM $table WHERE fingerprint IN ($placeholders)").use { stmt ->
+            conn.prepareStatement("SELECT fingerprint, id FROM ${table.tableName} WHERE fingerprint IN ($placeholders)").use { stmt ->
                 chunk.forEachIndexed { idx, fp -> stmt.setString(idx + 1, fp) }
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
@@ -402,15 +409,14 @@ class BackfillHistoryDimensionsMigration : JavaMigration {
         }
     }
 
-    private fun fetchLongIdsByFingerprint(
+    private fun fetchMediaDimIdsByFingerprint(
         conn: Connection,
-        table: String,
         fingerprints: Collection<String>,
         target: MutableMap<String, Long>,
     ) {
         for (chunk in fingerprints.chunked(V50_LOOKUP_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
-            conn.prepareStatement("SELECT fingerprint, id FROM $table WHERE fingerprint IN ($placeholders)").use { stmt ->
+            conn.prepareStatement("SELECT fingerprint, id FROM history_media_dim WHERE fingerprint IN ($placeholders)").use { stmt ->
                 chunk.forEachIndexed { idx, fp -> stmt.setString(idx + 1, fp) }
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {

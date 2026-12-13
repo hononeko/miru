@@ -340,11 +340,9 @@ object MediaGraphStore {
     ) {
         val uniqueIds = entityIds.distinct()
         if (uniqueIds.isEmpty()) return
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
-
         val primaryLiveByEntity = HashMap<Long, Triple<String, String, String?>>(uniqueIds.size)
         for (chunk in uniqueIds.chunked(GRAPH_CHUNK_SIZE)) {
-            loadPrimaryLiveKeysChunk(conn, trueLiteral, chunk, primaryLiveByEntity)
+            loadPrimaryLiveKeysChunk(conn, isPostgres, chunk, primaryLiveByEntity)
         }
 
         val updateSql =
@@ -374,10 +372,11 @@ object MediaGraphStore {
 
     private fun loadPrimaryLiveKeysChunk(
         conn: Connection,
-        trueLiteral: String,
+        isPostgres: Boolean,
         chunk: List<Long>,
         primaryLiveByEntity: MutableMap<Long, Triple<String, String, String?>>,
     ) {
+        val trueLiteral = if (isPostgres) "TRUE" else "1"
         val placeholders = chunk.joinToString(",") { "?" }
         val sql =
             "SELECT entity_id, server_id, rating_key, thumb_path FROM media_entity_keys " +

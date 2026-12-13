@@ -6,6 +6,7 @@ import io.kotest.matchers.collections.shouldContainExactly
 import io.kotest.matchers.shouldBe
 import java.lang.reflect.Proxy
 import java.sql.Connection
+import java.sql.PreparedStatement
 import java.sql.ResultSet
 import java.sql.SQLException
 import java.sql.Statement
@@ -100,6 +101,36 @@ private fun fakeStatement(state: FakeJdbcState): Statement =
         }
     } as Statement
 
+private fun fakePreparedStatement(
+    state: FakeJdbcState,
+    sql: String,
+): PreparedStatement {
+    val boundParams = mutableMapOf<Int, String>()
+    return Proxy.newProxyInstance(
+        PreparedStatement::class.java.classLoader,
+        arrayOf(PreparedStatement::class.java),
+    ) { _, method, args ->
+        when (method.name) {
+            "setString" -> {
+                boundParams[args[0] as Int] = args[1] as String
+                Unit
+            }
+            "executeQuery" -> {
+                val rendered =
+                    if (boundParams.isEmpty()) {
+                        sql
+                    } else {
+                        "$sql [${boundParams.toSortedMap().values.joinToString(", ")}]"
+                    }
+                state.executedSql += rendered
+                fakeResultSet(state, sql)
+            }
+            "close" -> Unit
+            else -> null
+        }
+    } as PreparedStatement
+}
+
 private fun fakeDataSource(state: FakeJdbcState): DataSource {
     val stmt = fakeStatement(state)
     val conn =
@@ -116,6 +147,7 @@ private fun fakeDataSource(state: FakeJdbcState): DataSource {
                     Unit
                 }
                 "createStatement" -> stmt
+                "prepareStatement" -> fakePreparedStatement(state, args[0] as String)
                 "close" -> Unit
                 else -> null
             }
@@ -170,14 +202,14 @@ class PostgresStorageTuningTest :
             state.executedSql shouldContainExactly
                 listOf(
                     state.executedSql[0],
-                    "SET statement_timeout = 0",
+                    "SELECT set_config('statement_timeout', ?, false) [0]",
                     "SELECT pg_try_advisory_lock(${PostgresStorageTuning.BRIN_TUNING_LOCK_KEY})",
                     state.executedSql[3],
                     "CREATE INDEX CONCURRENTLY IF NOT EXISTS idx_playback_history_stopped_at_brin " +
                         "ON playback_history USING brin (stopped_at_ms) " +
                         "WITH (pages_per_range = 32, autosummarize = on)",
                     "SELECT pg_advisory_unlock(${PostgresStorageTuning.BRIN_TUNING_LOCK_KEY})",
-                    "SET statement_timeout = 30000",
+                    "SELECT set_config('statement_timeout', ?, false) [30000]",
                     state.executedSql[7],
                 )
         }
@@ -234,12 +266,12 @@ class PostgresStorageTuningTest :
             state.executedSql shouldContainExactly
                 listOf(
                     state.executedSql[0],
-                    "SET statement_timeout = 0",
+                    "SELECT set_config('statement_timeout', ?, false) [0]",
                     "SELECT pg_try_advisory_lock(${PostgresStorageTuning.BRIN_TUNING_LOCK_KEY})",
                     state.executedSql[3],
                     "DROP INDEX CONCURRENTLY IF EXISTS idx_playback_history_stopped_at_brin",
                     "SELECT pg_advisory_unlock(${PostgresStorageTuning.BRIN_TUNING_LOCK_KEY})",
-                    "SET statement_timeout = 15000",
+                    "SELECT set_config('statement_timeout', ?, false) [15000]",
                 )
         }
 
@@ -260,7 +292,7 @@ class PostgresStorageTuningTest :
                 "ON playback_history USING brin (stopped_at_ms) WITH (pages_per_range = 32, autosummarize = on)"
             err.suppressed.size shouldBe 1
             state.autoCommit shouldBe false
-            state.executedSql.any { it == "SET statement_timeout = 30000" } shouldBe true
+            state.executedSql.any { it == "SELECT set_config('statement_timeout', ?, false) [30000]" } shouldBe true
         }
 
         test("propagates cleanup failure when DDL itself succeeded") {

@@ -10,6 +10,8 @@ import arrow.core.raise.either
 import arrow.core.raise.ensure
 import org.slf4j.LoggerFactory
 import java.net.URI
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
 import java.nio.file.Files
 import java.nio.file.Path
 import java.nio.file.attribute.PosixFilePermissions
@@ -762,9 +764,7 @@ object AppConfigLoader {
                     get("SQLITE_READ_POOL_SIZE", "miru.database.sqlite.readPoolSize", null)
                         ?: DatabaseConfig.Sqlite.DEFAULT_READ_POOL_SIZE.toString()
                 val readPoolSize = readPoolRaw.toIntOrNull()
-                if (path.isBlank()) {
-                    errors["SQLITE_PATH"] = "must not be blank when DB_ENGINE=sqlite"
-                }
+                validateSqlitePath(path)?.let { errors["SQLITE_PATH"] = it }
                 if (readPoolSize == null || readPoolSize < 1) {
                     errors["SQLITE_READ_POOL_SIZE"] = "must be an integer >= 1"
                 }
@@ -814,11 +814,9 @@ object AppConfigLoader {
                     errors["DATABASE_PG_BRIN_ENABLED"] = "must be 'true' or 'false'"
                 }
 
-                if (url.isBlank() || !url.startsWith("jdbc:postgresql://")) {
-                    errors["DATABASE_URL"] = "must be a valid jdbc:postgresql:// URL when DB_ENGINE=postgres"
-                }
-                if (readUrl != null && !readUrl.startsWith("jdbc:postgresql://")) {
-                    errors["DATABASE_READ_URL"] = "must be a valid jdbc:postgresql:// URL when set"
+                validatePostgresJdbcUrl(url, isReadUrl = false)?.let { errors["DATABASE_URL"] = it }
+                if (readUrl != null) {
+                    validatePostgresJdbcUrl(readUrl, isReadUrl = true)?.let { errors["DATABASE_READ_URL"] = it }
                 }
                 if (user.isBlank()) {
                     errors["DATABASE_USER"] = "is required when DB_ENGINE=postgres"
@@ -1547,4 +1545,96 @@ object AppConfigLoader {
             val uri = URI(raw)
             (uri.scheme == "http" || uri.scheme == "https") && !uri.host.isNullOrBlank()
         }.getOrDefault(false)
+
+    private fun containsControlChars(raw: String): Boolean = raw.any { it.code < 0x20 || it.code == 0x7F }
+
+    private fun decodeQueryKey(rawKey: String): String =
+        Either
+            .catch { URLDecoder.decode(rawKey, StandardCharsets.UTF_8) }
+            .fold(ifLeft = { rawKey }, ifRight = { it })
+            .trim()
+            .lowercase()
+
+    @Suppress("ReturnCount")
+    private fun validateSqlitePath(path: String): String? {
+        val trimmed = path.trim()
+        if (trimmed.isEmpty()) {
+            return "must not be blank when DB_ENGINE=sqlite"
+        }
+        if (containsControlChars(path)) {
+            return "must not contain control characters"
+        }
+        val lower = trimmed.lowercase()
+        if (lower.startsWith(":resource:")) {
+            return "must not use sqlite-jdbc :resource: specifiers"
+        }
+        if (lower == ":memory:") {
+            return null
+        }
+        if (lower.startsWith("file:")) {
+            val queryIdx = trimmed.indexOf('?')
+            if (queryIdx >= 0) {
+                val query = trimmed.substring(queryIdx + 1).substringBefore('#')
+                val unsupported =
+                    query
+                        .split('&')
+                        .filter { it.isNotEmpty() }
+                        .map { decodeQueryKey(it.substringBefore('=')) }
+                        .firstOrNull { it.isEmpty() || it !in ALLOWED_SQLITE_URI_PARAMS }
+                if (unsupported != null) {
+                    return "contains unsupported SQLite URI query parameter '$unsupported'"
+                }
+            }
+            return null
+        }
+        return if ('?' in trimmed || ';' in trimmed) {
+            "must not contain '?' or ';' in a filesystem path"
+        } else {
+            null
+        }
+    }
+
+    @Suppress("ReturnCount")
+    private fun validatePostgresJdbcUrl(
+        url: String,
+        isReadUrl: Boolean,
+    ): String? {
+        if (url.isBlank() || !url.startsWith("jdbc:postgresql://")) {
+            return if (isReadUrl) {
+                "must be a valid jdbc:postgresql:// URL when set"
+            } else {
+                "must be a valid jdbc:postgresql:// URL when DB_ENGINE=postgres"
+            }
+        }
+        if (containsControlChars(url)) {
+            return "must not contain control characters"
+        }
+        val queryIdx = url.indexOf('?')
+        if (queryIdx >= 0) {
+            val query = url.substring(queryIdx + 1).substringBefore('#')
+            val disallowed =
+                query
+                    .split('&')
+                    .filter { it.isNotEmpty() }
+                    .map { decodeQueryKey(it.substringBefore('=')) }
+                    .firstOrNull { it in DISALLOWED_POSTGRES_JDBC_PARAMS }
+            if (disallowed != null) {
+                return "contains disallowed PostgreSQL JDBC parameter '$disallowed'"
+            }
+        }
+        return null
+    }
+
+    private val ALLOWED_SQLITE_URI_PARAMS = setOf("mode", "cache", "immutable")
+    private val DISALLOWED_POSTGRES_JDBC_PARAMS =
+        setOf(
+            "socketfactory",
+            "socketfactoryarg",
+            "sslfactory",
+            "sslfactoryarg",
+            "sslpasswordcallback",
+            "authenticationpluginclassname",
+            "loggerfile",
+            "options",
+        )
 }

@@ -1479,4 +1479,101 @@ class AppConfigLoaderTest :
                     ).shouldBeLeft()
             hoconErr.fieldErrors shouldContainKey "MIRU_CORS_ALLOWED_ORIGINS"
         }
+
+        test("validates SQLITE_PATH against control chars, :resource:, smuggled query params, and unknown file: URI params") {
+            val validPaths =
+                listOf(
+                    "./data/miru.db",
+                    ":memory:",
+                    "file:miru_test?mode=memory&cache=shared",
+                    "file:/tmp/miru.db?cache=shared&immutable=1",
+                    "file:/tmp/miru.db",
+                )
+            for (path in validPaths) {
+                val cfg =
+                    AppConfigLoader
+                        .load(env = baseSqliteEnv(mapOf("SQLITE_PATH" to path)))
+                        .shouldBeRight()
+                cfg.database.shouldBeInstanceOf<DatabaseConfig.Sqlite>().path shouldBe path
+            }
+
+            val invalidPaths =
+                listOf(
+                    "./data/miru.db\nfoo",
+                    "./data/miru.db\rfoo",
+                    "./data/miru.db\u0000",
+                    ":resource:org/example/test.db",
+                    "./data/miru.db?journal_mode=OFF",
+                    "./data/miru.db;ATTACH DATABASE",
+                    "file:/tmp/miru.db?vfs=unix-none",
+                    "file:/tmp/miru.db?=invalid",
+                )
+            for (path in invalidPaths) {
+                val err =
+                    AppConfigLoader
+                        .load(env = baseSqliteEnv(mapOf("SQLITE_PATH" to path)))
+                        .shouldBeLeft()
+                err.fieldErrors shouldContainKey "SQLITE_PATH"
+            }
+        }
+
+        test("rejects control characters and disallowed pgJDBC parameters in DATABASE_URL and DATABASE_READ_URL") {
+            val validPgEnv =
+                baseSqliteEnv(
+                    mapOf(
+                        "DB_ENGINE" to "postgres",
+                        "DATABASE_URL" to "jdbc:postgresql://pg-a:5432,pg-b:5432/miru?sslmode=require&currentSchema=miru",
+                        "DATABASE_READ_URL" to "jdbc:postgresql://pg-ro:5432/miru?sslmode=verify-full&targetServerType=preferSecondary",
+                        "DATABASE_USER" to "miru",
+                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                    ),
+                )
+            AppConfigLoader.load(env = validPgEnv).shouldBeRight()
+
+            val disallowedUrls =
+                listOf(
+                    "jdbc:postgresql://db.local:5432/miru?socketFactory=com.evil.Factory",
+                    "jdbc:postgresql://db.local:5432/miru?sslmode=require&SOCKETFACTORYARG=x",
+                    "jdbc:postgresql://db.local:5432/miru?sslfactory=com.evil.Ssl",
+                    "jdbc:postgresql://db.local:5432/miru?sslfactoryarg=arg",
+                    "jdbc:postgresql://db.local:5432/miru?sslpasswordcallback=com.evil.Cb",
+                    "jdbc:postgresql://db.local:5432/miru?authenticationPluginClassName=com.evil.Auth",
+                    "jdbc:postgresql://db.local:5432/miru?loggerFile=/tmp/pwn.log",
+                    "jdbc:postgresql://db.local:5432/miru?options=-c%20statement_timeout=0",
+                    "jdbc:postgresql://db.local:5432/miru?%73ocketFactory=com.evil.Factory",
+                    "jdbc:postgresql://db.local:5432/miru\nfoo",
+                )
+            for (badUrl in disallowedUrls) {
+                val primaryErr =
+                    AppConfigLoader
+                        .load(
+                            env =
+                                baseSqliteEnv(
+                                    mapOf(
+                                        "DB_ENGINE" to "postgres",
+                                        "DATABASE_URL" to badUrl,
+                                        "DATABASE_USER" to "miru",
+                                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                                    ),
+                                ),
+                        ).shouldBeLeft()
+                primaryErr.fieldErrors shouldContainKey "DATABASE_URL"
+
+                val readErr =
+                    AppConfigLoader
+                        .load(
+                            env =
+                                baseSqliteEnv(
+                                    mapOf(
+                                        "DB_ENGINE" to "postgres",
+                                        "DATABASE_URL" to "jdbc:postgresql://db.local:5432/miru",
+                                        "DATABASE_READ_URL" to badUrl,
+                                        "DATABASE_USER" to "miru",
+                                        "DATABASE_PASSWORD" to "secret-pg-pw",
+                                    ),
+                                ),
+                        ).shouldBeLeft()
+                readErr.fieldErrors shouldContainKey "DATABASE_READ_URL"
+            }
+        }
     })

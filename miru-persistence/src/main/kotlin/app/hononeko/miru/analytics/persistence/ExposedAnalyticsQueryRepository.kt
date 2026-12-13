@@ -2,6 +2,7 @@
 
 package app.hononeko.miru.analytics.persistence
 
+import app.hononeko.miru.persistence.rollup.SqlColumnPrefix
 import app.hononeko.miru.persistence.rollup.StatsQueryScope
 import app.hononeko.miru.persistence.rollup.appendHistoryScopeClauses
 import app.hononeko.miru.persistence.rollup.bindParams
@@ -865,7 +866,7 @@ private fun buildScopedWhereClause(
         clauses = clauses,
         params = params,
         scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
-        prefix = "ph.",
+        prefix = SqlColumnPrefix.PH,
     )
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
     return whereSql to params

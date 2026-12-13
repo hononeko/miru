@@ -49,6 +49,7 @@ internal object PostgresStorageTuning {
 
     private const val TRY_ACQUIRE_TUNING_LOCK_SQL = "SELECT pg_try_advisory_lock($BRIN_TUNING_LOCK_KEY)"
     private const val RELEASE_TUNING_LOCK_SQL = "SELECT pg_advisory_unlock($BRIN_TUNING_LOCK_KEY)"
+    private const val SET_STATEMENT_TIMEOUT_SQL = "SELECT set_config('statement_timeout', ?, false)"
     private const val DEFAULT_LOCK_POLL_INTERVAL_MS = 50L
 
     private enum class BrinIndexState {
@@ -133,7 +134,7 @@ internal object PostgresStorageTuning {
                 conn.autoCommit = true
             }
             if (statementTimeoutMs > 0) {
-                executeStatement(conn, "SET statement_timeout = 0")
+                setStatementTimeout(conn, 0)
                 timeoutDisabled = true
             }
             acquireAdvisoryLockNonBlocking(conn, lockPollIntervalMs)
@@ -149,7 +150,7 @@ internal object PostgresStorageTuning {
             if (timeoutDisabled) {
                 cleanupError =
                     runCleanupStep(primaryError, cleanupError) {
-                        executeStatement(conn, "SET statement_timeout = $statementTimeoutMs")
+                        setStatementTimeout(conn, statementTimeoutMs)
                     }
             }
             if (!previousAutoCommit) {
@@ -201,6 +202,18 @@ internal object PostgresStorageTuning {
                 ex
             }
         }
+
+    private fun setStatementTimeout(
+        conn: Connection,
+        timeoutMs: Int,
+    ) {
+        conn.prepareStatement(SET_STATEMENT_TIMEOUT_SQL).use { stmt ->
+            stmt.setString(1, timeoutMs.toString())
+            stmt.executeQuery().use { rs ->
+                rs.next()
+            }
+        }
+    }
 
     private fun executeStatement(
         conn: Connection,

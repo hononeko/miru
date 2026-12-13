@@ -227,11 +227,11 @@ internal fun queryHourlyPlaybackRollup(
 
     val jdbc = tx.connection.connection as Connection
     val cast = bigintCast(jdbc)
-    val tableName = if (scope.userIds == null) "server_hourly_playback_rollups" else "hourly_playback_rollups"
+    val table = if (scope.userIds == null) HourlyRollupTable.SERVER else HourlyRollupTable.USER
 
     if (split.isFullHoursOnly) {
         val results = ArrayList<HourlyPlayBucket>()
-        forEachFullHourlyPlaybackSql(jdbc, cast, tableName, scope, split) { utcHour, plays, watchSec ->
+        forEachFullHourlyPlaybackSql(jdbc, cast, table, scope, split) { utcHour, plays, watchSec ->
             results += HourlyPlayBucket(utcHour, playCount = plays, watchDurationSec = watchSec)
         }
         return results
@@ -239,7 +239,7 @@ internal fun queryHourlyPlaybackRollup(
 
     val totals = HashMap<Long, LongArray>()
     if (split.hasFullHours) {
-        forEachFullHourlyPlaybackSql(jdbc, cast, tableName, scope, split) { utcHour, plays, watchSec ->
+        forEachFullHourlyPlaybackSql(jdbc, cast, table, scope, split) { utcHour, plays, watchSec ->
             addDimensionCounts(totals, utcHour, plays, watchSec)
         }
     }
@@ -252,11 +252,18 @@ internal fun queryHourlyPlaybackRollup(
     }
 }
 
+private enum class HourlyRollupTable(
+    val tableName: String,
+) {
+    SERVER("server_hourly_playback_rollups"),
+    USER("hourly_playback_rollups"),
+}
+
 @Suppress("LongParameterList")
 private inline fun forEachFullHourlyPlaybackSql(
     jdbc: Connection,
     cast: String,
-    tableName: String,
+    table: HourlyRollupTable,
     scope: StatsQueryScope,
     split: HourlyRangeSplit,
     onRow: (utcHour: Long, plays: Long, watchSec: Long) -> Unit,
@@ -265,10 +272,10 @@ private inline fun forEachFullHourlyPlaybackSql(
     val canSkipGroupBy = scope.userIds == null && scope.serverId != null
     val sql =
         if (canSkipGroupBy) {
-            "SELECT utc_hour, play_count, watch_duration_sec FROM $tableName ${filter.whereSql}"
+            "SELECT utc_hour, play_count, watch_duration_sec FROM ${table.tableName} ${filter.whereSql}"
         } else {
             "SELECT utc_hour, SUM(play_count)$cast, SUM(watch_duration_sec)$cast " +
-                "FROM $tableName ${filter.whereSql} GROUP BY utc_hour"
+                "FROM ${table.tableName} ${filter.whereSql} GROUP BY utc_hour"
         }
     jdbc.prepareStatement(sql).use { stmt ->
         bindParams(stmt, filter.params, startIndex = 1)
@@ -537,7 +544,7 @@ private fun foldPartialDecisionsSql(
     partial: TimeRange,
     decisions: MutableMap<Pair<String, Boolean>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, s.media_type, " +
             "p.watched_duration_sec, p.is_watched, p.completion_percent " +
@@ -811,7 +818,7 @@ private fun foldPartialMonthlyDimensionsSql(
     libraries: MutableMap<Pair<String, String?>, LongArray>,
     playerPlatforms: MutableMap<Pair<String, String?>, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT p.server_id, m.library_section_key, d.player_platform, d.player_product, d.player_name, " +
             "p.watched_duration_sec " +
@@ -1155,8 +1162,8 @@ private fun queryTopMediaWrappedServerWideFullMonthsSql(
         with_e AS (
             SELECT media_key, viewer_id, pc, wd, cp, wr,
                    CASE WHEN cp <= 0 OR wr <= 0 THEN 0
-                        WHEN cp < ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / $divisor) THEN cp
-                        ELSE ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / $divisor)
+                        WHEN cp < ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / ?) THEN cp
+                        ELSE ((wr + $EFFECTIVE_COMPLETIONS_OFFSET_BP) / ?)
                    END AS eff
             FROM per_viewer
         ),
@@ -1201,7 +1208,9 @@ private fun queryTopMediaWrappedServerWideFullMonthsSql(
     var totalMovieViewers = 0
     var maxMovieEff = 0L
     jdbc.prepareStatement(movieSql).use { stmt ->
-        val idx = bindParams(stmt, baseParams, startIndex = 1)
+        var idx = bindParams(stmt, baseParams, startIndex = 1)
+        stmt.setLong(idx++, divisor)
+        stmt.setLong(idx++, divisor)
         stmt.setInt(idx, limit)
         stmt.executeQuery().use { rs ->
             while (rs.next()) {
@@ -1484,7 +1493,7 @@ private fun foldFullMonthlyRewatchMoviesSql(
         clauses += "r.server_id = ?"
         params += it
     }
-    appendUserFilter(clauses, params, scope.userIds, prefix = "r.")
+    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
     split.fullFromMonth?.let {
         clauses += "r.utc_month >= ?"
         params += it
@@ -1538,7 +1547,7 @@ private fun foldPartialRewatchMoviesSql(
 ) {
     val clauses = mutableListOf("LOWER(m.media_type) = 'movie'")
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         if (isPersonal) {
@@ -1589,7 +1598,7 @@ private fun collectRewatchedNonMovies(
     // without touching history_media_dim; Stage 2 filters out movies/tracks on the tiny candidate set.
     val stage1Clauses = mutableListOf("p.is_watched = $watchedTrue")
     val stage1Params = mutableListOf<Any>()
-    appendHistoryScopeClauses(stage1Clauses, stage1Params, scope, prefix = "p.")
+    appendHistoryScopeClauses(stage1Clauses, stage1Params, scope, prefix = SqlColumnPrefix.P)
     val stage1Where = "WHERE ${stage1Clauses.joinToString(" AND ")}"
     val stage1Sql =
         if (isPersonal) {
@@ -1739,7 +1748,7 @@ private fun foldRewatchedNonMovieChunk(
         )
     val stage2Params = mutableListOf<Any>(serverId)
     stage2Params.addAll(chunk)
-    appendHistoryScopeClauses(stage2Clauses, stage2Params, scope.copy(serverId = null), prefix = "p.")
+    appendHistoryScopeClauses(stage2Clauses, stage2Params, scope.copy(serverId = null), prefix = SqlColumnPrefix.P)
     val stage2Where = "WHERE ${stage2Clauses.joinToString(" AND ")}"
     val stage2Sql =
         if (isPersonal) {
@@ -1854,7 +1863,7 @@ private fun queryYearlyRollupsRankedSql(
     return executeRankedMediaRollupQuery(
         jdbc = jdbc,
         cast = cast,
-        tableName = "yearly_media_rollups",
+        table = RankedMediaRollupTable.YEARLY,
         whereSql = whereSql,
         params = params,
         movieMetric = movieMetric,
@@ -1877,12 +1886,12 @@ private fun queryMonthlyRollupsRankedSql(
     limit: Int,
     watchedThresholdPercent: Int,
 ): RankedMediaRollupResult {
-    val tableName = if (userIds == null) "server_monthly_media_rollups" else "monthly_media_rollups"
+    val table = if (userIds == null) RankedMediaRollupTable.SERVER_MONTHLY else RankedMediaRollupTable.USER_MONTHLY
     val filter = buildMonthlyRollupSqlFilter(serverId, userIds, fromMonth, toMonth)
     return executeRankedMediaRollupQuery(
         jdbc = jdbc,
         cast = cast,
-        tableName = tableName,
+        table = table,
         whereSql = filter.whereSql,
         params = filter.params,
         movieMetric = movieMetric,
@@ -1892,11 +1901,19 @@ private fun queryMonthlyRollupsRankedSql(
     )
 }
 
+private enum class RankedMediaRollupTable(
+    val tableName: String,
+) {
+    YEARLY("yearly_media_rollups"),
+    SERVER_MONTHLY("server_monthly_media_rollups"),
+    USER_MONTHLY("monthly_media_rollups"),
+}
+
 @Suppress("LongParameterList")
 private fun executeRankedMediaRollupQuery(
     jdbc: Connection,
     cast: String,
-    tableName: String,
+    table: RankedMediaRollupTable,
     whereSql: String,
     params: List<Any>,
     movieMetric: TopMediaSortMetric,
@@ -1937,7 +1954,7 @@ private fun executeRankedMediaRollupQuery(
                    SUM(watch_duration_sec)$cast AS wd,
                    SUM(completed_plays)$cast AS cp,
                    SUM(watch_ratio_bp)$cast AS wr
-            FROM $tableName
+            FROM ${table.tableName}
             $effectiveWhereSql
             GROUP BY media_type, media_key
         ),
@@ -2026,7 +2043,7 @@ private fun foldPartialMonthlyMediaSql(
     movieTotals: MutableMap<String, LongArray>,
     showTotals: MutableMap<String, LongArray>,
 ) {
-    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    val filter = buildHistorySqlFilter(scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT m.media_type, m.title, m.grandparent_title, m.year, m.duration_ms, " +
             "p.watched_duration_sec, p.is_watched " +
@@ -2121,7 +2138,7 @@ private fun foldPartialMonthlyMediaByViewerSql(
 ) {
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         "SELECT m.media_type, m.title, m.grandparent_title, m.year, " +
@@ -2189,7 +2206,7 @@ private fun lookupLatestScopedRatingKeyMetadata(
     } else if (excludeMovie) {
         clauses += "LOWER(m.media_type) NOT IN ('movie', 'track')"
     }
-    appendHistoryScopeClauses(clauses, baseParams, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, baseParams, scope, prefix = SqlColumnPrefix.P)
     val baseWhere = clauses.joinToString(" AND ")
 
     val result = HashMap<String, LatestPlayMeta>(scopedKeys.size)
@@ -2292,7 +2309,7 @@ private fun lookupLatestScopedRatingKeysLateralPg(
     } else if (excludeMovie) {
         clauses += "LOWER(m.media_type) NOT IN ('movie', 'track')"
     }
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =
         """
         SELECT k.sid, k.rk, latest.server_id, latest.rating_key, latest.media_type,
@@ -2411,7 +2428,7 @@ private fun scanRecentMediaMetadataFromDims(
     if (scanLimit <= 0 || remainingLatest.isEmpty()) return
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")} "
     // ORDER BY stopped_at_ms DESC (no id tie-break in SQL) streams directly off idx_playback_history_stopped_at,
     // idx_playback_history_user_stopped, or idx_playback_history_server_stopped with zero sort; exact id DESC
@@ -2576,7 +2593,7 @@ private fun queryLatestPlayMetaBatchPg(
 ): Map<String, LatestPlayMeta> {
     val clauses = mutableListOf("p.media_dim_id = d.id")
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =
         """
         SELECT DISTINCT ON (d.k)
@@ -2797,7 +2814,7 @@ private fun queryChunkLatestPlayMeta(
     val clauses = mutableListOf("p.media_dim_id IN ($placeholders)")
     val params = ArrayList<Any>(chunk.size + 4)
     params.addAll(chunk)
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.media_type, " +
             "m.title, m.grandparent_title, m.thumb_path, m.year " +
@@ -3203,9 +3220,18 @@ private fun buildMonthlyRollupSqlFilter(
     return SqlFilterClause(whereSql, params)
 }
 
+internal enum class SqlColumnPrefix(
+    val sql: String,
+) {
+    NONE(""),
+    P("p."),
+    PH("ph."),
+    R("r."),
+}
+
 private fun buildHistorySqlFilter(
     scope: StatsQueryScope,
-    prefix: String = "",
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
 ): SqlFilterClause {
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
@@ -3218,19 +3244,20 @@ internal fun appendHistoryScopeClauses(
     clauses: MutableList<String>,
     params: MutableList<Any>,
     scope: StatsQueryScope,
-    prefix: String = "",
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
 ) {
+    val colPrefix = prefix.sql
     scope.serverId?.let {
-        clauses += "${prefix}server_id = ?"
+        clauses += "${colPrefix}server_id = ?"
         params += it
     }
     appendUserFilter(clauses, params, scope.userIds, prefix)
     scope.fromMs?.let {
-        clauses += "${prefix}stopped_at_ms >= ?"
+        clauses += "${colPrefix}stopped_at_ms >= ?"
         params += it
     }
     scope.toMs?.let {
-        clauses += "${prefix}stopped_at_ms <= ?"
+        clauses += "${colPrefix}stopped_at_ms <= ?"
         params += it
     }
 }
@@ -3239,16 +3266,21 @@ private fun appendUserFilter(
     clauses: MutableList<String>,
     params: MutableList<Any>,
     userIds: Set<String>?,
-    prefix: String = "",
+    prefix: SqlColumnPrefix = SqlColumnPrefix.NONE,
 ) {
     if (userIds == null) return
-    if (userIds.size == 1) {
-        clauses += "${prefix}user_id = ?"
-        params += userIds.single()
-    } else {
-        val sorted = userIds.sorted()
-        clauses += "${prefix}user_id IN (${sorted.joinToString(",") { "?" }})"
-        params.addAll(sorted)
+    val colPrefix = prefix.sql
+    when (userIds.size) {
+        0 -> clauses += "1 = 0"
+        1 -> {
+            clauses += "${colPrefix}user_id = ?"
+            params += userIds.single()
+        }
+        else -> {
+            val sorted = userIds.sorted()
+            clauses += "${colPrefix}user_id IN (${sorted.joinToString(",") { "?" }})"
+            params.addAll(sorted)
+        }
     }
 }
 
@@ -3459,7 +3491,7 @@ private fun queryFullMonthlyTracksRankedSql(
         clauses += "r.server_id = ?"
         params += it
     }
-    appendUserFilter(clauses, params, scope.userIds, prefix = "r.")
+    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
     split.fullFromMonth?.let {
         clauses += "r.utc_month >= ?"
         params += it
@@ -3612,7 +3644,7 @@ private fun foldFullMonthlyTracksSql(
         clauses += "r.server_id = ?"
         params += it
     }
-    appendUserFilter(clauses, params, scope.userIds, prefix = "r.")
+    appendUserFilter(clauses, params, scope.userIds, prefix = SqlColumnPrefix.R)
     split.fullFromMonth?.let {
         clauses += "r.utc_month >= ?"
         params += it
@@ -3661,7 +3693,7 @@ private fun foldPartialMonthlyTracksSql(
 ) {
     val clauses = mutableListOf("LOWER(m.media_type) = 'track'")
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope.copy(fromMs = partial.fromMs, toMs = partial.toMs), prefix = SqlColumnPrefix.P)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         if (isPersonal) {
@@ -3926,7 +3958,7 @@ private fun queryLatestTrackMetaBatchPg(
 ): Map<String, LatestTrackMeta> {
     val clauses = mutableListOf("p.media_dim_id = d.id")
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =
         """
         SELECT DISTINCT ON (d.k)
@@ -3994,7 +4026,7 @@ private fun queryChunkLatestTrackMeta(
     val clauses = mutableListOf("p.media_dim_id IN ($placeholders)")
     val params = ArrayList<Any>(chunk.size + 4)
     params.addAll(chunk)
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "p.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.P)
     val sql =
         "SELECT p.stopped_at_ms, p.id, p.server_id, m.rating_key, m.title, " +
             "m.grandparent_title, m.parent_title, m.thumb_path " +
@@ -4077,7 +4109,7 @@ internal fun queryPersonalMoviePlaysForHighlights(
         clauses = clauses,
         params = params,
         scope = StatsQueryScope(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs),
-        prefix = "ph.",
+        prefix = SqlColumnPrefix.PH,
     )
     clauses += "LOWER(m.media_type) = 'movie'"
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"

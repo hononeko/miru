@@ -76,7 +76,7 @@ internal fun queryPersonalPlaysForPatterns(
         clauses = clauses,
         params = params,
         scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = fromMs, toMs = toMs),
-        prefix = "ph.",
+        prefix = SqlColumnPrefix.PH,
     )
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
@@ -177,7 +177,7 @@ internal fun queryPersonalPriorHistoryForPatterns(
         clauses = clauses,
         params = params,
         scope = StatsQueryScope(serverId = null, userIds = userIds, fromMs = null, toMs = beforeMs - 1L),
-        prefix = "ph.",
+        prefix = SqlColumnPrefix.PH,
     )
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
@@ -411,7 +411,7 @@ private fun queryPriorScalarStats(
     val sanitizedSec = priorSanitizedSecSql(isPg)
     val clauses = mutableListOf<String>()
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         """
@@ -460,7 +460,7 @@ private fun queryPriorWatchSecByLocalYear(
     val sanitizedSec = priorSanitizedSecSql(isPg)
     val clauses = mutableListOf("LOWER(TRIM(m.media_type)) <> 'track'")
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
 
     return if (maxYear - minYear <= MAX_INLINE_YEAR_CASE_SPAN) {
@@ -569,14 +569,14 @@ private fun foldPriorCandidateMovies(
                 )
             val params = ArrayList<Any>(chunk.size + 4)
             params.addAll(chunk)
-            appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+            appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
             val sql = "SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
             streamCandidateMovieRows(jdbc, sql, params, timeZone, dimIdToMovieKey, titleBuilders)
         }
     } else {
         val clauses = mutableListOf("ph.is_watched = $watchedTrue")
         val params = mutableListOf<Any>()
-        appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+        appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
         val sql = "SELECT ph.media_dim_id, ph.stopped_at_ms FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
         streamCandidateMovieRows(jdbc, sql, params, timeZone, dimIdToMovieKey, titleBuilders)
     }
@@ -734,7 +734,7 @@ private fun foldPriorCandidateShows(
             val clauses = mutableListOf("ph.media_dim_id IN (${chunk.joinToString(",") { "?" }})")
             val params = ArrayList<Any>(chunk.size + 4)
             params.addAll(chunk)
-            appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+            appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
             val sql =
                 "SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched " +
                     "FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
@@ -743,7 +743,7 @@ private fun foldPriorCandidateShows(
     } else {
         val clauses = mutableListOf<String>()
         val params = mutableListOf<Any>()
-        appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+        appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
         val sql =
             "SELECT ph.media_dim_id, ph.stopped_at_ms, ph.is_watched " +
                 "FROM playback_history ph WHERE ${clauses.joinToString(" AND ")}"
@@ -937,7 +937,7 @@ private fun queryPriorGenresByTitle(
             "COALESCE($resolvedGenresExpr, '') NOT IN ('', '[]')",
         )
     val params = mutableListOf<Any>()
-    appendHistoryScopeClauses(clauses, params, scope, prefix = "ph.")
+    appendHistoryScopeClauses(clauses, params, scope, prefix = SqlColumnPrefix.PH)
     val whereSql = "WHERE ${clauses.joinToString(" AND ")}"
     val sql =
         """

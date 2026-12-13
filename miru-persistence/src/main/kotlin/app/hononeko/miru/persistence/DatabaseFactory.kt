@@ -144,6 +144,9 @@ object DatabaseFactory {
     private const val SQLITE_MMAP_SIZE_BYTES = "268435456"
     private const val SQLITE_INIT_SQL = "PRAGMA foreign_keys = ON;"
     private const val SQLITE_READ_INIT_SQL = "PRAGMA query_only = ON;"
+    private const val POSTGRES_MIN_IDLE = 2
+    private const val POSTGRES_KEEPALIVE_TIME_MS = 300_000L
+    private const val POSTGRES_CONNECT_TIMEOUT_SECONDS = "10"
 
     fun createAndMigrate(config: DatabaseConfig): Either<MiruError.PersistenceError, DatabaseHandle> {
         var dataSource: HikariDataSource? = null
@@ -265,6 +268,7 @@ object DatabaseFactory {
                     addDataSourceProperty("busy_timeout", "5000")
                     addDataSourceProperty("foreign_keys", "true")
                     addDataSourceProperty("synchronous", "NORMAL")
+                    addDataSourceProperty("transaction_mode", "IMMEDIATE")
                     // FILE keeps small temp B-trees in SQLite's bounded 16 MiB page cache and spills
                     // large ad-hoc sorts to /tmp instead of unbounded native heap (prevents 512 MiB OOM).
                     addDataSourceProperty("temp_store", "FILE")
@@ -283,9 +287,14 @@ object DatabaseFactory {
                     username = config.user
                     password = config.password
                     maximumPoolSize = config.maxPoolSize
+                    minimumIdle = minOf(POSTGRES_MIN_IDLE, config.maxPoolSize)
+                    keepaliveTime = POSTGRES_KEEPALIVE_TIME_MS
                     if (config.statementTimeoutMs > 0) {
                         connectionInitSql = "SET statement_timeout = ${config.statementTimeoutMs}"
                     }
+                    addDataSourceProperty("ApplicationName", "miru-postgres")
+                    addDataSourceProperty("tcpKeepAlive", "true")
+                    addDataSourceProperty("connectTimeout", POSTGRES_CONNECT_TIMEOUT_SECONDS)
                     addDataSourceProperty("reWriteBatchedInserts", "true")
                 }
             }
@@ -302,6 +311,8 @@ object DatabaseFactory {
             username = config.user
             password = config.password
             maximumPoolSize = config.readMaxPoolSize
+            minimumIdle = minOf(POSTGRES_MIN_IDLE, config.readMaxPoolSize)
+            keepaliveTime = POSTGRES_KEEPALIVE_TIME_MS
             isReadOnly = true
             connectionInitSql =
                 if (config.readStatementTimeoutMs > 0) {
@@ -309,6 +320,9 @@ object DatabaseFactory {
                 } else {
                     "SET default_transaction_read_only = on"
                 }
+            addDataSourceProperty("ApplicationName", "miru-postgres-reader")
+            addDataSourceProperty("tcpKeepAlive", "true")
+            addDataSourceProperty("connectTimeout", POSTGRES_CONNECT_TIMEOUT_SECONDS)
             addDataSourceProperty("reWriteBatchedInserts", "true")
         }
     }

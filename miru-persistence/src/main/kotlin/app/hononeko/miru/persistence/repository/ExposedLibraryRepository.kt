@@ -32,6 +32,7 @@ import app.hononeko.miru.persistence.table.LibrarySectionsTable
 import app.hononeko.miru.persistence.table.LibrarySnapshotsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.ServerExcludedLibrariesTable
 import app.hononeko.miru.persistence.table.UserLibraryAccessTable
 import app.hononeko.miru.persistence.table.UsersTable
 import arrow.core.Either
@@ -48,6 +49,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.notExists
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
 import org.jetbrains.exposed.v1.jdbc.Database
@@ -117,10 +119,31 @@ class ExposedLibraryRepository(
                 runAfterTransactionCommit(::invalidateDeepSyncCache)
             }
 
+    private fun sectionNotExcluded(): Op<Boolean> =
+        notExists(
+            ServerExcludedLibrariesTable
+                .select(ServerExcludedLibrariesTable.sectionKey)
+                .where {
+                    (ServerExcludedLibrariesTable.serverId eq LibrarySectionsTable.serverId) and
+                        (ServerExcludedLibrariesTable.sectionKey eq LibrarySectionsTable.sectionKey)
+                },
+        )
+
+    private fun cachedItemNotExcluded(): Op<Boolean> =
+        notExists(
+            ServerExcludedLibrariesTable
+                .select(ServerExcludedLibrariesTable.sectionKey)
+                .where {
+                    (ServerExcludedLibrariesTable.serverId eq MediaItemsCacheTable.serverId) and
+                        (ServerExcludedLibrariesTable.sectionKey eq MediaItemsCacheTable.sectionKey)
+                },
+        )
+
     override suspend fun findAllSections(): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
         readDatabase.exposedReadQuery("library_find_all_sections") {
             LibrarySectionsTable
                 .selectAll()
+                .where { sectionNotExcluded() }
                 .orderBy(
                     LibrarySectionsTable.serverId to SortOrder.ASC,
                     LibrarySectionsTable.title to SortOrder.ASC,
@@ -136,7 +159,9 @@ class ExposedLibraryRepository(
             LibrarySectionsTable
                 .selectAll()
                 .where {
-                    (LibrarySectionsTable.serverId eq serverId) and (LibrarySectionsTable.sectionKey eq sectionKey)
+                    (LibrarySectionsTable.serverId eq serverId) and
+                        (LibrarySectionsTable.sectionKey eq sectionKey) and
+                        sectionNotExcluded()
                 }.singleOrNull()
                 ?.toLibrarySectionRecord()
         }
@@ -145,13 +170,24 @@ class ExposedLibraryRepository(
         readDatabase.exposedReadQuery("library_find_sections_by_key") {
             LibrarySectionsTable
                 .selectAll()
-                .where { LibrarySectionsTable.sectionKey eq sectionKey }
+                .where { (LibrarySectionsTable.sectionKey eq sectionKey) and sectionNotExcluded() }
                 .orderBy(LibrarySectionsTable.serverId to SortOrder.ASC)
                 .map { it.toLibrarySectionRecord() }
         }
 
     override suspend fun findSectionsByServer(serverId: String): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
         readDatabase.exposedReadQuery("library_find_sections_by_server") {
+            LibrarySectionsTable
+                .selectAll()
+                .where { (LibrarySectionsTable.serverId eq serverId) and sectionNotExcluded() }
+                .orderBy(LibrarySectionsTable.title to SortOrder.ASC, LibrarySectionsTable.sectionKey to SortOrder.ASC)
+                .map { it.toLibrarySectionRecord() }
+        }
+
+    override suspend fun findSectionsByServerIncludingExcluded(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, List<LibrarySectionRecord>> =
+        readDatabase.exposedReadQuery("library_find_sections_by_server_including_excluded") {
             LibrarySectionsTable
                 .selectAll()
                 .where { LibrarySectionsTable.serverId eq serverId }
@@ -463,13 +499,13 @@ class ExposedLibraryRepository(
     ): Either<MiruError.PersistenceError, Long> =
         readDatabase.exposedReadQuery("library_count_items_needing_metadata_enrichment") {
             val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
-            val condition =
+            val base =
                 if (normalizedServerId != null) {
                     (MediaItemsCacheTable.serverId eq normalizedServerId) and MediaItemsCacheTable.metadataSyncedAtMs.isNull()
                 } else {
                     MediaItemsCacheTable.metadataSyncedAtMs.isNull()
                 }
-            MediaItemsCacheTable.selectAll().where { condition }.count()
+            MediaItemsCacheTable.selectAll().where { base and cachedItemNotExcluded() }.count()
         }
 
     override suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> =
@@ -477,7 +513,7 @@ class ExposedLibraryRepository(
             MediaItemsCacheTable
                 .select(MediaItemsCacheTable.serverId)
                 .withDistinct()
-                .where { MediaItemsCacheTable.metadataSyncedAtMs.isNull() }
+                .where { MediaItemsCacheTable.metadataSyncedAtMs.isNull() and cachedItemNotExcluded() }
                 .mapTo(LinkedHashSet()) { it[MediaItemsCacheTable.serverId] }
         }
 
@@ -697,6 +733,10 @@ class ExposedLibraryRepository(
                     GROUP BY server_id, rating_key
                 ) p ON p.server_id = m.server_id AND p.rating_key = m.rating_key
                 WHERE $mediaServerPredicate$stalePredicate
+                  AND NOT EXISTS (
+                      SELECT 1 FROM server_excluded_libraries ex
+                      WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
+                  )
                 GROUP BY m.server_id, m.section_key
                 ORDER BY reclaimable_bytes DESC, stale_count DESC, m.server_id ASC, m.section_key ASC
                 """.trimIndent()
@@ -785,7 +825,11 @@ class ExposedLibraryRepository(
             } else {
                 ""
             }
-        val mediaPredicates = mutableListOf<String>()
+        val mediaPredicates =
+            mutableListOf(
+                "NOT EXISTS (SELECT 1 FROM server_excluded_libraries ex " +
+                    "WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key)",
+            )
         if (normalizedServerId != null) {
             args += TextColumnType() to normalizedServerId
             mediaPredicates += "m.server_id = ?"
@@ -794,7 +838,7 @@ class ExposedLibraryRepository(
             args += TextColumnType() to normalizedSectionKey
             mediaPredicates += "m.section_key = ?"
         }
-        val mediaWhere = if (mediaPredicates.isEmpty()) "" else "WHERE ${mediaPredicates.joinToString(" AND ")}"
+        val mediaWhere = "WHERE ${mediaPredicates.joinToString(" AND ")}"
 
         val sql =
             """
@@ -1312,6 +1356,44 @@ class ExposedLibraryRepository(
                 }
 
             result
+        }
+    }
+
+    override suspend fun findSectionKeyForRatingKey(
+        serverId: String,
+        ratingKey: String,
+    ): Either<MiruError.PersistenceError, String?> {
+        val trimmedServerId = serverId.trim()
+        val trimmedKey = ratingKey.trim()
+        if (trimmedServerId.isEmpty() || trimmedKey.isEmpty()) {
+            return Either.Right(null)
+        }
+        return readDatabase.exposedReadQuery("library_find_section_key_for_rating_key") {
+            val direct =
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.sectionKey)
+                    .where {
+                        (MediaItemsCacheTable.serverId eq trimmedServerId) and
+                            (MediaItemsCacheTable.ratingKey eq trimmedKey)
+                    }.limit(1)
+                    .firstOrNull()
+                    ?.get(MediaItemsCacheTable.sectionKey)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            if (direct != null) {
+                direct
+            } else {
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.sectionKey)
+                    .where {
+                        (MediaItemsCacheTable.serverId eq trimmedServerId) and
+                            (MediaItemsCacheTable.grandparentRatingKey eq trimmedKey)
+                    }.limit(1)
+                    .firstOrNull()
+                    ?.get(MediaItemsCacheTable.sectionKey)
+                    ?.trim()
+                    ?.takeIf { it.isNotEmpty() }
+            }
         }
     }
 

@@ -449,6 +449,88 @@ class SessionStateEngine(
         return result
     }
 
+    /**
+     * Immediately drops active sessions belonging to [excludedSectionKeys] on [serverId] without
+     * writing any rows to `playback_history`, emitting [SessionEvent.SessionStopped] (with
+     * `historyRecord = null`) so live dashboards clear right away.
+     */
+    suspend fun discardSessionsForSections(
+        serverId: String,
+        excludedSectionKeys: Set<String>,
+        resolveSectionKey: suspend (ratingKey: String) -> String? = { null },
+    ): Either<MiruError, List<SessionEvent.SessionStopped>> {
+        if (excludedSectionKeys.isEmpty()) return Either.Right(emptyList())
+        val normalizedExcluded = excludedSectionKeys.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+        if (normalizedExcluded.isEmpty()) return Either.Right(emptyList())
+
+        val result =
+            mutex.withLock {
+                either {
+                    val working = snapshotWorkingStateLocked()
+                    val persisted = activeSessionRepository.findByServer(serverId).bind()
+                    val candidateRecords = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                    for (record in persisted) {
+                        candidateRecords[record.key] = record
+                    }
+                    for ((key, entry) in working.tracked) {
+                        if (key.serverId == serverId) {
+                            candidateRecords[key] = entry.record
+                        }
+                    }
+
+                    // Resolve any missing section keys (e.g. Jellyfin/Silo sessions started before any exclusion)
+                    // outside the write transaction so upstream lookups never hold a DB lock.
+                    val matchingTargets = linkedMapOf<ActiveSessionKey, ActiveSessionRecord>()
+                    for ((key, record) in candidateRecords) {
+                        val sectionKey =
+                            record.media.librarySectionKey?.trim()?.takeIf { it.isNotEmpty() }
+                                ?: resolveSectionKey(record.media.ratingKey)?.trim()?.takeIf { it.isNotEmpty() }
+                        if (sectionKey != null && sectionKey in normalizedExcluded) {
+                            matchingTargets[key] = record
+                        }
+                    }
+                    if (matchingTargets.isEmpty()) {
+                        return@either emptyList()
+                    }
+
+                    val nowMs = clock()
+                    val stoppedEvents =
+                        transactionRunner
+                            .withTransaction("session_discard_excluded") {
+                                val events = mutableListOf<SessionEvent.SessionStopped>()
+                                for ((key, record) in matchingTargets) {
+                                    activeSessionRepository.deleteByKey(key).bind()
+                                    val lastLiveTech = working.liveTechByKey[key]
+                                    removeTrackedSession(key, working)
+                                    events +=
+                                        SessionEvent.SessionStopped(
+                                            serverId = serverId,
+                                            key = key,
+                                            timestampMs = nowMs,
+                                            session = record,
+                                            historyRecord = null,
+                                            mergedIntoHistory = false,
+                                            reason = StopReason.EXPLICIT_STOP,
+                                            newlyWatched = false,
+                                            liveTechnical = lastLiveTech,
+                                        )
+                                }
+                                events.toList()
+                            }.bind()
+
+                    commitWorkingStateLocked(working)
+                    stoppedEvents
+                }
+            }
+
+        result.onRight { events ->
+            for (event in events) {
+                _sessionEvents.emit(event)
+            }
+        }
+        return result
+    }
+
     private fun snapshotWorkingStateLocked(): WorkingState =
         WorkingState(
             tracked = LinkedHashMap(tracked),

@@ -11,6 +11,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.ServerDataCounts
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -44,6 +45,7 @@ class MediaServerStatusService(
     private val initialProbeWaitMs: Long = DEFAULT_INITIAL_PROBE_WAIT_MS,
     private val liveProbeTimeoutMs: Long = DEFAULT_LIVE_PROBE_TIMEOUT_MS,
     private val probeScope: CoroutineScope? = null,
+    private val libraryExclusionRepository: LibraryExclusionRepository? = null,
 ) : AutoCloseable {
     private data class ProbeHandle(
         val deferred: Deferred<Either<MiruError, ServerIdentity>>,
@@ -152,6 +154,7 @@ class MediaServerStatusService(
     suspend fun listAdminServers(): AdminServersListResult {
         val dbServers = mediaServerRepository.findAll().getOrNull().orEmpty()
         val dataCounts = mediaServerRepository.countAllServerData().getOrNull().orEmpty()
+        val excludedCounts = libraryExclusionRepository?.countByServer()?.getOrNull().orEmpty()
         val runtimes = mediaServerRegistry.runtimes
         val completedProbes = triggerAndAwaitInitialProbes(runtimes)
         val matchedIds = linkedSetOf<String>()
@@ -171,13 +174,14 @@ class MediaServerStatusService(
                     matchedRecord = matchedRecord,
                     resolvedId = resolvedId,
                     dataCounts = dataCounts,
+                    excludedCounts = excludedCounts,
                     healthResult = completedProbes[runtime.runtimeKey],
                 )
         }
 
         for (record in dbServers) {
             if (record.id !in matchedIds) {
-                items += buildUnmatchedAdminStatus(record, dataCounts)
+                items += buildUnmatchedAdminStatus(record, dataCounts, excludedCounts)
             }
         }
 
@@ -195,6 +199,8 @@ class MediaServerStatusService(
         val record = dbServers.firstOrNull { it.id == serverId } ?: return null
         val counts = mediaServerRepository.countServerData(serverId).getOrNull() ?: ServerDataCounts()
         val dataCounts = mapOf(serverId to counts)
+        val excludedCount = libraryExclusionRepository?.findByServer(serverId)?.getOrNull()?.size ?: 0
+        val excludedCounts = mapOf(serverId to excludedCount)
         val matchedRuntime =
             mediaServerRegistry.runtimes.firstOrNull { runtime ->
                 val matchedRecord = mediaServerRegistry.matchRecordForRuntime(runtime, dbServers)
@@ -208,10 +214,11 @@ class MediaServerStatusService(
                 matchedRecord = record,
                 resolvedId = serverId,
                 dataCounts = dataCounts,
+                excludedCounts = excludedCounts,
                 healthResult = completed[matchedRuntime.runtimeKey],
             )
         } else {
-            buildUnmatchedAdminStatus(record, dataCounts)
+            buildUnmatchedAdminStatus(record, dataCounts, excludedCounts)
         }
     }
 
@@ -306,11 +313,13 @@ class MediaServerStatusService(
         return ProbeHandle(deferred = fresh, startedNow = true)
     }
 
+    @Suppress("LongParameterList")
     private fun buildRuntimeAdminStatus(
         runtime: ManagedMediaServerRuntime,
         matchedRecord: MediaServerRecord?,
         resolvedId: String?,
         dataCounts: Map<String, ServerDataCounts>,
+        excludedCounts: Map<String, Int>,
         healthResult: Either<MiruError, ServerIdentity>?,
     ): AdminServerStatus {
         val capabilities = runtime.capabilities
@@ -378,6 +387,7 @@ class MediaServerStatusService(
             dataSummary = resolvedId?.let { (dataCounts[it] ?: ServerDataCounts()).toSummaryDto() },
             tautulliBasePath = resolveTautulliBasePath(runtime.serverType, resolvedSlug, resolvedId),
             capabilities = capabilities,
+            excludedLibraryCount = resolvedId?.let { excludedCounts[it] } ?: 0,
         )
     }
 
@@ -412,6 +422,7 @@ class MediaServerStatusService(
     private fun buildUnmatchedAdminStatus(
         record: MediaServerRecord,
         dataCounts: Map<String, ServerDataCounts>,
+        excludedCounts: Map<String, Int>,
     ): AdminServerStatus {
         val rawEnvKey = mediaServerRegistry.envKeyForRecord(record)
         val envManaged = rawEnvKey != null
@@ -445,6 +456,7 @@ class MediaServerStatusService(
             dataSummary = (dataCounts[record.id] ?: ServerDataCounts()).toSummaryDto(),
             tautulliBasePath = resolveTautulliBasePath(record.serverType, resolvedSlug, record.id),
             capabilities = resolveCapabilitiesForType(record.serverType),
+            excludedLibraryCount = excludedCounts[record.id] ?: 0,
         )
     }
 

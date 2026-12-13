@@ -395,12 +395,19 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(screen.getByTestId('server-limit-banner').textContent).toContain('Miru monitors up to 2 servers');
 		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
 
-		// Env-managed server shows Managed by config + Environment badges and has no overflow menu or Reconnect
+		// Env-managed server shows Managed by config + Environment badges, has no Reconnect,
+		// and its overflow menu only exposes Manage libraries… (no Edit/Disconnect/Remove)
 		const envRow = screen.getAllByTestId('admin-server-row')[0];
 		expect(within(envRow).getByText('Managed by config · PLEX_MAIN')).toBeTruthy();
 		expect(within(envRow).getByText('Environment')).toBeTruthy();
-		expect(within(envRow).queryByRole('button', { name: /More actions/i })).toBeNull();
 		expect(within(envRow).queryByRole('button', { name: /Reconnect/i })).toBeNull();
+		await fireEvent.click(within(envRow).getByRole('button', { name: /More actions/i }));
+		const envMenu = await waitFor(() => screen.getByRole('menu'));
+		expect(within(envMenu).getByRole('menuitem', { name: /Manage libraries/i })).toBeTruthy();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Edit server' })).toBeNull();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Disconnect' })).toBeNull();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Remove' })).toBeNull();
+		await fireEvent.keyDown(envMenu, { key: 'Escape' });
 
 		// Active stored server can still Reconnect (updates in place), while disconnected server is blocked at limit
 		const activeJfRow = screen.getAllByTestId('admin-server-row')[1];
@@ -896,5 +903,118 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => expect(within(siloRow).getByText('Connected')).toBeTruthy());
 		expect(within(siloRow).queryByText('Checking…')).toBeNull();
 		expect(within(siloRow).queryByRole('progressbar')).toBeNull();
+	});
+
+	it('renders quiet excluded-library indicator and opens ExcludedLibrariesModal from row link and env-managed menu', async () => {
+		const envPlex = makeServer({
+			id: 'srv-env',
+			name: 'Env Plex',
+			credentialSource: 'ENV_OVERRIDE',
+			envKey: 'PLEX_MAIN',
+			excludedLibraryCount: 2
+		});
+		const harness = setupAdminHarness({ servers: [envPlex] });
+
+		const getSpy = vi.spyOn(api, 'GET');
+		const originalGet = getSpy.getMockImplementation() as ((url: string, opts?: unknown) => unknown) | undefined;
+		getSpy.mockImplementation(((url: string, opts?: unknown) => {
+			if (url === '/api/v1/admin/servers/{id}/libraries') {
+				return Promise.resolve({
+					data: {
+						serverId: 'srv-env',
+						serverName: 'Env Plex',
+						serverType: 'plex',
+						liveFetchUnavailable: false,
+						libraries: [
+							{
+								sectionKey: '1',
+								title: 'Movies',
+								sectionType: 'movie',
+								itemCount: 100,
+								childCount: 0,
+								leafCount: 100,
+								totalSizeBytes: 100_000_000_000,
+								lastSyncedAtMs: 1_700_000_000_000,
+								synced: true,
+								excluded: false,
+								activeStreamCount: 0
+							},
+							{
+								sectionKey: '2',
+								title: 'Home Videos',
+								sectionType: 'photo',
+								itemCount: 10,
+								childCount: 0,
+								leafCount: 10,
+								totalSizeBytes: 5_000_000,
+								lastSyncedAtMs: 1_700_000_000_000,
+								synced: true,
+								excluded: true,
+								activeStreamCount: 0
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return originalGet?.(url, opts);
+		}) as never);
+
+		vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: {
+				serverId: 'srv-env',
+				serverName: 'Env Plex',
+				serverType: 'plex',
+				liveFetchUnavailable: false,
+				libraries: [
+					{
+						sectionKey: '1',
+						title: 'Movies',
+						sectionType: 'movie',
+						itemCount: 100,
+						childCount: 0,
+						leafCount: 100,
+						totalSizeBytes: 100_000_000_000,
+						lastSyncedAtMs: 1_700_000_000_000,
+						synced: true,
+						excluded: false,
+						activeStreamCount: 0
+					},
+					{
+						sectionKey: '2',
+						title: 'Home Videos',
+						sectionType: 'photo',
+						itemCount: 10,
+						childCount: 0,
+						leafCount: 10,
+						totalSizeBytes: 5_000_000,
+						lastSyncedAtMs: 1_700_000_000_000,
+						synced: true,
+						excluded: false,
+						activeStreamCount: 0
+					}
+				],
+				discardedStreamCount: 0,
+				reEnabledSectionKeys: ['2']
+			},
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(AdminPage);
+		const row = (await screen.findAllByTestId('admin-server-row'))[0];
+		expect(within(row).getByText('2 libraries excluded')).toBeTruthy();
+
+		// Clicking the quiet Manage button opens ExcludedLibrariesModal
+		await fireEvent.click(within(row).getByRole('button', { name: 'Manage' }));
+		await screen.findByRole('heading', { name: 'Libraries · Env Plex' });
+
+		// Re-enabling updates server row and prints catch-up sync notice
+		harness.setServers([makeServer({ ...envPlex, excludedLibraryCount: 0 })]);
+		await fireEvent.click(screen.getByRole('button', { name: 'Monitor all' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));
+
+		await waitFor(() => {
+			expect(screen.getByRole('status').textContent).toContain('syncing re-enabled Home Videos in background');
+		});
 	});
 });

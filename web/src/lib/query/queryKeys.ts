@@ -117,6 +117,8 @@ export const queryKeys = {
 
 	adminServers: () => 'admin:console:servers',
 
+	adminServerLibraries: (serverId: string) => `admin:server-libraries:${serverId}`,
+
 	adminAudit: (source: 'ALL' | TerminationAuditSource, offset: number) =>
 		`admin:audit:${source}:${offset}`,
 

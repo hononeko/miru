@@ -1578,10 +1578,16 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Env Plex')).toBeTruthy();
 		});
 
-		// Env-managed row shows Managed by config / Environment and is strictly read-only (no overflow menu, Disconnect, or Remove)
+		// Env-managed row shows Managed by config / Environment and only allows Manage libraries… (no Edit/Disconnect/Remove)
 		expect(screen.getAllByText(/Managed by config/).length).toBeGreaterThanOrEqual(1);
 		expect(screen.getAllByText('Environment').length).toBeGreaterThanOrEqual(1);
-		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
+		const envMenu = await waitFor(() => screen.getByRole('menu'));
+		expect(within(envMenu).getByRole('menuitem', { name: /Manage libraries/i })).toBeTruthy();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Edit server' })).toBeNull();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Disconnect' })).toBeNull();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Remove' })).toBeNull();
+		await fireEvent.keyDown(envMenu, { key: 'Escape' });
 		expect(screen.queryByRole('button', { name: 'Disconnect' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
 
@@ -1712,12 +1718,16 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 			expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
 		});
 
-		// Env Plex displays both Internal: and External: URLs cleanly and is read-only
+		// Env Plex displays both Internal: and External: URLs cleanly and only allows Manage libraries… (no Edit server)
 		expect(screen.getByText(/http:\/\/plex-internal:32400/)).toBeTruthy();
 		expect(screen.getByText('https://app.plex.tv')).toBeTruthy();
 		expect(screen.getAllByText('Internal:').length).toBe(1);
 		expect(screen.getAllByText('External:').length).toBe(1);
-		expect(screen.queryByRole('button', { name: 'More actions for Env Plex' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Env Plex' }));
+		const envMenu = await waitFor(() => screen.getByRole('menu'));
+		expect(within(envMenu).getByRole('menuitem', { name: /Manage libraries/i })).toBeTruthy();
+		expect(within(envMenu).queryByRole('menuitem', { name: 'Edit server' })).toBeNull();
+		await fireEvent.keyDown(envMenu, { key: 'Escape' });
 
 		// Stored Jellyfin has overflow menu with Edit server
 		await fireEvent.click(screen.getByRole('button', { name: 'More actions for Studio Jellyfin' }));

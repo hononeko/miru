@@ -25,17 +25,23 @@ import app.hononeko.miru.config.PlexConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.MediaServerManagementService
 import ch.qos.logback.classic.Logger
 import ch.qos.logback.classic.spi.ILoggingEvent
@@ -53,6 +59,7 @@ import io.ktor.client.engine.mock.respond
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.ContentType
@@ -63,6 +70,9 @@ import io.ktor.http.headersOf
 import io.ktor.server.testing.ApplicationTestBuilder
 import io.ktor.server.testing.testApplication
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.serialization.json.jsonArray
@@ -84,6 +94,8 @@ private class ServerRoutesHarness(
     val dir: Path,
     val handle: DatabaseHandle,
     val serverRepo: CachingMediaServerRepository,
+    val libraryRepo: ExposedLibraryRepository,
+    val exclusionRepo: CachingLibraryExclusionRepository,
     val userRepo: ExposedUserRepository,
     val accountRepo: ExposedAuthAccountRepository,
     val authService: AuthService,
@@ -92,6 +104,7 @@ private class ServerRoutesHarness(
     val registry: MediaServerRegistry,
     val statusService: MediaServerStatusService,
     val managementService: MediaServerManagementService,
+    val exclusionService: LibraryExclusionService,
     val appConfig: AppConfig,
 ) : AutoCloseable {
     fun seedAdminAndViewerKeys(): Triple<String, String, String> =
@@ -111,7 +124,10 @@ private class ServerRoutesHarness(
             Triple(adminKey, viewerKey, viewer.account.id)
         }
 
-    fun setupInto(builder: ApplicationTestBuilder) {
+    fun setupInto(
+        builder: ApplicationTestBuilder,
+        leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    ) {
         builder.application {
             miruModule(
                 config = appConfig,
@@ -119,6 +135,8 @@ private class ServerRoutesHarness(
                 mediaServerRegistry = registry,
                 mediaServerStatusService = statusService,
                 mediaServerManagementService = managementService,
+                libraryExclusionService = exclusionService,
+                leadershipState = leadershipState,
             )
         }
     }
@@ -130,6 +148,7 @@ private class ServerRoutesHarness(
     }
 }
 
+@Suppress("LongMethod")
 private fun createServerRoutesHarness(
     plexConfig: PlexConfig =
         PlexConfig(
@@ -143,6 +162,8 @@ private fun createServerRoutesHarness(
     val dir = Files.createTempDirectory("miru-server-routes-test-")
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
     val serverRepo = CachingMediaServerRepository(ExposedMediaServerRepository(handle))
+    val libraryRepo = ExposedLibraryRepository(handle)
+    val exclusionRepo = CachingLibraryExclusionRepository(ExposedLibraryExclusionRepository(handle))
     val userRepo = ExposedUserRepository(handle)
     val accountRepo = ExposedAuthAccountRepository(handle)
     val authService =
@@ -160,6 +181,14 @@ private fun createServerRoutesHarness(
                 "/" ->
                     respond(
                         """{"MediaContainer":{"machineIdentifier":"plex-env-mid","friendlyName":"Env Plex","version":"1.41"}}""",
+                        headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                    )
+                "/library/sections" ->
+                    respond(
+                        """{"MediaContainer":{"Directory":[""" +
+                            """{"key":"1","title":"Movies","type":"movie"},""" +
+                            """{"key":"2","title":"Home Videos","type":"movie"}""" +
+                            """]}}""",
                         headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
                     )
                 else ->
@@ -209,6 +238,7 @@ private fun createServerRoutesHarness(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
             userRepository = userRepo,
+            libraryExclusionRepository = exclusionRepo,
             tautulliCompatEnabled = tautulliCompatEnabled,
         )
     val managementService =
@@ -217,6 +247,14 @@ private fun createServerRoutesHarness(
             mediaServerRepository = serverRepo,
             mediaServerStatusService = statusService,
             encryptionKey = SRV_ENC_KEY,
+            clock = { 1_700_000_005_000L },
+        )
+    val exclusionService =
+        LibraryExclusionService(
+            mediaServerRegistry = registry,
+            mediaServerRepository = serverRepo,
+            libraryRepository = libraryRepo,
+            libraryExclusionRepository = exclusionRepo,
             clock = { 1_700_000_005_000L },
         )
     val appConfig =
@@ -232,6 +270,8 @@ private fun createServerRoutesHarness(
         dir = dir,
         handle = handle,
         serverRepo = serverRepo,
+        libraryRepo = libraryRepo,
+        exclusionRepo = exclusionRepo,
         userRepo = userRepo,
         accountRepo = accountRepo,
         authService = authService,
@@ -240,6 +280,7 @@ private fun createServerRoutesHarness(
         registry = registry,
         statusService = statusService,
         managementService = managementService,
+        exclusionService = exclusionService,
         appConfig = appConfig,
     )
 }
@@ -910,6 +951,149 @@ class ServerRoutesTest :
                             client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
                         )
                     adminRes.servers.first { it.id == "srv-plex-off" }.tautulliBasePath.shouldBeNull()
+                }
+            }
+        }
+
+        test(
+            "GET /api/v1/admin/servers/{id}/libraries and PUT /excluded-libraries enforce RBAC, " +
+                "leaderOnly, validation, env-managed edits, fallback, and excludedLibraryCount",
+        ) {
+            createServerRoutesHarness().use { harness ->
+                val (adminKey, viewerKey, _) = harness.seedAdminAndViewerKeys()
+                harness.plexRuntime.initialize().shouldBeRight()
+                val plexId = harness.plexRuntime.serverIdProvider().shouldBeRight()
+
+                // Seed cached library section on env-managed Plex plus an offline disconnected Jellyfin server.
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = plexId,
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 42,
+                            leafCount = 42,
+                            totalSizeBytes = 123_456_789L,
+                            lastSyncedAtMs = 1_700_000_000_000L,
+                            updatedAtMs = 1_700_000_000_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-offline",
+                            slug = "jf-offline",
+                            name = "Offline Jellyfin",
+                            serverType = "jellyfin",
+                            machineId = "jf-offline-mid",
+                            baseUrl = "http://jf-offline:8096",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-jf-offline",
+                            sectionKey = "jf-1",
+                            title = "Cached Shows",
+                            sectionType = "show",
+                            itemCount = 5,
+                            leafCount = 25,
+                            totalSizeBytes = 55_000L,
+                            lastSyncedAtMs = 1_700_000_000_000L,
+                            updatedAtMs = 1_700_000_000_000L,
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    harness.setupInto(this)
+
+                    // 1. Auth & RBAC enforcement
+                    client.get("/api/v1/admin/servers/$plexId/libraries").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/admin/servers/$plexId/libraries") { header("X-Api-Key", viewerKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .put("/api/v1/admin/servers/$plexId/excluded-libraries") {
+                            header("X-Api-Key", viewerKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["2"]}""")
+                        }.status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/admin/servers/unknown-server/libraries") { header("X-Api-Key", adminKey) }
+                        .status shouldBe HttpStatusCode.NotFound
+
+                    // 2. Live + cached merge on env-managed Plex server
+                    val listRes =
+                        client.get("/api/v1/admin/servers/$plexId/libraries") { header("X-Api-Key", adminKey) }
+                    listRes.status shouldBe HttpStatusCode.OK
+                    val listed = MiruJson.decodeFromString<AdminServerLibrariesResponse>(listRes.bodyAsText())
+                    listed.liveFetchUnavailable shouldBe false
+                    listed.libraries.map { it.sectionKey to it.synced } shouldBe listOf("2" to false, "1" to true)
+
+                    // 3. Offline server falls back gracefully to cached sections with liveFetchUnavailable=true
+                    val offlineRes =
+                        client.get("/api/v1/admin/servers/srv-jf-offline/libraries") { header("X-Api-Key", adminKey) }
+                    offlineRes.status shouldBe HttpStatusCode.OK
+                    val offline = MiruJson.decodeFromString<AdminServerLibrariesResponse>(offlineRes.bodyAsText())
+                    offline.liveFetchUnavailable shouldBe true
+                    offline.libraries.map { it.sectionKey } shouldBe listOf("jf-1")
+
+                    // 4. Validation rejects blank or control-character section keys
+                    client
+                        .put("/api/v1/admin/servers/$plexId/excluded-libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["   "]}""")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // 5. Updating exclusions works on env-managed server and updates excludedLibraryCount
+                    val putRes =
+                        client.put("/api/v1/admin/servers/$plexId/excluded-libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["2"]}""")
+                        }
+                    putRes.status shouldBe HttpStatusCode.OK
+                    val updated = MiruJson.decodeFromString<UpdateExcludedLibrariesResponse>(putRes.bodyAsText())
+                    updated.libraries.first { it.sectionKey == "2" }.excluded shouldBe true
+                    updated.libraries.first { it.sectionKey == "1" }.excluded shouldBe false
+
+                    val adminServers =
+                        MiruJson.decodeFromString<AdminServersResponse>(
+                            client.get("/api/v1/admin/servers") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    adminServers.servers.first { it.id == plexId }.excludedLibraryCount shouldBe 1
+
+                    // 6. Re-enabling clears excludedLibraryCount and reports reEnabledSectionKeys
+                    val reEnableRes =
+                        client.put("/api/v1/admin/servers/$plexId/excluded-libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":[]}""")
+                        }
+                    reEnableRes.status shouldBe HttpStatusCode.OK
+                    val reEnabled = MiruJson.decodeFromString<UpdateExcludedLibrariesResponse>(reEnableRes.bodyAsText())
+                    reEnabled.reEnabledSectionKeys shouldBe listOf("2")
+                }
+
+                // 7. Follower pod rejects PUT /excluded-libraries with 503 leaderOnly
+                val followerState =
+                    object : LeadershipState {
+                        override val isLeader: Boolean = false
+                        override val state: StateFlow<Boolean> = MutableStateFlow(false).asStateFlow()
+                    }
+                testApplication {
+                    harness.setupInto(this, leadershipState = followerState)
+                    val followerRes =
+                        client.put("/api/v1/admin/servers/$plexId/excluded-libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["2"]}""")
+                        }
+                    followerRes.status shouldBe HttpStatusCode.ServiceUnavailable
                 }
             }
         }

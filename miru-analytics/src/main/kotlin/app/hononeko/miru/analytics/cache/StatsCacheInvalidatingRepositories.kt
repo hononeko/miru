@@ -18,6 +18,7 @@ import app.hononeko.miru.persistence.model.SlugUpdate
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -425,6 +426,19 @@ class StatsInvalidatingLibraryRepository(
         )
 }
 
+/** Excluded library toggles immediately alter visible sections, hygiene, and Storage ROI. */
+class StatsInvalidatingLibraryExclusionRepository(
+    private val delegate: LibraryExclusionRepository,
+    private val invalidate: () -> Unit,
+) : LibraryExclusionRepository by delegate {
+    override suspend fun replaceForServer(
+        serverId: String,
+        sectionKeys: Set<String>,
+        excludedAtMs: Long,
+    ): Either<MiruError.PersistenceError, Set<String>> =
+        invalidatingAfter(invalidate) { delegate.replaceForServer(serverId, sectionKeys, excludedAtMs) }
+}
+
 fun PlaybackWriteRepository.invalidatingStats(cache: StatsResultCache): PlaybackWriteRepository =
     StatsInvalidatingPlaybackWriteRepository(
         delegate = this,
@@ -440,6 +454,12 @@ fun LibraryRepository.invalidatingStats(cache: StatsResultCache): LibraryReposit
         delegate = this,
         invalidate = cache::invalidateAll,
         invalidateLibraries = { serverIds -> cache.invalidateLibraries(serverIds) },
+    )
+
+fun LibraryExclusionRepository.invalidatingStats(cache: StatsResultCache): LibraryExclusionRepository =
+    StatsInvalidatingLibraryExclusionRepository(
+        delegate = this,
+        invalidate = cache::invalidateAll,
     )
 
 fun UserRepository.invalidatingStats(

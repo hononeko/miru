@@ -934,4 +934,65 @@ describe('Libraries page', () => {
 		expect(syncBtn.disabled).toBe(true);
 		expect(screen.queryByRole('group', { name: 'Filter by media server' })).toBeNull();
 	});
+
+	it('shows Manage libraries link to /admin#servers for admins and hides it for non-admin viewers', async () => {
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 0,
+						itemCount: 0,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: null,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 0,
+						dormantSizeBytes: 0,
+						activePercent: null,
+						archivePercent: null,
+						neverPlayedPercent: null,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { libraries: [makeLibrary('srv-plex', '1', 'Movies')] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibrariesPage);
+		const manageLink = (await screen.findByRole('link', { name: 'Manage libraries' })) as HTMLAnchorElement;
+		expect(manageLink.getAttribute('href')).toBe('/admin#servers');
+
+		cleanup();
+		clearRouteCache();
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1']
+		};
+		render(LibrariesPage);
+		await waitFor(() => expect(screen.getAllByText('Movies').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('link', { name: 'Manage libraries' })).toBeNull();
+	});
 });

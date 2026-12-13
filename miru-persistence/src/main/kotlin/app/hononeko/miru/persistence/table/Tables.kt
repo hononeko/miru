@@ -228,6 +228,14 @@ object LibrarySectionsTable : Table("library_sections") {
     override val primaryKey = PrimaryKey(serverId, sectionKey)
 }
 
+object ServerExcludedLibrariesTable : Table("server_excluded_libraries") {
+    val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)
+    val sectionKey = text("section_key")
+    val excludedAtMs = long("excluded_at_ms")
+
+    override val primaryKey = PrimaryKey(serverId, sectionKey)
+}
+
 object LibrarySnapshotsTable : Table("library_snapshots") {
     val id = text("id")
     val serverId = text("server_id")

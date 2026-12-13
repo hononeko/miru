@@ -731,6 +731,12 @@ data class LibrarySectionRecord(
     val updatedAtMs: Long,
 )
 
+data class ExcludedLibraryRecord(
+    val serverId: String,
+    val sectionKey: String,
+    val excludedAtMs: Long,
+)
+
 data class LibrarySnapshotRecord(
     val id: String,
     val serverId: String,

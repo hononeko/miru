@@ -89,11 +89,13 @@ import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
@@ -101,6 +103,7 @@ import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRep
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackHistoryRepository
@@ -127,6 +130,7 @@ import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runStatsRollupMaintenance
 import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
@@ -246,6 +250,7 @@ internal data class CoreServiceWiring(
     val streamsAndUsersService: StreamsAndUsersService,
     val streamControlService: StreamControlService,
     val libraryQueryService: LibraryQueryService,
+    val libraryExclusionService: LibraryExclusionService,
     val webhookBundle: WebhookServicesBundle,
     val mediaDetailsService: MediaDetailsService,
     val tautulliCompatService: TautulliCompatService,
@@ -577,6 +582,7 @@ internal fun buildMainServer(
             mediaServerStatusService = wiring.mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
             mediaServerOnboardingService = wiring.mediaServerOnboardingService,
+            libraryExclusionService = wiring.libraryExclusionService,
             syncServerUsers = { serverId -> wiring.mediaServerRegistry.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
@@ -613,6 +619,13 @@ internal fun createCoreServiceWiring(
         ExposedLibraryRepository(databaseHandle).let { repo ->
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
         },
+    libraryExclusionRepository: LibraryExclusionRepository =
+        CachingLibraryExclusionRepository(
+            delegate = ExposedLibraryExclusionRepository(databaseHandle),
+            isCacheActive = isCacheActive,
+        ).let { repo ->
+            if (statsCache != null) repo.invalidatingStats(statsCache) else repo
+        },
     identityCache: MediaUserIdentityCache? = null,
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
@@ -624,6 +637,9 @@ internal fun createCoreServiceWiring(
     val jellyfinQuickConnectHttpClient =
         LazyCloseableHttpClient { createJellyfinHttpClient(engine = mediaServerHttpEngine.engine) }
     val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
+    val excludedSectionsProvider: suspend (String) -> Set<String> = { sid ->
+        libraryExclusionRepository.findByServer(sid).getOrNull().orEmpty()
+    }
     val mediaServerRegistry =
         createMediaServerRegistry(
             appConfig = appConfig,
@@ -634,6 +650,8 @@ internal fun createCoreServiceWiring(
             jellyfinQuickConnectClient = jellyfinQuickConnectClient,
             mediaServerHttpEngine = mediaServerHttpEngine,
             transactionRunner = transactionRunner,
+            excludedSectionsProvider = excludedSectionsProvider,
+            libraryRepository = libraryRepository,
         )
     val mediaServerStatusService =
         MediaServerStatusService(
@@ -642,6 +660,7 @@ internal fun createCoreServiceWiring(
             userRepository = userRepository,
             encryptionKey = appConfig.security.encryptionKey,
             tautulliCompatEnabled = appConfig.tautulliCompat.enabled,
+            libraryExclusionRepository = libraryExclusionRepository,
         )
     val mediaServerOnboardingService =
         MediaServerOnboardingService(
@@ -727,6 +746,14 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             statsCache = statsCache,
         )
+    val libraryExclusionService =
+        LibraryExclusionService(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = mediaServerRepository,
+            libraryRepository = libraryRepository,
+            libraryExclusionRepository = libraryExclusionRepository,
+            onExclusionsChanged = { sectionAccessChecker.invalidateCache() },
+        )
     val mediaDetailsService =
         createMediaDetailsService(
             adapterResolver = mediaServerRegistry,
@@ -778,6 +805,7 @@ internal fun createCoreServiceWiring(
             releaseCheckService = releaseCheckService,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
             onDeepLibrarySynced = onDeepLibrarySynced,
+            excludedSectionsProvider = excludedSectionsProvider,
             sessionCleanupScopeOverride = sessionCleanupScopeOverride,
             sessionCleanupServiceOverride = sessionCleanupServiceOverride,
         ) {
@@ -803,6 +831,7 @@ internal fun createCoreServiceWiring(
         streamsAndUsersService = streamsAndUsersService,
         streamControlService = streamControlService,
         libraryQueryService = libraryQueryService,
+        libraryExclusionService = libraryExclusionService,
         webhookBundle = webhookBundle,
         mediaDetailsService = mediaDetailsService,
         tautulliCompatService = tautulliCompatService,
@@ -863,6 +892,8 @@ private fun createMediaServerRegistry(
     jellyfinQuickConnectClient: JellyfinQuickConnectClient,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     transactionRunner: DatabaseTransactionRunner = ExposedTransactionRunner(databaseHandle),
+    excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+    libraryRepository: LibraryRepository? = null,
 ): MediaServerRegistry {
     val secretDecryptor = mediaServerSecretDecryptor(appConfig.security.encryptionKey)
     val plexProvider =
@@ -903,6 +934,8 @@ private fun createMediaServerRegistry(
                 targetServerId = targetServerId,
                 runtimeKey = runtimeKey,
                 onServerIdResolved = onServerIdResolved,
+                excludedSectionsProvider = excludedSectionsProvider,
+                libraryRepository = libraryRepository,
             )
         }
     return MediaServerRegistry(
@@ -1271,6 +1304,7 @@ internal fun createSyncServices(
     releaseCheckService: ReleaseCheckService? = null,
     onLibrarySynced: (suspend () -> Unit)? = null,
     onDeepLibrarySynced: (suspend () -> Unit)? = null,
+    excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
     afterUserSync: suspend () -> Unit = {},
@@ -1292,6 +1326,7 @@ internal fun createSyncServices(
                     enablePeriodicLoop = enablePeriodicLoops,
                     onLibrarySynced = onLibrarySynced,
                     onDeepSyncCompleted = onDeepLibrarySynced,
+                    excludedSectionsProvider = excludedSectionsProvider,
                 )
             } else {
                 null
@@ -1533,6 +1568,7 @@ fun Application.miruModule(
     mediaServerStatusService: MediaServerStatusService? = null,
     mediaServerManagementService: MediaServerManagementService? = null,
     mediaServerOnboardingService: MediaServerOnboardingService? = null,
+    libraryExclusionService: LibraryExclusionService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliTempDir: Path? = null,
@@ -1644,6 +1680,7 @@ fun Application.miruModule(
                 mediaServerStatusService = mediaServerStatusService,
                 mediaServerManagementService = mediaServerManagementService,
                 mediaServerOnboardingService = mediaServerOnboardingService,
+                libraryExclusionService = libraryExclusionService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
                 tautulliTempDir = tautulliTempDir,
@@ -1686,6 +1723,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerStatusService: MediaServerStatusService?,
     mediaServerManagementService: MediaServerManagementService?,
     mediaServerOnboardingService: MediaServerOnboardingService?,
+    libraryExclusionService: LibraryExclusionService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
     tautulliTempDir: Path?,
@@ -1722,6 +1760,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             mediaServerStatusService = mediaServerStatusService,
             mediaServerManagementService = mediaServerManagementService,
             mediaServerOnboardingService = mediaServerOnboardingService,
+            libraryExclusionService = libraryExclusionService,
             leadershipState = leadershipState,
         )
     }

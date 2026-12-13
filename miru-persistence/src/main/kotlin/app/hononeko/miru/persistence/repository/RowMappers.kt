@@ -3,6 +3,7 @@ package app.hononeko.miru.persistence.repository
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.ClientStatsRow
+import app.hononeko.miru.persistence.model.ExcludedLibraryRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -27,6 +28,7 @@ import app.hononeko.miru.persistence.table.LibrarySnapshotsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
 import app.hononeko.miru.persistence.table.MediaServersTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
+import app.hononeko.miru.persistence.table.ServerExcludedLibrariesTable
 import app.hononeko.miru.persistence.table.UserLibraryAccessTable
 import app.hononeko.miru.persistence.table.UsersTable
 import kotlinx.serialization.SerializationException
@@ -309,6 +311,13 @@ internal fun ResultRow.toLibrarySectionRecord(): LibrarySectionRecord =
         totalDurationMs = this[LibrarySectionsTable.totalDurationMs],
         lastSyncedAtMs = this[LibrarySectionsTable.lastSyncedAtMs],
         updatedAtMs = this[LibrarySectionsTable.updatedAtMs],
+    )
+
+internal fun ResultRow.toExcludedLibraryRecord(): ExcludedLibraryRecord =
+    ExcludedLibraryRecord(
+        serverId = this[ServerExcludedLibrariesTable.serverId],
+        sectionKey = this[ServerExcludedLibrariesTable.sectionKey],
+        excludedAtMs = this[ServerExcludedLibrariesTable.excludedAtMs],
     )
 
 internal fun ResultRow.toLibrarySnapshotRecord(): LibrarySnapshotRecord =

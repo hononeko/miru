@@ -12,6 +12,7 @@ import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
@@ -42,6 +43,8 @@ fun ServerInstanceRuntime(
     runtimeKey: String =
         options.staticConfig?.envKey?.let { "env:$it" } ?: targetServerId ?: provider.serverType,
     onServerIdResolved: (suspend (runtimeKey: String, serverId: String, machineId: String?) -> Unit)? = null,
+    excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
+    libraryRepository: LibraryRepository? = null,
 ): ServerInstanceRuntime =
     ServerInstanceRuntime(
         provider = provider,
@@ -61,4 +64,6 @@ fun ServerInstanceRuntime(
         onReconcileCompleted = { trigger, durationNanos ->
             databaseHandle.telemetry.recordSessionReconcile(trigger.name.lowercase(), durationNanos)
         },
+        excludedSectionsProvider = excludedSectionsProvider,
+        libraryRepository = libraryRepository,
     )

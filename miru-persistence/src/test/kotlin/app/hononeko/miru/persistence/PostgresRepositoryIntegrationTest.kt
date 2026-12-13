@@ -201,6 +201,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V61 creates server_excluded_libraries with composite PK and cascade delete when upgrading from V60") {
+            assertServerExcludedLibrariesUpgradeFromV60(
+                SharedPostgresContainer.createDatabaseConfig("miru_excluded_libraries_upgrade", maxPoolSize = 2),
+            )
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory
@@ -348,6 +354,7 @@ class PostgresRepositoryIntegrationTest :
         }
 
         include(repositoryContractSpec { requireHandle() })
+        include(libraryExclusionContractSpec { requireHandle() })
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })

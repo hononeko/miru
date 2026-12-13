@@ -1,5 +1,8 @@
 # Miru (見る)
 
+[![ghcr.io](https://img.shields.io/github/v/release/hononeko/miru?logo=docker&label=ghcr.io)](https://github.com/hononeko/miru/pkgs/container/miru)
+[![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/miru)](https://artifacthub.io/packages/search?repo=miru)
+
 Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and dual **SQLite / PostgreSQL** persistence — bundling an installable **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into a **79.5 MiB** shell-less Distroless container.

@@ -1191,6 +1191,66 @@ export interface paths {
         patch: operations["updateAdminServer"];
         trace?: never;
     };
+    "/api/v1/media/resolve": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Resolve a canonical external provider GUID (TMDB, TVDB, IMDb, MBID) across synced servers
+         * @description Looks up canonical media entities in Miru's Media Graph by external provider GUID (canonical `tmdb://`, `tvdb://`, `imdb://`, `mbid://` or shorthand `tmdb:`, `tvdb:`, `imdb:`, `mbid:`). Targets are filtered fail-closed by the caller's accessible library sections for `USER` principals.
+         */
+        get: operations["resolveMediaByExternalGuid"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/media/{ratingKey}/children": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List child items (seasons, episodes, albums, or tracks) of a media container
+         * @description Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`) of a container such as a show, season, artist, or album (capped at 5,000 child items). Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
+         */
+        get: operations["listMediaChildren"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/media/{ratingKey}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Retrieve multi-window watch counts and per-user playback breakdown for a media item or container
+         * @description Returns play counts and total watch duration across requested rolling day windows (default `1,7,30,0`, where `0` is all time) plus a per-user watch breakdown. Works for movies, episodes, tracks, and container items (shows, seasons, artists, albums) as well as archived items no longer on the server. RBAC-scoped for `USER` principals.
+         */
+        get: operations["getMediaWatchStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/media/{ratingKey}": {
         parameters: {
             query?: never;
@@ -1297,7 +1357,7 @@ export interface paths {
         };
         /**
          * Subscribe to real-time active stream Server-Sent Events (SSE)
-         * @description Streams an initial `snapshot` event followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever an accessible media server's status or configuration changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
+         * @description Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`) followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever an accessible media server's status or configuration changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client can tell a quiet stream from one that has stopped arriving.
          */
         get: operations["streamEvents"];
         put?: never;
@@ -1432,6 +1492,26 @@ export interface paths {
         };
         /** Retrieve overview playback statistics across accessible users */
         get: operations["getOverviewStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/top": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Query flexible, paginated ranked playback statistics across movies, shows, artists, and users
+         * @description Returns ranked items sorted by plays, watch duration, or distinct canonical viewers (`uniqueViewers`). Supports rolling `days` (`0` = all time, default `30`) or custom ISO-8601 `from`/`to` windows, optional `serverId` (UUID or slug), `libraryId`, and `userId` filters, and `limit` up to `10000` for collection builders. RBAC-scoped for `USER` principals.
+         */
+        get: operations["listTopStats"];
         put?: never;
         post?: never;
         delete?: never;
@@ -2244,11 +2324,33 @@ export interface components {
             apiKey: components["schemas"]["ApiKeyResponse"];
             rawKey: string;
         };
+        ActiveStreamsSummaryDto: {
+            /** Format: int32 */
+            totalStreams: number;
+            /** Format: int32 */
+            directPlay: number;
+            /** Format: int32 */
+            directStream: number;
+            /** Format: int32 */
+            transcode: number;
+            /** Format: int32 */
+            hwTranscode: number;
+            /** Format: int64 */
+            totalBandwidthKbps: number;
+            /** Format: int64 */
+            lanBandwidthKbps: number;
+            /** Format: int64 */
+            wanBandwidthKbps: number;
+        };
         ActiveStreamsResponse: {
             streams: components["schemas"]["ActiveStreamDto"][];
             /** Format: int32 */
             totalCount: number;
-            /** @description Friendly name of the currently active media server, if configured. */
+            summary: components["schemas"]["ActiveStreamsSummaryDto"];
+            /**
+             * @deprecated
+             * @description Deprecated legacy single-server name; prefer per-stream `serverName` and `GET /api/v1/servers`.
+             */
             serverName?: string | null;
         };
         ActiveStreamDto: {
@@ -2281,6 +2383,8 @@ export interface components {
         };
         StreamMediaDto: {
             ratingKey: string;
+            /** @description Synced show or artist `ratingKey` when available in Miru's library cache */
+            grandparentRatingKey?: string | null;
             mediaType: string;
             title: string;
             parentTitle?: string | null;
@@ -2373,6 +2477,8 @@ export interface components {
             avatarUrl?: string | null;
             /** Format: int64 */
             lastSeenAtMs?: number | null;
+            /** @description Section keys shared with this user on the media server (`null` when all libraries are shared or unknown/unsupported by provider) */
+            sharedLibraries?: string[] | null;
         };
         UserSummaryDto: {
             /** @description Canonical Miru `accountId` when linked and merged across servers, otherwise media server `users.id` */
@@ -2404,6 +2510,8 @@ export interface components {
             totalWatchDurationSec: number;
             /** @description Per-server media user profiles represented by this summary entry */
             linkedProfiles?: components["schemas"]["LinkedUserProfileDto"][];
+            /** @description Section keys shared with this user when scoped to a single server (`null` when all libraries are shared, merged across servers, or unsupported) */
+            sharedLibraries?: string[] | null;
         };
         UserRecentPlayDto: {
             id: string;
@@ -2411,6 +2519,8 @@ export interface components {
             serverName?: string | null;
             serverType?: string | null;
             ratingKey: string;
+            /** @description Synced show or artist `ratingKey` when available in Miru's library cache */
+            grandparentRatingKey?: string | null;
             mediaType: string;
             title: string;
             parentTitle?: string | null;
@@ -2533,6 +2643,8 @@ export interface components {
              */
             userDeactivated: boolean;
             ratingKey: string;
+            /** @description Synced show or artist `ratingKey` when available in Miru's library cache */
+            grandparentRatingKey?: string | null;
             mediaType: string;
             title: string;
             parentTitle?: string | null;
@@ -2584,6 +2696,8 @@ export interface components {
         };
         HistoryMediaDto: {
             ratingKey: string;
+            /** @description Synced show or artist `ratingKey` when available in Miru's library cache */
+            grandparentRatingKey?: string | null;
             mediaType: string;
             title: string;
             parentTitle?: string | null;
@@ -2764,7 +2878,7 @@ export interface components {
         };
         OverviewStatsResponse: {
             /** @enum {string} */
-            range: "7d" | "30d" | "90d" | "365d" | "all";
+            range: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
             /**
@@ -2870,7 +2984,7 @@ export interface components {
         };
         ClientStatsResponse: {
             /** @enum {string} */
-            range: "7d" | "30d" | "90d" | "365d" | "all";
+            range: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
             /** Format: int64 */
@@ -2943,7 +3057,7 @@ export interface components {
         };
         TranscodeCausesStatsResponse: {
             /** @enum {string} */
-            range: "7d" | "30d" | "90d" | "365d" | "all";
+            range: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
             /** @enum {string} */
@@ -3169,7 +3283,7 @@ export interface components {
             username: string;
             displayName?: string | null;
             /** @enum {string} */
-            range: "7d" | "30d" | "90d" | "365d" | "all";
+            range: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
             /** Format: int64 */
             fromMs?: number | null;
             /**
@@ -3218,6 +3332,21 @@ export interface components {
             /** Format: int64 */
             updatedAtMs: number;
             bundleId?: string | null;
+            /**
+             * Format: int64
+             * @description RBAC-scoped total plays in this section (populated only when `?includeStats=true`)
+             */
+            playCount?: number | null;
+            /**
+             * Format: int64
+             * @description RBAC-scoped total watch duration in seconds (populated only when `?includeStats=true`)
+             */
+            totalWatchDurationSec?: number | null;
+            /**
+             * Format: int64
+             * @description Epoch ms of the most recent play in this section (populated only when `?includeStats=true`)
+             */
+            lastPlayedAtMs?: number | null;
         };
         LibraryListResponse: {
             libraries: components["schemas"]["LibrarySectionResponse"][];
@@ -3866,6 +3995,11 @@ export interface components {
             supportsRealtime: boolean;
             /** @description True when the server supports item deep links constructed from externalUrl. */
             supportsDeepLinks: boolean;
+            /**
+             * @description True when the server supports listing child items via `GET /api/v1/media/{ratingKey}/children`.
+             * @default true
+             */
+            supportsMediaChildren: boolean;
             /** @description Media types reported by this server provider. */
             supportedMediaTypes: ("movie" | "episode" | "season" | "show" | "artist" | "album" | "track" | "clip" | "live_tv")[];
         };
@@ -3921,6 +4055,10 @@ export interface components {
             dataSummary?: components["schemas"]["ServerDataSummaryDto"] | null;
             /** @description Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise. */
             tautulliBasePath?: string | null;
+            /** @description Last observed upstream media server software version from health checks, if reported. */
+            version?: string | null;
+            /** @description Last observed upstream media server OS/platform from health checks, if reported. */
+            platform?: string | null;
             capabilities?: components["schemas"]["MediaServerCapabilitiesDto"];
             /** @description Number of library sections currently excluded from monitoring and library analytics for this server. */
             excludedLibraryCount?: number;
@@ -4026,6 +4164,21 @@ export interface components {
             lastSyncedAtMs?: number | null;
             unsyncedMemberCount: number;
             unmatchedItemCount: number;
+            /**
+             * Format: int64
+             * @description RBAC-scoped total plays across bundle member sections (populated only when `?includeStats=true`)
+             */
+            playCount?: number | null;
+            /**
+             * Format: int64
+             * @description RBAC-scoped total watch duration across bundle member sections (populated only when `?includeStats=true`)
+             */
+            totalWatchDurationSec?: number | null;
+            /**
+             * Format: int64
+             * @description Epoch ms of the most recent play across bundle member sections (populated only when `?includeStats=true`)
+             */
+            lastPlayedAtMs?: number | null;
         };
         LibraryBundleDetailResponse: {
             id: string;
@@ -4637,6 +4790,137 @@ export interface components {
             cronExpression?: string | null;
             /** @description Whether this task should run automatically when the leader starts. */
             runOnStartup?: boolean | null;
+        };
+        ResolvedMediaTargetDto: {
+            serverId: string;
+            serverSlug?: string | null;
+            serverName?: string | null;
+            serverType?: string | null;
+            ratingKey: string;
+            sectionKey?: string | null;
+            available: boolean;
+            thumbUrl?: string | null;
+            externalUrl?: string | null;
+        };
+        ResolvedMediaEntityDto: {
+            mediaType: string;
+            title: string;
+            year?: number | null;
+            available: boolean;
+            guids?: string[];
+            targets?: components["schemas"]["ResolvedMediaTargetDto"][];
+        };
+        MediaResolveResponse: {
+            /** @description Normalized canonical provider GUID that was queried */
+            guid: string;
+            matches: components["schemas"]["ResolvedMediaEntityDto"][];
+        };
+        MediaChildItemDto: {
+            ratingKey: string;
+            mediaType: string;
+            title: string;
+            year?: number | null;
+            /** Format: int64 */
+            durationMs?: number | null;
+            parentRatingKey?: string | null;
+            grandparentRatingKey?: string | null;
+            parentTitle?: string | null;
+            grandparentTitle?: string | null;
+            parentIndex?: number | null;
+            mediaIndex?: number | null;
+            childCount?: number | null;
+            leafCount?: number | null;
+            viewedLeafCount?: number | null;
+            /** Format: int64 */
+            addedAtMs?: number | null;
+            thumbUrl?: string | null;
+            artUrl?: string | null;
+        };
+        MediaChildrenResponse: {
+            serverId?: string | null;
+            serverName?: string | null;
+            serverType?: string | null;
+            parentRatingKey: string;
+            allLeaves: boolean;
+            children: components["schemas"]["MediaChildItemDto"][];
+        };
+        MediaWatchWindowStatDto: {
+            /** @description Rolling lookback window in days (`0` = all time) */
+            days: number;
+            /** Format: int64 */
+            totalPlays: number;
+            /** Format: int64 */
+            totalWatchDurationSec: number;
+        };
+        MediaUserWatchStatDto: {
+            userId: string;
+            externalUserId?: string | null;
+            username?: string | null;
+            displayName?: string | null;
+            avatarUrl?: string | null;
+            /** @default false */
+            userDeactivated: boolean;
+            /** Format: int64 */
+            totalPlays: number;
+            /** Format: int64 */
+            totalWatchDurationSec: number;
+            /** Format: int64 */
+            lastWatchedAtMs: number;
+        };
+        MediaStatsResponse: {
+            serverId?: string | null;
+            serverName?: string | null;
+            serverType?: string | null;
+            ratingKey: string;
+            mediaType: string;
+            title: string;
+            windows: components["schemas"]["MediaWatchWindowStatDto"][];
+            users: components["schemas"]["MediaUserWatchStatDto"][];
+            /** @default false */
+            removedFromServer: boolean;
+        };
+        TopStatsItemDto: {
+            /** Format: int32 */
+            rank: number;
+            /** @enum {string} */
+            entityType: "movie" | "show" | "artist" | "user";
+            ratingKey?: string | null;
+            title: string;
+            year?: number | null;
+            serverId?: string | null;
+            librarySectionKey?: string | null;
+            thumbUrl?: string | null;
+            mediaAvailable?: boolean | null;
+            userId?: string | null;
+            accountId?: string | null;
+            externalUserId?: string | null;
+            username?: string | null;
+            displayName?: string | null;
+            avatarUrl?: string | null;
+            /** Format: int64 */
+            playCount: number;
+            /** Format: int64 */
+            watchDurationSec: number;
+            uniqueViewers?: number | null;
+            /** Format: int64 */
+            lastWatchedAtMs: number;
+        };
+        TopStatsResponse: {
+            /** @enum {string} */
+            entity: "movies" | "shows" | "artists" | "users";
+            /** @enum {string} */
+            sortBy: "plays" | "duration" | "uniqueViewers";
+            days?: number | null;
+            /** Format: int64 */
+            fromMs?: number | null;
+            /** Format: int64 */
+            toMs?: number | null;
+            limit: number;
+            offset: number;
+            /** Format: int64 */
+            totalCount: number;
+            hasMore: boolean;
+            items: components["schemas"]["TopStatsItemDto"][];
         };
     };
     responses: {
@@ -8999,10 +9283,199 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    resolveMediaByExternalGuid: {
+        parameters: {
+            query: {
+                /** @description External provider GUID (e.g. `tmdb://603`, `imdb://tt0133093`, `tvdb://81189`, or shorthand `tmdb:603`) */
+                guid: string;
+                /** @description Optional media type disambiguator when a numeric provider ID matches multiple types */
+                mediaType?: "movie" | "show" | "episode" | "artist" | "album" | "track";
+                /** @description Optional media server UUID or persistent slug to narrow resolved targets */
+                serverId?: string;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Matching canonical media entities and per-server targets (empty list when unmatched or hidden by RBAC) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaResolveResponse"];
+                };
+            };
+            /** @description Invalid guid or mediaType parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listMediaChildren: {
+        parameters: {
+            query?: {
+                /** @description Optional media server UUID or persistent slug */
+                serverId?: string;
+                /** @description When true, return all leaf items (e.g. episodes of a show) instead of direct children */
+                allLeaves?: boolean;
+            };
+            header?: never;
+            path: {
+                ratingKey: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Child media items */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaChildrenResponse"];
+                };
+            };
+            /** @description Invalid ratingKey or allLeaves parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media item belongs to an unshared library section */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media item or server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media server does not support listing media children */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream media server error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getMediaWatchStats: {
+        parameters: {
+            query?: {
+                /** @description Optional media server UUID or persistent slug */
+                serverId?: string;
+                /** @description Comma-separated rolling window lengths in days (each `0..36500`, `0` = all time, max 20 values) */
+                days?: string;
+            };
+            header?: never;
+            path: {
+                ratingKey: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Multi-window and per-user media watch statistics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MediaStatsResponse"];
+                };
+            };
+            /** @description Invalid ratingKey or days parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media item belongs to an unshared library section */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Media item not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
     getMediaDetails: {
         parameters: {
             query?: {
-                /** @description Optional media server ID to target when multiple servers are configured */
+                /** @description Optional media server UUID or persistent slug to target when multiple servers are configured */
                 serverId?: string;
                 /** @description When true, skip upstream media-server lookups and return Miru's recorded archived playback stats for this ratingKey. */
                 archived?: boolean;
@@ -9338,7 +9811,12 @@ export interface operations {
     listActiveStreams: {
         parameters: {
             query?: {
+                /** @description Optional media server UUID or persistent slug */
                 serverId?: string;
+                /** @description Optional sessionKey filter to narrow to a specific active session */
+                sessionKey?: string;
+                /** @description Optional sessionId filter to narrow to a specific active session */
+                sessionId?: string;
             };
             header?: never;
             path?: never;
@@ -9346,7 +9824,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Active streams list */
+            /** @description Active streams list with pre-aggregated summary */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -9369,6 +9847,7 @@ export interface operations {
     streamEvents: {
         parameters: {
             query?: {
+                /** @description Optional media server UUID or persistent slug */
                 serverId?: string;
             };
             header?: never;
@@ -9486,7 +9965,10 @@ export interface operations {
     listUsers: {
         parameters: {
             query?: {
+                /** @description Optional media server UUID or persistent slug */
                 serverId?: string;
+                /** @description Optional upstream media server user ID (e.g. Plex numeric user ID or Jellyfin user GUID) to filter matching users or linked profiles */
+                externalUserId?: string;
                 /** @description Whether to merge media users linked to the same Miru account when `serverId` is omitted */
                 merged?: boolean;
                 /** @description When false, skips play-count, watch-duration, and active-stream aggregation for lightweight identity and dropdown lookups */
@@ -9656,9 +10138,12 @@ export interface operations {
     listPlaybackHistory: {
         parameters: {
             query?: {
+                /** @description Optional media server UUID or persistent slug (required when filtering by `externalUserId` or `parentRatingKey`) */
                 serverId?: string;
                 /** @description Canonical Miru `accountId` or media server `users.id` (may be repeated up to 50 times, matched with OR); linked accounts match across all linked media user profiles */
                 userId?: string | string[];
+                /** @description Upstream media server user ID (requires `serverId`). For `USER` principals, fails closed with `403` when the resolved media user is not linked to the caller. */
+                externalUserId?: string;
                 /** @description Media type filter (may be repeated up to 50 times, matched with OR) */
                 mediaType?: ("movie" | "episode" | "track" | "clip" | "live_tv") | ("movie" | "episode" | "track" | "clip" | "live_tv")[];
                 libraryId?: string;
@@ -9670,6 +10155,12 @@ export interface operations {
                 to?: string;
                 /** @description Case-insensitive title, season, or series search query */
                 q?: string;
+                /** @description Exact media item `ratingKey` filter (may be repeated up to 50 times, matched with OR) */
+                ratingKey?: string | string[];
+                /** @description Parent container `ratingKey` filter (e.g. season or album; requires `serverId`, resolved via live media children; may be repeated up to 5 times) */
+                parentRatingKey?: string | string[];
+                /** @description Grandparent container `ratingKey` filter (e.g. show or artist; resolved from synced library cache with live children fallback when `serverId` is set; may be repeated up to 50 times) */
+                grandparentRatingKey?: string | string[];
                 /** @description Filter by canonical transcode root-cause code (may be repeated up to 50 times, matched with OR; matches persisted causes and legacy rows) */
                 transcodeCause?: components["schemas"]["TranscodeCauseCode"] | components["schemas"]["TranscodeCauseCode"][];
                 /** @description Filter by normalized player display name (may be repeated up to 50 times, matched with OR; consistent with client stats) */
@@ -9814,7 +10305,7 @@ export interface operations {
         parameters: {
             query?: {
                 serverId?: string;
-                range?: "7d" | "30d" | "90d" | "365d" | "all";
+                range?: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Whether breakdowns and rankings are calculated by number of plays or playback duration */
                 metric?: "plays" | "duration";
                 /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
@@ -9848,6 +10339,72 @@ export interface operations {
             };
             /** @description Authentication required */
             401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listTopStats: {
+        parameters: {
+            query: {
+                /** @description Entity type to rank */
+                entity: "movies" | "shows" | "artists" | "users";
+                /** @description Ranking metric (`uniqueViewers` is rejected with `400` when `entity=users`) */
+                sortBy?: "plays" | "duration" | "uniqueViewers";
+                /** @description Rolling lookback window in days (`0` = all time, default `30`; mutually exclusive with `from`/`to`) */
+                days?: number;
+                /** @description Inclusive ISO-8601 start timestamp (mutually exclusive with `days`) */
+                from?: string;
+                /** @description Inclusive ISO-8601 end timestamp (mutually exclusive with `days`) */
+                to?: string;
+                /** @description Optional media server UUID or persistent slug */
+                serverId?: string;
+                /** @description Optional library section key filter */
+                libraryId?: string;
+                /** @description Optional canonical Miru `accountId` or media server `users.id` filter */
+                userId?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated ranked statistics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TopStatsResponse"];
+                };
+            };
+            /** @description Invalid query parameters */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Forbidden access to target user */
+            403: {
                 headers: {
                     [name: string]: unknown;
                 };
@@ -9917,7 +10474,7 @@ export interface operations {
         parameters: {
             query?: {
                 serverId?: string;
-                range?: "7d" | "30d" | "90d" | "365d" | "all";
+                range?: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles */
                 userId?: string;
                 /** @description Whether client, codec, and transcode percentages and ordering are calculated by plays or duration */
@@ -9971,7 +10528,7 @@ export interface operations {
         parameters: {
             query?: {
                 serverId?: string;
-                range?: "7d" | "30d" | "90d" | "365d" | "all";
+                range?: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Canonical Miru `accountId` or media server `users.id`; linked accounts match across all linked media user profiles */
                 userId?: string;
                 /** @description Whether percentages and ordering are calculated by plays or watch duration */
@@ -10135,7 +10692,7 @@ export interface operations {
             query?: {
                 /** @description Optional media server ID to narrow statistics to one server */
                 serverId?: string;
-                range?: "7d" | "30d" | "90d" | "365d" | "all";
+                range?: "1d" | "7d" | "30d" | "90d" | "365d" | "all";
                 /** @description Whether user stats rankings and percentages are calculated by plays or duration */
                 metric?: "plays" | "duration";
                 /** @description Optional IANA time zone identifier (e.g. `America/New_York`, `UTC`) used to bucket `playsPerDay` and streaks into local calendar days. When omitted, falls back to the caller's saved `user_preferences.timeZone`, or `UTC`. */
@@ -10202,7 +10759,10 @@ export interface operations {
     listLibraries: {
         parameters: {
             query?: {
+                /** @description Optional media server UUID or persistent slug */
                 serverId?: string;
+                /** @description When true, populate RBAC-scoped `playCount`, `totalWatchDurationSec`, and `lastPlayedAtMs` on each library section and bundle */
+                includeStats?: boolean;
             };
             header?: never;
             path?: never;

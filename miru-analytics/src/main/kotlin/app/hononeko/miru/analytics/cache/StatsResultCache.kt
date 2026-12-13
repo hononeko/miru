@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.ClientStats
 import app.hononeko.miru.analytics.service.HeatmapStats
 import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.TopStatsResult
 import app.hononeko.miru.analytics.service.TranscodeCausesStats
 import app.hononeko.miru.analytics.service.UserStats
 import app.hononeko.miru.analytics.service.WrappedStats
@@ -174,6 +175,12 @@ sealed class StatsCacheEndpoint<T : Any>(
         TranscodeCausesStats.serializer(),
     )
 
+    object Top : StatsCacheEndpoint<TopStatsResult>(
+        "top",
+        TopStatsResult::class.java,
+        TopStatsResult.serializer(),
+    )
+
     object Wrapped : StatsCacheEndpoint<WrappedStats>(
         "wrapped",
         WrappedStats::class.java,
@@ -242,7 +249,8 @@ data class StatsCacheKey<T : Any>(
             StatsCacheEndpoint.User,
             StatsCacheEndpoint.Clients,
             StatsCacheEndpoint.TranscodeCauses,
-            -> period == "365d" || period == "all"
+            StatsCacheEndpoint.Top,
+            -> period == "365d" || period == "all" || period == "0d"
             StatsCacheEndpoint.Heatmap -> false
         }
 }

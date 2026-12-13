@@ -48,6 +48,7 @@ internal fun HistoryListResult.toResponse(): HistoryListResponse =
                     user = entry.user,
                     server = entry.server,
                     mediaAvailable = entry.mediaAvailable,
+                    grandparentRatingKey = entry.grandparentRatingKey,
                 )
             },
         page = page,
@@ -61,7 +62,12 @@ internal fun HistoryFilterOptionsResult.toResponse(): HistoryFilterOptionsRespon
     HistoryFilterOptionsResponse(players = players, platforms = platforms)
 
 internal fun HistoryDetailResult.toResponse(): HistoryDetailResponse =
-    record.toHistoryDetailResponse(user = user, server = server, mediaAvailable = mediaAvailable)
+    record.toHistoryDetailResponse(
+        user = user,
+        server = server,
+        mediaAvailable = mediaAvailable,
+        grandparentRatingKey = grandparentRatingKey,
+    )
 
 internal fun DailyMediaPlay.toDto(): DailyMediaPlayDto =
     DailyMediaPlayDto(

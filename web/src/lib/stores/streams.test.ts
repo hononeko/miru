@@ -49,6 +49,17 @@ function makeStream(overrides: Partial<ActiveStreamDto> = {}): ActiveStreamDto {
 	};
 }
 
+const EMPTY_SUMMARY = {
+	totalStreams: 0,
+	directPlay: 0,
+	directStream: 0,
+	transcode: 0,
+	hwTranscode: 0,
+	totalBandwidthKbps: 0,
+	lanBandwidthKbps: 0,
+	wanBandwidthKbps: 0
+};
+
 describe('StreamsStore SSE state transitions', () => {
 	it('applies snapshot, started, updated, and stopped events without duplicates', () => {
 		const store = new StreamsStore();
@@ -56,7 +67,8 @@ describe('StreamsStore SSE state transitions', () => {
 		store.applySnapshot({
 			totalCount: 1,
 			serverName: 'Kerrlab Plex',
-			streams: [makeStream()]
+			streams: [makeStream()],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 1, transcode: 1, hwTranscode: 1, totalBandwidthKbps: 24_800, lanBandwidthKbps: 24_800 }
 		});
 		expect(store.totalCount).toBe(1);
 		expect(store.serverName).toBe('Kerrlab Plex');
@@ -92,7 +104,8 @@ describe('StreamsStore SSE state transitions', () => {
 		store.applySnapshot({
 			totalCount: 2,
 			serverName: 'Kerrlab Plex',
-			streams: [second, makeStream()]
+			streams: [second, makeStream()],
+			summary: { ...EMPTY_SUMMARY, totalStreams: 2, transcode: 2, hwTranscode: 2, totalBandwidthKbps: 32_800, lanBandwidthKbps: 24_800, wanBandwidthKbps: 8_000 }
 		});
 		expect(store.streams.map((s) => s.sessionKey)).toEqual(['sess-1', 'sess-2']);
 
@@ -109,10 +122,10 @@ describe('StreamsStore SSE state transitions', () => {
 		expect(store.totalCount).toBe(1);
 		expect(store.streams[0].sessionKey).toBe('sess-2');
 
-		store.applySnapshot({ totalCount: 0, streams: [] });
+		store.applySnapshot({ totalCount: 0, streams: [], summary: EMPTY_SUMMARY });
 		expect(store.serverName).toBeNull();
 
-		store.applySnapshot({ totalCount: 0, serverName: 'Kerrlab Plex', streams: [] });
+		store.applySnapshot({ totalCount: 0, serverName: 'Kerrlab Plex', streams: [], summary: EMPTY_SUMMARY });
 		expect(store.serverName).toBe('Kerrlab Plex');
 		store.disconnect();
 		expect(store.serverName).toBeNull();

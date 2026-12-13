@@ -27,6 +27,7 @@ data class MediaServerCapabilitiesDto(
     val supportsTermination: Boolean = true,
     val supportsRealtime: Boolean = true,
     val supportsDeepLinks: Boolean = true,
+    val supportsMediaChildren: Boolean = true,
     val supportedMediaTypes: List<String> = emptyList(),
 )
 
@@ -81,6 +82,8 @@ data class AdminServerStatusDto(
     val tautulliBasePath: String? = null,
     val capabilities: MediaServerCapabilitiesDto = MediaServerCapabilities.FULL.toDto(),
     val excludedLibraryCount: Int = 0,
+    val version: String? = null,
+    val platform: String? = null,
 )
 
 @Serializable
@@ -234,6 +237,7 @@ fun MediaServerCapabilities.toDto(): MediaServerCapabilitiesDto =
         supportsTermination = supportsTermination,
         supportsRealtime = supportsRealtime,
         supportsDeepLinks = supportsDeepLinks,
+        supportsMediaChildren = supportsMediaChildren,
         supportedMediaTypes = supportedMediaTypes.sortedBy { it.ordinal }.map { it.name.lowercase() },
     )
 
@@ -286,6 +290,8 @@ fun AdminServerStatus.toDto(): AdminServerStatusDto =
         tautulliBasePath = tautulliBasePath,
         capabilities = capabilities.toDto(),
         excludedLibraryCount = excludedLibraryCount,
+        version = version,
+        platform = platform,
     )
 
 fun AdminServersListResult.toResponse(): AdminServersResponse =

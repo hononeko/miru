@@ -353,6 +353,7 @@ describe('StreamCard layout with a long server name', () => {
 					supportsTermination: false,
 					supportsRealtime: false,
 					supportsDeepLinks: false,
+					supportsMediaChildren: false,
 					supportedMediaTypes: ['live_tv']
 				}
 			}

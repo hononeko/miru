@@ -111,6 +111,7 @@ private val FIXED_NOW_MS = Instant.parse("2026-04-15T12:00:00Z").toEpochMilli()
 private fun createHistoryHarness(
     authMode: AuthMode = AuthMode.LOCAL,
     clock: () -> Long = { FIXED_NOW_MS },
+    adapterResolverProvider: () -> app.hononeko.miru.adapter.ServerAdapterResolver? = { null },
 ): HistoryTestHarness {
     val dir = Files.createTempDirectory("miru-history-routes-test-")
     val dbPath = dir.resolve("miru-history.db").toString()
@@ -149,6 +150,7 @@ private fun createHistoryHarness(
             libraryRepository = libraryRepo,
             userPreferencesRepository = preferencesRepo,
             wrappedSnapshotRepository = wrappedSnapshotRepo,
+            adapterResolverProvider = adapterResolverProvider,
         )
     val appConfig =
         AppConfig(
@@ -4173,6 +4175,602 @@ class HistoryStatsRoutesTest :
                         }
                     wrongSortResp.status shouldBe HttpStatusCode.BadRequest
                     MiruJson.decodeFromString<ProblemDetails>(wrongSortResp.bodyAsText()).errors?.shouldContainKey("cursor")
+                }
+            }
+        }
+
+        test("GET /api/v1/history supports serverId slug + externalUserId lookup with fail-closed USER RBAC") {
+            createHistoryHarness().use { harness ->
+                seedUsersAndHistory(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_u",
+                            password = "Alice-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        )
+                        .shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAccount.account.username, "Alice-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Missing serverId -> 400
+                    val missingServer =
+                        client.get("/api/v1/history?externalUserId=101") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    missingServer.status shouldBe HttpStatusCode.BadRequest
+
+                    // Admin filters by slug + externalUserId
+                    val alicePlays =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=plex-main&externalUserId=101") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    alicePlays.items.isNotEmpty() shouldBe true
+                    alicePlays.items.all { it.userId == "u-alice" } shouldBe true
+
+                    // Unknown externalUserId for admin -> empty page
+                    val unknownExt =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=plex-main&externalUserId=does-not-exist") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    unknownExt.items shouldBe emptyList()
+                    unknownExt.totalCount shouldBe 0L
+
+                    // USER can query their own externalUserId, forbidden on another user's or unknown externalUserId
+                    client
+                        .get("/api/v1/history?serverId=plex-main&externalUserId=101") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+
+                    client
+                        .get("/api/v1/history?serverId=plex-main&externalUserId=102") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    client
+                        .get("/api/v1/history?serverId=plex-main&externalUserId=does-not-exist") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+                }
+            }
+        }
+
+        test("GET /api/v1/history supports ratingKey, grandparentRatingKey, parentRatingKey filters and populates grandparentRatingKey") {
+            val childAdapter =
+                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                    override val serverType: String = "plex"
+                    override suspend fun checkHealth() = error("unused")
+                    override suspend fun fetchActiveSessions() = error("unused")
+                    override suspend fun fetchUsers() = error("unused")
+                    override suspend fun fetchLibrarySections() = error("unused")
+                    override suspend fun fetchLibraryCount(
+                        sectionKey: String,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchLibraryItems(
+                        sectionKey: String,
+                        start: Int,
+                        size: Int,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
+                    override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
+                    override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
+                    override suspend fun fetchMediaChildren(
+                        ratingKey: String,
+                        allLeaves: Boolean,
+                    ): arrow.core.Either<app.hononeko.miru.domain.error.MiruError, List<app.hononeko.miru.adapter.MediaItemDetails>> =
+                        if (ratingKey == "season-1") {
+                            arrow.core.Either.Right(
+                                listOf(
+                                    app.hononeko.miru.adapter.MediaItemDetails(
+                                        ratingKey = "ep-1",
+                                        mediaType = app.hononeko.miru.adapter.MediaType.EPISODE,
+                                        title = "Pilot",
+                                    ),
+                                ),
+                            )
+                        } else {
+                            arrow.core.Either.Right(emptyList())
+                        }
+                }
+            val resolver = app.hononeko.miru.adapter.ServerAdapterResolver.single(childAdapter, serverId = "srv-1")
+            createHistoryHarness(adapterResolverProvider = { resolver }).use { harness ->
+                seedUsersAndHistory(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "ep-1",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Pilot",
+                                grandparentTitle = "Severance",
+                                grandparentRatingKey = "show-1",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Direct ratingKey filter + grandparentRatingKey populated from cache
+                    val byRating =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?ratingKey=ep-1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byRating.items.isNotEmpty() shouldBe true
+                    byRating.items.all { it.ratingKey == "ep-1" && it.grandparentRatingKey == "show-1" } shouldBe true
+
+                    // Detail response also exposes grandparentRatingKey
+                    val detail =
+                        MiruJson.decodeFromString<HistoryDetailResponse>(
+                            client
+                                .get("/api/v1/history/${byRating.items.first().id}") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    detail.media.grandparentRatingKey shouldBe "show-1"
+
+                    // grandparentRatingKey resolves leaf keys from DB cache
+                    val byShow =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?grandparentRatingKey=show-1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byShow.items.map { it.ratingKey }.toSet() shouldBe setOf("ep-1")
+
+                    // parentRatingKey without serverId -> 400
+                    client
+                        .get("/api/v1/history?parentRatingKey=season-1") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // parentRatingKey with serverId slug resolves via live adapter children
+                    val bySeason =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=plex-main&parentRatingKey=season-1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    bySeason.items.map { it.ratingKey }.toSet() shouldBe setOf("ep-1")
+                }
+            }
+        }
+
+        test("GET /api/v1/stats/top ranks movies, shows, artists, and users with filters, pagination, RBAC, and supports 1d stats window") {
+            createHistoryHarness().use { harness ->
+                val dayMs = 86_400_000L
+                seedUsersAndHistory(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "tr-1",
+                                sectionKey = "3",
+                                mediaType = "track",
+                                title = "Joga",
+                                grandparentTitle = "Bjork",
+                                grandparentRatingKey = "art-bjork",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                // Add a recent track play within 24h (1d) and an extra movie play so uniqueViewers differs from plays
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "trk-recent-1",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "tr-1",
+                                    mediaType = "track",
+                                    title = "Joga",
+                                    parentTitle = "Homogenic",
+                                    grandparentTitle = "Bjork",
+                                    librarySectionKey = "3",
+                                    durationMs = 300_000L,
+                                ),
+                            viewOffsetMs = 300_000L,
+                            watchedDurationSec = 300,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Plexamp", playerPlatform = "iOS"),
+                            startedAtMs = FIXED_NOW_MS - 3_600_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 1_800_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "mov-recent-bob",
+                            serverId = "srv-1",
+                            userId = "u-bob",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "mov-1",
+                                    mediaType = "movie",
+                                    title = "Spirited Away",
+                                    year = 2001,
+                                    librarySectionKey = "1",
+                                    durationMs = 9_000_000L,
+                                ),
+                            viewOffsetMs = 9_000_000L,
+                            watchedDurationSec = 8_500,
+                            pausedDurationSec = 0,
+                            completionPercent = 95.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                            startedAtMs = FIXED_NOW_MS - 2 * 3_600_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_top",
+                            password = "Alice-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAccount.account.username, "Alice-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 1. Top movies sorted by uniqueViewers with server slug & days=0
+                    val topMovies =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=movies&sortBy=uniqueViewers&days=0&serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    topMovies.entity shouldBe "movies"
+                    topMovies.sortBy shouldBe "uniqueViewers"
+                    topMovies.items.isNotEmpty() shouldBe true
+                    topMovies.items.first().title shouldBe "Spirited Away"
+                    topMovies.items.first().uniqueViewers shouldBe 2
+                    topMovies.items.first().rank shouldBe 1
+
+                    // 2. Top artists resolves artist grandparentRatingKey from cache
+                    val topArtists =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=artists&days=1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    topArtists.items.size shouldBe 1
+                    topArtists.items.single().title shouldBe "Bjork"
+                    topArtists.items.single().ratingKey shouldBe "art-bjork"
+
+                    // 3. Top users with pagination & custom ISO-8601 from/to
+                    val fromIso = Instant.ofEpochMilli(FIXED_NOW_MS - 30 * dayMs).toString()
+                    val toIso = Instant.ofEpochMilli(FIXED_NOW_MS).toString()
+                    val topUsersPage1 =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=users&from=$fromIso&to=$toIso&limit=1&offset=0") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    topUsersPage1.items.size shouldBe 1
+                    topUsersPage1.totalCount shouldBe 2L
+                    topUsersPage1.hasMore shouldBe true
+                    topUsersPage1.items.single().externalUserId.shouldNotBeNull()
+
+                    val topUsersPage2 =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=users&from=$fromIso&to=$toIso&limit=1&offset=1") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    topUsersPage2.items.size shouldBe 1
+                    topUsersPage2.items.single().rank shouldBe 2
+                    topUsersPage2.hasMore shouldBe false
+
+                    // 4. USER RBAC: scoped to own plays, uniqueViewers omitted, cannot query another userId
+                    val aliceTopMovies =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=movies&days=0") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceTopMovies.items.all { it.uniqueViewers == null } shouldBe true
+                    val aliceTopUsers =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=users&days=0") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceTopUsers.items.map { it.userId } shouldBe listOf("u-alice")
+                    client
+                        .get("/api/v1/stats/top?entity=movies&userId=u-bob") {
+                            cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // 5. Validation errors: missing entity, entity=users + sortBy=uniqueViewers, days + from
+                    client
+                        .get("/api/v1/stats/top") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/stats/top?entity=users&sortBy=uniqueViewers") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/stats/top?entity=movies&days=7&from=$fromIso") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // 6. 1d rolling window works on both /users/{id}/stats and /stats/overview
+                    val user1d =
+                        MiruJson.decodeFromString<UserStatsResponse>(
+                            client
+                                .get("/api/v1/users/u-alice/stats?range=1d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    user1d.range shouldBe "1d"
+                    user1d.totalPlays shouldBe 2L
+
+                    val overview1d =
+                        MiruJson.decodeFromString<OverviewStatsResponse>(
+                            client
+                                .get("/api/v1/stats/overview?range=1d") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    overview1d.range shouldBe "1d"
+                    overview1d.totalPlays shouldBe 3L
+                }
+            }
+        }
+
+        test("GET /api/v1/history enforces RBAC, key format, and live fan-out limits before calling upstream children") {
+            var childCalls = 0
+            val childAdapter =
+                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                    override val serverType: String = "plex"
+                    override suspend fun checkHealth() = error("unused")
+                    override suspend fun fetchActiveSessions() = error("unused")
+                    override suspend fun fetchUsers() = error("unused")
+                    override suspend fun fetchLibrarySections() = error("unused")
+                    override suspend fun fetchLibraryCount(
+                        sectionKey: String,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchLibraryItems(
+                        sectionKey: String,
+                        start: Int,
+                        size: Int,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
+                    override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
+                    override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
+                    override suspend fun fetchMediaChildren(
+                        ratingKey: String,
+                        allLeaves: Boolean,
+                    ): arrow.core.Either<app.hononeko.miru.domain.error.MiruError, List<app.hononeko.miru.adapter.MediaItemDetails>> {
+                        childCalls++
+                        return arrow.core.Either.Right(emptyList())
+                    }
+                }
+            val resolver =
+                object : app.hononeko.miru.adapter.ServerAdapterResolver {
+                    override suspend fun adapterForServer(serverId: String?): app.hononeko.miru.adapter.MediaServerAdapter? =
+                        if (serverId == "srv-1" || serverId == "srv-2") childAdapter else null
+
+                    override suspend fun activeServerAdapters(): List<Pair<String?, app.hononeko.miru.adapter.MediaServerAdapter>> =
+                        listOf("srv-1" to childAdapter, "srv-2" to childAdapter)
+                }
+
+            createHistoryHarness(adapterResolverProvider = { resolver }).use { harness ->
+                seedUsersAndHistory(harness)
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            slug = "plex-secret",
+                            name = "Secret Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://plex-secret:32400",
+                            machineId = "machine-secret",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val unlinkedAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "unlinked_user",
+                            password = "User-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = emptySet(),
+                        ).shouldBeRight()
+                val unlinkedLogin = harness.authService.login(unlinkedAccount.account.username, "User-password-123").shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_sec",
+                            password = "User-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAccount.account.username, "User-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 1. Unlinked USER short-circuits without calling upstream adapter
+                    val unlinkedRes =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=srv-1&parentRatingKey=season-1") {
+                                    cookie(SESSION_COOKIE_NAME, unlinkedLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    unlinkedRes.items shouldBe emptyList()
+                    childCalls shouldBe 0
+
+                    // 2. USER without linked profile on srv-2 cannot probe srv-2 via parentRatingKey
+                    val crossServerRes =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=plex-secret&parentRatingKey=season-99") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    crossServerRes.items shouldBe emptyList()
+                    childCalls shouldBe 0
+
+                    // 3. Invalid ratingKey format and >5 parentRatingKey values fail validation with 400
+                    client
+                        .get("/api/v1/history?serverId=srv-1&parentRatingKey=../secret") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/history?grandparentRatingKey=bad/key") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get(
+                            "/api/v1/history?serverId=srv-1&parentRatingKey=s1&parentRatingKey=s2&" +
+                                "parentRatingKey=s3&parentRatingKey=s4&parentRatingKey=s5&parentRatingKey=s6",
+                        ) {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    childCalls shouldBe 0
+                }
+            }
+        }
+
+        test("GET /api/v1/stats/top does not leak live targets from inaccessible servers to USER principals") {
+            createHistoryHarness().use { harness ->
+                seedUsersAndHistory(harness)
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            slug = "plex-private",
+                            name = "Private Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://plex-private:32400",
+                            machineId = "machine-private",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                // Movie "Spirited Away" (2001) is deleted on srv-1 (Alice's server) but live on srv-2 (inaccessible to Alice)
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-2",
+                                ratingKey = "secret-mov-999",
+                                sectionKey = "9",
+                                mediaType = "movie",
+                                title = "Spirited Away",
+                                year = 2001,
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_iso",
+                            password = "User-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAccount.account.username, "User-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // ADMIN sees cross-server live resolution to srv-2
+                    val adminTop =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=movies&days=0") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    adminTop.items.first { it.title == "Spirited Away" }.serverId shouldBe "srv-2"
+                    adminTop.items.first { it.title == "Spirited Away" }.ratingKey shouldBe "secret-mov-999"
+
+                    // USER does NOT receive srv-2's serverId or ratingKey
+                    val aliceTop =
+                        MiruJson.decodeFromString<app.hononeko.miru.analytics.service.TopStatsResult>(
+                            client
+                                .get("/api/v1/stats/top?entity=movies&days=0") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    val aliceMovie = aliceTop.items.first { it.title == "Spirited Away" }
+                    aliceMovie.serverId shouldBe "srv-1"
+                    aliceMovie.ratingKey shouldBe "mov-1"
                 }
             }
         }

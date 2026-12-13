@@ -33,6 +33,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.StreamTechRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
@@ -1759,6 +1760,236 @@ class StreamsAndUsersRoutesTest :
                         }
                     invalidResp.status shouldBe HttpStatusCode.BadRequest
                     invalidResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+                }
+            }
+        }
+
+        test("GET /api/v1/streams returns RBAC-scoped summary, supports sessionKey/sessionId and server slug filters") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val aliceAcc =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_u",
+                            password = "Alice-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("mu-alice"),
+                        ).shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAcc.account.username, "Alice-password-123").shouldBeRight()
+
+                testApplication {
+                    setupStreamsApp(harness)
+
+                    // 1. Idle summary is all zeros
+                    val idleResp =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client
+                                .get("/api/v1/streams") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    idleResp.summary shouldBe ActiveStreamsSummaryDto()
+
+                    // Seed 4 streams: direct play (LAN), direct stream (WAN), hw transcode (WAN), audio transcode (null location)
+                    harness.activeSessionRepo
+                        .upsert(
+                            ActiveSessionRecord(
+                                serverId = "srv-1",
+                                sessionKey = "sk-1",
+                                sessionId = "sid-1",
+                                userId = "mu-alice",
+                                media = MediaMetadataRecord("rk-1", "movie", "Movie 1", durationMs = 3_600_000L),
+                                viewOffsetMs = 600_000L,
+                                state = "playing",
+                                streamTech = StreamTechRecord("direct_play", "direct_play", "direct_play", false, bandwidthKbps = 12_000),
+                                player = PlayerRecord("Apple TV", "tvOS", "Plex for Apple TV", location = "lan"),
+                                startedAtMs = 1_000L,
+                                lastSeenAtMs = 2_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.activeSessionRepo
+                        .upsert(
+                            ActiveSessionRecord(
+                                serverId = "srv-1",
+                                sessionKey = "sk-2",
+                                sessionId = "sid-2",
+                                userId = "mu-bob",
+                                media = MediaMetadataRecord("rk-2", "movie", "Movie 2", durationMs = 3_600_000L),
+                                viewOffsetMs = 600_000L,
+                                state = "playing",
+                                streamTech = StreamTechRecord("direct_stream", "copy", "copy", false, bandwidthKbps = 8_000),
+                                player = PlayerRecord("Browser", "Chrome", "Plex Web", location = "wan"),
+                                startedAtMs = 1_000L,
+                                lastSeenAtMs = 2_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.activeSessionRepo
+                        .upsert(
+                            ActiveSessionRecord(
+                                serverId = "srv-1",
+                                sessionKey = "sk-3",
+                                sessionId = "sid-3",
+                                userId = "mu-bob",
+                                media = MediaMetadataRecord("rk-3", "movie", "Movie 3", durationMs = 3_600_000L),
+                                viewOffsetMs = 600_000L,
+                                state = "playing",
+                                streamTech = StreamTechRecord("transcode", "transcode", "copy", true, bandwidthKbps = 4_000),
+                                player = PlayerRecord("Phone", "iOS", "Plex iOS", location = "wan"),
+                                startedAtMs = 1_000L,
+                                lastSeenAtMs = 2_000L,
+                            ),
+                        ).shouldBeRight()
+                    harness.activeSessionRepo
+                        .upsert(
+                            ActiveSessionRecord(
+                                serverId = "srv-1",
+                                sessionKey = "sk-4",
+                                sessionId = "sid-4",
+                                userId = "mu-alice",
+                                media = MediaMetadataRecord("rk-4", "track", "Track 1", durationMs = 200_000L),
+                                viewOffsetMs = 0L,
+                                state = "playing",
+                                streamTech = StreamTechRecord("transcode", null, "transcode", false, bandwidthKbps = 3_000),
+                                player = PlayerRecord("IPTV", "Linux", "Player", location = null),
+                                startedAtMs = 1_000L,
+                                lastSeenAtMs = 2_000L,
+                            ),
+                        ).shouldBeRight()
+
+                    // 2. Admin sees full summary (resolving server by persistent slug)
+                    val adminResp =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client
+                                .get("/api/v1/streams?serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    adminResp.totalCount shouldBe 4
+                    adminResp.summary shouldBe
+                        ActiveStreamsSummaryDto(
+                            totalStreams = 4,
+                            directPlay = 1,
+                            directStream = 1,
+                            transcode = 2,
+                            hwTranscode = 1,
+                            totalBandwidthKbps = 27_000,
+                            lanBandwidthKbps = 12_000,
+                            wanBandwidthKbps = 12_000,
+                        )
+
+                    // 3. USER principal summary only reflects own linked streams (never leaks Bob's streams/bandwidth)
+                    val aliceResp =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client
+                                .get("/api/v1/streams?serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceResp.totalCount shouldBe 2
+                    aliceResp.summary shouldBe
+                        ActiveStreamsSummaryDto(
+                            totalStreams = 2,
+                            directPlay = 1,
+                            directStream = 0,
+                            transcode = 1,
+                            hwTranscode = 0,
+                            totalBandwidthKbps = 15_000,
+                            lanBandwidthKbps = 12_000,
+                            wanBandwidthKbps = 0,
+                        )
+
+                    // 4. sessionKey and sessionId single-session filters narrow both streams and summary
+                    val byKey =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client
+                                .get("/api/v1/streams?sessionKey=sk-3") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byKey.streams.map { it.sessionKey } shouldBe listOf("sk-3")
+                    byKey.summary.totalStreams shouldBe 1
+                    byKey.summary.hwTranscode shouldBe 1
+                    byKey.summary.wanBandwidthKbps shouldBe 4_000
+
+                    val byId =
+                        MiruJson.decodeFromString<ActiveStreamsResponse>(
+                            client
+                                .get("/api/v1/streams?sessionId=sid-2") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byId.streams.map { it.sessionKey } shouldBe listOf("sk-2")
+                    byId.summary.directStream shouldBe 1
+                }
+            }
+        }
+
+        test("GET /api/v1/users supports externalUserId filter and surfaces sharedLibraries per profile") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-1", "1", "Movies", "movie", 10, 0, 10, 0L, 0L, 1_000L, 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-1", "2", "Shows", "show", 5, 10, 50, 0L, 0L, 1_000L, 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "100",
+                                    allLibraries = true,
+                                    sectionKeys = emptySet(),
+                                    updatedAtMs = 1_000L,
+                                ),
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "200",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("2"),
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupStreamsApp(harness)
+
+                    val filtered =
+                        MiruJson.decodeFromString<UsersListResponse>(
+                            client
+                                .get("/api/v1/users?serverId=plex-main&externalUserId=200") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    filtered.users.map { it.id } shouldBe listOf("mu-bob")
+                    filtered.users.single().sharedLibraries shouldBe listOf("2")
+                    filtered.users.single().linkedProfiles.single().sharedLibraries shouldBe listOf("2")
+
+                    val allUsers =
+                        MiruJson.decodeFromString<UsersListResponse>(
+                            client
+                                .get("/api/v1/users?serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    allUsers.users.first { it.id == "mu-alice" }.sharedLibraries shouldBe listOf("1", "2")
                 }
             }
         }

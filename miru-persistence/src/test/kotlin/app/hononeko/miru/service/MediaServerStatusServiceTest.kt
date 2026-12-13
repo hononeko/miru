@@ -314,7 +314,7 @@ class MediaServerStatusServiceTest :
                         when (mode.get()) {
                             "ok" -> {
                                 firstProbeStarted.complete(Unit)
-                                ServerIdentity("mid-1", "Home Silo", "1.0").right()
+                                ServerIdentity("mid-1", "Home Silo", "1.0.0", platform = "Linux").right()
                             }
 
                             "throw" -> {
@@ -367,7 +367,10 @@ class MediaServerStatusServiceTest :
 
             try {
                 // Warm initial healthy state and wait for the initial live probe to finish
-                statusService.listAdminServers().servers.single().reachable shouldBe true
+                val initial = statusService.listAdminServers().servers.single()
+                initial.reachable shouldBe true
+                initial.version shouldBe "1.0.0"
+                initial.platform shouldBe "Linux"
                 withTimeout(2.seconds) { firstProbeStarted.await() }
                 delay(30.milliseconds)
 

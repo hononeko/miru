@@ -18,10 +18,13 @@ import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.HistorySortDirection
 import app.hononeko.miru.persistence.model.HistorySortField
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
+import app.hononeko.miru.persistence.model.MediaItemDetailedStatsRecord
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaPlaySummaryWithRecent
+import app.hononeko.miru.persistence.model.MediaUserWatchStatRecord
+import app.hononeko.miru.persistence.model.MediaWatchWindowStatRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserPlaybackBreakdownRow
 import app.hononeko.miru.persistence.model.UserPlaybackSummary
@@ -885,6 +888,209 @@ class ExposedHistoryReadRepository(
         ) { predicate }
     }
 
+    override suspend fun summarizeMediaDetailedStats(
+        criteria: MediaPlayMatchCriteria,
+        windowDays: List<Int>,
+        nowMs: Long,
+        allowedUserIds: Set<String>?,
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord> {
+        if (allowedUserIds != null && allowedUserIds.isEmpty()) {
+            return Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
+        }
+        val predicate = buildMediaMatchPredicate(criteria) ?: return Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
+        val millisPerDay = 86_400_000L
+        val windowCutoffs = windowDays.map { days -> if (days > 0) nowMs - days.toLong() * millisPerDay else Long.MIN_VALUE }
+
+        return readDatabase.exposedReadQuery("playback_history_summarize_media_detailed_stats") {
+            val matchedMediaIds =
+                dimensionStore.findMediaIdsForCriteria(
+                    criteria = criteria,
+                    serverId = serverId,
+                    limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
+                )
+            if (matchedMediaIds != null && matchedMediaIds.isEmpty()) {
+                return@exposedReadQuery MediaItemDetailedStatsRecord.empty(windowDays)
+            }
+            val fastDimIds = matchedMediaIds?.takeIf { it.size <= MAX_DIM_IN_LIST_SIZE }
+            if (fastDimIds != null) {
+                summarizeMediaDetailedStatsByDimIdsJdbc(
+                    jdbc = connection.connection as Connection,
+                    mediaDimIds = fastDimIds,
+                    windowDays = windowDays,
+                    windowCutoffs = windowCutoffs,
+                    serverId = serverId,
+                    allowedUserIds = allowedUserIds,
+                )
+            } else {
+                var condition = predicate
+                if (serverId != null) {
+                    condition = condition and (PlaybackHistoryTable.serverId eq serverId)
+                }
+                if (allowedUserIds != null) {
+                    condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
+                }
+                val windowPlays = LongArray(windowDays.size)
+                val windowSec = LongArray(windowDays.size)
+                val userTotals = LinkedHashMap<String, LongArray>()
+                PlaybackHistoryTable
+                    .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                    .select(
+                        PlaybackHistoryTable.userId,
+                        PlaybackHistoryTable.watchedDurationSec,
+                        PlaybackHistoryTable.stoppedAtMs,
+                    ).where { condition }
+                    .fetchSize(STATS_STREAM_FETCH_SIZE)
+                    .forEach { row ->
+                        val uid = row[PlaybackHistoryTable.userId]
+                        val sec = row[PlaybackHistoryTable.watchedDurationSec].toLong()
+                        val stoppedMs = row[PlaybackHistoryTable.stoppedAtMs]
+                        for (i in windowCutoffs.indices) {
+                            if (stoppedMs >= windowCutoffs[i]) {
+                                windowPlays[i]++
+                                windowSec[i] += sec
+                            }
+                        }
+                        val agg = userTotals.getOrPut(uid) { longArrayOf(0L, 0L, Long.MIN_VALUE) }
+                        agg[0]++
+                        agg[1] += sec
+                        if (stoppedMs > agg[2]) agg[2] = stoppedMs
+                    }
+                MediaItemDetailedStatsRecord(
+                    windows =
+                        windowDays.mapIndexed { idx, days ->
+                            MediaWatchWindowStatRecord(
+                                days = days,
+                                totalPlays = windowPlays[idx],
+                                totalWatchDurationSec = windowSec[idx],
+                            )
+                        },
+                    users =
+                        userTotals.entries
+                            .map { (uid, agg) ->
+                                MediaUserWatchStatRecord(
+                                    userId = uid,
+                                    totalPlays = agg[0],
+                                    totalWatchDurationSec = agg[1],
+                                    lastWatchedAtMs = agg[2],
+                                )
+                            }.sortedWith(
+                                compareByDescending<MediaUserWatchStatRecord> { it.totalPlays }
+                                    .thenByDescending { it.totalWatchDurationSec }
+                                    .thenByDescending { it.lastWatchedAtMs }
+                                    .thenBy { it.userId },
+                            ),
+                )
+            }
+        }
+    }
+
+    private fun summarizeMediaDetailedStatsByDimIdsJdbc(
+        jdbc: Connection,
+        mediaDimIds: List<Long>,
+        windowDays: List<Int>,
+        windowCutoffs: List<Long>,
+        serverId: String?,
+        allowedUserIds: Set<String>?,
+    ): MediaItemDetailedStatsRecord {
+        val predicates = ArrayList<String>(3)
+        val params = ArrayList<Any>(mediaDimIds.size + (allowedUserIds?.size ?: 0) + 1)
+        val dimPlaceholders = mediaDimIds.joinToString(",") { "?" }
+        predicates += "media_dim_id IN ($dimPlaceholders)"
+        params.addAll(mediaDimIds)
+        if (serverId != null) {
+            predicates += "server_id = ?"
+            params += serverId
+        }
+        if (allowedUserIds != null) {
+            val userPlaceholders = allowedUserIds.joinToString(",") { "?" }
+            predicates += "user_id IN ($userPlaceholders)"
+            params.addAll(allowedUserIds)
+        }
+        val whereClause = predicates.joinToString(" AND ")
+
+        val windows =
+            if (windowDays.isEmpty()) {
+                emptyList()
+            } else {
+                val selectParts = ArrayList<String>(windowDays.size * 2)
+                val winParams = ArrayList<Any>(windowDays.size * 2 + params.size)
+                for (i in windowDays.indices) {
+                    val cutoff = windowCutoffs[i]
+                    if (cutoff == Long.MIN_VALUE) {
+                        selectParts += "COUNT(*) AS p_$i"
+                        selectParts += "COALESCE(SUM(watched_duration_sec), 0) AS s_$i"
+                    } else {
+                        selectParts += "COALESCE(SUM(CASE WHEN stopped_at_ms >= ? THEN 1 ELSE 0 END), 0) AS p_$i"
+                        selectParts += "COALESCE(SUM(CASE WHEN stopped_at_ms >= ? THEN watched_duration_sec ELSE 0 END), 0) AS s_$i"
+                        winParams += cutoff
+                        winParams += cutoff
+                    }
+                }
+                winParams.addAll(params)
+                val winSql = "SELECT ${selectParts.joinToString(", ")} FROM playback_history WHERE $whereClause"
+                jdbc.prepareStatement(winSql).use { stmt ->
+                    bindJdbcParams(stmt, winParams)
+                    stmt.executeQuery().use { rs ->
+                        if (rs.next()) {
+                            windowDays.mapIndexed { idx, days ->
+                                MediaWatchWindowStatRecord(
+                                    days = days,
+                                    totalPlays = rs.getLong("p_$idx"),
+                                    totalWatchDurationSec = rs.getLong("s_$idx"),
+                                )
+                            }
+                        } else {
+                            windowDays.map { MediaWatchWindowStatRecord(it, 0L, 0L) }
+                        }
+                    }
+                }
+            }
+
+        val usersSql =
+            """
+            SELECT
+                user_id,
+                COUNT(*) AS total_plays,
+                COALESCE(SUM(watched_duration_sec), 0) AS total_sec,
+                MAX(stopped_at_ms) AS last_watched_at_ms
+            FROM playback_history
+            WHERE $whereClause
+            GROUP BY user_id
+            ORDER BY total_plays DESC, total_sec DESC, last_watched_at_ms DESC, user_id ASC
+            """.trimIndent()
+        val users = ArrayList<MediaUserWatchStatRecord>()
+        jdbc.prepareStatement(usersSql).use { stmt ->
+            bindJdbcParams(stmt, params)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    users +=
+                        MediaUserWatchStatRecord(
+                            userId = rs.getString("user_id"),
+                            totalPlays = rs.getLong("total_plays"),
+                            totalWatchDurationSec = rs.getLong("total_sec"),
+                            lastWatchedAtMs = rs.getLong("last_watched_at_ms"),
+                        )
+                }
+            }
+        }
+        return MediaItemDetailedStatsRecord(windows = windows, users = users)
+    }
+
+    private fun bindJdbcParams(
+        stmt: java.sql.PreparedStatement,
+        params: List<Any>,
+    ) {
+        params.forEachIndexed { idx, value ->
+            when (value) {
+                is Long -> stmt.setLong(idx + 1, value)
+                is Int -> stmt.setInt(idx + 1, value)
+                is String -> stmt.setString(idx + 1, value)
+                else -> stmt.setObject(idx + 1, value)
+            }
+        }
+    }
+
     override suspend fun findLatestByRatingKey(
         ratingKey: String,
         allowedUserIds: Set<String>?,
@@ -1362,11 +1568,41 @@ class ExposedHistoryReadRepository(
     override suspend fun summarizeByLibrarySection(
         serverId: String,
     ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> =
-        readDatabase.exposedReadQuery("playback_history_summarize_by_library_section") {
+        summarizeByLibrarySections(serverId = serverId, allowedUserIds = null).map { byServerAndSection ->
+            byServerAndSection.entries.associate { (key, summary) -> key.second to summary }
+        }
+
+    override suspend fun summarizeByLibrarySections(
+        serverId: String?,
+        allowedUserIds: Set<String>?,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>> {
+        if (allowedUserIds != null && allowedUserIds.isEmpty()) {
+            return Either.Right(emptyMap())
+        }
+        return readDatabase.exposedReadQuery("playback_history_summarize_by_library_sections") {
+            val predicates =
+                mutableListOf(
+                    "m.library_section_key IS NOT NULL",
+                    "m.library_section_key <> ''",
+                )
+            val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
+            if (serverId != null) {
+                predicates += "p.server_id = ?"
+                args += TextColumnType() to serverId
+            }
+            if (allowedUserIds != null) {
+                val placeholders = allowedUserIds.joinToString(",") { "?" }
+                predicates += "p.user_id IN ($placeholders)"
+                for (uid in allowedUserIds) {
+                    args += TextColumnType() to uid
+                }
+            }
+            val whereClause = predicates.joinToString("\n                      AND ")
             val sql =
                 """
                 WITH filtered AS (
                     SELECT
+                        p.server_id,
                         m.library_section_key,
                         p.watched_duration_sec,
                         p.started_at_ms,
@@ -1378,20 +1614,20 @@ class ExposedHistoryReadRepository(
                         m.grandparent_title
                     FROM playback_history p
                     JOIN history_media_dim m ON m.id = p.media_dim_id
-                    WHERE p.server_id = ?
-                      AND m.library_section_key IS NOT NULL
-                      AND m.library_section_key <> ''
+                    WHERE $whereClause
                 ),
                 agg AS (
                     SELECT
+                        server_id,
                         library_section_key,
                         COUNT(*) AS plays,
                         COALESCE(SUM(watched_duration_sec), 0) AS duration_sec
                     FROM filtered
-                    GROUP BY library_section_key
+                    GROUP BY server_id, library_section_key
                 ),
                 latest AS (
                     SELECT
+                        server_id,
                         library_section_key,
                         started_at_ms,
                         rating_key,
@@ -1399,12 +1635,13 @@ class ExposedHistoryReadRepository(
                         title,
                         grandparent_title,
                         ROW_NUMBER() OVER (
-                            PARTITION BY library_section_key
+                            PARTITION BY server_id, library_section_key
                             ORDER BY started_at_ms DESC, stopped_at_ms DESC, id DESC
                         ) AS rn
                     FROM filtered
                 )
                 SELECT
+                    a.server_id,
                     a.library_section_key,
                     a.plays,
                     a.duration_sec,
@@ -1414,14 +1651,17 @@ class ExposedHistoryReadRepository(
                     l.title,
                     l.grandparent_title
                 FROM agg a
-                JOIN latest l ON l.library_section_key = a.library_section_key AND l.rn = 1
+                JOIN latest l
+                  ON l.server_id = a.server_id
+                 AND l.library_section_key = a.library_section_key
+                 AND l.rn = 1
                 """.trimIndent()
-            val args = listOf(TextColumnType() to serverId)
             exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                val result = LinkedHashMap<String, LibrarySectionPlaySummary>()
+                val result = LinkedHashMap<Pair<String, String>, LibrarySectionPlaySummary>()
                 while (rs.next()) {
+                    val rowServerId = rs.getString("server_id")
                     val sectionKey = rs.getString("library_section_key")
-                    result[sectionKey] =
+                    result[rowServerId to sectionKey] =
                         LibrarySectionPlaySummary(
                             sectionKey = sectionKey,
                             plays = rs.getLong("plays"),
@@ -1436,6 +1676,7 @@ class ExposedHistoryReadRepository(
                 result
             }.orEmpty()
         }
+    }
 
     private fun Op<Boolean>.onServer(serverId: String?): Op<Boolean> =
         if (serverId != null) this and (PlaybackHistoryTable.serverId eq serverId) else this
@@ -1460,7 +1701,15 @@ class ExposedHistoryReadRepository(
         }
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
-        filter.ratingKeys?.let { predicates += PlaybackHistoryTable.ratingKey inList it }
+        filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
+            val chunks = keys.chunked(QUERY_KEY_CHUNK_SIZE)
+            predicates +=
+                if (chunks.size == 1) {
+                    PlaybackHistoryTable.ratingKey inList chunks.first()
+                } else {
+                    chunks.map<List<String>, Op<Boolean>> { PlaybackHistoryTable.ratingKey inList it }.reduce { acc, next -> acc or next }
+                }
+        }
         filter.librarySectionKeys?.let { predicates += HistoryMediaDimTable.librarySectionKey inList it }
         filter.mediaTypes?.let { predicates += HistoryMediaDimTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }

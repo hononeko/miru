@@ -27,6 +27,13 @@ data class ResolvedActiveBundle(
         get() = activeSections.map { it.serverId to it.sectionKey }.toSet()
 }
 
+data class LibrarySectionPlayStats(
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+    val lastPlayedAtMs: Long? = null,
+    val lastPlayedTitle: String? = null,
+)
+
 data class LibraryBundleSummaryResult(
     val id: String,
     val name: String,
@@ -40,12 +47,14 @@ data class LibraryBundleSummaryResult(
     val lastSyncedAtMs: Long? = null,
     val unsyncedMemberCount: Int = 0,
     val unmatchedItemCount: Int = 0,
+    val playStats: LibrarySectionPlayStats? = null,
 )
 
 data class LibraryListWithBundlesResult(
     val sections: List<LibrarySectionRecord>,
     val bundles: List<LibraryBundleSummaryResult>,
     val bundleIdBySection: Map<Pair<String, String>, String>,
+    val playStatsBySection: Map<Pair<String, String>, LibrarySectionPlayStats> = emptyMap(),
 )
 
 data class BundleHygieneSummaryResult(

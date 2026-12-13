@@ -23,6 +23,7 @@ data class HistoryItemDto(
     /** True when the user no longer has access to the server; their page is hidden, so the UI shows no link. */
     val userDeactivated: Boolean = false,
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -74,6 +75,7 @@ data class HistoryFilterOptionsResponse(
 @Serializable
 data class HistoryMediaDto(
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -630,6 +632,7 @@ fun PlaybackHistoryRecord.toHistoryItemDto(
     user: UserRecord?,
     server: MediaServerRecord? = null,
     mediaAvailable: Boolean? = null,
+    grandparentRatingKey: String? = null,
 ): HistoryItemDto =
     HistoryItemDto(
         id = id,
@@ -641,6 +644,7 @@ fun PlaybackHistoryRecord.toHistoryItemDto(
         displayName = user?.shownName,
         userDeactivated = user?.isDeactivated == true,
         ratingKey = media.ratingKey,
+        grandparentRatingKey = grandparentRatingKey,
         mediaType = media.mediaType,
         title = media.title,
         parentTitle = media.parentTitle,
@@ -681,6 +685,7 @@ fun PlaybackHistoryRecord.toHistoryDetailResponse(
     user: UserRecord?,
     server: MediaServerRecord? = null,
     mediaAvailable: Boolean? = null,
+    grandparentRatingKey: String? = null,
 ): HistoryDetailResponse =
     HistoryDetailResponse(
         id = id,
@@ -695,6 +700,7 @@ fun PlaybackHistoryRecord.toHistoryDetailResponse(
         media =
             HistoryMediaDto(
                 ratingKey = media.ratingKey,
+                grandparentRatingKey = grandparentRatingKey,
                 mediaType = media.mediaType,
                 title = media.title,
                 parentTitle = media.parentTitle,

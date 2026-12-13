@@ -1417,4 +1417,19 @@ class PlexMediaServerAdapterTest :
             sessions.single().technical.container shouldBe "flac"
             requests.map { it.url.encodedPath } shouldBe listOf("/status/sessions")
         }
+
+        test("fetchMediaChildren fails fast when Plex totalSize exceeds safety cap") {
+            var requestCount = 0
+            val (adapter, _) =
+                adapterWithMock { _ ->
+                    requestCount++
+                    val tooMany = PlexMediaServerAdapter.MAX_MEDIA_CHILDREN + 1
+                    respondJson(
+                        """{"MediaContainer": {"size": 0, "totalSize": $tooMany, "Metadata": []}}""",
+                    )
+                }
+
+            adapter.fetchMediaChildren("lib-huge", allLeaves = true).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            requestCount shouldBe 1
+        }
     })

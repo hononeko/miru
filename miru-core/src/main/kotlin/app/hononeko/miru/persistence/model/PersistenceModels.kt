@@ -584,6 +584,32 @@ data class MediaPlaySummaryWithRecent(
     }
 }
 
+data class MediaWatchWindowStatRecord(
+    val days: Int,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+)
+
+data class MediaUserWatchStatRecord(
+    val userId: String,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+    val lastWatchedAtMs: Long,
+)
+
+data class MediaItemDetailedStatsRecord(
+    val windows: List<MediaWatchWindowStatRecord>,
+    val users: List<MediaUserWatchStatRecord>,
+) {
+    companion object {
+        fun empty(windowDays: List<Int>): MediaItemDetailedStatsRecord =
+            MediaItemDetailedStatsRecord(
+                windows = windowDays.map { MediaWatchWindowStatRecord(days = it, totalPlays = 0L, totalWatchDurationSec = 0L) },
+                users = emptyList(),
+            )
+    }
+}
+
 data class PlaybackHistoryStatsRow(
     val userId: String,
     val mediaType: String,
@@ -964,4 +990,22 @@ data class LibraryBundleOverlapPairRecord(
     val sharedEntityCount: Int,
     val totalEntitiesA: Int,
     val totalEntitiesB: Int,
+)
+
+data class CanonicalMediaGuidTargetRecord(
+    val serverId: String,
+    val ratingKey: String,
+    val sectionKey: String?,
+    val isLive: Boolean,
+    val thumbPath: String?,
+)
+
+data class CanonicalMediaGuidMatchRecord(
+    val entityId: Long,
+    val mediaType: String,
+    val title: String,
+    val year: Int?,
+    val isAvailable: Boolean,
+    val guids: List<String>,
+    val targets: List<CanonicalMediaGuidTargetRecord>,
 )

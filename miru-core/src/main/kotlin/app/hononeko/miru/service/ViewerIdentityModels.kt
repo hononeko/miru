@@ -11,6 +11,7 @@ data class LinkedUserProfileItem(
     val isAdmin: Boolean,
     val avatarUrl: String? = null,
     val lastSeenAtMs: Long? = null,
+    val sharedLibraries: List<String>? = null,
 )
 
 data class UserSummaryItem(
@@ -30,5 +31,6 @@ data class UserSummaryItem(
     val lastSeenAtMs: Long? = null,
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
+    val sharedLibraries: List<String>? = null,
     val linkedProfiles: List<LinkedUserProfileItem> = emptyList(),
 )

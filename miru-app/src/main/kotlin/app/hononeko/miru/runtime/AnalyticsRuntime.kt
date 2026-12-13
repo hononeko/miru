@@ -1,5 +1,6 @@
 package app.hononeko.miru.runtime
 
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetryListener
 import app.hononeko.miru.analytics.cache.AnalyticsReadBulkhead
@@ -120,6 +121,7 @@ internal fun createAnalyticsRuntime(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
     statsCache: StatsResultCache,
+    adapterResolverProvider: () -> ServerAdapterResolver? = { null },
 ): AnalyticsRuntime {
     val readBulkhead = statsCache.readBulkhead ?: createAnalyticsReadBulkhead(appConfig)
     val analyticsTelemetry =
@@ -165,6 +167,7 @@ internal fun createAnalyticsRuntime(
             identityCache = persistenceRuntime.identityCache,
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,
+            adapterResolverProvider = adapterResolverProvider,
         )
     return AnalyticsRuntime(
         statsCache = statsCache,

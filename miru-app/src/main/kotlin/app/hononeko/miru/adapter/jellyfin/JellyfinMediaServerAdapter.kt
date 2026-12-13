@@ -407,6 +407,65 @@ class JellyfinMediaServerAdapter(
             )
         }
 
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        either {
+            validateId(ratingKey, "ratingKey").bind()
+            val normalizedKey = ratingKey.trim()
+            val children = linkedMapOf<String, MediaItemDetails>()
+            var offset = 0
+            var pageCount = 0
+            do {
+                pageCount++
+                ensure(pageCount <= MAX_MEDIA_CHILDREN_PAGES) {
+                    tooManyMediaChildrenError()
+                }
+                val response =
+                    executeJsonGet<JellyfinItemsQueryResponse>(
+                        url = "$baseUrl/Items",
+                        operation = "fetch media children",
+                        notFoundResource = "Media",
+                        notFoundId = normalizedKey,
+                    ) {
+                        parameter("ParentId", normalizedKey)
+                        parameter("Recursive", allLeaves)
+                        parameter("StartIndex", offset)
+                        parameter("Limit", MEDIA_CHILDREN_PAGE_SIZE)
+                        parameter("Fields", ITEM_QUERY_FIELDS)
+                        parameter("SortBy", "ParentIndexNumber,IndexNumber,SortName")
+                        parameter("SortOrder", "Ascending")
+                        if (allLeaves) {
+                            parameter("IncludeItemTypes", "Movie,Episode,Audio,Video")
+                        }
+                    }.bind()
+                val page = response.items.orEmpty()
+                val total = response.totalRecordCount
+                ensure(total == null || total <= MAX_MEDIA_CHILDREN) {
+                    tooManyMediaChildrenError()
+                }
+                ensure(page.isNotEmpty() || (total ?: offset) <= offset) {
+                    MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin returned an incomplete media hierarchy")
+                }
+                for (entry in page) {
+                    val key =
+                        entry.id?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: raise(MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin returned a media child without an id"))
+                    ensure(key !in children) {
+                        MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin repeated a child while paging the media hierarchy")
+                    }
+                    ensure(children.size < MAX_MEDIA_CHILDREN) {
+                        tooManyMediaChildrenError()
+                    }
+                    children[key] = JellyfinMapper.mapMediaItemDetails(item = entry)
+                }
+                offset += page.size
+                val hasMore = if (total == null) page.size >= MEDIA_CHILDREN_PAGE_SIZE else offset < total
+            } while (hasMore)
+            children.values.toList()
+        }
+
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
         either {
             validateId(ratingKey, "ratingKey").bind()
@@ -871,9 +930,18 @@ class JellyfinMediaServerAdapter(
         private const val ASCII_DEL = 0x7F
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500
+        private const val MEDIA_CHILDREN_PAGE_SIZE = 200
+        internal const val MAX_MEDIA_CHILDREN = 5_000
+        private const val MAX_MEDIA_CHILDREN_PAGES = 30
         private const val MIXED_TITLE_ITEM_TYPES = "Movie,Series"
         private val ID_REGEX = Regex("^[A-Za-z0-9_-]+$")
         private val SAFE_IMAGE_PATH_REGEX =
             Regex("^/(?:Items|Users)/[A-Za-z0-9_-]+/Images/[A-Za-z0-9_-]+(?:/[0-9]+)?$")
+
+        private fun tooManyMediaChildrenError(): MiruError.ValidationError =
+            MiruError.ValidationError(
+                message = "Media item exceeds maximum supported children ($MAX_MEDIA_CHILDREN)",
+                fieldErrors = mapOf("ratingKey" to "container has more than $MAX_MEDIA_CHILDREN child items"),
+            )
     }
 }

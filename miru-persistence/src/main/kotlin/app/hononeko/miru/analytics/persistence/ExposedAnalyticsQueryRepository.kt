@@ -44,6 +44,11 @@ import app.hononeko.miru.persistence.model.TopMediaRankingStrategy
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TopStatRow
+import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsPageRecord
+import app.hononeko.miru.persistence.model.TopStatsQuery
+import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
@@ -834,6 +839,206 @@ class ExposedAnalyticsQueryRepository(
             }
         }
     }
+
+    override suspend fun queryTopStats(
+        query: TopStatsQuery,
+    ): Either<MiruError.PersistenceError, TopStatsPageRecord> {
+        if (query.userIds?.isEmpty() == true) {
+            return Either.Right(TopStatsPageRecord.EMPTY)
+        }
+        val safeLimit = query.limit.coerceAtLeast(0)
+        val safeOffset = query.offset.coerceAtLeast(0)
+        val spec = buildTopStatsSqlSpec(query)
+
+        return readDatabase.exposedReadQuery("analytics_query_top_stats") {
+            val jdbc = connection.connection as Connection
+            val totalCount =
+                jdbc.prepareStatement(spec.countSql).use { stmt ->
+                    bindParams(stmt, spec.baseParams, startIndex = 1)
+                    stmt.executeQuery().use { rs -> if (rs.next()) rs.getLong(1) else 0L }
+                }
+            if (totalCount == 0L || safeLimit == 0 || safeOffset.toLong() >= totalCount) {
+                return@exposedReadQuery TopStatsPageRecord(items = emptyList(), totalCount = totalCount)
+            }
+
+            val pageParams =
+                ArrayList<Any>(spec.baseParams.size + 2).apply {
+                    addAll(spec.baseParams)
+                    add(safeLimit)
+                    add(safeOffset)
+                }
+            val items = ArrayList<TopStatRow>(safeLimit.coerceAtMost(256))
+            jdbc.prepareStatement(spec.pageSql).use { stmt ->
+                bindParams(stmt, pageParams, startIndex = 1)
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        items += rs.toTopStatRow(query)
+                    }
+                }
+            }
+            TopStatsPageRecord(items = items, totalCount = totalCount)
+        }
+    }
+}
+
+private data class TopStatsSqlSpec(
+    val countSql: String,
+    val pageSql: String,
+    val baseParams: List<Any>,
+)
+
+private fun buildTopStatsSqlSpec(query: TopStatsQuery): TopStatsSqlSpec {
+    val clauses = mutableListOf<String>()
+    val baseParams = mutableListOf<Any>()
+    appendHistoryScopeClauses(
+        clauses = clauses,
+        params = baseParams,
+        scope = StatsQueryScope(query.serverId, query.userIds, query.fromMs, query.toMs),
+        prefix = SqlColumnPrefix.PH,
+    )
+    query.librarySectionKey?.let { sectionKey ->
+        clauses += "m.library_section_key = ?"
+        baseParams += sectionKey
+    }
+    when (query.entity) {
+        TopStatsEntity.MOVIES -> clauses += "LOWER(m.media_type) = 'movie'"
+        TopStatsEntity.SHOWS -> clauses += "LOWER(m.media_type) = 'episode'"
+        TopStatsEntity.ARTISTS -> clauses += "LOWER(m.media_type) = 'track'"
+        TopStatsEntity.USERS -> Unit
+    }
+    val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+    val groupKeyExpr = topStatsGroupKeyExpr(query.entity, query.serverId)
+    val displayTitleExpr = topStatsDisplayTitleExpr(query.entity)
+    val (orderByInner, orderByOuter) = topStatsOrderByClauses(query.sortBy)
+
+    val countSql =
+        """
+        SELECT COUNT(DISTINCT $groupKeyExpr)
+        FROM playback_history ph
+        JOIN history_media_dim m ON m.id = ph.media_dim_id
+        LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
+        $whereSql
+        """.trimIndent()
+    val pageSql =
+        """
+        WITH filtered AS (
+            SELECT
+                $groupKeyExpr AS group_key,
+                $displayTitleExpr AS display_title,
+                m.rating_key,
+                m.year,
+                ph.server_id,
+                m.library_section_key,
+                m.thumb_path,
+                ph.user_id,
+                COALESCE(link.account_id, ph.user_id) AS canonical_viewer_id,
+                ph.watched_duration_sec,
+                ph.stopped_at_ms,
+                ph.id
+            FROM playback_history ph
+            JOIN history_media_dim m ON m.id = ph.media_dim_id
+            LEFT JOIN auth_account_media_users link ON link.media_user_id = ph.user_id
+            $whereSql
+        ),
+        agg AS (
+            SELECT
+                group_key,
+                COUNT(*) AS play_count,
+                COALESCE(SUM(watched_duration_sec), 0) AS watch_sec,
+                COUNT(DISTINCT canonical_viewer_id) AS unique_viewers,
+                MAX(stopped_at_ms) AS last_watched_at_ms
+            FROM filtered
+            GROUP BY group_key
+        ),
+        ranked AS (
+            SELECT group_key, play_count, watch_sec, unique_viewers, last_watched_at_ms
+            FROM agg
+            ORDER BY $orderByInner
+            LIMIT ? OFFSET ?
+        ),
+        latest AS (
+            SELECT
+                f.group_key,
+                f.display_title,
+                f.rating_key,
+                f.year,
+                f.server_id,
+                f.library_section_key,
+                f.thumb_path,
+                f.user_id,
+                ROW_NUMBER() OVER (PARTITION BY f.group_key ORDER BY f.stopped_at_ms DESC, f.id DESC) AS rn
+            FROM filtered f
+            JOIN ranked r ON r.group_key = f.group_key
+        )
+        SELECT
+            r.group_key,
+            l.display_title,
+            l.rating_key,
+            l.year,
+            l.server_id,
+            l.library_section_key,
+            l.thumb_path,
+            l.user_id,
+            r.play_count,
+            r.watch_sec,
+            r.unique_viewers,
+            r.last_watched_at_ms
+        FROM ranked r
+        JOIN latest l ON l.group_key = r.group_key AND l.rn = 1
+        ORDER BY $orderByOuter
+        """.trimIndent()
+    return TopStatsSqlSpec(countSql = countSql, pageSql = pageSql, baseParams = baseParams)
+}
+
+private fun topStatsGroupKeyExpr(
+    entity: TopStatsEntity,
+    serverId: String?,
+): String =
+    when (entity) {
+        TopStatsEntity.MOVIES -> "LOWER(TRIM(m.title)) || '|' || COALESCE(CAST(m.year AS TEXT), '')"
+        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS ->
+            "LOWER(COALESCE(NULLIF(TRIM(m.grandparent_title), ''), TRIM(m.title)))"
+        TopStatsEntity.USERS ->
+            if (serverId == null) "COALESCE(link.account_id, ph.user_id)" else "ph.user_id"
+    }
+
+private fun topStatsDisplayTitleExpr(entity: TopStatsEntity): String =
+    when (entity) {
+        TopStatsEntity.MOVIES -> "m.title"
+        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS ->
+            "COALESCE(NULLIF(TRIM(m.grandparent_title), ''), m.title)"
+        TopStatsEntity.USERS -> "ph.user_id"
+    }
+
+private fun topStatsOrderByClauses(sortBy: TopStatsSortBy): Pair<String, String> =
+    when (sortBy) {
+        TopStatsSortBy.PLAYS ->
+            "play_count DESC, watch_sec DESC, last_watched_at_ms DESC, group_key ASC" to
+                "r.play_count DESC, r.watch_sec DESC, r.last_watched_at_ms DESC, r.group_key ASC"
+        TopStatsSortBy.DURATION ->
+            "watch_sec DESC, play_count DESC, last_watched_at_ms DESC, group_key ASC" to
+                "r.watch_sec DESC, r.play_count DESC, r.last_watched_at_ms DESC, r.group_key ASC"
+        TopStatsSortBy.UNIQUE_VIEWERS ->
+            "unique_viewers DESC, play_count DESC, watch_sec DESC, last_watched_at_ms DESC, group_key ASC" to
+                "r.unique_viewers DESC, r.play_count DESC, r.watch_sec DESC, r.last_watched_at_ms DESC, r.group_key ASC"
+    }
+
+private fun ResultSet.toTopStatRow(query: TopStatsQuery): TopStatRow {
+    val isUsers = query.entity == TopStatsEntity.USERS
+    return TopStatRow(
+        key = getString(1),
+        title = getString(2),
+        ratingKey = if (isUsers) null else getString(3),
+        year = if (query.entity == TopStatsEntity.MOVIES) getNullableInt(4) else null,
+        serverId = if (isUsers && query.serverId == null) null else getString(5),
+        librarySectionKey = if (isUsers) null else getString(6),
+        thumbPath = if (isUsers) null else getString(7),
+        userId = if (isUsers) getString(8) else null,
+        playCount = getLong(9),
+        watchDurationSec = getLong(10),
+        uniqueViewers = if (query.includeUniqueViewers && !isUsers) getInt(11) else null,
+        lastWatchedAtMs = getLong(12),
+    )
 }
 
 internal fun buildStatsCondition(

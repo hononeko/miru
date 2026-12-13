@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.auth.MiruPrincipal
@@ -20,6 +21,7 @@ import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.ViewerIdentityResolver.withShownName
+import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -28,6 +30,9 @@ import java.time.OffsetDateTime
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 100
 private const val MAX_MULTI_FILTER_VALUES = 50
+private const val MAX_LIVE_PARENT_FILTER_VALUES = 5
+private const val MAX_EXPANDED_RATING_KEYS = 5_000
+private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
 private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "audio_transcode", "transcode")
 
@@ -35,6 +40,7 @@ data class HistoryQueryParams(
     val serverId: String? = null,
     val userId: String? = null,
     val userIds: List<String> = emptyList(),
+    val externalUserId: String? = null,
     val mediaType: String? = null,
     val mediaTypes: List<String> = emptyList(),
     val libraryId: String? = null,
@@ -43,6 +49,12 @@ data class HistoryQueryParams(
     val from: String? = null,
     val to: String? = null,
     val q: String? = null,
+    val ratingKey: String? = null,
+    val ratingKeys: List<String> = emptyList(),
+    val parentRatingKey: String? = null,
+    val parentRatingKeys: List<String> = emptyList(),
+    val grandparentRatingKey: String? = null,
+    val grandparentRatingKeys: List<String> = emptyList(),
     val transcodeCause: String? = null,
     val transcodeCauses: List<String> = emptyList(),
     val player: String? = null,
@@ -60,15 +72,31 @@ data class HistoryQueryParams(
     val includeTotalRaw: String? = null,
 )
 
+private data class ParsedHistoryMultiFilters(
+    val userIds: Set<String>,
+    val mediaTypes: Set<String>,
+    val decisions: Set<String>,
+    val transcodeCauses: Set<String>,
+    val players: Set<String>,
+    val platforms: Set<String>,
+    val ratingKeys: Set<String>,
+    val parentRatingKeys: Set<String>,
+    val grandparentRatingKeys: Set<String>,
+)
+
 private data class ValidatedHistoryQuery(
     val serverId: String?,
     val userIds: Set<String>,
+    val externalUserId: String?,
     val mediaTypes: Set<String>,
     val librarySectionKey: String?,
     val streamDecisions: Set<String>,
     val fromMs: Long?,
     val toMs: Long?,
     val q: String?,
+    val ratingKeys: Set<String>,
+    val parentRatingKeys: Set<String>,
+    val grandparentRatingKeys: Set<String>,
     val transcodeCauses: Set<String>,
     val players: Set<String>,
     val platforms: Set<String>,
@@ -81,7 +109,7 @@ private data class ValidatedHistoryQuery(
     val includeTotal: Boolean,
 )
 
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class HistoryQueryService(
     private val historyReadRepository: HistoryReadRepository,
     private val analyticsQueryRepository: AnalyticsQueryRepository,
@@ -92,6 +120,7 @@ class HistoryQueryService(
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     private val identityCache: MediaUserIdentityCache? = null,
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = null,
+    private val adapterResolverProvider: () -> ServerAdapterResolver? = { null },
 ) {
     suspend fun queryHistory(
         principal: MiruPrincipal,
@@ -109,28 +138,32 @@ class HistoryQueryService(
     ): Either<MiruError, HistoryListResult> =
         either {
             val validated = validateHistoryQuery(params).bind()
+            val resolvedServerId = mediaServerRepository.resolveOptionalServerId(validated.serverId).bind()
             for (requestedUserId in validated.userIds) {
                 ViewerIdentityResolver.requireTargetViewerAccess(principal, requestedUserId).bind()
+            }
+            val scopedUserIds = resolveScopedUserIdsForHistory(principal, validated, resolvedServerId).bind()
+            if (scopedUserIds != null && scopedUserIds.isEmpty()) {
+                return@either emptyHistoryResult(validated)
+            }
+            val needsServerChildLookup =
+                resolvedServerId != null && (validated.parentRatingKeys.isNotEmpty() || validated.grandparentRatingKeys.isNotEmpty())
+            if (needsServerChildLookup && !hasLinkedUserOnServer(principal, resolvedServerId).bind()) {
+                return@either emptyHistoryResult(validated)
+            }
+            val effectiveRatingKeys = resolveEffectiveRatingKeys(validated, resolvedServerId).bind()
+            if (effectiveRatingKeys != null && effectiveRatingKeys.isEmpty()) {
+                return@either emptyHistoryResult(validated)
             }
 
             transactionRunner
                 .withReadTransaction("history_query") {
-                    val scopedUserIds =
-                        if (validated.userIds.isNotEmpty()) {
-                            ViewerIdentityResolver
-                                .resolveScopedFilterUserIdsBatch(authAccountRepository, validated.userIds)
-                                .bind()
-                        } else if (!principal.isAdmin()) {
-                            principal.linkedMediaUserIds
-                        } else {
-                            null
-                        }
-
                     val filter =
                         HistoryFilter(
-                            serverId = validated.serverId,
+                            serverId = resolvedServerId,
                             userId = null,
                             userIds = scopedUserIds,
+                            ratingKeys = effectiveRatingKeys,
                             mediaTypes = validated.mediaTypes.takeIf { it.isNotEmpty() },
                             librarySectionKey = validated.librarySectionKey,
                             streamDecisions = validated.streamDecisions.takeIf { it.isNotEmpty() },
@@ -155,6 +188,10 @@ class HistoryQueryService(
                         resolveMediaAvailability(
                             resultPage.items.mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
                         )
+                    val grandparentKeys =
+                        resolveGrandparentKeys(
+                            resultPage.items.mapTo(HashSet(resultPage.items.size)) { it.serverId to it.media.ratingKey },
+                        )
 
                     val totalCount = if (validated.includeTotal) resultPage.totalCount else null
                     val totalPages =
@@ -174,6 +211,7 @@ class HistoryQueryService(
                                     user = usersById[item.userId],
                                     server = serversById[item.serverId],
                                     mediaAvailable = mediaAvailability[item.serverId to item.media.ratingKey],
+                                    grandparentRatingKey = grandparentKeys[item.serverId to item.media.ratingKey],
                                 )
                             },
                         page = validated.page,
@@ -190,7 +228,7 @@ class HistoryQueryService(
         serverId: String? = null,
     ): Either<MiruError, HistoryFilterOptionsResult> =
         either {
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
             if (scopedUserIds != null && scopedUserIds.isEmpty()) {
                 return@either HistoryFilterOptionsResult(players = emptyList(), platforms = emptyList())
@@ -250,7 +288,17 @@ class HistoryQueryService(
                         resolveMediaAvailability(setOf(record.serverId to record.media.ratingKey))[
                             record.serverId to record.media.ratingKey,
                         ]
-                    HistoryDetailResult(record = record, user = user, server = server, mediaAvailable = mediaAvailable)
+                    val grandparentRatingKey =
+                        resolveGrandparentKeys(setOf(record.serverId to record.media.ratingKey))[
+                            record.serverId to record.media.ratingKey,
+                        ]
+                    HistoryDetailResult(
+                        record = record,
+                        user = user,
+                        server = server,
+                        mediaAvailable = mediaAvailable,
+                        grandparentRatingKey = grandparentRatingKey,
+                    )
                 }.bind()
         }
 
@@ -267,6 +315,145 @@ class HistoryQueryService(
         if (keys.isEmpty()) return emptyMap()
         return libraryRepository?.findMediaAvailability(keys)?.getOrNull().orEmpty()
     }
+
+    private suspend fun resolveGrandparentKeys(
+        keys: Set<Pair<String, String>>,
+    ): Map<Pair<String, String>, String> {
+        if (keys.isEmpty()) return emptyMap()
+        return libraryRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
+    }
+
+    private suspend fun resolveEffectiveRatingKeys(
+        validated: ValidatedHistoryQuery,
+        resolvedServerId: String?,
+    ): Either<MiruError, Set<String>?> =
+        either {
+            val candidateSets = mutableListOf<Set<String>>()
+            if (validated.ratingKeys.isNotEmpty()) {
+                candidateSets += validated.ratingKeys
+            }
+            if (validated.grandparentRatingKeys.isNotEmpty()) {
+                val matched = linkedSetOf<String>()
+                matched += validated.grandparentRatingKeys
+                val dbLeaves =
+                    libraryRepository
+                        ?.findLeafRatingKeysByGrandparentKeys(
+                            serverId = resolvedServerId,
+                            grandparentRatingKeys = validated.grandparentRatingKeys,
+                        )?.bind()
+                        .orEmpty()
+                matched += dbLeaves
+                if (dbLeaves.isEmpty() && resolvedServerId != null) {
+                    val resolver = adapterResolverProvider()
+                    if (resolver != null && resolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) {
+                        val adapter = resolver.adapterForServer(resolvedServerId)
+                        if (adapter != null) {
+                            for (gpKey in validated.grandparentRatingKeys.take(MAX_LIVE_PARENT_FILTER_VALUES)) {
+                                when (val children = adapter.fetchMediaChildren(gpKey, allLeaves = true)) {
+                                    is Either.Right -> matched += children.value.map { it.ratingKey }
+                                    is Either.Left -> Unit
+                                }
+                                if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
+                            }
+                        }
+                    }
+                }
+                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
+            }
+            if (validated.parentRatingKeys.isNotEmpty()) {
+                val targetServerId =
+                    resolvedServerId
+                        ?: raise(
+                            MiruError.ValidationError(
+                                "Invalid history query parameters",
+                                mapOf("serverId" to "Must be provided when filtering by parentRatingKey"),
+                            ),
+                        )
+                val resolver =
+                    adapterResolverProvider()
+                        ?: raise(MiruError.Conflict("Media server adapter is unavailable for parentRatingKey filtering"))
+                if (!resolver.capabilitiesForServer(targetServerId).supportsMediaChildren) {
+                    raise(MiruError.Conflict("Media server does not support listing media children"))
+                }
+                val adapter =
+                    resolver.adapterForServer(targetServerId)
+                        ?: raise(MiruError.NotFound(resource = "Media server", id = targetServerId))
+                val matched = linkedSetOf<String>()
+                matched += validated.parentRatingKeys
+                for (parentKey in validated.parentRatingKeys) {
+                    when (val children = adapter.fetchMediaChildren(parentKey, allLeaves = false)) {
+                        is Either.Right -> matched += children.value.map { it.ratingKey }
+                        is Either.Left -> {
+                            if (children.value !is MiruError.NotFound) {
+                                raise(children.value)
+                            }
+                        }
+                    }
+                    if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
+                }
+                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
+            }
+            if (candidateSets.isEmpty()) {
+                return@either null
+            }
+            candidateSets.reduce { acc, next -> acc.intersect(next) }
+        }
+
+    private suspend fun hasLinkedUserOnServer(
+        principal: MiruPrincipal,
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        if (principal.isAdmin()) return Either.Right(true)
+        if (principal.linkedMediaUserIds.isEmpty()) return Either.Right(false)
+        return userRepository
+            .findByIds(principal.linkedMediaUserIds)
+            .map { users -> users.any { !it.isDeactivated && it.serverId == serverId } }
+    }
+
+    private fun emptyHistoryResult(validated: ValidatedHistoryQuery): HistoryListResult =
+        HistoryListResult(
+            items = emptyList(),
+            page = validated.page,
+            pageSize = validated.pageSize,
+            totalCount = if (validated.includeTotal) 0L else null,
+            totalPages = if (validated.includeTotal) 0 else null,
+            nextCursor = null,
+        )
+
+    private suspend fun resolveScopedUserIdsForHistory(
+        principal: MiruPrincipal,
+        validated: ValidatedHistoryQuery,
+        resolvedServerId: String?,
+    ): Either<MiruError, Set<String>?> =
+        either {
+            val baseScopedUserIds =
+                if (validated.userIds.isNotEmpty()) {
+                    ViewerIdentityResolver
+                        .resolveScopedFilterUserIdsBatch(authAccountRepository, validated.userIds)
+                        .bind()
+                } else if (!principal.isAdmin()) {
+                    principal.linkedMediaUserIds
+                } else {
+                    null
+                }
+            val externalUserId = validated.externalUserId ?: return@either baseScopedUserIds
+            val targetServerId =
+                resolvedServerId
+                    ?: raise(
+                        MiruError.ValidationError(
+                            "Invalid history query parameters",
+                            mapOf("serverId" to "Must be provided when filtering by externalUserId"),
+                        ),
+                    )
+            val matchedUser = userRepository.findByExternalId(targetServerId, externalUserId).bind()
+            if (!principal.isAdmin() && (matchedUser == null || matchedUser.id !in principal.linkedMediaUserIds)) {
+                raise(MiruError.Forbidden("Access to media user '$externalUserId' is forbidden"))
+            }
+            if (matchedUser == null) {
+                return@either emptySet()
+            }
+            if (baseScopedUserIds != null) baseScopedUserIds.intersect(setOf(matchedUser.id)) else setOf(matchedUser.id)
+        }
 
     private suspend fun resolveUsers(userIds: List<String>): Either<MiruError, Map<String, UserRecord>> =
         either {
@@ -302,55 +489,7 @@ class HistoryQueryService(
                 fieldErrors["pageSize"] = "Must be between 1 and $MAX_PAGE_SIZE"
             }
 
-            val userIds =
-                parseMultiStringFilter(
-                    single = params.userId,
-                    many = params.userIds,
-                    field = "userId",
-                    caseInsensitiveDedupe = false,
-                    fieldErrors = fieldErrors,
-                )
-            val mediaTypes =
-                parseMultiEnumFilter(
-                    single = params.mediaType,
-                    many = params.mediaTypes,
-                    field = "mediaType",
-                    allowedValues = VALID_MEDIA_TYPES,
-                    fieldErrors = fieldErrors,
-                )
-            val decisions =
-                parseMultiEnumFilter(
-                    single = params.decision,
-                    many = params.decisions,
-                    field = "decision",
-                    allowedValues = VALID_DECISIONS,
-                    fieldErrors = fieldErrors,
-                )
-            val transcodeCauses =
-                parseMultiEnumFilter(
-                    single = params.transcodeCause,
-                    many = params.transcodeCauses,
-                    field = "transcodeCause",
-                    allowedValues = TranscodeCause.validCodes,
-                    fieldErrors = fieldErrors,
-                )
-            val players =
-                parseMultiStringFilter(
-                    single = params.player,
-                    many = params.players,
-                    field = "player",
-                    caseInsensitiveDedupe = true,
-                    fieldErrors = fieldErrors,
-                )
-            val platforms =
-                parseMultiStringFilter(
-                    single = params.platform,
-                    many = params.platforms,
-                    field = "platform",
-                    caseInsensitiveDedupe = true,
-                    fieldErrors = fieldErrors,
-                )
-
+            val mediaFilters = parseHistoryMultiFilters(params, fieldErrors)
             val fromMs = parseInstantMs(params.from, "from", fieldErrors)
             val toMs = parseInstantMs(params.to, "to", fieldErrors)
             if (fromMs != null && toMs != null && fromMs > toMs) {
@@ -389,23 +528,35 @@ class HistoryQueryService(
             }
 
             val includeTotal = parseIncludeTotal(params.includeTotalRaw, params.includeTotal, fieldErrors)
+            val normalizedServerId = normalizeOptionalId(params.serverId)
+            val normalizedExternalUserId = normalizeOptionalId(params.externalUserId)
+            if (normalizedExternalUserId != null && normalizedServerId == null) {
+                fieldErrors["serverId"] = "Must be provided when filtering by externalUserId"
+            }
+            if (mediaFilters.parentRatingKeys.isNotEmpty() && normalizedServerId == null && "serverId" !in fieldErrors) {
+                fieldErrors["serverId"] = "Must be provided when filtering by parentRatingKey"
+            }
 
             ensure(fieldErrors.isEmpty()) {
                 MiruError.ValidationError("Invalid history query parameters", fieldErrors)
             }
 
             ValidatedHistoryQuery(
-                serverId = normalizeOptionalId(params.serverId),
-                userIds = userIds,
-                mediaTypes = mediaTypes,
+                serverId = normalizedServerId,
+                userIds = mediaFilters.userIds,
+                externalUserId = normalizedExternalUserId,
+                mediaTypes = mediaFilters.mediaTypes,
                 librarySectionKey = params.libraryId?.trim()?.takeIf { it.isNotEmpty() },
-                streamDecisions = decisions,
+                streamDecisions = mediaFilters.decisions,
                 fromMs = fromMs,
                 toMs = toMs,
                 q = params.q?.trim()?.takeIf { it.isNotEmpty() },
-                transcodeCauses = transcodeCauses,
-                players = players,
-                platforms = platforms,
+                ratingKeys = mediaFilters.ratingKeys,
+                parentRatingKeys = mediaFilters.parentRatingKeys,
+                grandparentRatingKeys = mediaFilters.grandparentRatingKeys,
+                transcodeCauses = mediaFilters.transcodeCauses,
+                players = mediaFilters.players,
+                platforms = mediaFilters.platforms,
                 sortBy = sortBy,
                 sortDir = sortDir,
                 page = if (cursor != null) 1 else page,
@@ -415,6 +566,62 @@ class HistoryQueryService(
                 includeTotal = includeTotal,
             )
         }
+
+    private fun parseHistoryMultiFilters(
+        params: HistoryQueryParams,
+        fieldErrors: MutableMap<String, String>,
+    ): ParsedHistoryMultiFilters =
+        ParsedHistoryMultiFilters(
+            userIds = parseMultiStringFilter(params.userId, params.userIds, "userId", false, fieldErrors),
+            mediaTypes = parseMultiEnumFilter(params.mediaType, params.mediaTypes, "mediaType", VALID_MEDIA_TYPES, fieldErrors),
+            decisions = parseMultiEnumFilter(params.decision, params.decisions, "decision", VALID_DECISIONS, fieldErrors),
+            transcodeCauses =
+                parseMultiEnumFilter(
+                    params.transcodeCause,
+                    params.transcodeCauses,
+                    "transcodeCause",
+                    TranscodeCause.validCodes,
+                    fieldErrors,
+                ),
+            players = parseMultiStringFilter(params.player, params.players, "player", true, fieldErrors),
+            platforms = parseMultiStringFilter(params.platform, params.platforms, "platform", true, fieldErrors),
+            ratingKeys = parseMultiStringFilter(params.ratingKey, params.ratingKeys, "ratingKey", false, fieldErrors),
+            parentRatingKeys =
+                parseValidatedRatingKeyFilter(
+                    single = params.parentRatingKey,
+                    many = params.parentRatingKeys,
+                    field = "parentRatingKey",
+                    maxValues = MAX_LIVE_PARENT_FILTER_VALUES,
+                    fieldErrors = fieldErrors,
+                ),
+            grandparentRatingKeys =
+                parseValidatedRatingKeyFilter(
+                    single = params.grandparentRatingKey,
+                    many = params.grandparentRatingKeys,
+                    field = "grandparentRatingKey",
+                    maxValues = MAX_MULTI_FILTER_VALUES,
+                    fieldErrors = fieldErrors,
+                ),
+        )
+
+    private fun parseValidatedRatingKeyFilter(
+        single: String?,
+        many: List<String>,
+        field: String,
+        maxValues: Int,
+        fieldErrors: MutableMap<String, String>,
+    ): Set<String> {
+        val raw = buildRawFilterValues(single, many)
+        if (raw.size > maxValues) {
+            fieldErrors[field] = "Must contain at most $maxValues values"
+            return emptySet()
+        }
+        if (raw.any { !RATING_KEY_REGEX.matches(it) }) {
+            fieldErrors[field] = "Must match ^[A-Za-z0-9_-]+$"
+            return emptySet()
+        }
+        return raw.toCollection(LinkedHashSet())
+    }
 
     private fun parseMultiEnumFilter(
         single: String?,

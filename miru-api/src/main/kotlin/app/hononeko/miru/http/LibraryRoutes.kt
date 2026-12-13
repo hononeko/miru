@@ -59,21 +59,28 @@ fun Route.libraryRoutes(
 
 private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQueryService) {
     get {
-        val serverId = call.request.queryParameters["serverId"]
+        val query = call.request.queryParameters
+        val serverId = query["serverId"]
         val result =
             either {
                 val principal = call.requireMiruPrincipal().bind()
+                val includeStats = parseOptionalBooleanParam(query, "includeStats", defaultValue = false).bind()
                 val listed =
                     libraryQueryService
-                        .listLibrariesWithBundles(principal = principal, serverId = serverId)
-                        .bind()
+                        .listLibrariesWithBundles(
+                            principal = principal,
+                            serverId = serverId,
+                            includeStats = includeStats,
+                        ).bind()
                 val serversById = libraryQueryService.loadServersById()
                 LibraryListResponse(
                     libraries =
                         listed.sections.map { section ->
+                            val sectionKeyPair = section.serverId to section.sectionKey
                             section.toResponse(
                                 server = serversById[section.serverId],
-                                bundleId = listed.bundleIdBySection[section.serverId to section.sectionKey],
+                                bundleId = listed.bundleIdBySection[sectionKeyPair],
+                                playStats = listed.playStatsBySection[sectionKeyPair],
                             )
                         },
                     bundles = listed.bundles.map { it.toResponse() },
@@ -106,7 +113,10 @@ private fun Route.registerLibraryReadRoutes(libraryQueryService: LibraryQuerySer
     }
 
     registerLibraryBundleReadRoutes(libraryQueryService)
+    registerLibrarySectionReadRoutes(libraryQueryService)
+}
 
+private fun Route.registerLibrarySectionReadRoutes(libraryQueryService: LibraryQueryService) {
     get("/{id}") {
         val sectionId = call.parameters["id"].orEmpty()
         val serverId = call.request.queryParameters["serverId"]

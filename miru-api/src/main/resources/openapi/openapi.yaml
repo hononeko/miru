@@ -3722,6 +3722,203 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/media/resolve:
+    get:
+      tags: [Media]
+      operationId: resolveMediaByExternalGuid
+      summary: Resolve a canonical external provider GUID (TMDB, TVDB, IMDb, MBID) across synced servers
+      description: >-
+        Looks up canonical media entities in Miru's Media Graph by external provider GUID
+        (canonical `tmdb://`, `tvdb://`, `imdb://`, `mbid://` or shorthand `tmdb:`, `tvdb:`,
+        `imdb:`, `mbid:`). Targets are filtered fail-closed by the caller's accessible library
+        sections for `USER` principals.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: guid
+          in: query
+          required: true
+          description: External provider GUID (e.g. `tmdb://603`, `imdb://tt0133093`, `tvdb://81189`, or shorthand `tmdb:603`)
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          description: Optional media type disambiguator when a numeric provider ID matches multiple types
+          schema:
+            type: string
+            enum: [movie, show, episode, artist, album, track]
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug to narrow resolved targets
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Matching canonical media entities and per-server targets (empty list when unmatched or hidden by RBAC)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaResolveResponse'
+        '400':
+          description: Invalid guid or mediaType parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/media/{ratingKey}/children:
+    get:
+      tags: [Media]
+      operationId: listMediaChildren
+      summary: List child items (seasons, episodes, albums, or tracks) of a media container
+      description: >-
+        Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`)
+        of a container such as a show, season, artist, or album (capped at 5,000 child items).
+        Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: ratingKey
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]+$'
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: allLeaves
+          in: query
+          required: false
+          description: When true, return all leaf items (e.g. episodes of a show) instead of direct children
+          schema:
+            type: boolean
+            default: false
+      responses:
+        '200':
+          description: Child media items
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaChildrenResponse'
+        '400':
+          description: Invalid ratingKey or allLeaves parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Media item belongs to an unshared library section
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media item or server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Media server does not support listing media children
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream media server error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/media/{ratingKey}/stats:
+    get:
+      tags: [Media]
+      operationId: getMediaWatchStats
+      summary: Retrieve multi-window watch counts and per-user playback breakdown for a media item or container
+      description: >-
+        Returns play counts and total watch duration across requested rolling day windows
+        (default `1,7,30,0`, where `0` is all time) plus a per-user watch breakdown. Works for
+        movies, episodes, tracks, and container items (shows, seasons, artists, albums) as well as
+        archived items no longer on the server. RBAC-scoped for `USER` principals.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: ratingKey
+          in: path
+          required: true
+          schema:
+            type: string
+            pattern: '^[A-Za-z0-9_-]+$'
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: days
+          in: query
+          required: false
+          description: Comma-separated rolling window lengths in days (each `0..36500`, `0` = all time, max 20 values)
+          schema:
+            type: string
+            default: '1,7,30,0'
+      responses:
+        '200':
+          description: Multi-window and per-user media watch statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/MediaStatsResponse'
+        '400':
+          description: Invalid ratingKey or days parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Media item belongs to an unshared library section
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Media item not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/media/{ratingKey}:
     get:
       tags: [Media]
@@ -3741,7 +3938,7 @@ paths:
         - name: serverId
           in: query
           required: false
-          description: Optional media server ID to target when multiple servers are configured
+          description: Optional media server UUID or persistent slug to target when multiple servers are configured
           schema:
             type: string
         - name: archived
@@ -4124,11 +4321,24 @@ paths:
         - name: serverId
           in: query
           required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: sessionKey
+          in: query
+          required: false
+          description: Optional sessionKey filter to narrow to a specific active session
+          schema:
+            type: string
+        - name: sessionId
+          in: query
+          required: false
+          description: Optional sessionId filter to narrow to a specific active session
           schema:
             type: string
       responses:
         '200':
-          description: Active streams list
+          description: Active streams list with pre-aggregated summary
           content:
             application/json:
               schema:
@@ -4146,12 +4356,12 @@ paths:
       operationId: streamEvents
       summary: Subscribe to real-time active stream Server-Sent Events (SSE)
       description: >-
-        Streams an initial `snapshot` event followed by `session_started`, `session_updated`,
-        and `session_stopped` events scoped to the authenticated principal. For admins and linked
-        viewers, `server_status` (`MediaServersResponse`) events follow on connect and whenever
-        an accessible media server's status or configuration changes. A `heartbeat` event
-        (`HeartbeatEventDto`) follows every 15 seconds, whether or not anything changed, so a client
-        can tell a quiet stream from one that has stopped arriving.
+        Streams an initial `snapshot` event (carrying both `streams` and pre-aggregated `summary`)
+        followed by `session_started`, `session_updated`, and `session_stopped` events scoped to the
+        authenticated principal. For admins and linked viewers, `server_status` (`MediaServersResponse`)
+        events follow on connect and whenever an accessible media server's status or configuration
+        changes. A `heartbeat` event (`HeartbeatEventDto`) follows every 15 seconds, whether or not
+        anything changed, so a client can tell a quiet stream from one that has stopped arriving.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -4160,6 +4370,7 @@ paths:
         - name: serverId
           in: query
           required: false
+          description: Optional media server UUID or persistent slug
           schema:
             type: string
       responses:
@@ -4281,6 +4492,13 @@ paths:
         - name: serverId
           in: query
           required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: externalUserId
+          in: query
+          required: false
+          description: Optional upstream media server user ID (e.g. Plex numeric user ID or Jellyfin user GUID) to filter matching users or linked profiles
           schema:
             type: string
         - name: merged
@@ -4453,6 +4671,7 @@ paths:
         - name: serverId
           in: query
           required: false
+          description: Optional media server UUID or persistent slug (required when filtering by `externalUserId` or `parentRatingKey`)
           schema:
             type: string
         - name: userId
@@ -4470,6 +4689,14 @@ paths:
                 maxItems: 50
                 items:
                   type: string
+        - name: externalUserId
+          in: query
+          required: false
+          description: >-
+            Upstream media server user ID (requires `serverId`). For `USER` principals, fails closed
+            with `403` when the resolved media user is not linked to the caller.
+          schema:
+            type: string
         - name: mediaType
           in: query
           required: false
@@ -4525,6 +4752,49 @@ paths:
           description: Case-insensitive title, season, or series search query
           schema:
             type: string
+        - name: ratingKey
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: Exact media item `ratingKey` filter (may be repeated up to 50 times, matched with OR)
+          schema:
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
+        - name: parentRatingKey
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: >-
+            Parent container `ratingKey` filter (e.g. season or album; requires `serverId`, resolved via
+            live media children; may be repeated up to 5 times)
+          schema:
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 5
+                items:
+                  type: string
+        - name: grandparentRatingKey
+          in: query
+          required: false
+          style: form
+          explode: true
+          description: >-
+            Grandparent container `ratingKey` filter (e.g. show or artist; resolved from synced library
+            cache with live children fallback when `serverId` is set; may be repeated up to 50 times)
+          schema:
+            oneOf:
+              - type: string
+              - type: array
+                maxItems: 50
+                items:
+                  type: string
         - name: transcodeCause
           in: query
           required: false
@@ -4727,7 +4997,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [7d, 30d, 90d, 365d, all]
+            enum: [1d, 7d, 30d, 90d, 365d, all]
             default: 30d
         - name: metric
           in: query
@@ -4769,6 +5039,118 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
         '401':
           description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/stats/top:
+    get:
+      tags: [Stats]
+      operationId: listTopStats
+      summary: Query flexible, paginated ranked playback statistics across movies, shows, artists, and users
+      description: >-
+        Returns ranked items sorted by plays, watch duration, or distinct canonical viewers
+        (`uniqueViewers`). Supports rolling `days` (`0` = all time, default `30`) or custom
+        ISO-8601 `from`/`to` windows, optional `serverId` (UUID or slug), `libraryId`, and `userId`
+        filters, and `limit` up to `10000` for collection builders. RBAC-scoped for `USER` principals.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: entity
+          in: query
+          required: true
+          description: Entity type to rank
+          schema:
+            type: string
+            enum: [movies, shows, artists, users]
+        - name: sortBy
+          in: query
+          required: false
+          description: Ranking metric (`uniqueViewers` is rejected with `400` when `entity=users`)
+          schema:
+            type: string
+            enum: [plays, duration, uniqueViewers]
+            default: plays
+        - name: days
+          in: query
+          required: false
+          description: Rolling lookback window in days (`0` = all time, default `30`; mutually exclusive with `from`/`to`)
+          schema:
+            type: integer
+            minimum: 0
+            maximum: 36500
+            default: 30
+        - name: from
+          in: query
+          required: false
+          description: Inclusive ISO-8601 start timestamp (mutually exclusive with `days`)
+          schema:
+            type: string
+            format: date-time
+        - name: to
+          in: query
+          required: false
+          description: Inclusive ISO-8601 end timestamp (mutually exclusive with `days`)
+          schema:
+            type: string
+            format: date-time
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: libraryId
+          in: query
+          required: false
+          description: Optional library section key filter
+          schema:
+            type: string
+        - name: userId
+          in: query
+          required: false
+          description: Optional canonical Miru `accountId` or media server `users.id` filter
+          schema:
+            type: string
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 10000
+            default: 10
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated ranked statistics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TopStatsResponse'
+        '400':
+          description: Invalid query parameters
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Forbidden access to target user
           content:
             application/problem+json:
               schema:
@@ -4862,7 +5244,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [7d, 30d, 90d, 365d, all]
+            enum: [1d, 7d, 30d, 90d, 365d, all]
             default: 30d
         - name: userId
           in: query
@@ -4924,7 +5306,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [7d, 30d, 90d, 365d, all]
+            enum: [1d, 7d, 30d, 90d, 365d, all]
             default: 30d
         - name: userId
           in: query
@@ -5121,7 +5503,7 @@ paths:
           required: false
           schema:
             type: string
-            enum: [7d, 30d, 90d, 365d, all]
+            enum: [1d, 7d, 30d, 90d, 365d, all]
             default: 30d
         - name: metric
           in: query
@@ -5196,8 +5578,16 @@ paths:
         - name: serverId
           in: query
           required: false
+          description: Optional media server UUID or persistent slug
           schema:
             type: string
+        - name: includeStats
+          in: query
+          required: false
+          description: When true, populate RBAC-scoped `playCount`, `totalWatchDurationSec`, and `lastPlayedAtMs` on each library section and bundle
+          schema:
+            type: boolean
+            default: false
       responses:
         '200':
           description: List of accessible library sections
@@ -7242,9 +7632,46 @@ components:
         rawKey:
           type: string
 
+    ActiveStreamsSummaryDto:
+      type: object
+      required:
+        - totalStreams
+        - directPlay
+        - directStream
+        - transcode
+        - hwTranscode
+        - totalBandwidthKbps
+        - lanBandwidthKbps
+        - wanBandwidthKbps
+      properties:
+        totalStreams:
+          type: integer
+          format: int32
+        directPlay:
+          type: integer
+          format: int32
+        directStream:
+          type: integer
+          format: int32
+        transcode:
+          type: integer
+          format: int32
+        hwTranscode:
+          type: integer
+          format: int32
+        totalBandwidthKbps:
+          type: integer
+          format: int64
+        lanBandwidthKbps:
+          type: integer
+          format: int64
+        wanBandwidthKbps:
+          type: integer
+          format: int64
+
     ActiveStreamsResponse:
       type: object
-      required: [streams, totalCount]
+      required: [streams, totalCount, summary]
       properties:
         streams:
           type: array
@@ -7253,10 +7680,13 @@ components:
         totalCount:
           type: integer
           format: int32
+        summary:
+          $ref: '#/components/schemas/ActiveStreamsSummaryDto'
         serverName:
           type: string
           nullable: true
-          description: Friendly name of the currently active media server, if configured.
+          deprecated: true
+          description: Deprecated legacy single-server name; prefer per-stream `serverName` and `GET /api/v1/servers`.
 
     ActiveStreamDto:
       type: object
@@ -7335,6 +7765,10 @@ components:
       properties:
         ratingKey:
           type: string
+        grandparentRatingKey:
+          type: string
+          nullable: true
+          description: Synced show or artist `ratingKey` when available in Miru's library cache
         mediaType:
           type: string
         title:
@@ -7546,6 +7980,12 @@ components:
           type: integer
           format: int64
           nullable: true
+        sharedLibraries:
+          type: array
+          items:
+            type: string
+          nullable: true
+          description: Section keys shared with this user on the media server (`null` when all libraries are shared or unknown/unsupported by provider)
 
     UserSummaryDto:
       type: object
@@ -7616,6 +8056,12 @@ components:
           items:
             $ref: '#/components/schemas/LinkedUserProfileDto'
           description: Per-server media user profiles represented by this summary entry
+        sharedLibraries:
+          type: array
+          items:
+            type: string
+          nullable: true
+          description: Section keys shared with this user when scoped to a single server (`null` when all libraries are shared, merged across servers, or unsupported)
 
     UserRecentPlayDto:
       type: object
@@ -7648,6 +8094,10 @@ components:
           nullable: true
         ratingKey:
           type: string
+        grandparentRatingKey:
+          type: string
+          nullable: true
+          description: Synced show or artist `ratingKey` when available in Miru's library cache
         mediaType:
           type: string
         title:
@@ -7910,6 +8360,10 @@ components:
             (`GET /api/v1/users/{id}` returns 404), so clients show the name without a link.
         ratingKey:
           type: string
+        grandparentRatingKey:
+          type: string
+          nullable: true
+          description: Synced show or artist `ratingKey` when available in Miru's library cache
         mediaType:
           type: string
         title:
@@ -8034,6 +8488,10 @@ components:
       properties:
         ratingKey:
           type: string
+        grandparentRatingKey:
+          type: string
+          nullable: true
+          description: Synced show or artist `ratingKey` when available in Miru's library cache
         mediaType:
           type: string
         title:
@@ -8449,7 +8907,7 @@ components:
       properties:
         range:
           type: string
-          enum: [7d, 30d, 90d, 365d, all]
+          enum: [1d, 7d, 30d, 90d, 365d, all]
         fromMs:
           type: integer
           format: int64
@@ -8649,7 +9107,7 @@ components:
       properties:
         range:
           type: string
-          enum: [7d, 30d, 90d, 365d, all]
+          enum: [1d, 7d, 30d, 90d, 365d, all]
         fromMs:
           type: integer
           format: int64
@@ -8827,7 +9285,7 @@ components:
       properties:
         range:
           type: string
-          enum: [7d, 30d, 90d, 365d, all]
+          enum: [1d, 7d, 30d, 90d, 365d, all]
         fromMs:
           type: integer
           format: int64
@@ -9390,7 +9848,7 @@ components:
           nullable: true
         range:
           type: string
-          enum: [7d, 30d, 90d, 365d, all]
+          enum: [1d, 7d, 30d, 90d, 365d, all]
         fromMs:
           type: integer
           format: int64
@@ -9491,6 +9949,21 @@ components:
         bundleId:
           type: string
           nullable: true
+        playCount:
+          type: integer
+          format: int64
+          nullable: true
+          description: RBAC-scoped total plays in this section (populated only when `?includeStats=true`)
+        totalWatchDurationSec:
+          type: integer
+          format: int64
+          nullable: true
+          description: RBAC-scoped total watch duration in seconds (populated only when `?includeStats=true`)
+        lastPlayedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Epoch ms of the most recent play in this section (populated only when `?includeStats=true`)
 
     LibraryListResponse:
       type: object
@@ -11013,6 +11486,10 @@ components:
         supportsDeepLinks:
           type: boolean
           description: True when the server supports item deep links constructed from externalUrl.
+        supportsMediaChildren:
+          type: boolean
+          default: true
+          description: True when the server supports listing child items via `GET /api/v1/media/{ratingKey}/children`.
         supportedMediaTypes:
           type: array
           items:
@@ -11141,6 +11618,14 @@ components:
           type: string
           nullable: true
           description: Per-server Tautulli compatibility API base path (e.g. /tautulli/plex-main) when ENABLE_TAUTULLI_COMPAT_API=true for Plex servers; null otherwise.
+        version:
+          type: string
+          nullable: true
+          description: Last observed upstream media server software version from health checks, if reported.
+        platform:
+          type: string
+          nullable: true
+          description: Last observed upstream media server OS/platform from health checks, if reported.
         capabilities:
           $ref: '#/components/schemas/MediaServerCapabilitiesDto'
         excludedLibraryCount:
@@ -11381,6 +11866,21 @@ components:
           type: integer
         unmatchedItemCount:
           type: integer
+        playCount:
+          type: integer
+          format: int64
+          nullable: true
+          description: RBAC-scoped total plays across bundle member sections (populated only when `?includeStats=true`)
+        totalWatchDurationSec:
+          type: integer
+          format: int64
+          nullable: true
+          description: RBAC-scoped total watch duration across bundle member sections (populated only when `?includeStats=true`)
+        lastPlayedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Epoch ms of the most recent play across bundle member sections (populated only when `?includeStats=true`)
 
     LibraryBundleDetailResponse:
       type: object
@@ -12891,3 +13391,315 @@ components:
           type: boolean
           nullable: true
           description: Whether this task should run automatically when the leader starts.
+
+    ResolvedMediaTargetDto:
+      type: object
+      required: [serverId, ratingKey, available]
+      properties:
+        serverId:
+          type: string
+        serverSlug:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        ratingKey:
+          type: string
+        sectionKey:
+          type: string
+          nullable: true
+        available:
+          type: boolean
+        thumbUrl:
+          type: string
+          nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+
+    ResolvedMediaEntityDto:
+      type: object
+      required: [mediaType, title, available]
+      properties:
+        mediaType:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        available:
+          type: boolean
+        guids:
+          type: array
+          items:
+            type: string
+        targets:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResolvedMediaTargetDto'
+
+    MediaResolveResponse:
+      type: object
+      required: [guid, matches]
+      properties:
+        guid:
+          type: string
+          description: Normalized canonical provider GUID that was queried
+        matches:
+          type: array
+          items:
+            $ref: '#/components/schemas/ResolvedMediaEntityDto'
+
+    MediaChildItemDto:
+      type: object
+      required: [ratingKey, mediaType, title]
+      properties:
+        ratingKey:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        durationMs:
+          type: integer
+          format: int64
+          nullable: true
+        parentRatingKey:
+          type: string
+          nullable: true
+        grandparentRatingKey:
+          type: string
+          nullable: true
+        parentTitle:
+          type: string
+          nullable: true
+        grandparentTitle:
+          type: string
+          nullable: true
+        parentIndex:
+          type: integer
+          nullable: true
+        mediaIndex:
+          type: integer
+          nullable: true
+        childCount:
+          type: integer
+          nullable: true
+        leafCount:
+          type: integer
+          nullable: true
+        viewedLeafCount:
+          type: integer
+          nullable: true
+        addedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        artUrl:
+          type: string
+          nullable: true
+
+    MediaChildrenResponse:
+      type: object
+      required: [parentRatingKey, allLeaves, children]
+      properties:
+        serverId:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        parentRatingKey:
+          type: string
+        allLeaves:
+          type: boolean
+        children:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaChildItemDto'
+
+    MediaWatchWindowStatDto:
+      type: object
+      required: [days, totalPlays, totalWatchDurationSec]
+      properties:
+        days:
+          type: integer
+          description: Rolling lookback window in days (`0` = all time)
+        totalPlays:
+          type: integer
+          format: int64
+        totalWatchDurationSec:
+          type: integer
+          format: int64
+
+    MediaUserWatchStatDto:
+      type: object
+      required: [userId, totalPlays, totalWatchDurationSec, lastWatchedAtMs]
+      properties:
+        userId:
+          type: string
+        externalUserId:
+          type: string
+          nullable: true
+        username:
+          type: string
+          nullable: true
+        displayName:
+          type: string
+          nullable: true
+        avatarUrl:
+          type: string
+          nullable: true
+        userDeactivated:
+          type: boolean
+          default: false
+        totalPlays:
+          type: integer
+          format: int64
+        totalWatchDurationSec:
+          type: integer
+          format: int64
+        lastWatchedAtMs:
+          type: integer
+          format: int64
+
+    MediaStatsResponse:
+      type: object
+      required: [ratingKey, mediaType, title, windows, users]
+      properties:
+        serverId:
+          type: string
+          nullable: true
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        ratingKey:
+          type: string
+        mediaType:
+          type: string
+        title:
+          type: string
+        windows:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaWatchWindowStatDto'
+        users:
+          type: array
+          items:
+            $ref: '#/components/schemas/MediaUserWatchStatDto'
+        removedFromServer:
+          type: boolean
+          default: false
+
+    TopStatsItemDto:
+      type: object
+      required: [rank, entityType, title, playCount, watchDurationSec, lastWatchedAtMs]
+      properties:
+        rank:
+          type: integer
+          format: int32
+        entityType:
+          type: string
+          enum: [movie, show, artist, user]
+        ratingKey:
+          type: string
+          nullable: true
+        title:
+          type: string
+        year:
+          type: integer
+          nullable: true
+        serverId:
+          type: string
+          nullable: true
+        librarySectionKey:
+          type: string
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        mediaAvailable:
+          type: boolean
+          nullable: true
+        userId:
+          type: string
+          nullable: true
+        accountId:
+          type: string
+          nullable: true
+        externalUserId:
+          type: string
+          nullable: true
+        username:
+          type: string
+          nullable: true
+        displayName:
+          type: string
+          nullable: true
+        avatarUrl:
+          type: string
+          nullable: true
+        playCount:
+          type: integer
+          format: int64
+        watchDurationSec:
+          type: integer
+          format: int64
+        uniqueViewers:
+          type: integer
+          nullable: true
+        lastWatchedAtMs:
+          type: integer
+          format: int64
+
+    TopStatsResponse:
+      type: object
+      required: [entity, sortBy, limit, offset, totalCount, hasMore, items]
+      properties:
+        entity:
+          type: string
+          enum: [movies, shows, artists, users]
+        sortBy:
+          type: string
+          enum: [plays, duration, uniqueViewers]
+        days:
+          type: integer
+          nullable: true
+        fromMs:
+          type: integer
+          format: int64
+          nullable: true
+        toMs:
+          type: integer
+          format: int64
+          nullable: true
+        limit:
+          type: integer
+        offset:
+          type: integer
+        totalCount:
+          type: integer
+          format: int64
+        hasMore:
+          type: boolean
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/TopStatsItemDto'

@@ -371,11 +371,13 @@ internal fun createServerRuntime(
             persistenceRuntime = persistenceRuntime,
             principalCacheActive = singleReplicaCacheActive,
         )
+    val adapterResolverRef = AtomicReference<app.hononeko.miru.adapter.ServerAdapterResolver?>(null)
     val analyticsRuntime =
         createAnalyticsRuntime(
             appConfig = appConfig,
             persistenceRuntime = persistenceRuntime,
             statsCache = statsCache,
+            adapterResolverProvider = { adapterResolverRef.get() },
         )
     val coreRuntime =
         createCoreRuntime(
@@ -386,6 +388,7 @@ internal fun createServerRuntime(
             analyticsRuntime = analyticsRuntime,
             isLeader = isLeader,
         )
+    adapterResolverRef.set(coreRuntime.mediaServerRegistry)
     val authRuntime = baseAuthRuntime.withOidc(webhookEmitter = coreRuntime.webhookBundle.rail)
     authRuntime.attachProfileAutoImporter(
         artworkProxyService = coreRuntime.artworkProxyService,
@@ -727,6 +730,7 @@ internal fun createCoreServiceWiring(
             authAccountRepository = accountRepository,
             imageTranscoder = imageTranscoder,
             tieredCache = artworkCache,
+            mediaServerRepository = mediaServerRepository,
         )
     val activeSessionRepository = activeSessionRepositoryOverride ?: ExposedActiveSessionRepository(databaseHandle)
     val liveActiveSessionRepository =
@@ -771,6 +775,7 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             statsCache = statsCache,
             libraryBundleRepository = libraryBundleRepository,
+            historyReadRepository = historyReadRepository,
         )
     val libraryExclusionService =
         LibraryExclusionService(
@@ -1126,6 +1131,7 @@ internal fun createArtworkProxyService(
     authAccountRepository: AuthAccountRepository? = null,
     imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
     tieredCache: TieredArtworkCache = TieredArtworkCache(),
+    mediaServerRepository: MediaServerRepository? = null,
 ): ArtworkProxyService =
     ArtworkProxyService(
         adapterResolver = adapterResolver,
@@ -1135,6 +1141,7 @@ internal fun createArtworkProxyService(
         authAccountRepository = authAccountRepository,
         imageTranscoder = imageTranscoder,
         tieredCache = tieredCache,
+        mediaServerRepository = mediaServerRepository,
     )
 
 internal fun createCacheInvalidator(
@@ -1280,6 +1287,7 @@ private fun createStreamsAndUsersService(
         libraryRepository = libraryRepository,
         transactionRunner = transactionRunner,
         identityCache = identityCache,
+        capabilitiesForServer = { srvId -> mediaServerRegistry.capabilitiesForServer(srvId) },
     )
 
 @Suppress("LongParameterList")

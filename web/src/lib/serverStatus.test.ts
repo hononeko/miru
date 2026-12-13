@@ -67,6 +67,7 @@ describe('getServerStatus', () => {
 			supportsTermination: false,
 			supportsRealtime: false,
 			supportsDeepLinks: false,
+			supportsMediaChildren: false,
 			supportedMediaTypes: ['live_tv'] as const
 		};
 		const status = getServerStatus({

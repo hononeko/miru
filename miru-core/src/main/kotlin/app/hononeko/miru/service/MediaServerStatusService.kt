@@ -364,6 +364,8 @@ class MediaServerStatusService(
         val canRemove = matchedRecord != null && !envManaged && !configured && !hasStoredToken
 
         val resolvedSlug = matchedRecord?.slug?.takeIf { it.isNotBlank() } ?: runtime.configuredEnvSlug()
+        val (resolvedVersion, resolvedPlatform) =
+            resolveIdentityVersionAndPlatform(healthResult?.getOrNull() ?: runtime.lastServerIdentity())
         return AdminServerStatus(
             id = resolvedId,
             slug = resolvedSlug,
@@ -388,6 +390,8 @@ class MediaServerStatusService(
             tautulliBasePath = resolveTautulliBasePath(runtime.serverType, resolvedSlug, resolvedId),
             capabilities = capabilities,
             excludedLibraryCount = resolvedId?.let { excludedCounts[it] } ?: 0,
+            version = resolvedVersion,
+            platform = resolvedPlatform,
         )
     }
 
@@ -497,6 +501,15 @@ class MediaServerStatusService(
             matchedRecord != null -> "Disconnected — playback history, users, and libraries are kept"
             else -> "No $displayName server configured"
         }
+
+    private fun resolveIdentityVersionAndPlatform(identity: ServerIdentity?): Pair<String?, String?> {
+        val version =
+            identity?.version
+                ?.trim()
+                ?.takeIf { it.isNotEmpty() && !it.equals("unknown", ignoreCase = true) }
+        val platform = identity?.platform?.trim()?.takeIf { it.isNotEmpty() }
+        return version to platform
+    }
 
     private fun ConnectionState.toStatusLabel(): String =
         when (this) {

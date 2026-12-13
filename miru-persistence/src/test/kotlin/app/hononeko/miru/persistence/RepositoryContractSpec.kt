@@ -58,6 +58,9 @@ import app.hononeko.miru.persistence.model.PlayerRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
+import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsQuery
+import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.SectionStaleSummaryRecord
 import app.hononeko.miru.persistence.model.SessionFinalizationOutcome
@@ -258,6 +261,9 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         historyLegacyColumnsWipedParityTests { ctx }
         cqrsPlaybackWriteReadParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
+        canonicalMediaGuidLookupTests { ctx }
+        mediaDetailedStatsAndGrandparentTests { ctx }
+        topStatsPushdownParityTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
         authSessionContextTests { ctx }
@@ -9064,6 +9070,345 @@ private fun FunSpecRootScope.cqrsPlaybackWriteReadParityTests(ctxProvider: () ->
                         toMs = 1_751_200_000_000L,
                     ).shouldBeRight()
             dims.platforms["Android TV"]?.playCount shouldBe 2L
+        }
+    }
+}
+
+private fun FunSpecRootScope.canonicalMediaGuidLookupTests(ctxProvider: () -> ContractContext) {
+    context("LibraryRepository findMediaByExternalGuid") {
+        test("resolves cross-server entities by any GUID, disambiguates mediaType, and filters by server") {
+            val ctx = ctxProvider()
+            ctx.servers
+                .upsert(
+                    MediaServerRecord(
+                        id = "srv-plex",
+                        slug = "plex-main",
+                        name = "Plex",
+                        serverType = "plex",
+                        machineId = "mach-plex",
+                        baseUrl = "http://plex:32400",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.servers
+                .upsert(
+                    MediaServerRecord(
+                        id = "srv-jf",
+                        slug = "jf-main",
+                        name = "Jellyfin",
+                        serverType = "jellyfin",
+                        machineId = "mach-jf",
+                        baseUrl = "http://jf:8096",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-plex", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, 1_000L, 1_000L),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-plex", "2", "Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-jf", "jf-mov", "Movies", "movie", 1, 0, 1, 0L, 0L, 1_000L, 1_000L),
+                ).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "p-mov-1",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Collision Movie",
+                            year = 2015,
+                            thumbPath = "/library/metadata/p-mov-1/thumb/1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            providerGuid = "tmdb://1399",
+                            externalGuids = listOf("tmdb://1399", "imdb://tt1111111"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-jf",
+                            ratingKey = "jf-mov-1",
+                            sectionKey = "jf-mov",
+                            mediaType = "movie",
+                            title = "Collision Movie",
+                            year = 2015,
+                            thumbPath = "/Items/jf-mov-1/Images/Primary",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            providerGuid = "imdb://tt1111111",
+                            externalGuids = listOf("imdb://tt1111111", "tmdb://1399"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "p-ep-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "p-show-1",
+                            year = 2011,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            grandparentProviderGuid = "tmdb://1399",
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val allMatches = ctx.library.findMediaByExternalGuid("tmdb://1399").shouldBeRight()
+            allMatches.map { it.mediaType } shouldBe listOf("movie", "show")
+
+            val movieMatch = allMatches.first { it.mediaType == "movie" }
+            movieMatch.title shouldBe "Collision Movie"
+            movieMatch.guids shouldBe listOf("tmdb://1399", "imdb://tt1111111")
+            movieMatch.targets.map { it.serverId to it.ratingKey } shouldBe listOf("srv-jf" to "jf-mov-1", "srv-plex" to "p-mov-1")
+            movieMatch.targets.associate { it.serverId to it.sectionKey } shouldBe mapOf("srv-jf" to "jf-mov", "srv-plex" to "1")
+
+            val showMatch = allMatches.first { it.mediaType == "show" }
+            showMatch.targets.single().let { target ->
+                target.serverId shouldBe "srv-plex"
+                target.ratingKey shouldBe "p-show-1"
+                target.sectionKey shouldBe "2"
+            }
+
+            // Secondary GUID resolves same cross-server movie entity
+            val byImdb = ctx.library.findMediaByExternalGuid("imdb://tt1111111", mediaType = "movie").shouldBeRight()
+            byImdb.size shouldBe 1
+            byImdb.single().targets.size shouldBe 2
+
+            // Server filter narrows targets cleanly
+            val jfOnly = ctx.library.findMediaByExternalGuid("tmdb://1399", serverId = "srv-jf").shouldBeRight()
+            jfOnly.size shouldBe 1
+            jfOnly.single().targets.map { it.serverId } shouldBe listOf("srv-jf")
+        }
+    }
+}
+
+private fun FunSpecRootScope.mediaDetailedStatsAndGrandparentTests(ctxProvider: () -> ContractContext) {
+    context("Media detailed stats & grandparent lookup parity") {
+        test("summarizes per-window and per-user stats for movies and shows, and resolves grandparent/leaf keys") {
+            val ctx = ctxProvider()
+            val nowMs = 1_750_000_000_000L
+            val dayMs = 86_400_000L
+
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-1", "2", "TV Shows", "show", 1, 1, 2, 0L, 0L, nowMs, nowMs))
+                .shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "show-1",
+                            addedAtMs = nowMs - 60 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-1",
+                            ratingKey = "ep-2",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Half Loop",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "show-1",
+                            addedAtMs = nowMs - 60 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val gpMap = ctx.library.findGrandparentKeysForItems(setOf("srv-1" to "ep-1", "srv-1" to "ep-2")).shouldBeRight()
+            gpMap shouldBe mapOf(("srv-1" to "ep-1") to "show-1", ("srv-1" to "ep-2") to "show-1")
+            val leaves = ctx.library.findLeafRatingKeysByGrandparentKeys("srv-1", setOf("show-1")).shouldBeRight()
+            leaves shouldBe setOf("ep-1", "ep-2")
+
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-1",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "ep-1",
+                        mediaType = "episode",
+                        title = "Pilot",
+                        grandparentTitle = "Severance",
+                        startedAtMs = nowMs - 2 * 3_600_000L,
+                        stoppedAtMs = nowMs - 3_600_000L,
+                    ).copy(watchedDurationSec = 1_800),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-2",
+                        serverId = "srv-1",
+                        userId = "u-1",
+                        ratingKey = "ep-2",
+                        mediaType = "episode",
+                        title = "Half Loop",
+                        grandparentTitle = "Severance",
+                        startedAtMs = nowMs - 5 * dayMs - 3_600_000L,
+                        stoppedAtMs = nowMs - 5 * dayMs,
+                    ).copy(watchedDurationSec = 2_000),
+                ).shouldBeRight()
+            ctx.history
+                .insert(
+                    sampleHistory(
+                        id = "h-3",
+                        serverId = "srv-1",
+                        userId = "u-2",
+                        ratingKey = "ep-1",
+                        mediaType = "episode",
+                        title = "Pilot",
+                        grandparentTitle = "Severance",
+                        startedAtMs = nowMs - 45 * dayMs - 3_600_000L,
+                        stoppedAtMs = nowMs - 45 * dayMs,
+                    ).copy(watchedDurationSec = 1_500),
+                ).shouldBeRight()
+
+            val showStats =
+                ctx.history
+                    .summarizeMediaDetailedStats(
+                        criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-1", seriesTitle = "Severance"),
+                        windowDays = listOf(1, 7, 30, 0),
+                        nowMs = nowMs,
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            showStats.windows.associate { it.days to (it.totalPlays to it.totalWatchDurationSec) } shouldBe
+                mapOf(
+                    1 to (1L to 1_800L),
+                    7 to (2L to 3_800L),
+                    30 to (2L to 3_800L),
+                    0 to (3L to 5_300L),
+                )
+            showStats.users.map { it.userId to it.totalPlays } shouldBe listOf("u-1" to 2L, "u-2" to 1L)
+
+            val scoped =
+                ctx.history
+                    .summarizeMediaDetailedStats(
+                        criteria = MediaPlayMatchCriteria.Show(showRatingKey = "show-1", seriesTitle = "Severance"),
+                        windowDays = listOf(1, 0),
+                        nowMs = nowMs,
+                        allowedUserIds = setOf("u-2"),
+                        serverId = "srv-1",
+                    ).shouldBeRight()
+            scoped.windows.associate { it.days to it.totalPlays } shouldBe mapOf(1 to 0L, 0 to 1L)
+            scoped.users.map { it.userId } shouldBe listOf("u-2")
+        }
+    }
+}
+
+private fun FunSpecRootScope.topStatsPushdownParityTests(ctxProvider: () -> ContractContext) {
+    context("AnalyticsQueryRepository queryTopStats parity") {
+        test("queryTopStats SQL pushdown matches raw-row fallback across entities, sort orders, filters, and pagination") {
+            val ctx = ctxProvider()
+            val nowMs = 1_750_000_000_000L
+            val dayMs = 86_400_000L
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-2", machineId = "mach-2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1b", serverId = "srv-2", username = "alice2")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-1", username = "bob")).shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-1", "u-1b"), nowMs).shouldBeRight()
+
+            val plays =
+                listOf(
+                    sampleHistory(
+                        "m-1", "srv-1", "u-1", "rk-dune",
+                        title = "Dune", mediaType = "movie", sectionKey = "1",
+                        startedAtMs = nowMs - 3 * dayMs, stoppedAtMs = nowMs - 2 * dayMs,
+                    ).copy(watchedDurationSec = 3_000),
+                    sampleHistory(
+                        "m-2", "srv-2", "u-1b", "rk-dune-2",
+                        title = "Dune", mediaType = "movie", sectionKey = "1",
+                        startedAtMs = nowMs - 2 * dayMs, stoppedAtMs = nowMs - dayMs,
+                    ).copy(watchedDurationSec = 4_000),
+                    sampleHistory(
+                        "m-3", "srv-1", "u-1", "rk-arr",
+                        title = "Arrival", mediaType = "movie", sectionKey = "1",
+                        startedAtMs = nowMs - 4 * dayMs, stoppedAtMs = nowMs - 3 * dayMs,
+                    ).copy(watchedDurationSec = 5_000),
+                    sampleHistory(
+                        "m-4", "srv-1", "u-2", "rk-arr",
+                        title = "Arrival", mediaType = "movie", sectionKey = "1",
+                        startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 1_000L,
+                    ).copy(watchedDurationSec = 5_000),
+                    sampleHistory(
+                        "e-1", "srv-1", "u-1", "ep-1",
+                        title = "Pilot", grandparentTitle = "Severance", mediaType = "episode", sectionKey = "2",
+                        startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 5_000L,
+                    ).copy(watchedDurationSec = 3_600),
+                    sampleHistory(
+                        "t-1", "srv-1", "u-2", "tr-1",
+                        title = "Joga", grandparentTitle = "Bjork", mediaType = "track", sectionKey = "3",
+                        startedAtMs = nowMs - dayMs, stoppedAtMs = nowMs - 3_000L,
+                    ).copy(watchedDurationSec = 300),
+                )
+            plays.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            val analyticsRepo = ExposedAnalyticsQueryRepository(ctx.handle)
+            // Fallback wrapper delegates only listForStats & loadCanonicalViewerLinks
+            val fallbackRepo =
+                object : app.hononeko.miru.analytics.persistence.AnalyticsQueryRepository {
+                    override suspend fun listForStats(
+                        serverId: String?,
+                        userIds: Set<String>?,
+                        fromMs: Long?,
+                        toMs: Long?,
+                    ) = analyticsRepo.listForStats(serverId, userIds, fromMs, toMs)
+
+                    override suspend fun loadCanonicalViewerLinks() = analyticsRepo.loadCanonicalViewerLinks()
+                }
+
+            val queries =
+                listOf(
+                    TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.PLAYS, limit = 10, offset = 0),
+                    TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.DURATION, limit = 1, offset = 1),
+                    TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.UNIQUE_VIEWERS, limit = 10, offset = 0),
+                    TopStatsQuery(entity = TopStatsEntity.SHOWS, sortBy = TopStatsSortBy.PLAYS, librarySectionKey = "2"),
+                    TopStatsQuery(entity = TopStatsEntity.ARTISTS, sortBy = TopStatsSortBy.DURATION, serverId = "srv-1"),
+                    TopStatsQuery(entity = TopStatsEntity.USERS, sortBy = TopStatsSortBy.PLAYS),
+                    TopStatsQuery(entity = TopStatsEntity.USERS, sortBy = TopStatsSortBy.DURATION, serverId = "srv-1"),
+                    TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.PLAYS, limit = 10, offset = 50),
+                )
+            for (q in queries) {
+                val sqlResult = analyticsRepo.queryTopStats(q).shouldBeRight()
+                val rawResult = fallbackRepo.queryTopStats(q).shouldBeRight()
+                sqlResult shouldBe rawResult
+            }
+
+            // Arrival has 2 distinct canonical viewers (acc-alice + u-2); Dune has 1 (acc-alice linked across u-1 & u-1b)
+            val byViewers =
+                analyticsRepo
+                    .queryTopStats(TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.UNIQUE_VIEWERS))
+                    .shouldBeRight()
+            byViewers.items.map { it.title to it.uniqueViewers } shouldBe listOf("Arrival" to 2, "Dune" to 1)
         }
     }
 }

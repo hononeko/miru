@@ -433,7 +433,7 @@
 
 		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
 		toIso = null;
-		if (target.fromMs != null && target.range && target.range !== 'all') {
+		if (target.fromMs != null && target.range && target.range !== 'all' && target.range !== '1d') {
 			rangePreset = target.range;
 		} else if (target.fromMs != null) {
 			rangePreset = 'custom';

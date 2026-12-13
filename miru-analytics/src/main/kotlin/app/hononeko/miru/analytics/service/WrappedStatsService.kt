@@ -23,6 +23,7 @@ import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
@@ -60,6 +61,7 @@ class WrappedStatsService(
     wrappedSnapshotRepository: WrappedSnapshotRepository? = null,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    mediaServerRepository: MediaServerRepository? = null,
     private val wrappedPatternsService: WrappedPatternsService =
         WrappedPatternsService(
             analyticsQueryRepository = analyticsQueryRepository,
@@ -83,6 +85,7 @@ class WrappedStatsService(
             clock = clock,
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,
+            mediaServerRepository = mediaServerRepository,
         )
 
     @Suppress("LongParameterList")
@@ -133,7 +136,7 @@ class WrappedStatsService(
             val year =
                 yearRaw?.trim()?.toIntOrNull()?.takeIf { it in MIN_WRAPPED_YEAR..MAX_WRAPPED_YEAR }
                     ?: raise(MiruError.ValidationError("Invalid wrapped year"))
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val viewerId = userId?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedViewer =
                 if (viewerId != null) {
@@ -180,7 +183,7 @@ class WrappedStatsService(
                         ),
                     )
             val metric = parseMetric(metricRaw).bind()
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val trimmedUserId = userId?.trim()?.takeIf { it.isNotEmpty() }
             val resolvedViewer =
                 if (trimmedUserId != null) {

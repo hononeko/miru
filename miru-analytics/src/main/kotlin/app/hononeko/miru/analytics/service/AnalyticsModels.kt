@@ -10,6 +10,7 @@ data class HistoryPlayEntry(
     val user: UserRecord?,
     val server: MediaServerRecord? = null,
     val mediaAvailable: Boolean? = null,
+    val grandparentRatingKey: String? = null,
 )
 
 data class HistoryListResult(
@@ -31,6 +32,7 @@ data class HistoryDetailResult(
     val user: UserRecord?,
     val server: MediaServerRecord? = null,
     val mediaAvailable: Boolean? = null,
+    val grandparentRatingKey: String? = null,
 )
 
 @Serializable
@@ -472,4 +474,41 @@ data class UserStats(
     val topPlatforms: List<PlatformStat>,
     val topPlayerPlatforms: List<PlayerPlatformStat> = emptyList(),
     val libraryBreakdown: List<LibraryBreakdown>,
+)
+
+@Serializable
+data class TopStatsItem(
+    val rank: Int,
+    val entityType: String,
+    val ratingKey: String? = null,
+    val title: String,
+    val year: Int? = null,
+    val serverId: String? = null,
+    val librarySectionKey: String? = null,
+    val thumbUrl: String? = null,
+    val mediaAvailable: Boolean? = null,
+    val userId: String? = null,
+    val accountId: String? = null,
+    val externalUserId: String? = null,
+    val username: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val uniqueViewers: Int? = null,
+    val lastWatchedAtMs: Long,
+)
+
+@Serializable
+data class TopStatsResult(
+    val entity: String,
+    val sortBy: String,
+    val days: Int? = null,
+    val fromMs: Long? = null,
+    val toMs: Long? = null,
+    val limit: Int,
+    val offset: Int,
+    val totalCount: Long,
+    val hasMore: Boolean,
+    val items: List<TopStatsItem>,
 )

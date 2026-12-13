@@ -7,4 +7,5 @@
 *.bak
 *.tmp
 *.orig
+artifacthub-repo.yml
 tests/

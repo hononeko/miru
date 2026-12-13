@@ -392,9 +392,9 @@ class MediaServerAdapterContractTest :
 
             providers.map { it.serverType }.toSet() shouldBe MediaServerProviderCatalog.BUILT_IN_SERVER_TYPES
             providers.sortedBy { it.sortOrder }.map { it.serverType } shouldBe listOf("plex", "jellyfin", "silo")
-            providers.forEach { provider ->
-                provider.capabilities shouldBe MediaServerCapabilities.FULL
-            }
+            plex.capabilities shouldBe MediaServerCapabilities.FULL
+            jellyfin.capabilities shouldBe MediaServerCapabilities.FULL
+            silo.capabilities shouldBe MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
 
             fun serverRecord(
                 type: String,
@@ -468,9 +468,9 @@ class MediaServerAdapterContractTest :
             page.totalSize shouldBe 25
             PlexContractHarness.assertRecentItemsQueryParams(recorded().last())
 
-            val (jfDelegate, _) = JellyfinContractHarness.createHealthyAdapter()
-            val jfDelegating = DelegatingMediaServerAdapter(initialDelegate = jfDelegate, serverType = "jellyfin")
-            jfDelegating.fetchMediaChildren("show-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            val (liveTvDelegate, _) = CapabilityRestrictedLiveTvHarness.createHealthyAdapter()
+            val liveTvDelegating = DelegatingMediaServerAdapter(initialDelegate = liveTvDelegate, serverType = "livetv")
+            liveTvDelegating.fetchMediaChildren("show-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
         }
     })
 
@@ -873,6 +873,7 @@ private object SiloContractHarness : MediaServerAdapterContractSpec.Harness {
     override val supportsMusicHierarchy = false
     override val supportsExactTotalCount = false
     override val supportsStandaloneSeasons = false
+    override val expectedCapabilities: MediaServerCapabilities = MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
     override val supportsShowCounts = false
 
     override fun assertAuthHeader(request: HttpRequestData) {
@@ -1162,6 +1163,7 @@ private val LIVE_TV_ONLY_CAPABILITIES =
         supportsTermination = false,
         supportsRealtime = false,
         supportsDeepLinks = false,
+        supportsMediaChildren = false,
         supportedMediaTypes = setOf(MediaType.LIVE_TV),
     )
 

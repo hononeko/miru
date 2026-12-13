@@ -3,10 +3,26 @@ package app.hononeko.miru.service
 import app.hononeko.miru.analytics.service.DecisionBreakdown
 import app.hononeko.miru.analytics.service.LibraryBreakdown
 
+data class ActiveStreamsSummary(
+    val totalStreams: Int = 0,
+    val directPlay: Int = 0,
+    val directStream: Int = 0,
+    val transcode: Int = 0,
+    val hwTranscode: Int = 0,
+    val totalBandwidthKbps: Int = 0,
+    val lanBandwidthKbps: Int = 0,
+    val wanBandwidthKbps: Int = 0,
+) {
+    companion object {
+        val EMPTY = ActiveStreamsSummary()
+    }
+}
+
 data class ActiveStreamsResult(
     val streams: List<ActiveStreamItem>,
     val totalCount: Int,
     val serverName: String? = null,
+    val summary: ActiveStreamsSummary = ActiveStreamsSummary.EMPTY,
 )
 
 data class ActiveStreamItem(

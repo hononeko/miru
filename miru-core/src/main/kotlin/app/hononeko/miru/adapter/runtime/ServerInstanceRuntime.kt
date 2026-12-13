@@ -323,6 +323,9 @@ class ServerInstanceRuntime(
     private var activeMachineId: String? = null
 
     @Volatile
+    private var lastIdentity: ServerIdentity? = null
+
+    @Volatile
     private var cachedServerId: String? = targetServerId
 
     @Volatile
@@ -436,6 +439,8 @@ class ServerInstanceRuntime(
         activePipeline?.connection?.notificationSource?.connectionState?.value ?: ConnectionState.Disconnected
 
     override fun lastReconcileHealth(): ReconcileHealthSignal? = reachabilityTracker.currentHealth()
+
+    override fun lastServerIdentity(): ServerIdentity? = lastIdentity
 
     override suspend fun currentServerName(): String? = currentServerSummary()?.name ?: options.staticConfig?.name
 
@@ -609,6 +614,9 @@ class ServerInstanceRuntime(
 
     override suspend fun recordHealthCheck(outcome: Either<MiruError, ServerIdentity>) {
         if (!isConfigured()) return
+        if (outcome is Either.Right) {
+            lastIdentity = outcome.value
+        }
         val nowMs = clock()
         val resolvedServerId = cachedServerId ?: currentServerSummary()?.id
         val transition = reachabilityTracker.recordLiveHealthCheck(outcome = outcome, nowMs = nowMs, serverId = resolvedServerId)
@@ -635,6 +643,7 @@ class ServerInstanceRuntime(
         activeSessionFilter = null
         activeBaseUrl = null
         activeMachineId = null
+        lastIdentity = null
         cachedServerId = targetServerId
         reachabilityTracker.reset()
         activeCredentialSource = CredentialSource.NOT_CONFIGURED
@@ -928,6 +937,7 @@ class ServerInstanceRuntime(
                         .left()
                 }
                 activeMachineId = resolvedMachineId
+                lastIdentity = identity
                 val nowMs = clock()
                 val existing =
                     mediaServerRepository

@@ -854,7 +854,6 @@ class JellyfinMediaServerAdapterTest :
                     JellyfinMapper.GENERIC_TITLE_ITEM_TYPES,
                 )
             seenIsFolder.filterNotNull() shouldHaveSize 0
-            adapter.fetchMediaChildren("show-5").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
 
             // Season details fetches parent series via parentId even when ancestors call fails
             val seasonDetails = adapter.fetchMediaDetails("season-5").shouldBeRight()
@@ -935,5 +934,72 @@ class JellyfinMediaServerAdapterTest :
             albumArtistStatus = HttpStatusCode.NotFound
             adapter.fetchLibraryCount("lib-music", itemType = LibraryItemType.ARTIST).shouldBeRight() shouldBe 19
             seenPaths shouldContainExactly listOf("/Artists/AlbumArtists", "/Items")
+        }
+
+        test("fetchMediaChildren lists direct children and paginates recursive leaf items") {
+            val seenQueries = mutableListOf<Map<String, String?>>()
+            val (adapter, _) =
+                adapterWithMock { request ->
+                    request.url.encodedPath shouldBe "/Items"
+                    seenQueries +=
+                        mapOf(
+                            "ParentId" to request.url.parameters["ParentId"],
+                            "Recursive" to request.url.parameters["Recursive"],
+                            "IncludeItemTypes" to request.url.parameters["IncludeItemTypes"],
+                            "StartIndex" to request.url.parameters["StartIndex"],
+                        )
+                    val recursive = request.url.parameters["Recursive"] == "true"
+                    val startIndex = request.url.parameters["StartIndex"]?.toIntOrNull() ?: 0
+                    if (!recursive) {
+                        respondJson(
+                            """
+                            {
+                              "TotalRecordCount": 2,
+                              "Items": [
+                                {"Id":"season-1","Name":"Season 1","Type":"Season","IndexNumber":1,"ParentId":"show-1","SeriesId":"show-1","SeriesName":"Severance","ChildCount":9},
+                                {"Id":"season-2","Name":"Season 2","Type":"Season","IndexNumber":2,"ParentId":"show-1","SeriesId":"show-1","SeriesName":"Severance","ChildCount":10}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    } else if (startIndex == 0) {
+                        respondJson(
+                            """
+                            {
+                              "TotalRecordCount": 3,
+                              "Items": [
+                                {"Id":"ep-1","Name":"Good News About Hell","Type":"Episode","IndexNumber":1,"ParentIndexNumber":1,"SeasonId":"season-1","SeriesId":"show-1","SeriesName":"Severance","RunTimeTicks":34000000000},
+                                {"Id":"ep-2","Name":"Half Loop","Type":"Episode","IndexNumber":2,"ParentIndexNumber":1,"SeasonId":"season-1","SeriesId":"show-1","SeriesName":"Severance","RunTimeTicks":33000000000}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    } else {
+                        respondJson(
+                            """
+                            {
+                              "TotalRecordCount": 3,
+                              "Items": [
+                                {"Id":"ep-3","Name":"In Perpetuity","Type":"Episode","IndexNumber":3,"ParentIndexNumber":1,"SeasonId":"season-1","SeriesId":"show-1","SeriesName":"Severance","RunTimeTicks":33500000000}
+                              ]
+                            }
+                            """.trimIndent(),
+                        )
+                    }
+                }
+
+            val seasons = adapter.fetchMediaChildren("show-1", allLeaves = false).shouldBeRight()
+            seasons.map { it.ratingKey to it.mediaType } shouldContainExactly
+                listOf("season-1" to MediaType.SEASON, "season-2" to MediaType.SEASON)
+            seenQueries.last()["ParentId"] shouldBe "show-1"
+            seenQueries.last()["Recursive"] shouldBe "false"
+            seenQueries.last()["IncludeItemTypes"] shouldBe null
+
+            val episodes = adapter.fetchMediaChildren("show-1", allLeaves = true).shouldBeRight()
+            episodes.map { it.ratingKey } shouldContainExactly listOf("ep-1", "ep-2", "ep-3")
+            episodes.first().mediaType shouldBe MediaType.EPISODE
+            seenQueries.last()["Recursive"] shouldBe "true"
+            seenQueries.last()["IncludeItemTypes"] shouldBe "Movie,Episode,Audio,Video"
+            seenQueries.last()["StartIndex"] shouldBe "2"
         }
     })

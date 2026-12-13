@@ -5,6 +5,7 @@ import app.hononeko.miru.analytics.http.LibraryBreakdownDto
 import app.hononeko.miru.analytics.http.toDto
 import app.hononeko.miru.service.ActiveStreamItem
 import app.hononeko.miru.service.ActiveStreamsResult
+import app.hononeko.miru.service.ActiveStreamsSummary
 import app.hononeko.miru.service.LinkedUserProfileItem
 import app.hononeko.miru.service.StreamMediaInfo
 import app.hononeko.miru.service.StreamPlayerInfo
@@ -18,10 +19,23 @@ import app.hononeko.miru.service.UsersListResult
 import kotlinx.serialization.Serializable
 
 @Serializable
+data class ActiveStreamsSummaryDto(
+    val totalStreams: Int = 0,
+    val directPlay: Int = 0,
+    val directStream: Int = 0,
+    val transcode: Int = 0,
+    val hwTranscode: Int = 0,
+    val totalBandwidthKbps: Int = 0,
+    val lanBandwidthKbps: Int = 0,
+    val wanBandwidthKbps: Int = 0,
+)
+
+@Serializable
 data class ActiveStreamsResponse(
     val streams: List<ActiveStreamDto>,
     val totalCount: Int,
     val serverName: String? = null,
+    val summary: ActiveStreamsSummaryDto = ActiveStreamsSummaryDto(),
 )
 
 @Serializable
@@ -145,6 +159,7 @@ data class LinkedUserProfileDto(
     val isAdmin: Boolean,
     val avatarUrl: String? = null,
     val lastSeenAtMs: Long? = null,
+    val sharedLibraries: List<String>? = null,
 )
 
 @Serializable
@@ -172,6 +187,7 @@ data class UserSummaryDto(
     val lastSeenAtMs: Long? = null,
     val totalPlays: Long,
     val totalWatchDurationSec: Long,
+    val sharedLibraries: List<String>? = null,
     val linkedProfiles: List<LinkedUserProfileDto> = emptyList(),
 )
 
@@ -303,11 +319,24 @@ fun ActiveStreamItem.toDto(): ActiveStreamDto =
         pausedDurationSec = pausedDurationSec,
     )
 
+fun ActiveStreamsSummary.toDto(): ActiveStreamsSummaryDto =
+    ActiveStreamsSummaryDto(
+        totalStreams = totalStreams,
+        directPlay = directPlay,
+        directStream = directStream,
+        transcode = transcode,
+        hwTranscode = hwTranscode,
+        totalBandwidthKbps = totalBandwidthKbps,
+        lanBandwidthKbps = lanBandwidthKbps,
+        wanBandwidthKbps = wanBandwidthKbps,
+    )
+
 fun ActiveStreamsResult.toResponse(): ActiveStreamsResponse =
     ActiveStreamsResponse(
         streams = streams.map { it.toDto() },
         totalCount = totalCount,
         serverName = serverName,
+        summary = summary.toDto(),
     )
 
 fun LinkedUserProfileItem.toDto(): LinkedUserProfileDto =
@@ -322,6 +351,7 @@ fun LinkedUserProfileItem.toDto(): LinkedUserProfileDto =
         isAdmin = isAdmin,
         avatarUrl = avatarUrl,
         lastSeenAtMs = lastSeenAtMs,
+        sharedLibraries = sharedLibraries,
     )
 
 fun UserSummaryItem.toDto(): UserSummaryDto =
@@ -342,6 +372,7 @@ fun UserSummaryItem.toDto(): UserSummaryDto =
         lastSeenAtMs = lastSeenAtMs,
         totalPlays = totalPlays,
         totalWatchDurationSec = totalWatchDurationSec,
+        sharedLibraries = sharedLibraries,
         linkedProfiles = linkedProfiles.map { it.toDto() },
     )
 

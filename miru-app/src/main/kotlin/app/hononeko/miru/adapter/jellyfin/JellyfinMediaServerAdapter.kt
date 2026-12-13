@@ -407,6 +407,55 @@ class JellyfinMediaServerAdapter(
             )
         }
 
+    override suspend fun fetchMediaChildren(
+        ratingKey: String,
+        allLeaves: Boolean,
+    ): Either<MiruError, List<MediaItemDetails>> =
+        either {
+            validateId(ratingKey, "ratingKey").bind()
+            val normalizedKey = ratingKey.trim()
+            val pageSize = 200
+            val children = linkedMapOf<String, MediaItemDetails>()
+            var offset = 0
+            do {
+                val response =
+                    executeJsonGet<JellyfinItemsQueryResponse>(
+                        url = "$baseUrl/Items",
+                        operation = "fetch media children",
+                        notFoundResource = "Media",
+                        notFoundId = normalizedKey,
+                    ) {
+                        parameter("ParentId", normalizedKey)
+                        parameter("Recursive", allLeaves)
+                        parameter("StartIndex", offset)
+                        parameter("Limit", pageSize)
+                        parameter("Fields", ITEM_QUERY_FIELDS)
+                        parameter("SortBy", "ParentIndexNumber,IndexNumber,SortName")
+                        parameter("SortOrder", "Ascending")
+                        if (allLeaves) {
+                            parameter("IncludeItemTypes", "Movie,Episode,Audio,Video")
+                        }
+                    }.bind()
+                val page = response.items.orEmpty()
+                val total = response.totalRecordCount
+                ensure(page.isNotEmpty() || (total ?: offset) <= offset) {
+                    MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin returned an incomplete media hierarchy")
+                }
+                for (entry in page) {
+                    val key =
+                        entry.id?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: raise(MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin returned a media child without an id"))
+                    ensure(key !in children) {
+                        MiruError.UpstreamUnavailable(PROVIDER_NAME, "Jellyfin repeated a child while paging the media hierarchy")
+                    }
+                    children[key] = JellyfinMapper.mapMediaItemDetails(item = entry)
+                }
+                offset += page.size
+                val hasMore = if (total == null) page.size >= pageSize else offset < total
+            } while (hasMore)
+            children.values.toList()
+        }
+
     override suspend fun fetchMediaSectionKey(ratingKey: String): Either<MiruError, String?> =
         either {
             validateId(ratingKey, "ratingKey").bind()

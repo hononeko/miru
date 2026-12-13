@@ -5,6 +5,7 @@ import app.hononeko.miru.analytics.service.HistoryQueryParams
 import app.hononeko.miru.analytics.service.HistoryQueryService
 import app.hononeko.miru.analytics.service.PersonalHighlightsService
 import app.hononeko.miru.analytics.service.StatsOverviewService
+import app.hononeko.miru.analytics.service.TopStatsQueryParams
 import app.hononeko.miru.analytics.service.WrappedStatsService
 import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
@@ -42,12 +43,16 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
                             HistoryQueryParams(
                                 serverId = qp["serverId"],
                                 userIds = qp.getAll("userId").orEmpty(),
+                                externalUserId = qp["externalUserId"],
                                 mediaTypes = qp.getAll("mediaType").orEmpty(),
                                 libraryId = qp["libraryId"],
                                 decisions = qp.getAll("decision").orEmpty(),
                                 from = qp["from"],
                                 to = qp["to"],
                                 q = qp["q"],
+                                ratingKeys = qp.getAll("ratingKey").orEmpty(),
+                                parentRatingKeys = qp.getAll("parentRatingKey").orEmpty(),
+                                grandparentRatingKeys = qp.getAll("grandparentRatingKey").orEmpty(),
                                 transcodeCauses = qp.getAll("transcodeCause").orEmpty(),
                                 players = qp.getAll("player").orEmpty(),
                                 platforms = qp.getAll("platform").orEmpty(),
@@ -107,6 +112,8 @@ private fun Route.registerStatsRoutes(
             }
         call.respondCachedStats(result)
     }
+
+    registerTopStatsRoute(statsOverviewService)
 
     get("/stats/heatmap") {
         val result =
@@ -209,6 +216,34 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                         tzRaw = qp["tz"],
                         granularityRaw = qp["granularity"],
+                    ).bind()
+            }
+        call.respondCachedStats(result)
+    }
+}
+
+private fun Route.registerTopStatsRoute(statsOverviewService: StatsOverviewService) {
+    get("/stats/top") {
+        val result =
+            either {
+                val principal = call.requireMiruPrincipal().bind()
+                val qp = call.request.queryParameters
+                statsOverviewService
+                    .getTopStatsEncoded(
+                        principal = principal,
+                        params =
+                            TopStatsQueryParams(
+                                entityRaw = qp["entity"],
+                                sortByRaw = qp["sortBy"],
+                                daysRaw = qp["days"],
+                                fromRaw = qp["from"],
+                                toRaw = qp["to"],
+                                serverId = qp["serverId"],
+                                libraryId = qp["libraryId"],
+                                userId = qp["userId"],
+                                limitRaw = qp["limit"],
+                                offsetRaw = qp["offset"],
+                            ),
                     ).bind()
             }
         call.respondCachedStats(result)

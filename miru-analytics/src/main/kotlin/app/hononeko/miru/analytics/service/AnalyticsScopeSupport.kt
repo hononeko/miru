@@ -19,10 +19,12 @@ import app.hononeko.miru.persistence.model.TrackTargetLookup
 import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ResolvedViewer
 import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.raise.Raise
 import arrow.core.raise.either
@@ -37,7 +39,7 @@ internal const val MILLIS_PER_DAY = 86_400_000L
 internal const val SECONDS_PER_HOUR = 3_600L
 internal const val DEFAULT_HEATMAP_RANGE = "7d"
 internal val HEATMAP_RANGE_DAYS = mapOf("7d" to 7, "30d" to 30)
-internal val SHORT_DAILY_MEDIA_RANGES = setOf("7d", "30d", "90d")
+internal val SHORT_DAILY_MEDIA_RANGES = setOf("1d", "7d", "30d", "90d")
 private val AVAILABLE_IANA_ZONE_IDS: Set<String> = ZoneId.getAvailableZoneIds()
 
 enum class AnalyticsMetric(
@@ -100,6 +102,7 @@ internal fun parseStatsRange(
         val normalized = rangeRaw?.trim()?.takeIf { it.isNotEmpty() }?.lowercase() ?: defaultRange
         val fromMs =
             when (normalized) {
+                "1d" -> nowMs - 1L * MILLIS_PER_DAY
                 "7d" -> nowMs - 7L * MILLIS_PER_DAY
                 "30d" -> nowMs - 30L * MILLIS_PER_DAY
                 "90d" -> nowMs - 90L * MILLIS_PER_DAY
@@ -109,7 +112,7 @@ internal fun parseStatsRange(
                     raise(
                         MiruError.ValidationError(
                             message = "Invalid stats range",
-                            fieldErrors = mapOf("range" to "Must be one of: 7d, 30d, 90d, 365d, all"),
+                            fieldErrors = mapOf("range" to "Must be one of: 1d, 7d, 30d, 90d, 365d, all"),
                         ),
                     )
             }
@@ -412,7 +415,10 @@ internal class AnalyticsScopeSupport(
     private val clock: () -> Long = System::currentTimeMillis,
     private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    private val mediaServerRepository: MediaServerRepository? = null,
 ) {
+    suspend fun resolveServerId(serverId: String?): Either<MiruError.PersistenceError, String?> =
+        mediaServerRepository.resolveOptionalServerId(serverId)
     /**
      * Resolves the caller's effective IANA [ZoneId]: explicit `?tz=` takes precedence, otherwise falls back
      * to the authenticated caller's saved `user_preferences.time_zone`, or `null` when unset.
@@ -520,6 +526,15 @@ internal class AnalyticsScopeSupport(
         operation: String,
         compute: suspend () -> Either<MiruError, T>,
     ): Either<MiruError, T> = readBulkhead?.withPermit(operation, compute) ?: compute()
+
+    internal suspend fun <T : Any> runUncachedStatsEncoded(
+        endpoint: String,
+        range: String?,
+        compute: suspend () -> Either<MiruError, T>,
+    ): Either<MiruError, StatsHttpResponse<T>> =
+        measure(endpoint, range) {
+            runGuarded(endpoint, compute).map { StatsHttpResponse.Direct(it) }
+        }
 
     suspend fun resolveScopedStatsUserIds(
         principal: MiruPrincipal,
@@ -813,7 +828,7 @@ internal class AnalyticsScopeSupport(
     ): Long? = range.fromMs?.let { localEpochDay(clock(), zone) }
 }
 
-private fun resolvedThumbPath(
+internal fun resolvedThumbPath(
     resolved: ResolvedMediaTarget,
     originalThumbPath: String?,
 ): String? =

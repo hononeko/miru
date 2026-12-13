@@ -26,6 +26,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.StaleMediaReportRecord
 import app.hononeko.miru.persistence.model.StaleMediaSort
 import app.hononeko.miru.persistence.model.StorageRoiBucketRecord
+import app.hononeko.miru.persistence.repository.HistoryReadRepository
 import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -86,6 +87,7 @@ class LibraryQueryService(
     private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
     private val libraryBundleRepository: LibraryBundleRepository? = null,
+    private val historyReadRepository: HistoryReadRepository? = null,
 ) {
     private val logger = LoggerFactory.getLogger(LibraryQueryService::class.java)
 
@@ -104,7 +106,7 @@ class LibraryQueryService(
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
                 return@either emptyList()
             }
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val sections =
                 if (normalizedServerId != null) {
                     libraryRepository.findSectionsByServer(normalizedServerId).bind()
@@ -132,16 +134,24 @@ class LibraryQueryService(
     suspend fun listLibrariesWithBundles(
         principal: MiruPrincipal,
         serverId: String? = null,
+        includeStats: Boolean = false,
     ): Either<MiruError, LibraryListWithBundlesResult> =
         either {
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val sections = listLibraries(principal = principal, serverId = normalizedServerId).bind()
+            val playStatsBySection =
+                if (includeStats && sections.isNotEmpty()) {
+                    loadLibraryPlayStats(principal = principal, serverId = normalizedServerId, sections = sections).bind()
+                } else {
+                    emptyMap()
+                }
             val bundleRepo = libraryBundleRepository
             if (normalizedServerId != null || bundleRepo == null || sections.size < 2) {
                 return@either LibraryListWithBundlesResult(
                     sections = sections,
                     bundles = emptyList(),
                     bundleIdBySection = emptyMap(),
+                    playStatsBySection = playStatsBySection,
                 )
             }
             val activeBundles = resolveActiveBundlesForSections(bundleRepo.findAll().bind(), sections)
@@ -150,6 +160,7 @@ class LibraryQueryService(
                     sections = sections,
                     bundles = emptyList(),
                     bundleIdBySection = emptyMap(),
+                    playStatsBySection = playStatsBySection,
                 )
             }
             val specs =
@@ -158,7 +169,24 @@ class LibraryQueryService(
             val serversById = loadServersById()
             val bundleSummaries =
                 activeBundles.map { resolved ->
-                    buildBundleSummaryResult(resolved, catalogById[resolved.bundle.id], serversById)
+                    val base = buildBundleSummaryResult(resolved, catalogById[resolved.bundle.id], serversById)
+                    if (includeStats) {
+                        val memberStats = resolved.memberKeys.mapNotNull { playStatsBySection[it] }
+                        val latest =
+                            memberStats.maxByOrNull { it.lastPlayedAtMs ?: Long.MIN_VALUE }
+                                ?.takeIf { it.lastPlayedAtMs != null }
+                        base.copy(
+                            playStats =
+                                LibrarySectionPlayStats(
+                                    totalPlays = memberStats.sumOf { it.totalPlays },
+                                    totalWatchDurationSec = memberStats.sumOf { it.totalWatchDurationSec },
+                                    lastPlayedAtMs = latest?.lastPlayedAtMs,
+                                    lastPlayedTitle = latest?.lastPlayedTitle,
+                                ),
+                        )
+                    } else {
+                        base
+                    }
                 }
             val bundleIdBySection = LinkedHashMap<Pair<String, String>, String>()
             for (resolved in activeBundles) {
@@ -170,8 +198,41 @@ class LibraryQueryService(
                 sections = sections,
                 bundles = bundleSummaries,
                 bundleIdBySection = bundleIdBySection,
+                playStatsBySection = playStatsBySection,
             )
         }
+
+    private suspend fun loadLibraryPlayStats(
+        principal: MiruPrincipal,
+        serverId: String?,
+        sections: List<LibrarySectionRecord>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlayStats>> {
+        val repo = historyReadRepository
+            ?: return Either.Right(sections.associate { (it.serverId to it.sectionKey) to LibrarySectionPlayStats(0L, 0L) })
+        val allowedUserIds = principal.scopedMediaUserIds()
+        return repo.summarizeByLibrarySections(serverId = serverId, allowedUserIds = allowedUserIds).map { raw ->
+            sections.associate { section ->
+                val key = section.serverId to section.sectionKey
+                val summary = raw[key]
+                val title =
+                    summary
+                        ?.let {
+                            listOfNotNull(
+                                it.lastGrandparentTitle?.trim()?.takeIf { gp -> gp.isNotEmpty() },
+                                it.lastTitle.trim().takeIf { t -> t.isNotEmpty() },
+                            ).joinToString(" - ")
+                                .takeIf { combined -> combined.isNotEmpty() }
+                        }
+                key to
+                    LibrarySectionPlayStats(
+                        totalPlays = summary?.plays ?: 0L,
+                        totalWatchDurationSec = summary?.durationSec ?: 0L,
+                        lastPlayedAtMs = summary?.lastStartedAtMs,
+                        lastPlayedTitle = title,
+                    )
+            }
+        }
+    }
 
     suspend fun getBundleDetail(
         principal: MiruPrincipal,
@@ -392,7 +453,7 @@ class LibraryQueryService(
                     fieldErrors = mapOf("limit" to "must be between 1 and $MAX_RECENT_LIMIT"),
                 )
             }
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val sections = listLibraries(principal = principal, serverId = normalizedServerId).bind()
             if (sections.isEmpty()) {
                 return@either CrossLibraryRecentResult(items = emptyList(), sectionsByKey = emptyMap())
@@ -450,7 +511,7 @@ class LibraryQueryService(
                     fieldErrors = mapOf("unwatchedDays" to "must be between 0 and $MAX_STALE_UNWATCHED_DAYS"),
                 )
             }
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val sections = listLibraries(principal = principal, serverId = normalizedServerId).bind()
             if (sections.isEmpty()) {
                 return@either LibraryHygieneSummaryResult(
@@ -605,7 +666,7 @@ class LibraryQueryService(
             principal.requireAdmin().bind()
             val nowMs = clock()
             val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val useBundled = bundled && normalizedServerId == null
             measureStorageRoi(parsedRange.label) {
                 val cache = statsCache?.takeIf { it.enabled }
@@ -631,7 +692,7 @@ class LibraryQueryService(
             principal.requireAdmin().bind()
             val nowMs = clock()
             val parsedRange = parseStorageRoiRange(rangeRaw, nowMs).bind()
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val useBundled = bundled && normalizedServerId == null
             measureStorageRoi(parsedRange.label) {
                 val cache = statsCache?.takeIf { it.enabled }
@@ -950,7 +1011,7 @@ class LibraryQueryService(
                 raise(MiruError.Forbidden("Access to library section '$trimmedId' is forbidden"))
             }
 
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val access =
                 if (principal.isAdmin()) {
                     null

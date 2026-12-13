@@ -11,7 +11,14 @@ import app.hononeko.miru.persistence.model.MediaPlaySummary
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.service.MediaChildrenResult
 import app.hononeko.miru.service.MediaDetailsResult
+import app.hononeko.miru.service.MediaResolveResult
+import app.hononeko.miru.service.MediaStatsResult
+import app.hononeko.miru.service.MediaStatsUserEntry
+import app.hononeko.miru.service.MediaStatsWindowEntry
+import app.hononeko.miru.service.ResolvedMediaEntityEntry
+import app.hononeko.miru.service.ResolvedMediaTargetEntry
 import kotlinx.serialization.Serializable
 
 private const val MILLIS_PER_SECOND = 1_000L
@@ -325,3 +332,189 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 removedFromServer = true,
             )
     }
+
+@Serializable
+data class ResolvedMediaTargetDto(
+    val serverId: String,
+    val serverSlug: String? = null,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val ratingKey: String,
+    val sectionKey: String? = null,
+    val available: Boolean,
+    val thumbUrl: String? = null,
+    val externalUrl: String? = null,
+)
+
+@Serializable
+data class ResolvedMediaEntityDto(
+    val mediaType: String,
+    val title: String,
+    val year: Int? = null,
+    val available: Boolean,
+    val guids: List<String> = emptyList(),
+    val targets: List<ResolvedMediaTargetDto> = emptyList(),
+)
+
+@Serializable
+data class MediaResolveResponse(
+    val guid: String,
+    val matches: List<ResolvedMediaEntityDto>,
+)
+
+fun ResolvedMediaTargetEntry.toDto(): ResolvedMediaTargetDto =
+    ResolvedMediaTargetDto(
+        serverId = serverId,
+        serverSlug = serverSlug,
+        serverName = serverName?.normalizedDisplayName(),
+        serverType = serverType,
+        ratingKey = ratingKey,
+        sectionKey = sectionKey,
+        available = available,
+        thumbUrl = buildThumbUrl(ratingKey, thumbPath, serverId),
+        externalUrl = externalUrl,
+    )
+
+fun ResolvedMediaEntityEntry.toDto(): ResolvedMediaEntityDto =
+    ResolvedMediaEntityDto(
+        mediaType = mediaType,
+        title = title,
+        year = year,
+        available = available,
+        guids = guids,
+        targets = targets.map { it.toDto() },
+    )
+
+fun MediaResolveResult.toResponse(): MediaResolveResponse =
+    MediaResolveResponse(
+        guid = guid,
+        matches = matches.map { it.toDto() },
+    )
+
+@Serializable
+data class MediaChildItemDto(
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val year: Int? = null,
+    val durationMs: Long? = null,
+    val parentRatingKey: String? = null,
+    val grandparentRatingKey: String? = null,
+    val parentTitle: String? = null,
+    val grandparentTitle: String? = null,
+    val parentIndex: Int? = null,
+    val mediaIndex: Int? = null,
+    val childCount: Int? = null,
+    val leafCount: Int? = null,
+    val viewedLeafCount: Int? = null,
+    val addedAtMs: Long? = null,
+    val thumbUrl: String? = null,
+    val artUrl: String? = null,
+)
+
+@Serializable
+data class MediaChildrenResponse(
+    val serverId: String? = null,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val parentRatingKey: String,
+    val allLeaves: Boolean,
+    val children: List<MediaChildItemDto>,
+)
+
+@Serializable
+data class MediaWatchWindowStatDto(
+    val days: Int,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+)
+
+@Serializable
+data class MediaUserWatchStatDto(
+    val userId: String,
+    val externalUserId: String? = null,
+    val username: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val userDeactivated: Boolean = false,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+    val lastWatchedAtMs: Long,
+)
+
+@Serializable
+data class MediaStatsResponse(
+    val serverId: String? = null,
+    val serverName: String? = null,
+    val serverType: String? = null,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val windows: List<MediaWatchWindowStatDto>,
+    val users: List<MediaUserWatchStatDto>,
+    val removedFromServer: Boolean = false,
+)
+
+fun MediaItemDetails.toChildDto(serverId: String? = null): MediaChildItemDto =
+    MediaChildItemDto(
+        ratingKey = ratingKey,
+        mediaType = mediaType.name.lowercase(),
+        title = title,
+        year = year,
+        durationMs = durationMs,
+        parentRatingKey = parentRatingKey,
+        grandparentRatingKey = grandparentRatingKey,
+        parentTitle = parentTitle,
+        grandparentTitle = grandparentTitle,
+        parentIndex = parentIndex,
+        mediaIndex = index,
+        childCount = childCount,
+        leafCount = leafCount,
+        viewedLeafCount = viewedLeafCount,
+        addedAtMs = addedAtEpochSeconds?.times(MILLIS_PER_SECOND),
+        thumbUrl = buildThumbUrl(ratingKey, thumbPath, serverId),
+        artUrl = buildArtUrl(ratingKey, artPath, serverId),
+    )
+
+fun MediaChildrenResult.toResponse(): MediaChildrenResponse =
+    MediaChildrenResponse(
+        serverId = serverId,
+        serverName = server?.name?.normalizedDisplayName(),
+        serverType = server?.serverType?.lowercase(),
+        parentRatingKey = parentRatingKey,
+        allLeaves = allLeaves,
+        children = children.map { it.toChildDto(serverId) },
+    )
+
+fun MediaStatsWindowEntry.toDto(): MediaWatchWindowStatDto =
+    MediaWatchWindowStatDto(
+        days = days,
+        totalPlays = totalPlays,
+        totalWatchDurationSec = totalWatchDurationSec,
+    )
+
+fun MediaStatsUserEntry.toDto(): MediaUserWatchStatDto =
+    MediaUserWatchStatDto(
+        userId = userId,
+        externalUserId = externalUserId,
+        username = username,
+        displayName = displayName,
+        avatarUrl = avatarUrl,
+        userDeactivated = userDeactivated,
+        totalPlays = totalPlays,
+        totalWatchDurationSec = totalWatchDurationSec,
+        lastWatchedAtMs = lastWatchedAtMs,
+    )
+
+fun MediaStatsResult.toResponse(): MediaStatsResponse =
+    MediaStatsResponse(
+        serverId = serverId,
+        serverName = server?.name?.normalizedDisplayName(),
+        serverType = server?.serverType?.lowercase(),
+        ratingKey = ratingKey,
+        mediaType = mediaType,
+        title = title,
+        windows = windows.map { it.toDto() },
+        users = users.map { it.toDto() },
+        removedFromServer = removedFromServer,
+    )

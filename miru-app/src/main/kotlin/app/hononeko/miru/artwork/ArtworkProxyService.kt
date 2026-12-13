@@ -9,9 +9,11 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.ViewerIdentityResolver
+import app.hononeko.miru.service.resolveOptionalServerId
 import arrow.core.Either
 import arrow.core.getOrElse
 import arrow.core.raise.either
@@ -123,6 +125,7 @@ class ArtworkProxyService(
     private val authAccountRepository: AuthAccountRepository? = null,
     private val imageTranscoder: ImageTranscoder = NoOpImageTranscoder,
     private val tieredCache: TieredArtworkCache = TieredArtworkCache(l1 = cache),
+    private val mediaServerRepository: MediaServerRepository? = null,
 ) : ArtworkProxy {
     val isLocalTranscodingEnabled: Boolean
         get() = imageTranscoder.isAvailable
@@ -263,7 +266,7 @@ class ArtworkProxyService(
             ).bind()
             val bucketW = bucketDimension(width)
             val bucketH = bucketDimension(height)
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             val localFormat = preferredFormat?.takeIf { imageTranscoder.isAvailable }
             sectionAccessChecker
                 .requireAccessForRatingKey(principal = principal, ratingKey = ratingKey, serverId = normalizedServerId)

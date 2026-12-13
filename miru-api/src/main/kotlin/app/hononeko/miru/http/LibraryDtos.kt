@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.model.StaleMediaItemRecord
 import app.hononeko.miru.service.CrossLibraryRecentResult
 import app.hononeko.miru.service.LibraryHygieneSummaryResult
 import app.hononeko.miru.service.LibraryRecentResult
+import app.hononeko.miru.service.LibrarySectionPlayStats
 import app.hononeko.miru.service.LibraryStaleResult
 import app.hononeko.miru.service.LibraryStatsResult
 import app.hononeko.miru.service.SectionHygieneSummaryResult
@@ -38,6 +39,10 @@ data class LibrarySectionResponse(
     val lastSyncedAtMs: Long? = null,
     val updatedAtMs: Long,
     val bundleId: String? = null,
+    val totalPlays: Long? = null,
+    val totalWatchDurationSec: Long? = null,
+    val lastPlayedAtMs: Long? = null,
+    val lastPlayedTitle: String? = null,
 )
 
 @Serializable
@@ -273,6 +278,7 @@ data class LibrarySyncResponse(
 fun LibrarySectionRecord.toResponse(
     server: MediaServerRecord? = null,
     bundleId: String? = null,
+    playStats: LibrarySectionPlayStats? = null,
 ): LibrarySectionResponse =
     LibrarySectionResponse(
         id = sectionKey,
@@ -290,6 +296,10 @@ fun LibrarySectionRecord.toResponse(
         lastSyncedAtMs = lastSyncedAtMs,
         updatedAtMs = updatedAtMs,
         bundleId = bundleId,
+        totalPlays = playStats?.totalPlays,
+        totalWatchDurationSec = playStats?.totalWatchDurationSec,
+        lastPlayedAtMs = playStats?.lastPlayedAtMs,
+        lastPlayedTitle = playStats?.lastPlayedTitle,
     )
 
 fun LibrarySnapshotRecord.toResponse(): LibrarySnapshotResponse =

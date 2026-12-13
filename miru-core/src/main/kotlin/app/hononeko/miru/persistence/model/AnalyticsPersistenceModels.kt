@@ -337,3 +337,57 @@ data class PriorHistoryPatternSummary(
         val EMPTY = PriorHistoryPatternSummary()
     }
 }
+
+enum class TopStatsEntity(
+    val code: String,
+) {
+    MOVIES("movies"),
+    SHOWS("shows"),
+    ARTISTS("artists"),
+    USERS("users"),
+}
+
+enum class TopStatsSortBy(
+    val code: String,
+) {
+    PLAYS("plays"),
+    DURATION("duration"),
+    UNIQUE_VIEWERS("uniqueViewers"),
+}
+
+data class TopStatsQuery(
+    val entity: TopStatsEntity,
+    val sortBy: TopStatsSortBy = TopStatsSortBy.PLAYS,
+    val serverId: String? = null,
+    val librarySectionKey: String? = null,
+    val userIds: Set<String>? = null,
+    val fromMs: Long? = null,
+    val toMs: Long? = null,
+    val limit: Int = 10,
+    val offset: Int = 0,
+    val includeUniqueViewers: Boolean = true,
+)
+
+data class TopStatRow(
+    val key: String,
+    val title: String,
+    val ratingKey: String? = null,
+    val year: Int? = null,
+    val serverId: String? = null,
+    val librarySectionKey: String? = null,
+    val thumbPath: String? = null,
+    val userId: String? = null,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val uniqueViewers: Int? = null,
+    val lastWatchedAtMs: Long,
+)
+
+data class TopStatsPageRecord(
+    val items: List<TopStatRow>,
+    val totalCount: Long,
+) {
+    companion object {
+        val EMPTY = TopStatsPageRecord(emptyList(), 0L)
+    }
+}

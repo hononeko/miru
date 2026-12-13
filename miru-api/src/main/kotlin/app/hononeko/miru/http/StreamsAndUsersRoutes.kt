@@ -69,55 +69,13 @@ fun Route.streamsAndUsersRoutes(
         }
     application.ensureSseShutdownJob()
     requireAuth {
-        route("/api/v1/streams") {
-            get {
-                val serverId = call.request.queryParameters["serverId"]
-                val result =
-                    either {
-                        val principal = call.requireMiruPrincipal().bind()
-                        streamsAndUsersService.listActiveStreams(principal, serverId = serverId).bind().toResponse()
-                    }
-                call.respondEither(result)
-            }
-
-            leaderOnly(
-                leadershipState = leadershipState,
-                detail = "Live stream events are temporarily unavailable while this instance is standing by " +
-                    "during a rolling update; please retry shortly.",
-            ) {
-                sse("/events") {
-                    val sseShutdownJob = application.ensureSseShutdownJob()
-                    if (sseShutdownJob.isCompleted) {
-                        return@sse
-                    }
-                    val serverId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
-                    val principal =
-                        call.requireMiruPrincipal().fold(
-                            ifLeft = { error ->
-                                logger.debug("Unauthorized SSE connection attempt: {}", error.message)
-                                return@sse
-                            },
-                            ifRight = { it },
-                        )
-                    val authContext = application.miruAuthContextOrNull()
-                    val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
-                    val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
-                        authContext?.let { ctx -> { revalidateCallPrincipal(call, ctx) } }
-                    streamEventsSse(
-                        principal = principal,
-                        streamsAndUsersService = streamsAndUsersService,
-                        sessionEventFrames = sessionEventFrames,
-                        serverStatusFrames = serverStatusFrames,
-                        keepaliveInterval = keepaliveInterval,
-                        shutdownJob = sseShutdownJob,
-                        serverId = serverId,
-                        authContext = authContext,
-                        credentialIdentity = credentialIdentity,
-                        revalidatePrincipal = revalidatePrincipal,
-                    )
-                }
-            }
-        }
+        registerStreamsRoutes(
+            streamsAndUsersService = streamsAndUsersService,
+            sessionEventFrames = sessionEventFrames,
+            serverStatusFrames = serverStatusFrames,
+            keepaliveInterval = keepaliveInterval,
+            leadershipState = leadershipState,
+        )
 
         route("/api/v1/users") {
             get("/{id}") {
@@ -136,9 +94,11 @@ fun Route.streamsAndUsersRoutes(
     requireAdmin {
         route("/api/v1/users") {
             get {
-                val serverId = call.request.queryParameters["serverId"]
-                val merged = call.request.queryParameters["merged"]?.lowercase() != "false"
-                val includeStatsRaw = call.request.queryParameters["includeStats"]
+                val qp = call.request.queryParameters
+                val serverId = qp["serverId"]
+                val merged = qp["merged"]?.lowercase() != "false"
+                val includeStatsRaw = qp["includeStats"]
+                val externalUserId = qp["externalUserId"]
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
@@ -149,6 +109,7 @@ fun Route.streamsAndUsersRoutes(
                                 serverId = serverId,
                                 merged = merged,
                                 includeStats = includeStats,
+                                externalUserId = externalUserId,
                             ).bind()
                             .toResponse()
                     }
@@ -357,6 +318,82 @@ private suspend fun ServerSSESession.trySendEvent(event: ServerSentEvent): Boole
     } catch (_: IllegalStateException) {
         false
     }
+
+private fun Route.registerStreamsRoutes(
+    streamsAndUsersService: StreamsAndUsersService,
+    sessionEventFrames: SessionEventFrames?,
+    serverStatusFrames: ServerStatusFrames?,
+    keepaliveInterval: Duration,
+    leadershipState: LeadershipState,
+) {
+    route("/api/v1/streams") {
+        get {
+            val qp = call.request.queryParameters
+            val serverId = qp["serverId"]
+            val sessionKey = qp["sessionKey"]
+            val sessionId = qp["sessionId"]
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    streamsAndUsersService
+                        .listActiveStreams(
+                            principal = principal,
+                            serverId = serverId,
+                            sessionKey = sessionKey,
+                            sessionId = sessionId,
+                        ).bind()
+                        .toResponse()
+                }
+            call.respondEither(result)
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "Live stream events are temporarily unavailable while this instance is standing by " +
+                "during a rolling update; please retry shortly.",
+        ) {
+            sse("/events") {
+                val sseShutdownJob = application.ensureSseShutdownJob()
+                if (sseShutdownJob.isCompleted) {
+                    return@sse
+                }
+                val rawServerId = call.request.queryParameters["serverId"]?.trim()?.takeIf { it.isNotEmpty() }
+                val serverId =
+                    streamsAndUsersService.resolveServerId(rawServerId).fold(
+                        ifLeft = { error ->
+                            logger.warn("Failed to resolve serverId for SSE connection: {}", error.message)
+                            return@sse
+                        },
+                        ifRight = { it },
+                    )
+                val principal =
+                    call.requireMiruPrincipal().fold(
+                        ifLeft = { error ->
+                            logger.debug("Unauthorized SSE connection attempt: {}", error.message)
+                            return@sse
+                        },
+                        ifRight = { it },
+                    )
+                val authContext = application.miruAuthContextOrNull()
+                val credentialIdentity = authContext?.let { extractRequestCredentialIdentity(call, it) }
+                val revalidatePrincipal: (suspend () -> Either<MiruError, MiruPrincipal>)? =
+                    authContext?.let { ctx -> { revalidateCallPrincipal(call, ctx) } }
+                streamEventsSse(
+                    principal = principal,
+                    streamsAndUsersService = streamsAndUsersService,
+                    sessionEventFrames = sessionEventFrames,
+                    serverStatusFrames = serverStatusFrames,
+                    keepaliveInterval = keepaliveInterval,
+                    shutdownJob = sseShutdownJob,
+                    serverId = serverId,
+                    authContext = authContext,
+                    credentialIdentity = credentialIdentity,
+                    revalidatePrincipal = revalidatePrincipal,
+                )
+            }
+        }
+    }
+}
 
 private fun parseBooleanQueryParam(
     name: String,

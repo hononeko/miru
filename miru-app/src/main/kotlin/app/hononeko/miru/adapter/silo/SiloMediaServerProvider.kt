@@ -113,7 +113,7 @@ class SiloMediaServerProvider(
     companion object {
         const val DISPLAY_NAME = "Silo"
         const val SORT_ORDER = 2
-        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL
+        val CAPABILITIES: MediaServerCapabilities = MediaServerCapabilities.FULL.copy(supportsMediaChildren = false)
         private const val MILLIS_PER_SECOND = 1_000L
     }
 }

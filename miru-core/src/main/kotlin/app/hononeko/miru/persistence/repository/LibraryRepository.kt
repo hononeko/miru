@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
 import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
@@ -75,6 +76,17 @@ interface LibraryRepository {
         serverId: String,
         ratingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Map<String, String>> = Either.Right(emptyMap())
+
+    /** Batch lookup of `grandparent_rating_key` across servers for `(serverId, ratingKey)` pairs. */
+    suspend fun findGrandparentKeysForItems(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, String>> = Either.Right(emptyMap())
+
+    /** Cached leaf `rating_key` values whose `grandparent_rating_key` is in [grandparentRatingKeys], optionally scoped by [serverId]. */
+    suspend fun findLeafRatingKeysByGrandparentKeys(
+        serverId: String? = null,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 
     /** Every show and artist that has cached items. */
     suspend fun findGrandparents(
@@ -289,4 +301,15 @@ interface LibraryRepository {
     suspend fun findBundleOverlapPairs(
         candidateSections: List<Triple<String, String, String>>,
     ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> = Either.Right(emptyList())
+
+    /**
+     * Resolves a canonical external provider GUID (`tmdb://`, `tvdb://`, `imdb://`, `mbid://`) via the
+     * Canonical Media Graph (`media_entity_guids` + `media_entities` + `media_entity_keys`), optionally
+     * filtered to a single [mediaType] and/or [serverId].
+     */
+    suspend fun findMediaByExternalGuid(
+        providerGuid: String,
+        mediaType: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError.PersistenceError, List<CanonicalMediaGuidMatchRecord>> = Either.Right(emptyList())
 }

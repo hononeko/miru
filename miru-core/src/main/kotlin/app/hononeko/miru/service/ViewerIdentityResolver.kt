@@ -487,6 +487,7 @@ object ViewerIdentityResolver {
             }.toMap()
         }
 
+    @Suppress("LongParameterList")
     fun buildUserSummaryDto(
         id: String,
         accountId: String?,
@@ -497,6 +498,7 @@ object ViewerIdentityResolver {
         totalWatchDurationSec: Long,
         linkedProfileRecords: List<UserRecord> = orderedProfiles,
         accountProfile: AuthAccountProfileRecord? = null,
+        sharedLibrariesByProfile: Map<Pair<String, String>, List<String>> = emptyMap(),
     ): UserSummaryItem {
         val primary = orderedProfiles.first()
         val primaryDisplayName = resolveDisplayName(accountProfile?.displayName, orderedProfiles)
@@ -505,8 +507,12 @@ object ViewerIdentityResolver {
         val lastSeenAtMs = orderedProfiles.mapNotNull { it.lastSeenAtMs }.maxOrNull()
         val profileDtos =
             linkedProfileRecords
-                .map { profile -> profile.toLinkedProfileDto(serversById[profile.serverId]) }
-                .sortedWith(displayProfileComparator(serversById))
+                .map { profile ->
+                    profile.toLinkedProfileDto(
+                        server = serversById[profile.serverId],
+                        sharedLibraries = sharedLibrariesByProfile[profile.serverId to profile.externalUserId],
+                    )
+                }.sortedWith(displayProfileComparator(serversById))
 
         return UserSummaryItem(
             id = id,
@@ -527,6 +533,7 @@ object ViewerIdentityResolver {
             lastSeenAtMs = lastSeenAtMs,
             totalPlays = totalPlays,
             totalWatchDurationSec = totalWatchDurationSec,
+            sharedLibraries = sharedLibrariesByProfile[primary.serverId to primary.externalUserId],
             linkedProfiles = profileDtos,
         )
     }
@@ -592,7 +599,10 @@ object ViewerIdentityResolver {
             avatarUpdatedAtMs = avatarUpdatedAtMs,
         )
 
-    fun UserRecord.toLinkedProfileDto(server: MediaServerRecord?): LinkedUserProfileItem =
+    fun UserRecord.toLinkedProfileDto(
+        server: MediaServerRecord?,
+        sharedLibraries: List<String>? = null,
+    ): LinkedUserProfileItem =
         LinkedUserProfileItem(
             userId = id,
             serverId = serverId,
@@ -604,6 +614,7 @@ object ViewerIdentityResolver {
             isAdmin = isAdmin,
             avatarUrl = avatarProxyUrl(),
             lastSeenAtMs = lastSeenAtMs,
+            sharedLibraries = sharedLibraries,
         )
 
     /**

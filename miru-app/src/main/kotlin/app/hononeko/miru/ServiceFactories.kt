@@ -1,5 +1,6 @@
 package app.hononeko.miru
 
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
@@ -102,6 +103,7 @@ internal fun createAnalyticsServices(
     clock: () -> Long = System::currentTimeMillis,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    adapterResolverProvider: () -> ServerAdapterResolver? = { null },
 ): AnalyticsServices =
     AnalyticsServices(
         history =
@@ -115,6 +117,7 @@ internal fun createAnalyticsServices(
                 transactionRunner = transactionRunner,
                 identityCache = identityCache,
                 analyticsTelemetry = analyticsTelemetry,
+                adapterResolverProvider = adapterResolverProvider,
             ),
         statsOverview =
             StatsOverviewService(
@@ -129,6 +132,7 @@ internal fun createAnalyticsServices(
                 transactionRunner = transactionRunner,
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
+                mediaServerRepository = mediaServerRepository,
             ),
         wrapped =
             WrappedStatsService(
@@ -143,6 +147,7 @@ internal fun createAnalyticsServices(
                 wrappedSnapshotRepository = wrappedSnapshotRepository,
                 readBulkhead = readBulkhead,
                 analyticsTelemetry = analyticsTelemetry,
+                mediaServerRepository = mediaServerRepository,
                 wrappedPatternsService =
                     wrappedPatternsService ?: WrappedPatternsService(
                         analyticsQueryRepository = analyticsQueryRepository,
@@ -187,6 +192,7 @@ internal fun createAnalyticsServices(
     personalHighlightsService: PersonalHighlightsService? = null,
     identityCache: MediaUserIdentityCache? = null,
     clock: () -> Long = System::currentTimeMillis,
+    adapterResolverProvider: () -> ServerAdapterResolver? = { null },
 ): AnalyticsServices =
     createAnalyticsServices(
         historyReadRepository = playbackHistoryRepository,
@@ -205,6 +211,7 @@ internal fun createAnalyticsServices(
         personalHighlightsService = personalHighlightsService,
         identityCache = identityCache,
         clock = clock,
+        adapterResolverProvider = adapterResolverProvider,
     )
 
 @Suppress("LongParameterList")

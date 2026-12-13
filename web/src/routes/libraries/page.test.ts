@@ -881,6 +881,7 @@ describe('Libraries page', () => {
 					supportsTermination: false,
 					supportsRealtime: false,
 					supportsDeepLinks: false,
+					supportsMediaChildren: false,
 					supportedMediaTypes: ['live_tv']
 				}
 			}

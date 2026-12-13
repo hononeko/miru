@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.HistoryFilter
 import app.hononeko.miru.persistence.model.HistoryPage
 import app.hononeko.miru.persistence.model.LibrarySectionPlaySummary
+import app.hononeko.miru.persistence.model.MediaItemDetailedStatsRecord
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlayRow
 import app.hononeko.miru.persistence.model.MediaPlaySummary
@@ -52,6 +53,19 @@ interface HistoryReadRepository {
     ): Either<MiruError.PersistenceError, MediaPlaySummaryWithRecent> = Either.Right(MediaPlaySummaryWithRecent.EMPTY)
 
     /**
+     * Computes rolling day-window totals ([windowDays], where `0` = all time) and per-user breakdown
+     * for a leaf item or container matching [criteria], strictly scoped by [allowedUserIds] and [serverId].
+     */
+    suspend fun summarizeMediaDetailedStats(
+        criteria: MediaPlayMatchCriteria,
+        windowDays: List<Int>,
+        nowMs: Long,
+        allowedUserIds: Set<String>? = null,
+        serverId: String? = null,
+    ): Either<MiruError.PersistenceError, MediaItemDetailedStatsRecord> =
+        Either.Right(MediaItemDetailedStatsRecord.empty(windowDays))
+
+    /**
      * Most recent recorded play matching [ratingKey] (optionally scoped to [serverId] and [allowedUserIds]),
      * used to build archived media details when the item is no longer on the media server.
      */
@@ -83,6 +97,22 @@ interface HistoryReadRepository {
     suspend fun summarizeByLibrarySection(
         serverId: String,
     ): Either<MiruError.PersistenceError, Map<String, LibrarySectionPlaySummary>> = Either.Right(emptyMap())
+
+    /**
+     * Per-`(serverId, librarySectionKey)` play totals and latest play metadata, optionally scoped to [serverId]
+     * and [allowedUserIds] (for RBAC-scoped `USER` queries).
+     */
+    suspend fun summarizeByLibrarySections(
+        serverId: String? = null,
+        allowedUserIds: Set<String>? = null,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, LibrarySectionPlaySummary>> =
+        if (serverId != null && allowedUserIds == null) {
+            summarizeByLibrarySection(serverId).map { bySection ->
+                bySection.mapKeys { (sectionKey, _) -> serverId to sectionKey }
+            }
+        } else {
+            Either.Right(emptyMap())
+        }
 
     /** Plays of [mediaTypes] on a server that stopped at or after [fromMs], oldest first. */
     suspend fun forEachMediaPlay(

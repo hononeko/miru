@@ -21,6 +21,7 @@ import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ViewerIdentityResolver
@@ -55,12 +56,13 @@ class StatsOverviewService(
     private val clock: () -> Long = System::currentTimeMillis,
     private val authAccountRepository: AuthAccountRepository? = null,
     statsCache: StatsResultCache? = null,
-    libraryRepository: LibraryRepository? = null,
+    private val libraryRepository: LibraryRepository? = null,
     private val watchedThresholdPercent: Int = DEFAULT_WATCHED_THRESHOLD_PERCENT,
     userPreferencesRepository: UserPreferencesRepository? = null,
     private val transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    mediaServerRepository: MediaServerRepository? = null,
 ) {
     private val scopeSupport =
         AnalyticsScopeSupport(
@@ -72,6 +74,7 @@ class StatsOverviewService(
             clock = clock,
             readBulkhead = readBulkhead,
             analyticsTelemetry = analyticsTelemetry,
+            mediaServerRepository = mediaServerRepository,
         )
 
     @Suppress("LongParameterList")
@@ -114,6 +117,33 @@ class StatsOverviewService(
             },
         )
 
+    suspend fun getTopStatsEncoded(
+        principal: MiruPrincipal,
+        params: TopStatsQueryParams,
+    ): Either<MiruError, StatsHttpResponse<TopStatsResult>> =
+        executeTopStatsEncoded(
+            principal = principal,
+            params = params,
+            scopeSupport = scopeSupport,
+            analyticsQueryRepository = analyticsQueryRepository,
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+            libraryRepository = libraryRepository,
+            transactionRunner = transactionRunner,
+            clock = clock,
+        )
+
+    suspend fun getTopStats(
+        principal: MiruPrincipal,
+        params: TopStatsQueryParams,
+    ): Either<MiruError, TopStatsResult> =
+        getTopStatsEncoded(principal, params).map { response ->
+            when (response) {
+                is StatsHttpResponse.Direct -> response.value
+                is StatsHttpResponse.PreEncoded -> StatsCacheEndpoint.Top.decode(response.payload)
+            }
+        }
+
     @Suppress("LongParameterList")
     private suspend fun resolveOverviewKeyAndZone(
         principal: MiruPrincipal,
@@ -134,7 +164,7 @@ class StatsOverviewService(
                 StatsCacheKey(
                     generation = generation,
                     endpoint = StatsCacheEndpoint.Overview,
-                    serverId = normalizeOptionalId(serverId),
+                    serverId = scopeSupport.resolveServerId(serverId).bind(),
                     scopedUserIds = principal.scopedMediaUserIds(),
                     viewerId = null,
                     period = range.label,
@@ -239,7 +269,7 @@ class StatsOverviewService(
     ): Either<MiruError, Pair<StatsCacheKey<UserStats>, Pair<ZoneId, app.hononeko.miru.service.ResolvedViewer>>> =
         either {
             val viewerId = userId.trim().takeIf { it.isNotEmpty() } ?: raise(MiruError.ValidationError("Invalid user id"))
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val range = parseStatsRange(rangeRaw, nowMs = clock()).bind()
             val granularity = parseStatsGranularity(granularityRaw, range).bind()
             val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
@@ -309,7 +339,7 @@ class StatsOverviewService(
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.Heatmap,
-                serverId = normalizeOptionalId(serverId),
+                serverId = scopeSupport.resolveServerId(serverId).bind(),
                 scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind(),
                 viewerId = null,
                 period = parseHeatmapRange(rangeRaw).bind().first,
@@ -364,7 +394,7 @@ class StatsOverviewService(
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.Clients,
-                serverId = normalizeOptionalId(serverId),
+                serverId = scopeSupport.resolveServerId(serverId).bind(),
                 scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind(),
                 viewerId = null,
                 period = range.label,
@@ -430,7 +460,7 @@ class StatsOverviewService(
             StatsCacheKey(
                 generation = generation,
                 endpoint = StatsCacheEndpoint.TranscodeCauses,
-                serverId = normalizeOptionalId(serverId),
+                serverId = scopeSupport.resolveServerId(serverId).bind(),
                 scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind(),
                 viewerId = null,
                 period = range.label,
@@ -458,7 +488,7 @@ class StatsOverviewService(
             val isDaily = granularity == StatsGranularity.DAY
             val effectiveZone = preloadedZone ?: scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
             val useLocalDailyBuckets = !isUtcZone(effectiveZone)
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val scopedUserIds = if (principal.isAdmin()) null else principal.linkedMediaUserIds
             val sortMetric = metric.toTopMediaSortMetric()
             val includeDailyMedia = isDaily && range.label in SHORT_DAILY_MEDIA_RANGES
@@ -636,7 +666,7 @@ class StatsOverviewService(
                 MiruError.ValidationError("Invalid user id", mapOf("id" to "Must not be blank"))
             }
 
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val resolved =
                 preloadedViewer ?: run {
                     ViewerIdentityResolver.requireTargetViewerAccess(principal, trimmedUserId).bind()
@@ -784,7 +814,7 @@ class StatsOverviewService(
             val (rangeLabel, days) = parseHeatmapRange(rangeRaw).bind()
             val metric = parseMetric(metricRaw).bind()
             val effectiveZone = scopeSupport.resolveCallerTimeZone(principal, tzRaw).bind() ?: ZoneOffset.UTC
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind()
 
             // Whole calendar days in effectiveZone up to and including today
@@ -901,7 +931,7 @@ class StatsOverviewService(
         either {
             val range = parseStatsRange(rangeRaw, nowMs = clock(), defaultRange = "30d").bind()
             val metric = parseMetric(metricRaw).bind()
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind()
             val acc = ClientStatsAccumulator()
 
@@ -944,7 +974,7 @@ class StatsOverviewService(
                             mapOf("scope" to "Must be one of: video_transcode, all_conversions"),
                         ),
                     )
-            val normalizedServerId = normalizeOptionalId(serverId)
+            val normalizedServerId = scopeSupport.resolveServerId(serverId).bind()
             val scopedUserIds = scopeSupport.resolveScopedStatsUserIds(principal, userId).bind()
             val acc = TranscodeCausesAccumulator(scope)
 

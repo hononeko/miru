@@ -113,6 +113,7 @@ private fun createLibraryRouteHarness(): LibraryRouteHarness {
         )
     val serverRepo = ExposedMediaServerRepository(handle)
     val libraryRepo = ExposedLibraryRepository(handle)
+    val historyRepo = ExposedPlaybackHistoryRepository(handle)
     return LibraryRouteHarness(
         tempDir = dir,
         dbHandle = handle,
@@ -121,7 +122,12 @@ private fun createLibraryRouteHarness(): LibraryRouteHarness {
         serverRepo = serverRepo,
         userRepo = userRepo,
         libraryRepo = libraryRepo,
-        queryService = LibraryQueryService(libraryRepo, mediaServerRepository = serverRepo),
+        queryService =
+            LibraryQueryService(
+                libraryRepository = libraryRepo,
+                mediaServerRepository = serverRepo,
+                historyReadRepository = historyRepo,
+            ),
     )
 }
 
@@ -1610,6 +1616,156 @@ class LibraryRoutesTest :
                     normalizeStorageRoiTier("360p") shouldBe "SD"
                     normalizeStorageRoiTier("weird") shouldBe "Unknown"
                     normalizeStorageRoiTier(null) shouldBe "Unknown"
+                }
+            }
+        }
+
+        test("GET /api/v1/libraries?includeStats=true returns RBAC-scoped play stats and accepts server slug") {
+            createLibraryRouteHarness().use { harness ->
+                seedSampleLibraryData(harness)
+                harness.serverRepo.updateSlug("srv-1", "plex-main").shouldBeRight()
+                val historyRepo = ExposedPlaybackHistoryRepository(harness.dbHandle)
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-1",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            displayName = "Alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-bob",
+                            serverId = "srv-1",
+                            externalUserId = "ext-bob",
+                            username = "bob",
+                            displayName = "Bob",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-1",
+                                    externalUserId = "ext-alice",
+                                    allLibraries = true,
+                                    sectionKeys = emptySet(),
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                    ).shouldBeRight()
+                historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "lib-stat-1",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media = MediaMetadataRecord("rk-m1", "movie", "Dune", librarySectionKey = "1", durationMs = 9_000_000L),
+                            viewOffsetMs = 9_000_000L,
+                            watchedDurationSec = 1_200,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord("direct_play"),
+                            player = PlayerRecord(),
+                            startedAtMs = 10_000L,
+                            stoppedAtMs = 11_200_000L,
+                        ),
+                    ).shouldBeRight()
+                historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "lib-stat-2",
+                            serverId = "srv-1",
+                            userId = "u-bob",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "rk-m2",
+                                    mediaType = "movie",
+                                    title = "Secret Bob Movie",
+                                    librarySectionKey = "1",
+                                    durationMs = 7_000_000L,
+                                ),
+                            viewOffsetMs = 7_000_000L,
+                            watchedDurationSec = 2_400,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord("direct_play"),
+                            player = PlayerRecord(),
+                            startedAtMs = 20_000L,
+                            stoppedAtMs = 22_400_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val aliceAcc =
+                    harness.authService
+                        .createAccount(
+                            username = "alice_u",
+                            password = "Alice-password-123",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        )
+                        .shouldBeRight()
+                val aliceLogin = harness.authService.login(aliceAcc.account.username, "Alice-password-123").shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            libraryQueryService = harness.queryService,
+                        )
+                    }
+
+                    // Default (includeStats=false) omits play stats fields
+                    val defaultResp =
+                        MiruJson.decodeFromString<LibraryListResponse>(
+                            client
+                                .get("/api/v1/libraries?serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    defaultResp.libraries.first { it.sectionKey == "1" }.totalPlays shouldBe null
+
+                    // Admin with includeStats=true sees aggregated totals across all users
+                    val adminStats =
+                        MiruJson.decodeFromString<LibraryListResponse>(
+                            client
+                                .get("/api/v1/libraries?serverId=plex-main&includeStats=true") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    val adminMovies = adminStats.libraries.first { it.sectionKey == "1" }
+                    adminMovies.totalPlays shouldBe 2L
+                    adminMovies.totalWatchDurationSec shouldBe 3_600L
+                    adminMovies.lastPlayedAtMs shouldBe 20_000L
+                    adminMovies.lastPlayedTitle shouldBe "Secret Bob Movie"
+
+                    // USER with includeStats=true sees ONLY their own scoped play stats (never leaks Bob's play/title)
+                    val aliceStats =
+                        MiruJson.decodeFromString<LibraryListResponse>(
+                            client
+                                .get("/api/v1/libraries?serverId=plex-main&includeStats=true") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    val aliceMovies = aliceStats.libraries.first { it.sectionKey == "1" }
+                    aliceMovies.totalPlays shouldBe 1L
+                    aliceMovies.totalWatchDurationSec shouldBe 1_200L
+                    aliceMovies.lastPlayedAtMs shouldBe 10_000L
+                    aliceMovies.lastPlayedTitle shouldBe "Dune"
                 }
             }
         }

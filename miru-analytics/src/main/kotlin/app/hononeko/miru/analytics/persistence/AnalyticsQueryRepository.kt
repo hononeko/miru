@@ -47,6 +47,11 @@ import app.hononeko.miru.persistence.model.TopMediaSortMetric
 import app.hononeko.miru.persistence.model.TopMediaStatsRollup
 import app.hononeko.miru.persistence.model.TopMoviesRankingMode
 import app.hononeko.miru.persistence.model.TopMusicStatsRollup
+import app.hononeko.miru.persistence.model.TopStatRow
+import app.hononeko.miru.persistence.model.TopStatsEntity
+import app.hononeko.miru.persistence.model.TopStatsPageRecord
+import app.hononeko.miru.persistence.model.TopStatsQuery
+import app.hononeko.miru.persistence.model.TopStatsSortBy
 import app.hononeko.miru.persistence.model.TopTrackRollupCandidate
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsRow
@@ -738,6 +743,182 @@ interface AnalyticsQueryRepository {
         fromMs: Long,
         toMs: Long,
     ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
+    /**
+     * Flexible paginated ranked statistics query across movies, shows, artists, and users.
+     * Concrete persistence adapters override this with bounded SQL `GROUP BY ... LIMIT ? OFFSET ?` pushdown.
+     */
+    suspend fun queryTopStats(
+        query: TopStatsQuery,
+    ): Either<MiruError.PersistenceError, TopStatsPageRecord> =
+        either {
+            if (query.userIds?.isEmpty() == true) {
+                return@either TopStatsPageRecord.EMPTY
+            }
+            val needsLinks = (query.entity == TopStatsEntity.USERS && query.serverId == null) || query.includeUniqueViewers
+            val viewerLinks = if (needsLinks) loadCanonicalViewerLinks().bind() else emptyMap()
+            val buckets = HashMap<String, RawTopStatsBucket>()
+
+            forEachStatsRow(
+                serverId = query.serverId,
+                userIds = query.userIds,
+                fromMs = query.fromMs,
+                toMs = query.toMs,
+            ) { row ->
+                accumulateRawTopStatsRow(buckets, query, viewerLinks, row)
+            }.bind()
+
+            paginateRawTopStatsBuckets(buckets, query)
+        }
+}
+
+private fun accumulateRawTopStatsRow(
+    buckets: MutableMap<String, RawTopStatsBucket>,
+    query: TopStatsQuery,
+    viewerLinks: Map<String, String>,
+    row: PlaybackHistoryStatsRow,
+) {
+    if (query.librarySectionKey != null && row.librarySectionKey != query.librarySectionKey) {
+        return
+    }
+    val expectedMediaType =
+        when (query.entity) {
+            TopStatsEntity.MOVIES -> "movie"
+            TopStatsEntity.SHOWS -> "episode"
+            TopStatsEntity.ARTISTS -> "track"
+            TopStatsEntity.USERS -> null
+        }
+    if (expectedMediaType != null && !row.mediaType.equals(expectedMediaType, ignoreCase = true)) {
+        return
+    }
+    val canonicalViewer = viewerLinks[row.userId] ?: row.userId
+    val (groupKey, displayTitle) = resolveRawTopStatsGroupKey(query, row, canonicalViewer)
+    val bucket =
+        buckets.getOrPut(groupKey) {
+            RawTopStatsBucket(
+                key = groupKey,
+                title = displayTitle,
+                ratingKey = row.ratingKey,
+                year = row.year,
+                serverId = row.serverId,
+                librarySectionKey = row.librarySectionKey,
+                thumbPath = row.thumbPath,
+                userId = row.userId,
+            )
+        }
+    bucket.updateFrom(displayTitle, row, canonicalViewer, query.includeUniqueViewers && query.entity != TopStatsEntity.USERS)
+}
+
+private fun resolveRawTopStatsGroupKey(
+    query: TopStatsQuery,
+    row: PlaybackHistoryStatsRow,
+    canonicalViewer: String,
+): Pair<String, String> =
+    when (query.entity) {
+        TopStatsEntity.MOVIES ->
+            "${row.title.trim().lowercase()}|${row.year?.toString().orEmpty()}" to row.title
+        TopStatsEntity.SHOWS, TopStatsEntity.ARTISTS -> {
+            val resolvedTitle = row.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } ?: row.title
+            resolvedTitle.trim().lowercase() to resolvedTitle
+        }
+        TopStatsEntity.USERS -> {
+            val key = if (query.serverId == null) canonicalViewer else row.userId
+            key to row.userId
+        }
+    }
+
+private fun paginateRawTopStatsBuckets(
+    buckets: Map<String, RawTopStatsBucket>,
+    query: TopStatsQuery,
+): TopStatsPageRecord {
+    val comparator =
+        when (query.sortBy) {
+            TopStatsSortBy.PLAYS ->
+                compareByDescending<RawTopStatsBucket> { it.playCount }
+                    .thenByDescending { it.watchDurationSec }
+                    .thenByDescending { it.lastWatchedAtMs }
+                    .thenBy { it.key }
+            TopStatsSortBy.DURATION ->
+                compareByDescending<RawTopStatsBucket> { it.watchDurationSec }
+                    .thenByDescending { it.playCount }
+                    .thenByDescending { it.lastWatchedAtMs }
+                    .thenBy { it.key }
+            TopStatsSortBy.UNIQUE_VIEWERS ->
+                compareByDescending<RawTopStatsBucket> { it.viewers.size }
+                    .thenByDescending { it.playCount }
+                    .thenByDescending { it.watchDurationSec }
+                    .thenByDescending { it.lastWatchedAtMs }
+                    .thenBy { it.key }
+        }
+
+    val totalCount = buckets.size.toLong()
+    val safeLimit = query.limit.coerceAtLeast(0)
+    val safeOffset = query.offset.coerceAtLeast(0)
+    if (safeLimit == 0 || safeOffset >= buckets.size) {
+        return TopStatsPageRecord(items = emptyList(), totalCount = totalCount)
+    }
+    val isUsers = query.entity == TopStatsEntity.USERS
+    val pageRows =
+        buckets.values
+            .sortedWith(comparator)
+            .drop(safeOffset)
+            .take(safeLimit)
+            .map { b ->
+                TopStatRow(
+                    key = b.key,
+                    title = b.title,
+                    ratingKey = if (isUsers) null else b.ratingKey,
+                    year = if (query.entity == TopStatsEntity.MOVIES) b.year else null,
+                    serverId = if (isUsers && query.serverId == null) null else b.serverId,
+                    librarySectionKey = if (isUsers) null else b.librarySectionKey,
+                    thumbPath = if (isUsers) null else b.thumbPath,
+                    userId = if (isUsers) b.userId else null,
+                    playCount = b.playCount,
+                    watchDurationSec = b.watchDurationSec,
+                    uniqueViewers = if (query.includeUniqueViewers && !isUsers) b.viewers.size else null,
+                    lastWatchedAtMs = b.lastWatchedAtMs,
+                )
+            }
+    return TopStatsPageRecord(items = pageRows, totalCount = totalCount)
+}
+
+private class RawTopStatsBucket(
+    val key: String,
+    var title: String,
+    var ratingKey: String?,
+    var year: Int?,
+    var serverId: String?,
+    var librarySectionKey: String?,
+    var thumbPath: String?,
+    var userId: String?,
+) {
+    var playCount: Long = 0L
+    var watchDurationSec: Long = 0L
+    var lastWatchedAtMs: Long = Long.MIN_VALUE
+    val viewers = HashSet<String>()
+
+    fun updateFrom(
+        displayTitle: String,
+        row: PlaybackHistoryStatsRow,
+        canonicalViewer: String,
+        trackViewers: Boolean,
+    ) {
+        title = displayTitle
+        ratingKey = row.ratingKey
+        year = row.year
+        serverId = row.serverId
+        librarySectionKey = row.librarySectionKey
+        thumbPath = row.thumbPath
+        userId = row.userId
+        playCount += 1L
+        watchDurationSec += row.watchedDurationSec.toLong()
+        if (row.stoppedAtMs > lastWatchedAtMs) {
+            lastWatchedAtMs = row.stoppedAtMs
+        }
+        if (trackViewers) {
+            viewers += canonicalViewer
+        }
+    }
 }
 
 private class RawMovieRollupBucket(

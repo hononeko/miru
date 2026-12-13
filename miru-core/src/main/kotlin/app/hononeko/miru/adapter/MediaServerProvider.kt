@@ -126,6 +126,7 @@ data class MediaServerCapabilities(
     val supportsTermination: Boolean = true,
     val supportsRealtime: Boolean = true,
     val supportsDeepLinks: Boolean = true,
+    val supportsMediaChildren: Boolean = true,
     val supportedMediaTypes: Set<MediaType> = FULL_MEDIA_TYPES,
 ) {
     companion object {

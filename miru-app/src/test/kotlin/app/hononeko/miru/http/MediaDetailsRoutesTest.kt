@@ -1931,4 +1931,548 @@ class MediaDetailsRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/media/resolve resolves canonical provider GUIDs with slug filtering and fail-closed USER RBAC") {
+            createHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-1",
+                            slug = "plex-main",
+                            name = "Plex Main",
+                            serverType = "plex",
+                            machineId = "mach-plex-1",
+                            baseUrl = PLEX_SECRET_URL,
+                            externalUrl = "https://app.plex.tv",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-jf-1",
+                            slug = "jf-living",
+                            name = "Jellyfin Living",
+                            serverType = "jellyfin",
+                            machineId = "mach-jf-1",
+                            baseUrl = "http://jf:8096",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-res-1",
+                            serverId = "srv-plex-1",
+                            externalUserId = "ext-res-1",
+                            username = "restricted_viewer",
+                            displayName = "Restricted",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                val admin = harness.authService.setupInitialAdmin("admin", "AdminPass123!").shouldBeRight()
+                val restrictedAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "restricted_viewer",
+                            password = "UserPass123!",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-res-1"),
+                        ).shouldBeRight()
+                val restrictedUser = harness.authService.login(restrictedAccount.account.username, "UserPass123!").shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-plex-1", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-plex-1", "9", "Private", "movie", 1, 0, 1, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-jf-1", "jf-sec", "Movies", "movie", 1, 0, 1, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex-1",
+                                ratingKey = "12345",
+                                sectionKey = "1",
+                                mediaType = "movie",
+                                title = "The Matrix",
+                                year = 1999,
+                                thumbPath = "/library/metadata/12345/thumb/1",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                providerGuid = "tmdb://603",
+                                externalGuids = listOf("tmdb://603", "imdb://tt0133093"),
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-jf-1",
+                                ratingKey = "jf-matrix",
+                                sectionKey = "jf-sec",
+                                mediaType = "movie",
+                                title = "The Matrix",
+                                year = 1999,
+                                thumbPath = "/Items/jf-matrix/Images/Primary",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                providerGuid = "imdb://tt0133093",
+                                externalGuids = listOf("imdb://tt0133093", "tmdb://603"),
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex-1",
+                                ratingKey = "99999",
+                                sectionKey = "9",
+                                mediaType = "movie",
+                                title = "Secret Film",
+                                year = 2024,
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                providerGuid = "tmdb://999999",
+                            ),
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-plex-1",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-plex-1",
+                                externalUserId = "ext-res-1",
+                                allLibraries = false,
+                                sectionKeys = setOf("1"),
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // Admin resolves shorthand GUID across both servers
+                    val adminResp =
+                        MiruJson.decodeFromString<MediaResolveResponse>(
+                            client
+                                .get("/api/v1/media/resolve?guid=imdb:tt0133093") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    adminResp.guid shouldBe "imdb://tt0133093"
+                    adminResp.matches.size shouldBe 1
+                    adminResp.matches.single().guids shouldBe listOf("tmdb://603", "imdb://tt0133093")
+                    adminResp.matches.single().targets.map { it.serverSlug to it.ratingKey } shouldBe
+                        listOf("jf-living" to "jf-matrix", "plex-main" to "12345")
+
+                    // Filter by persistent server slug
+                    val slugFiltered =
+                        MiruJson.decodeFromString<MediaResolveResponse>(
+                            client
+                                .get("/api/v1/media/resolve?guid=tmdb://603&mediaType=movie&serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    slugFiltered.matches.single().targets.map { it.serverId to it.ratingKey } shouldBe listOf("srv-plex-1" to "12345")
+
+                    // Restricted USER sees only their accessible section target and zero matches for unshared sections
+                    val userVisible =
+                        MiruJson.decodeFromString<MediaResolveResponse>(
+                            client
+                                .get("/api/v1/media/resolve?guid=tmdb://603") {
+                                    cookie(SESSION_COOKIE_NAME, restrictedUser.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    userVisible.matches.single().targets.map { it.serverId to it.ratingKey } shouldBe listOf("srv-plex-1" to "12345")
+
+                    val userHidden =
+                        MiruJson.decodeFromString<MediaResolveResponse>(
+                            client
+                                .get("/api/v1/media/resolve?guid=tmdb://999999") {
+                                    cookie(SESSION_COOKIE_NAME, restrictedUser.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    userHidden.matches shouldBe emptyList()
+
+                    // Invalid guid / mediaType -> 400
+                    client
+                        .get("/api/v1/media/resolve?guid=plex://invalid&mediaType=banana") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
+
+        test("GET /api/v1/media/{ratingKey}/children lists direct children or allLeaves, enforces RBAC and capability conflict") {
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            val showChildrenJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "54300",
+                        "type": "season",
+                        "title": "Season 1",
+                        "index": 1,
+                        "parentRatingKey": "54000",
+                        "parentTitle": "Breaking Bad",
+                        "leafCount": 7
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+            val showLeavesJson =
+                """
+                {
+                  "MediaContainer": {
+                    "size": 1,
+                    "Metadata": [
+                      {
+                        "ratingKey": "54321",
+                        "type": "episode",
+                        "title": "Pilot",
+                        "index": 1,
+                        "parentIndex": 1,
+                        "parentRatingKey": "54300",
+                        "grandparentRatingKey": "54000",
+                        "parentTitle": "Season 1",
+                        "grandparentTitle": "Breaking Bad",
+                        "duration": 3480000
+                      }
+                    ]
+                  }
+                }
+                """.trimIndent()
+
+            createHarness(
+                plexHandler = { path ->
+                    when (path) {
+                        "/library/metadata/54000" -> respond(PlexFixtures.showMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/54000/children" -> respond(showChildrenJson, HttpStatusCode.OK, jsonHeaders)
+                        "/library/metadata/54000/allLeaves" -> respond(showLeavesJson, HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("missing", HttpStatusCode.NotFound)
+                    }
+                },
+            ).use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-default",
+                            name = "Default Plex",
+                            serverType = "plex",
+                            machineId = "mach-default",
+                            baseUrl = PLEX_SECRET_URL,
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-child-1",
+                            serverId = "srv-default",
+                            externalUserId = "ext-child-1",
+                            username = "viewer",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "viewer_child",
+                        password = "Viewer-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-child-1"),
+                    ).shouldBeRight()
+                val restrictedUser = harness.authService.login("viewer_child", "Viewer-password-123").shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-default",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-default",
+                                externalUserId = "ext-child-1",
+                                allLibraries = false,
+                                sectionKeys = setOf("1"),
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    val directResp =
+                        MiruJson.decodeFromString<MediaChildrenResponse>(
+                            client
+                                .get("/api/v1/media/54000/children") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    directResp.parentRatingKey shouldBe "54000"
+                    directResp.allLeaves shouldBe false
+                    directResp.children.map { it.ratingKey to it.mediaType } shouldBe listOf("54300" to "season")
+
+                    val leavesResp =
+                        MiruJson.decodeFromString<MediaChildrenResponse>(
+                            client
+                                .get("/api/v1/media/54000/children?allLeaves=true") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    leavesResp.allLeaves shouldBe true
+                    leavesResp.children.map { it.ratingKey to it.mediaType } shouldBe listOf("54321" to "episode")
+
+                    // Restricted user without access to TV library section ("2") -> 403
+                    client
+                        .get("/api/v1/media/54000/children") {
+                            cookie(SESSION_COOKIE_NAME, restrictedUser.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Invalid allLeaves value -> 400
+                    client
+                        .get("/api/v1/media/54000/children?allLeaves=maybe") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
+
+        test("GET /api/v1/media/{ratingKey}/children returns 409 Conflict when server has supportsMediaChildren=false") {
+            createHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo",
+                            slug = "home-silo",
+                            name = "Home Silo",
+                            serverType = "silo",
+                            machineId = "silo-1",
+                            baseUrl = "http://silo.local:9000",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                val restrictedCapabilities =
+                    app.hononeko.miru.adapter.MediaServerCapabilities(supportsMediaChildren = false)
+                val plexAdapter =
+                    PlexMediaServerAdapter(
+                        config = PlexConfig(baseUrl = PLEX_SECRET_URL, token = PLEX_SECRET_TOKEN),
+                        httpClient = createPlexHttpClient(engine = MockEngine { respond("unused", HttpStatusCode.NotFound) }),
+                    )
+                val restrictedService =
+                    MediaDetailsService(
+                        adapterResolver =
+                            ServerAdapterResolver.of(
+                                adapterForServer = { plexAdapter },
+                                activeServerAdapters = { listOf("srv-silo" to plexAdapter) },
+                                capabilitiesForServer = { restrictedCapabilities },
+                            ),
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = restrictedService,
+                        )
+                    }
+                    client
+                        .get("/api/v1/media/54000/children?serverId=home-silo") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+                }
+            }
+        }
+
+        test("GET /api/v1/media/{ratingKey}/stats returns multi-window and per-user stats with RBAC and archived fallback") {
+            createHarness().use { harness ->
+                val dayMs = 86_400_000L
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-default",
+                            slug = "plex-main",
+                            name = "Main Plex",
+                            serverType = "plex",
+                            machineId = "mach-1",
+                            baseUrl = PLEX_SECRET_URL,
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-default",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            displayName = "Alice A",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-bob",
+                            serverId = "srv-default",
+                            externalUserId = "ext-bob",
+                            username = "bob",
+                            displayName = "Bob B",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "alice_stats",
+                        password = "Alice-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-alice"),
+                    ).shouldBeRight()
+                val aliceLogin = harness.authService.login("alice_stats", "Alice-password-123").shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-default",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-default",
+                                externalUserId = "ext-alice",
+                                allLibraries = true,
+                                sectionKeys = emptySet(),
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val movieBase =
+                    PlaybackHistoryRecord(
+                        id = "p-1",
+                        serverId = "srv-default",
+                        userId = "u-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "12345",
+                                mediaType = "movie",
+                                title = "The Matrix",
+                                librarySectionKey = "1",
+                                durationMs = 7_200_000L,
+                            ),
+                        viewOffsetMs = 7_200_000L,
+                        watchedDurationSec = 7_000,
+                        pausedDurationSec = 0,
+                        completionPercent = 97.2,
+                        isWatched = true,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = FIXED_NOW_MS - 4 * 3_600_000L,
+                        stoppedAtMs = FIXED_NOW_MS - 2 * 3_600_000L,
+                    )
+                harness.historyRepo.insert(movieBase).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        movieBase.copy(
+                            id = "p-2",
+                            userId = "u-bob",
+                            watchedDurationSec = 3_600,
+                            startedAtMs = FIXED_NOW_MS - 10 * dayMs - 3_600_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 10 * dayMs,
+                        ),
+                    ).shouldBeRight()
+
+                val clockedService =
+                    MediaDetailsService(
+                        adapterResolver =
+                            ServerAdapterResolver.single(
+                                adapter =
+                                    PlexMediaServerAdapter(
+                                        config = PlexConfig(baseUrl = PLEX_SECRET_URL, token = PLEX_SECRET_TOKEN),
+                                        httpClient =
+                                            createPlexHttpClient(
+                                                engine =
+                                                    MockEngine { req ->
+                                                        val jsonHeaders =
+                                                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                                        if (req.url.encodedPath == "/library/metadata/12345") {
+                                                            respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                                        } else {
+                                                            respond("missing", HttpStatusCode.NotFound)
+                                                        }
+                                                    },
+                                            ),
+                                    ),
+                                serverId = "srv-default",
+                            ),
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                        clock = { FIXED_NOW_MS },
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = clockedService,
+                        )
+                    }
+
+                    val adminStats =
+                        MiruJson.decodeFromString<MediaStatsResponse>(
+                            client
+                                .get("/api/v1/media/12345/stats?serverId=plex-main") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    adminStats.ratingKey shouldBe "12345"
+                    adminStats.windows.associate { it.days to it.totalPlays } shouldBe
+                        mapOf(1 to 1L, 7 to 1L, 30 to 2L, 0 to 2L)
+                    adminStats.users.map { Triple(it.userId, it.externalUserId, it.totalPlays) } shouldBe
+                        listOf(Triple("u-alice", "ext-alice", 1L), Triple("u-bob", "ext-bob", 1L))
+
+                    // USER only sees their own watch history
+                    val aliceStats =
+                        MiruJson.decodeFromString<MediaStatsResponse>(
+                            client
+                                .get("/api/v1/media/12345/stats?days=1,30,0") {
+                                    cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    aliceStats.windows.associate { it.days to it.totalPlays } shouldBe mapOf(1 to 1L, 30 to 1L, 0 to 1L)
+                    aliceStats.users.map { it.userId } shouldBe listOf("u-alice")
+
+                    // Invalid days -> 400
+                    client
+                        .get("/api/v1/media/12345/stats?days=-5") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
     })

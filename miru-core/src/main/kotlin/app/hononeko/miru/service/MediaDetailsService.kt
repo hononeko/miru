@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.MediaPlayMatchCriteria
 import app.hononeko.miru.persistence.model.MediaPlaySummary
@@ -26,6 +27,69 @@ import arrow.core.raise.ensure
 data class MediaRecentPlayEntry(
     val record: PlaybackHistoryRecord,
     val user: UserRecord?,
+)
+
+data class ResolvedMediaTargetEntry(
+    val serverId: String,
+    val serverSlug: String?,
+    val serverName: String?,
+    val serverType: String?,
+    val ratingKey: String,
+    val sectionKey: String?,
+    val available: Boolean,
+    val thumbPath: String?,
+    val externalUrl: String?,
+)
+
+data class ResolvedMediaEntityEntry(
+    val mediaType: String,
+    val title: String,
+    val year: Int?,
+    val available: Boolean,
+    val guids: List<String>,
+    val targets: List<ResolvedMediaTargetEntry>,
+)
+
+data class MediaResolveResult(
+    val guid: String,
+    val matches: List<ResolvedMediaEntityEntry>,
+)
+
+data class MediaChildrenResult(
+    val serverId: String?,
+    val server: MediaServerRecord? = null,
+    val parentRatingKey: String,
+    val allLeaves: Boolean,
+    val children: List<MediaItemDetails>,
+)
+
+data class MediaStatsWindowEntry(
+    val days: Int,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+)
+
+data class MediaStatsUserEntry(
+    val userId: String,
+    val externalUserId: String? = null,
+    val username: String? = null,
+    val displayName: String? = null,
+    val avatarUrl: String? = null,
+    val userDeactivated: Boolean = false,
+    val totalPlays: Long,
+    val totalWatchDurationSec: Long,
+    val lastWatchedAtMs: Long,
+)
+
+data class MediaStatsResult(
+    val serverId: String?,
+    val server: MediaServerRecord? = null,
+    val ratingKey: String,
+    val mediaType: String,
+    val title: String,
+    val windows: List<MediaStatsWindowEntry>,
+    val users: List<MediaStatsUserEntry>,
+    val removedFromServer: Boolean = false,
 )
 
 sealed interface MediaDetailsResult {
@@ -79,7 +143,7 @@ sealed interface MediaDetailsResult {
  * Application service serving rich media item details (including series and season context)
  * combined with RBAC-scoped Miru playback history summaries.
  */
-@Suppress("LongParameterList")
+@Suppress("LongParameterList", "TooManyFunctions")
 class MediaDetailsService(
     private val adapterResolver: ServerAdapterResolver,
     private val playbackHistoryRepository: HistoryReadRepository,
@@ -90,6 +154,7 @@ class MediaDetailsService(
     /** With [authAccountRepository], names who watched last the way the rest of Miru names them. */
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
+    private val clock: () -> Long = System::currentTimeMillis,
 ) {
     @Suppress("LongParameterList")
     constructor(
@@ -101,6 +166,7 @@ class MediaDetailsService(
         mediaServerRepository: MediaServerRepository? = null,
         userRepository: UserRepository? = null,
         authAccountRepository: AuthAccountRepository? = null,
+        clock: () -> Long = System::currentTimeMillis,
     ) : this(
         adapterResolver = ServerAdapterResolver.single(mediaServerAdapter),
         playbackHistoryRepository = playbackHistoryRepository,
@@ -109,6 +175,7 @@ class MediaDetailsService(
         mediaServerRepository = mediaServerRepository,
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
+        clock = clock,
     )
     suspend fun getMediaDetails(
         principal: MiruPrincipal,
@@ -124,7 +191,7 @@ class MediaDetailsService(
                 )
             }
 
-            val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
             if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
                 raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
             }
@@ -240,6 +307,305 @@ class MediaDetailsService(
                 externalUrl = resolveExternalUrl(serverRecord, details.ratingKey),
             )
         }
+
+    suspend fun resolveMediaByGuid(
+        principal: MiruPrincipal,
+        guidRaw: String?,
+        mediaTypeRaw: String? = null,
+        serverId: String? = null,
+    ): Either<MiruError, MediaResolveResult> =
+        either {
+            val fieldErrors = linkedMapOf<String, String>()
+            val canonicalGuid = MediaProviderGuid.parseLookupInput(guidRaw)
+            if (canonicalGuid == null) {
+                fieldErrors["guid"] = "must be a valid external provider GUID (tmdb://, tvdb://, imdb://, mbid://)"
+            }
+            val normalizedMediaType =
+                mediaTypeRaw?.trim()?.takeIf { it.isNotEmpty() }?.lowercase()?.also { candidate ->
+                    if (candidate !in RESOLVABLE_MEDIA_TYPES) {
+                        fieldErrors["mediaType"] = "must be one of: ${RESOLVABLE_MEDIA_TYPES.joinToString(", ")}"
+                    }
+                }
+            ensure(fieldErrors.isEmpty()) {
+                MiruError.ValidationError("Invalid media resolve query parameters", fieldErrors)
+            }
+
+            val resolvedGuid =
+                canonicalGuid ?: raise(MiruError.ValidationError("Invalid media resolve query parameters", fieldErrors))
+            if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
+                return@either MediaResolveResult(guid = resolvedGuid, matches = emptyList())
+            }
+
+            val resolvedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
+            val rawMatches =
+                libraryRepository
+                    .findMediaByExternalGuid(
+                        providerGuid = resolvedGuid,
+                        mediaType = normalizedMediaType,
+                        serverId = resolvedServerId,
+                    ).bind()
+            if (rawMatches.isEmpty()) {
+                return@either MediaResolveResult(guid = resolvedGuid, matches = emptyList())
+            }
+
+            val access =
+                if (principal.isAdmin()) {
+                    null
+                } else {
+                    libraryRepository.findAccessibleLibrariesForMediaUsers(principal.linkedMediaUserIds).bind()
+                }
+            val serversById =
+                mediaServerRepository
+                    ?.findAll()
+                    ?.getOrNull()
+                    .orEmpty()
+                    .associateBy { it.id }
+
+            val visibleMatches =
+                rawMatches.mapNotNull { match ->
+                    val visibleTargets =
+                        match.targets.filter { target ->
+                            access == null || (target.sectionKey != null && access.canAccess(target.serverId, target.sectionKey))
+                        }
+                    if (visibleTargets.isEmpty()) {
+                        return@mapNotNull null
+                    }
+                    val targetEntries =
+                        visibleTargets.map { target ->
+                            val serverRecord = serversById[target.serverId]
+                            ResolvedMediaTargetEntry(
+                                serverId = target.serverId,
+                                serverSlug = serverRecord?.slug?.takeIf { it.isNotBlank() },
+                                serverName = serverRecord?.name?.trim()?.takeIf { it.isNotEmpty() },
+                                serverType = serverRecord?.serverType?.lowercase(),
+                                ratingKey = target.ratingKey,
+                                sectionKey = target.sectionKey,
+                                available = target.isLive,
+                                thumbPath = target.thumbPath,
+                                externalUrl = if (target.isLive) resolveExternalUrl(serverRecord, target.ratingKey) else null,
+                            )
+                        }
+                    ResolvedMediaEntityEntry(
+                        mediaType = match.mediaType,
+                        title = match.title,
+                        year = match.year,
+                        available = targetEntries.any { it.available },
+                        guids = match.guids,
+                        targets = targetEntries,
+                    )
+                }
+
+            MediaResolveResult(guid = resolvedGuid, matches = visibleMatches)
+        }
+
+    suspend fun getMediaChildren(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        serverId: String? = null,
+        allLeaves: Boolean = false,
+    ): Either<MiruError, MediaChildrenResult> =
+        either {
+            ensure(RATING_KEY_REGEX.matches(ratingKey)) {
+                MiruError.ValidationError(
+                    message = "Invalid media ratingKey",
+                    fieldErrors = mapOf("ratingKey" to "must match ^[A-Za-z0-9_-]+$"),
+                )
+            }
+
+            val normalizedServerId = mediaServerRepository.resolveOptionalServerId(serverId).bind()
+            if (!principal.isAdmin() && principal.linkedMediaUserIds.isEmpty()) {
+                raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
+            }
+
+            val preloadedAccess =
+                sectionAccessChecker.requireAnyLibraryAccess(principal = principal, ratingKey = ratingKey).bind()
+            if (preloadedAccess != null && normalizedServerId != null && !preloadedAccess.hasAnyAccessToServer(normalizedServerId)) {
+                raise(MiruError.Forbidden("Access to media '$ratingKey' is forbidden"))
+            }
+            if (normalizedServerId != null && !adapterResolver.capabilitiesForServer(normalizedServerId).supportsMediaChildren) {
+                raise(MiruError.Conflict("Media server does not support listing media children"))
+            }
+
+            val (resolvedServerId, parentDetails) =
+                fetchDetailsAcrossServers(
+                    ratingKey = ratingKey,
+                    requestedServerId = normalizedServerId,
+                    preloadedAccess = preloadedAccess,
+                ).bind()
+            sectionAccessChecker
+                .requireAccessForKnownSection(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    sectionKey = parentDetails.librarySectionId,
+                    preloadedAccess = preloadedAccess,
+                    serverId = resolvedServerId,
+                ).bind()
+
+            if (!adapterResolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) {
+                raise(MiruError.Conflict("Media server does not support listing media children"))
+            }
+            val adapter =
+                adapterResolver.adapterForServer(resolvedServerId)
+                    ?: adapterResolver.activeServerAdapters().firstOrNull()?.second
+                    ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = resolvedServerId ?: "default"))
+            val children = adapter.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves).bind()
+            val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
+            MediaChildrenResult(
+                serverId = resolvedServerId,
+                server = serverRecord,
+                parentRatingKey = parentDetails.ratingKey.ifBlank { ratingKey },
+                allLeaves = allLeaves,
+                children = children,
+            )
+        }
+
+    suspend fun getMediaStats(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        serverId: String? = null,
+        daysRaw: String? = null,
+    ): Either<MiruError, MediaStatsResult> =
+        either {
+            val windowDays = parseStatsDays(daysRaw).bind()
+            val detailsResult =
+                getMediaDetails(
+                    principal = principal,
+                    ratingKey = ratingKey,
+                    serverId = serverId,
+                ).bind()
+            val matchCriteria =
+                when (detailsResult) {
+                    is MediaDetailsResult.Live ->
+                        buildMatchCriteria(details = detailsResult.details, fallbackRatingKey = ratingKey)
+                    is MediaDetailsResult.Archived ->
+                        buildArchivedResultMatchCriteria(archived = detailsResult, fallbackRatingKey = ratingKey)
+                }
+            val serverRecord =
+                when (detailsResult) {
+                    is MediaDetailsResult.Live -> detailsResult.server
+                    is MediaDetailsResult.Archived -> detailsResult.server
+                }
+            val detailedStats =
+                playbackHistoryRepository
+                    .summarizeMediaDetailedStats(
+                        criteria = matchCriteria,
+                        windowDays = windowDays,
+                        nowMs = clock(),
+                        allowedUserIds = principal.scopedMediaUserIds(),
+                        serverId = detailsResult.serverId,
+                    ).bind()
+
+            val identities =
+                if (userRepository != null && detailedStats.users.isNotEmpty()) {
+                    ViewerIdentityResolver
+                        .resolveMediaUserIdentities(
+                            userRepository = userRepository,
+                            authAccountRepository = authAccountRepository,
+                            mediaUserIds = detailedStats.users.map { it.userId }.distinct(),
+                        ).bind()
+                } else {
+                    emptyMap()
+                }
+
+            val userEntries =
+                detailedStats.users.map { stat ->
+                    val identity = identities[stat.userId]
+                    val user = identity?.user
+                    val shown = user?.withShownName(identity.displayName)
+                    val deactivated =
+                        if (identity?.accountId != null) {
+                            false
+                        } else {
+                            shown?.isDeactivated == true
+                        }
+                    MediaStatsUserEntry(
+                        userId = stat.userId,
+                        externalUserId = user?.externalUserId,
+                        username = user?.username,
+                        displayName = shown?.shownName ?: identity?.displayName,
+                        avatarUrl = identity?.avatarUrl,
+                        userDeactivated = deactivated,
+                        totalPlays = stat.totalPlays,
+                        totalWatchDurationSec = stat.totalWatchDurationSec,
+                        lastWatchedAtMs = stat.lastWatchedAtMs,
+                    )
+                }
+
+            MediaStatsResult(
+                serverId = detailsResult.serverId,
+                server = serverRecord,
+                ratingKey = detailsResult.ratingKey,
+                mediaType = detailsResult.mediaType,
+                title = detailsResult.title,
+                windows =
+                    detailedStats.windows.map { window ->
+                        MediaStatsWindowEntry(
+                            days = window.days,
+                            totalPlays = window.totalPlays,
+                            totalWatchDurationSec = window.totalWatchDurationSec,
+                        )
+                    },
+                users = userEntries,
+                removedFromServer = detailsResult.removedFromServer,
+            )
+        }
+
+    private fun parseStatsDays(daysRaw: String?): Either<MiruError.ValidationError, List<Int>> =
+        either {
+            val trimmed = daysRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either DEFAULT_STATS_DAYS
+            val parts = trimmed.split(',')
+            ensure(parts.size <= MAX_STATS_WINDOWS) {
+                MiruError.ValidationError(
+                    message = "Invalid days parameter",
+                    fieldErrors = mapOf("days" to "must contain at most $MAX_STATS_WINDOWS window values"),
+                )
+            }
+            val parsed =
+                parts.map { raw ->
+                    val value = raw.trim().toIntOrNull()
+                    ensure(value != null && value in 0..MAX_STATS_DAYS) {
+                        MiruError.ValidationError(
+                            message = "Invalid days parameter",
+                            fieldErrors = mapOf("days" to "each window must be an integer between 0 and $MAX_STATS_DAYS"),
+                        )
+                    }
+                    value
+                }
+            parsed.distinct()
+        }
+
+    private fun buildArchivedResultMatchCriteria(
+        archived: MediaDetailsResult.Archived,
+        fallbackRatingKey: String,
+    ): MediaPlayMatchCriteria {
+        val resolvedKey = archived.ratingKey.ifBlank { fallbackRatingKey }
+        return when (archived.mediaType.trim().lowercase()) {
+            "show" ->
+                MediaPlayMatchCriteria.Show(
+                    showRatingKey = resolvedKey,
+                    seriesTitle = archived.title,
+                )
+            "season" ->
+                MediaPlayMatchCriteria.Season(
+                    seasonRatingKey = resolvedKey,
+                    seriesTitle = archived.grandparentTitle ?: archived.parentTitle,
+                    seasonIndex = archived.parentIndex ?: archived.mediaIndex,
+                    seasonTitle = archived.title,
+                )
+            "album" ->
+                MediaPlayMatchCriteria.Album(
+                    albumRatingKey = resolvedKey,
+                    albumTitle = archived.title,
+                    artistName = archived.parentTitle ?: archived.grandparentTitle,
+                )
+            "artist" ->
+                MediaPlayMatchCriteria.Artist(
+                    artistRatingKey = resolvedKey,
+                    artistName = archived.title,
+                )
+            else -> MediaPlayMatchCriteria.ExactItem(ratingKey = resolvedKey)
+        }
+    }
 
     private fun resolveExternalUrl(
         serverRecord: MediaServerRecord?,
@@ -724,7 +1090,11 @@ class MediaDetailsService(
 
     companion object {
         private const val RECENT_PLAYS_LIMIT = 5
+        private const val MAX_STATS_WINDOWS = 20
+        private const val MAX_STATS_DAYS = 36_500
+        private val DEFAULT_STATS_DAYS = listOf(1, 7, 30, 0)
         private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
+        private val RESOLVABLE_MEDIA_TYPES = setOf("movie", "show", "episode", "artist", "album", "track")
         private const val MEDIA_SERVER_RESOURCE = "Media server"
         private const val MEDIA_ITEM_RESOURCE = "Media item"
         private const val NOT_AVAILABLE_MESSAGE = "This media item is no longer available on the server."

@@ -119,6 +119,7 @@ See [`docs/security.md`](docs/security.md) for the complete source-verified secu
 | [Setup & Import Guide](https://miru.hononeko.app/guide/) | Interactive Docker Compose, Docker CLI, and Helm manifests plus Tautulli & Tracearr import guides |
 | [Tautulli Migration Guide](https://miru.hononeko.app/migrate/) | Drop-in `/tautulli/<slug>/api/v2` setup for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
 | [REST & SSE API Reference](https://miru.hononeko.app/api/) | Interactive OpenAPI 3.1 endpoint directory, authentication, and SSE event stream docs |
+| [`docs/integrating.md`](docs/integrating.md) | Developer integration guide for native `/api/v1` (SSE, webhooks, GUID resolution, ranked stats, recipes, Tautulli cheat sheet) |
 | [`docs/environment-variables.md`](docs/environment-variables.md) | Every environment variable with defaults and validation rules |
 | [`docs/docker-compose.yml`](docs/docker-compose.yml) | Annotated Docker Compose template (SQLite, PostgreSQL, OIDC) |
 | [`charts/miru/README.md`](charts/miru/README.md) | Official Kubernetes Helm chart (`restricted` PSS, HTTPRoute, metrics) |

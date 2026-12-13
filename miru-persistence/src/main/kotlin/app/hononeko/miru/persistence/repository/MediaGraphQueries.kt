@@ -2,7 +2,10 @@
 
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.foldTitleForGraph
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidTargetRecord
 import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.ShowTargetLookup
@@ -10,6 +13,7 @@ import app.hononeko.miru.persistence.model.TrackTargetLookup
 import java.sql.Connection
 
 private const val QUERY_CHUNK_SIZE = 500
+private val RESOLVABLE_GUID_MEDIA_TYPES = listOf("movie", "show", "episode", "artist", "album", "track")
 
 /**
  * Indexed read queries over the Canonical Media Graph (`media_entities` + `media_entity_keys`),
@@ -600,5 +604,252 @@ internal object MediaGraphQueries {
                 if (normArtist != null) matching.firstOrNull() else matching.singleOrNull()
             }
         return chosen?.let { ResolvedMediaTarget(serverId = it.serverId, ratingKey = it.ratingKey, hasThumb = it.hasThumb) }
+    }
+
+    private data class EntityRow(
+        val id: Long,
+        val mediaType: String,
+        val title: String,
+        val year: Int?,
+        val isAvailable: Boolean,
+        val primaryGuid: String?,
+    )
+
+    private data class RawTargetKeyRow(
+        val entityId: Long,
+        val serverId: String,
+        val ratingKey: String,
+        val isLive: Boolean,
+        val thumbPath: String?,
+    )
+
+    fun findMediaByExternalGuid(
+        conn: Connection,
+        providerGuid: String,
+        mediaType: String? = null,
+        serverId: String? = null,
+    ): List<CanonicalMediaGuidMatchRecord> {
+        val normalizedGuid = providerGuid.trim()
+        if (normalizedGuid.isEmpty()) return emptyList()
+        val normalizedType = mediaType?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+
+        val entityIds = findEntityIdsByProviderGuid(conn, normalizedGuid, normalizedType)
+        if (entityIds.isEmpty()) return emptyList()
+
+        val entities = loadEntitiesByIds(conn, entityIds)
+        if (entities.isEmpty()) return emptyList()
+
+        val guidsByEntity = loadAllGuidsByEntityIds(conn, entities.keys)
+        val rawTargetsByEntity = loadTargetKeysByEntityIds(conn, entities.keys, normalizedServerId)
+        val allTargetPairs =
+            rawTargetsByEntity.values
+                .flatten()
+                .mapTo(LinkedHashSet()) { it.serverId to it.ratingKey }
+        val sectionsByPair = loadSectionKeysForTargetPairs(conn, allTargetPairs)
+
+        return entities.values
+            .mapNotNull { entity ->
+                val rawTargets = rawTargetsByEntity[entity.id].orEmpty()
+                if (normalizedServerId != null && rawTargets.isEmpty()) {
+                    return@mapNotNull null
+                }
+                val targets =
+                    rawTargets
+                        .map { target ->
+                            CanonicalMediaGuidTargetRecord(
+                                serverId = target.serverId,
+                                ratingKey = target.ratingKey,
+                                sectionKey = sectionsByPair[target.serverId to target.ratingKey],
+                                isLive = target.isLive,
+                                thumbPath = target.thumbPath,
+                            )
+                        }.sortedWith(
+                            compareByDescending<CanonicalMediaGuidTargetRecord> { it.isLive }
+                                .thenBy { it.serverId }
+                                .thenBy { it.ratingKey },
+                        )
+                val allGuids =
+                    MediaProviderGuid.normalizeAll(
+                        guidsByEntity[entity.id].orEmpty() + listOfNotNull(entity.primaryGuid),
+                    )
+                CanonicalMediaGuidMatchRecord(
+                    entityId = entity.id,
+                    mediaType = entity.mediaType,
+                    title = entity.title,
+                    year = entity.year,
+                    isAvailable = if (normalizedServerId != null) targets.any { it.isLive } else entity.isAvailable,
+                    guids = allGuids,
+                    targets = targets,
+                )
+            }.sortedWith(
+                compareBy<CanonicalMediaGuidMatchRecord> { it.mediaType }
+                    .thenBy { it.title.lowercase() }
+                    .thenBy { it.year ?: Int.MAX_VALUE }
+                    .thenBy { it.entityId },
+            )
+    }
+
+    private fun findEntityIdsByProviderGuid(
+        conn: Connection,
+        providerGuid: String,
+        mediaType: String?,
+    ): Set<Long> {
+        val types = if (mediaType != null) listOf(mediaType) else RESOLVABLE_GUID_MEDIA_TYPES
+        val placeholders = types.joinToString(",") { "?" }
+        val sql =
+            "SELECT DISTINCT entity_id FROM media_entity_guids " +
+                "WHERE media_type IN ($placeholders) AND provider_guid = ?"
+        val ids = LinkedHashSet<Long>()
+        conn.prepareStatement(sql).use { stmt ->
+            types.forEachIndexed { idx, type -> stmt.setString(idx + 1, type) }
+            stmt.setString(types.size + 1, providerGuid)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    ids += rs.getLong(1)
+                }
+            }
+        }
+        return ids
+    }
+
+    private fun loadEntitiesByIds(
+        conn: Connection,
+        entityIds: Set<Long>,
+    ): Map<Long, EntityRow> {
+        val result = LinkedHashMap<Long, EntityRow>(entityIds.size)
+        for (chunk in entityIds.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT id, media_type, title, year, is_available, provider_guid " +
+                    "FROM media_entities WHERE id IN ($placeholders)"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val row =
+                            EntityRow(
+                                id = rs.getLong(1),
+                                mediaType = rs.getString(2),
+                                title = rs.getString(3),
+                                year = (rs.getObject(4) as? Number)?.toInt(),
+                                isAvailable = rs.getBoolean(5),
+                                primaryGuid = rs.getString(6),
+                            )
+                        result[row.id] = row
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadAllGuidsByEntityIds(
+        conn: Connection,
+        entityIds: Set<Long>,
+    ): Map<Long, List<String>> {
+        val result = HashMap<Long, MutableList<String>>(entityIds.size)
+        for (chunk in entityIds.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql = "SELECT entity_id, provider_guid FROM media_entity_guids WHERE entity_id IN ($placeholders)"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        result.getOrPut(rs.getLong(1)) { ArrayList(2) } += rs.getString(2)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadTargetKeysByEntityIds(
+        conn: Connection,
+        entityIds: Set<Long>,
+        serverId: String?,
+    ): Map<Long, List<RawTargetKeyRow>> {
+        val result = HashMap<Long, MutableList<RawTargetKeyRow>>(entityIds.size)
+        val serverClause = if (serverId != null) " AND server_id = ?" else ""
+        for (chunk in entityIds.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT entity_id, server_id, rating_key, is_live, thumb_path " +
+                    "FROM media_entity_keys WHERE entity_id IN ($placeholders)$serverClause"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                if (serverId != null) {
+                    stmt.setString(chunk.size + 1, serverId)
+                }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val row =
+                            RawTargetKeyRow(
+                                entityId = rs.getLong(1),
+                                serverId = rs.getString(2),
+                                ratingKey = rs.getString(3),
+                                isLive = rs.getBoolean(4),
+                                thumbPath = rs.getString(5),
+                            )
+                        result.getOrPut(row.entityId) { ArrayList(2) } += row
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun loadSectionKeysForTargetPairs(
+        conn: Connection,
+        targetPairs: Set<Pair<String, String>>,
+    ): Map<Pair<String, String>, String> {
+        if (targetPairs.isEmpty()) return emptyMap()
+        val result = HashMap<Pair<String, String>, String>(targetPairs.size)
+        val byServer = targetPairs.groupBy({ it.first }, { it.second })
+
+        for ((serverId, keys) in byServer) {
+            val unresolved = LinkedHashSet(keys)
+            for (chunk in keys.chunked(QUERY_CHUNK_SIZE)) {
+                val found = querySectionKeysChunk(conn, serverId, "rating_key", chunk)
+                for ((rk, section) in found) {
+                    result[serverId to rk] = section
+                    unresolved.remove(rk)
+                }
+            }
+            if (unresolved.isNotEmpty()) {
+                for (chunk in unresolved.chunked(QUERY_CHUNK_SIZE)) {
+                    val found = querySectionKeysChunk(conn, serverId, "grandparent_rating_key", chunk)
+                    for ((rk, section) in found) {
+                        result.putIfAbsent(serverId to rk, section)
+                    }
+                }
+            }
+        }
+        return result
+    }
+
+    private fun querySectionKeysChunk(
+        conn: Connection,
+        serverId: String,
+        keyColumn: String,
+        chunk: List<String>,
+    ): Map<String, String> {
+        val placeholders = chunk.joinToString(",") { "?" }
+        val sql =
+            "SELECT DISTINCT $keyColumn, section_key FROM media_items_cache " +
+                "WHERE server_id = ? AND $keyColumn IN ($placeholders)"
+        val out = HashMap<String, String>(chunk.size)
+        conn.prepareStatement(sql).use { stmt ->
+            stmt.setString(1, serverId)
+            chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 2, rk) }
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    val rk = rs.getString(1) ?: continue
+                    val section = rs.getString(2)?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+                    out.putIfAbsent(rk, section)
+                }
+            }
+        }
+        return out
     }
 }

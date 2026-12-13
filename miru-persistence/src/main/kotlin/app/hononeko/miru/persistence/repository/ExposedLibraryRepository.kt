@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
 import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
 import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
 import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
+import app.hononeko.miru.persistence.model.CanonicalMediaGuidMatchRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
 import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
@@ -1784,6 +1785,77 @@ class ExposedLibraryRepository(
         candidateSections: List<Triple<String, String, String>>,
     ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> =
         bundleQueries.findBundleOverlapPairs(candidateSections)
+
+    override suspend fun findMediaByExternalGuid(
+        providerGuid: String,
+        mediaType: String?,
+        serverId: String?,
+    ): Either<MiruError.PersistenceError, List<CanonicalMediaGuidMatchRecord>> {
+        val trimmedGuid = providerGuid.trim()
+        if (trimmedGuid.isEmpty()) return Either.Right(emptyList())
+        return readDatabase.exposedReadQuery("library_find_media_by_external_guid") {
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            MediaGraphQueries.findMediaByExternalGuid(
+                conn = jdbc,
+                providerGuid = trimmedGuid,
+                mediaType = mediaType,
+                serverId = serverId,
+            )
+        }
+    }
+
+    override suspend fun findGrandparentKeysForItems(
+        keys: Set<Pair<String, String>>,
+    ): Either<MiruError.PersistenceError, Map<Pair<String, String>, String>> {
+        if (keys.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_find_grandparent_keys_for_items") {
+            val result = LinkedHashMap<Pair<String, String>, String>(keys.size)
+            val byServer = keys.groupBy({ it.first }, { it.second })
+            for ((serverId, ratingKeys) in byServer) {
+                for (chunk in ratingKeys.distinct().chunked(BATCH_SIZE)) {
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.ratingKey, MediaItemsCacheTable.grandparentRatingKey)
+                        .where {
+                            (MediaItemsCacheTable.serverId eq serverId) and
+                                (MediaItemsCacheTable.ratingKey inList chunk) and
+                                MediaItemsCacheTable.grandparentRatingKey.isNotNull()
+                        }.forEach { row ->
+                            val gp = row[MediaItemsCacheTable.grandparentRatingKey]?.trim()?.takeIf { it.isNotEmpty() }
+                            if (gp != null) {
+                                result[serverId to row[MediaItemsCacheTable.ratingKey]] = gp
+                            }
+                        }
+                }
+            }
+            result
+        }
+    }
+
+    override suspend fun findLeafRatingKeysByGrandparentKeys(
+        serverId: String?,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        val normalizedKeys = grandparentRatingKeys.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (normalizedKeys.isEmpty()) return Either.Right(emptySet())
+        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        return readDatabase.exposedReadQuery("library_find_leaf_rating_keys_by_grandparent") {
+            val found = LinkedHashSet<String>()
+            for (chunk in normalizedKeys.chunked(BATCH_SIZE)) {
+                val baseCondition = MediaItemsCacheTable.grandparentRatingKey inList chunk
+                val fullCondition =
+                    if (normalizedServerId != null) {
+                        (MediaItemsCacheTable.serverId eq normalizedServerId) and baseCondition
+                    } else {
+                        baseCondition
+                    }
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.ratingKey)
+                    .where { fullCondition }
+                    .forEach { row -> found += row[MediaItemsCacheTable.ratingKey] }
+            }
+            found
+        }
+    }
 
     private companion object {
         const val BATCH_SIZE = 500

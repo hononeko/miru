@@ -32,6 +32,7 @@ import app.hononeko.miru.scheduler.runLibraryAccessSyncAcrossServers
 import app.hononeko.miru.scheduler.runLibraryMetadataEnrichAcrossServers
 import app.hononeko.miru.scheduler.runUserSyncAcrossServers
 import app.hononeko.miru.service.LibrarySyncTrigger
+import app.hononeko.miru.service.resolveOptionalServerId
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.session.SessionEvent
 import app.hononeko.miru.session.SessionStateEngine
@@ -155,6 +156,8 @@ interface ManagedMediaServerRuntime : RealtimeLifecycle {
     fun connectionState(): ConnectionState
 
     fun lastReconcileHealth(): ReconcileHealthSignal?
+
+    fun lastServerIdentity(): ServerIdentity? = null
 
     suspend fun currentServerName(): String? = currentServerSummary()?.name
 
@@ -425,7 +428,10 @@ class MediaServerRegistry(
         sectionKey: String?,
         serverId: String?,
     ): Either<MiruError, LibrarySyncSummary> {
-        val normalizedServerId = serverId?.trim()?.takeIf { it.isNotEmpty() }
+        val normalizedServerId =
+            mediaServerRepository
+                .resolveOptionalServerId(serverId)
+                .fold(ifLeft = { return Either.Left(it) }, ifRight = { it })
         if (normalizedServerId != null) {
             val matchedRuntime =
                 runtimes.firstOrNull { runtime ->

@@ -114,6 +114,10 @@ data class LibraryBundleSummaryResponse(
     val lastSyncedAtMs: Long? = null,
     val unsyncedMemberCount: Int = 0,
     val unmatchedItemCount: Int = 0,
+    val totalPlays: Long? = null,
+    val totalWatchDurationSec: Long? = null,
+    val lastPlayedAtMs: Long? = null,
+    val lastPlayedTitle: String? = null,
 )
 
 @Serializable
@@ -315,6 +319,10 @@ fun LibraryBundleSummaryResult.toResponse(): LibraryBundleSummaryResponse =
         lastSyncedAtMs = lastSyncedAtMs,
         unsyncedMemberCount = unsyncedMemberCount,
         unmatchedItemCount = unmatchedItemCount,
+        totalPlays = playStats?.totalPlays,
+        totalWatchDurationSec = playStats?.totalWatchDurationSec,
+        lastPlayedAtMs = playStats?.lastPlayedAtMs,
+        lastPlayedTitle = playStats?.lastPlayedTitle,
     )
 
 fun LibraryBundleDetailResult.toResponse(

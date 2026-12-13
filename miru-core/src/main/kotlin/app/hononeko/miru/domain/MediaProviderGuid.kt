@@ -49,6 +49,23 @@ private const val MAX_GUID_LENGTH = 160
  * Jellyfin (`ProviderIds`) into canonical `<scheme>://<id>` strings (`tmdb://`, `tvdb://`, `imdb://`, `mbid://`).
  */
 object MediaProviderGuid {
+    /**
+     * Parses a user- or API-supplied external media identifier into canonical `<scheme>://<id>` form.
+     * Accepts both `<scheme>://<id>` (e.g. `tmdb://1399`, `imdb://tt0944947`) and `<scheme>:<id>`
+     * shorthand (e.g. `tmdb:1399`, `imdb:tt0944947`) for supported canonical schemes.
+     */
+    fun parseLookupInput(raw: String?): String? {
+        val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_GUID_LENGTH } ?: return null
+        normalize(trimmed)?.let { return it }
+        val colonIdx = trimmed.indexOf(':')
+        if (colonIdx <= 0 || trimmed.contains("://")) return null
+        val scheme = trimmed.substring(0, colonIdx).lowercase(Locale.ROOT)
+        if (scheme !in SCHEME_PRIORITY) return null
+        val rest = trimmed.substring(colonIdx + 1)
+        if (rest.startsWith("/")) return null
+        return normalize("$scheme://$rest")
+    }
+
     fun normalize(raw: String?): String? {
         val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() && it.length <= MAX_GUID_LENGTH } ?: return null
         val sepIdx = trimmed.indexOf("://")

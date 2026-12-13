@@ -2,6 +2,9 @@
 
 Miru can answer the part of [Tautulli's API](https://docs.tautulli.com/extending-tautulli/api-reference) that [Kometa](https://kometa.wiki), [Seerr](https://docs.seerr.dev), Maintainerr, [Homepage](https://gethomepage.dev), [Homarr](https://homarr.dev), and [Home Assistant](https://www.home-assistant.io/integrations/tautulli/) use, so that they can read from Miru instead of Tautulli. It is off by default.
 
+> [!TIP]
+> Building a new integration, dashboard, or multi-server tool (Plex, Jellyfin, Silo, and future providers)? Use Miru's native `/api/v1` REST & SSE API instead — see [`docs/integrating.md`](integrating.md) for recipes, SSE/webhook examples, and a full Tautulli → `/api/v1` cheat sheet.
+
 - [Setup](#setup)
   - [Kometa](#kometa)
   - [Seerr](#seerr)

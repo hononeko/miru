@@ -1,5 +1,6 @@
 package app.hononeko.miru.http
 
+import io.ktor.http.HttpHeaders
 import io.ktor.server.application.Application
 import io.ktor.server.application.createApplicationPlugin
 import io.ktor.server.application.install
@@ -23,6 +24,7 @@ private const val NOSNIFF_VALUE = "nosniff"
 private const val DENY_FRAME_VALUE = "DENY"
 private const val REFERRER_POLICY_VALUE = "strict-origin-when-cross-origin"
 private const val PERMISSIONS_POLICY_VALUE = "camera=(), microphone=(), geolocation=()"
+private const val NO_STORE_CACHE_CONTROL = "no-store"
 
 const val API_CONTENT_SECURITY_POLICY = "default-src 'none'; frame-ancestors 'none'"
 
@@ -107,6 +109,12 @@ fun Application.installSecurityHeaders(webContentSecurityPolicy: String) {
                 call.response.appendHeaderIfAbsent(REFERRER_POLICY_HEADER, REFERRER_POLICY_VALUE)
                 call.response.appendHeaderIfAbsent(PERMISSIONS_POLICY_HEADER, PERMISSIONS_POLICY_VALUE)
                 call.response.appendHeaderIfAbsent(CONTENT_SECURITY_POLICY_HEADER, csp)
+            }
+            onCallRespond { call, _ ->
+                val path = call.request.path()
+                if (path == "/api" || path.startsWith("/api/")) {
+                    call.response.appendHeaderIfAbsent(HttpHeaders.CacheControl, NO_STORE_CACHE_CONTROL)
+                }
             }
         }
     install(plugin)

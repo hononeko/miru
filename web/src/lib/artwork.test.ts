@@ -27,9 +27,13 @@ describe('artwork helpers', () => {
 		expect(quantizeArtworkWidth(2000)).toBe(1280);
 	});
 
-	it('builds safe proxied image URLs, blocks external URLs, and preserves explicit dimensions', () => {
+	it('builds safe proxied image URLs, blocks external or non-artwork API URLs, and preserves explicit dimensions', () => {
 		expect(buildProxiedImageUrl('https://evil.example/a.jpg', { quantizeWidth: true })).toBeNull();
 		expect(buildProxiedImageUrl(null)).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/auth/oidc/logout')).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/media/../admin/servers')).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/media/42/thumb\n')).toBeNull();
+		expect(buildProxiedImageUrl('/api/v1/auth/accounts/acc-1/avatar')).toBe('/api/v1/auth/accounts/acc-1/avatar');
 		expect(buildProxiedImageUrl('/api/v1/users/u-1/avatar', { serverId: 'srv-1', quantizeWidth: true })).toBe(
 			'/api/v1/users/u-1/avatar'
 		);

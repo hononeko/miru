@@ -24,6 +24,7 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
+import java.net.URI
 
 class OidcClient(
     private val config: OidcConfig,
@@ -31,10 +32,13 @@ class OidcClient(
     engine: HttpClientEngine = Java.create(),
     private val clock: () -> Long = { System.currentTimeMillis() },
     private val discoveryCacheTtlMs: Long = DEFAULT_DISCOVERY_CACHE_TTL_MS,
+    private val jwksCacheTtlMs: Long = DEFAULT_JWKS_CACHE_TTL_MS,
+    private val unknownKidRefreshCooldownMs: Long = DEFAULT_UNKNOWN_KID_REFRESH_COOLDOWN_MS,
 ) : OidcClientPort {
     private val httpClient =
         HttpClient(engine) {
             expectSuccess = false
+            followRedirects = false
             install(HttpTimeout) {
                 requestTimeoutMillis = DEFAULT_REQUEST_TIMEOUT_MS
                 connectTimeoutMillis = DEFAULT_CONNECT_TIMEOUT_MS
@@ -45,7 +49,8 @@ class OidcClient(
     private var cachedDiscovery: CachedDiscovery? = null
 
     private val jwksMutex = Mutex()
-    private var cachedJwks: JwkSet? = null
+    private var cachedJwks: CachedJwks? = null
+    private var lastForcedJwksRefreshAtMs: Long? = null
 
     override fun close() {
         httpClient.close()
@@ -279,20 +284,68 @@ class OidcClient(
                     message = "OIDC discovery issuer does not match configured OIDC_ISSUER_URL",
                 )
             }
+            validateDiscoveryEndpoints(document).bind()
             document
         }
+
+    private fun validateDiscoveryEndpoints(document: OidcDiscoveryDocument): Either<MiruError, Unit> =
+        either {
+            val required =
+                listOf(
+                    "authorization_endpoint" to document.authorizationEndpoint,
+                    "token_endpoint" to document.tokenEndpoint,
+                    "jwks_uri" to document.jwksUri,
+                )
+            val optional =
+                listOfNotNull(
+                    document.userinfoEndpoint?.takeIf { it.isNotBlank() }?.let { "userinfo_endpoint" to it },
+                    document.endSessionEndpoint?.takeIf { it.isNotBlank() }?.let { "end_session_endpoint" to it },
+                )
+            for ((field, url) in required + optional) {
+                ensure(isValidDiscoveryUrl(url)) {
+                    MiruError.UpstreamAuthError(
+                        provider = PROVIDER_NAME,
+                        message = "OIDC discovery '$field' is not a valid http:// or https:// URL",
+                    )
+                }
+            }
+        }
+
+    @Suppress("ReturnCount")
+    private fun isValidDiscoveryUrl(raw: String): Boolean {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty() || hasControlOrWhitespace(trimmed)) return false
+        val uri = Either.catch { URI(trimmed) }.getOrNull() ?: return false
+        if (uri.isOpaque) return false
+        val scheme = uri.scheme?.lowercase()
+        if (scheme != "http" && scheme != "https") return false
+        if (uri.rawUserInfo != null || uri.rawAuthority?.contains('@') == true) return false
+        return !uri.host.isNullOrBlank()
+    }
+
+    private fun hasControlOrWhitespace(value: String): Boolean =
+        value.any { ch -> ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F }
 
     private suspend fun getOrFetchJwks(
         jwksUri: String,
         forceRefresh: Boolean,
     ): Either<MiruError, JwkSet> =
         jwksMutex.withLock {
-            if (!forceRefresh) {
-                cachedJwks?.let { return@withLock Either.Right(it) }
+            val now = clock()
+            val current = cachedJwks
+            if (!forceRefresh && current != null && now - current.fetchedAtMs < jwksCacheTtlMs) {
+                return@withLock Either.Right(current.jwkSet)
+            }
+            if (forceRefresh && current != null) {
+                val lastForced = lastForcedJwksRefreshAtMs
+                if (lastForced != null && now - lastForced < unknownKidRefreshCooldownMs) {
+                    return@withLock Either.Right(current.jwkSet)
+                }
+                lastForcedJwksRefreshAtMs = now
             }
 
             fetchJwks(jwksUri).onRight { jwks ->
-                cachedJwks = jwks
+                cachedJwks = CachedJwks(jwkSet = jwks, fetchedAtMs = now)
             }
         }
 
@@ -380,10 +433,17 @@ class OidcClient(
         val fetchedAtMs: Long,
     )
 
+    private data class CachedJwks(
+        val jwkSet: JwkSet,
+        val fetchedAtMs: Long,
+    )
+
     companion object {
         private const val PROVIDER_NAME = "oidc"
         private const val DEFAULT_REQUEST_TIMEOUT_MS = 10_000L
         private const val DEFAULT_CONNECT_TIMEOUT_MS = 5_000L
         const val DEFAULT_DISCOVERY_CACHE_TTL_MS = 60L * 60L * 1000L
+        const val DEFAULT_JWKS_CACHE_TTL_MS = 60L * 60L * 1000L
+        const val DEFAULT_UNKNOWN_KID_REFRESH_COOLDOWN_MS = 30L * 1000L
     }
 }

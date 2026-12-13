@@ -838,7 +838,7 @@ class PlexMediaServerAdapterTest :
                             request.url.parameters["width"] shouldBe "300"
                             request.url.parameters["height"] shouldBe "450"
                             request.url.parameters["minSize"] shouldBe "1"
-                            request.url.parameters["upscale"] shouldBe "1"
+                            request.url.parameters["upscale"] shouldBe "0"
                             request.url.parameters["url"] shouldBe "/library/metadata/123/thumb/1700000000"
                             respond(
                                 content = thumbBytes,

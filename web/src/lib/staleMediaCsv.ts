@@ -16,7 +16,7 @@ export interface ResolvedStaleServerInfo {
 	type: string | null;
 }
 
-const FORMULA_PREFIX_RE = /^[=+\-@\t\r]/;
+const FORMULA_PREFIX_RE = /^[\t\r\n]|^\s*[=+\-@]/;
 const CSV_QUOTE_NEEDED_RE = /[",\r\n]/;
 
 /** Resolves a displayable server name, type, and id for a stale media item using section/store fallbacks. */

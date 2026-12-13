@@ -311,6 +311,17 @@ class ArtworkProxyServiceTest :
             requests shouldHaveSize 8
         }
 
+        test("rejects external allowlisted avatar URLs specifying a non-443 port (MRU-193)") {
+            val (service, requests) =
+                createService(
+                    users = listOf(userWithThumb("u-bad-port", "https://secure.gravatar.com:8443/avatar/abc")),
+                ) { error("Must not fetch non-443 external avatar URL") }
+
+            val err = service.getUserAvatar(adminPrincipal, "u-bad-port").shouldBeLeft()
+            err.shouldBeInstanceOf<MiruError.ValidationError>()
+            requests shouldHaveSize 0
+        }
+
         test(
             "blocks redirects to HTTP downgrade, internal IPs, local Plex origin, " +
                 "disallowed hosts, traversal, or missing Location with 502",

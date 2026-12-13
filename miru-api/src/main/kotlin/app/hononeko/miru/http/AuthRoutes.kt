@@ -67,6 +67,7 @@ fun Route.authRoutes(
             trustProxyHeaders = trustProxyHeaders,
             oidcAuthService = oidcAuthService,
             webhookEmitter = webhookEmitter,
+            leadershipState = leadershipState,
             appVersion = appVersion,
         )
         requireAuth {
@@ -205,7 +206,7 @@ private fun Route.passwordChangeRoutes(
             ifRight = { rotatedLogin ->
                 authRateLimiter.recordPasswordChangeSuccess(principal.accountId)
                 if (rotatedLogin != null) {
-                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
                     call.appendSessionCookie(rotatedLogin.signedToken, sessionMaxAgeSeconds, secure = secure)
                 }
                 call.respond(HttpStatusCode.NoContent)
@@ -233,6 +234,7 @@ private fun WebhookEmitter.emitRateLimited(
     )
 }
 
+@Suppress("LongParameterList")
 private fun Route.publicAuthRoutes(
     authService: AuthService,
     sessionMaxAgeSeconds: Int,
@@ -241,6 +243,7 @@ private fun Route.publicAuthRoutes(
     trustProxyHeaders: Boolean,
     oidcAuthService: OidcAuthService?,
     webhookEmitter: WebhookEmitter,
+    leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
     appVersion: String? = null,
 ) {
     publicApi {
@@ -254,7 +257,7 @@ private fun Route.publicAuthRoutes(
             authService.logout(signedToken).fold(
                 ifLeft = { call.respondError(it) },
                 ifRight = {
-                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
                     call.clearSessionCookie(secure = secure)
                     call.clearOidcHintCookie(secure = secure)
                     call.response.header("Clear-Site-Data", "\"cache\"")
@@ -265,37 +268,42 @@ private fun Route.publicAuthRoutes(
     }
 
     publicApi(AuthCapability.LOCAL_LOGIN) {
-        post("/setup") {
-            val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
-            authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
-                webhookEmitter.emit(
-                    WebhookEvent.AuthRateLimited(
-                        endpoint = "setup",
-                        limitType = "ip",
-                        clientIp = clientIp,
-                        retryAfterSeconds = err.retryAfterSeconds.toInt(),
-                        timestampMs = System.currentTimeMillis(),
-                    ),
-                )
-                call.respondError(err)
-                return@post
-            }
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = "First-run setup is only available on the active leader instance",
+        ) {
+            post("/setup") {
+                val clientIp = AuthRateLimiter.resolveClientIp(call, trustProxyHeaders)
+                authRateLimiter.checkAndConsumeSetupAttempt(clientIp).onLeft { err ->
+                    webhookEmitter.emit(
+                        WebhookEvent.AuthRateLimited(
+                            endpoint = "setup",
+                            limitType = "ip",
+                            clientIp = clientIp,
+                            retryAfterSeconds = err.retryAfterSeconds.toInt(),
+                            timestampMs = System.currentTimeMillis(),
+                        ),
+                    )
+                    call.respondError(err)
+                    return@post
+                }
 
-            val request = call.receive<SetupAdminRequest>()
-            val result =
-                authService.setupInitialAdmin(
-                    username = request.username,
-                    password = request.password,
-                    email = request.email,
+                val request = call.receive<SetupAdminRequest>()
+                val result =
+                    authService.setupInitialAdmin(
+                        username = request.username,
+                        password = request.password,
+                        email = request.email,
+                    )
+                result.fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = { loginResult ->
+                        val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
+                        call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
+                        call.respond(HttpStatusCode.Created, loginResult.principal.toResponse())
+                    },
                 )
-            result.fold(
-                ifLeft = { call.respondError(it) },
-                ifRight = { loginResult ->
-                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                    call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
-                    call.respond(HttpStatusCode.Created, loginResult.principal.toResponse())
-                },
-            )
+            }
         }
 
         post("/login") {
@@ -346,7 +354,7 @@ private fun Route.publicAuthRoutes(
                 },
                 ifRight = { (loginResult, response) ->
                     authRateLimiter.recordLoginSuccess(normalizedUsername)
-                    val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                    val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
                     call.appendSessionCookie(loginResult.signedToken, sessionMaxAgeSeconds, secure = secure)
                     call.respond(HttpStatusCode.OK, response)
                 },
@@ -399,7 +407,7 @@ private fun Route.oidcRoutes(
                 oidcAuthService.startAuthorization().fold(
                     ifLeft = { call.respondError(it) },
                     ifRight = { start ->
-                        val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                        val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
                         call.appendOidcTxCookie(start.txCookieValue, secure = secure)
                         call.respondRedirect(start.authorizationUrl, permanent = false)
                     },
@@ -433,7 +441,7 @@ private fun Route.oidcRoutes(
                 val errorParam = call.request.queryParameters["error"]
                 val errorDescription = call.request.queryParameters["error_description"]
                 val txCookie = call.request.cookies[OIDC_TX_COOKIE_NAME]
-                val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
 
                 val result =
                     oidcAuthService.handleCallback(
@@ -466,7 +474,7 @@ private fun Route.oidcRoutes(
                 authService.logout(signedToken).fold(
                     ifLeft = { call.respondError(it) },
                     ifRight = {
-                        val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                        val secure = call.shouldUseSecureCookies(cookieSecureMode, trustProxyHeaders)
                         call.clearSessionCookie(secure = secure)
                         call.clearOidcHintCookie(secure = secure)
                         call.response.header("Clear-Site-Data", "\"cache\"")
@@ -773,35 +781,31 @@ private fun Route.adminApiKeyRoutes(authService: AuthService) {
     }
 }
 
-internal fun ApplicationCall.shouldUseSecureCookies(mode: CookieSecureMode): Boolean =
+internal fun ApplicationCall.shouldUseSecureCookies(
+    mode: CookieSecureMode,
+    trustProxyHeaders: Boolean = false,
+): Boolean =
     when (mode) {
         CookieSecureMode.ALWAYS -> true
         CookieSecureMode.NEVER -> false
         CookieSecureMode.AUTO ->
-            request.local.scheme.equals("https", ignoreCase = true) || isForwardedHttps(this)
+            request.local.scheme.equals("https", ignoreCase = true) ||
+                isForwardedHttps(this, trustProxyHeaders)
     }
 
-private fun isForwardedHttps(call: ApplicationCall): Boolean {
-    val xForwardedProto =
-        call.request.headers["X-Forwarded-Proto"]
-            ?.substringBefore(',')
-            ?.trim()
-    if (xForwardedProto.equals("https", ignoreCase = true)) {
-        return true
+private fun isForwardedHttps(
+    call: ApplicationCall,
+    trustProxyHeaders: Boolean,
+): Boolean {
+    if (!trustProxyHeaders) return false
+
+    val xForwardedProto = extractRightmostHeaderToken(call.request.headers.getAll("X-Forwarded-Proto"))
+    if (xForwardedProto != null) {
+        return xForwardedProto.equals("https", ignoreCase = true)
     }
 
-    val forwardedFirst =
-        call.request.headers[HttpHeaders.Forwarded]
-            ?.substringBefore(',')
-            ?: return false
-    return forwardedFirst
-        .split(';')
-        .any { param ->
-            val parts = param.split('=', limit = 2)
-            parts.size == 2 &&
-                parts[0].trim().equals("proto", ignoreCase = true) &&
-                parts[1].trim().trim('"').equals("https", ignoreCase = true)
-        }
+    val forwardedProto = extractRightmostForwardedParam(call.request.headers.getAll(HttpHeaders.Forwarded), "proto")
+    return forwardedProto.equals("https", ignoreCase = true)
 }
 
 private fun ApplicationCall.appendSessionCookie(

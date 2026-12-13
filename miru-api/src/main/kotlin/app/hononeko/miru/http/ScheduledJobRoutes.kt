@@ -63,13 +63,15 @@ fun Route.scheduledJobRoutes(
                     val request = call.receive<UpdateScheduledJobRequest>()
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
                             scheduledJobService
                                 .updateJob(
                                     jobId = jobId,
                                     enabled = request.enabled,
                                     cronExpression = request.cronExpression,
                                     runOnStartup = request.runOnStartup,
+                                    actor = principal.username,
                                 ).bind()
                                 .toDto()
                         }
@@ -80,8 +82,9 @@ fun Route.scheduledJobRoutes(
                     val jobId = call.parameters["id"].orEmpty()
                     val result =
                         either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            scheduledJobService.triggerManualRun(jobId = jobId).bind().toDto()
+                            val principal = call.requireMiruPrincipal().bind()
+                            principal.requireAdmin().bind()
+                            scheduledJobService.triggerManualRun(jobId = jobId, actor = principal.username).bind().toDto()
                         }
                     call.respondEither(result)
                 }

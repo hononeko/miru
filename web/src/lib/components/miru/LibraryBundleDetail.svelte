@@ -29,6 +29,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { groupRecentMediaItems } from '$lib/recentMedia';
+	import { escapeCsvCell } from '$lib/staleMediaCsv';
 	import {
 		buildStorageActivitySlices,
 		formatRoiActivePercent,
@@ -234,13 +235,6 @@
 		} finally {
 			loadingMoreStale = false;
 		}
-	}
-
-	function escapeCsvCell(value: string): string {
-		if (/[",\r\n]/.test(value)) {
-			return `"${value.replaceAll('"', '""')}"`;
-		}
-		return value;
 	}
 
 	function exportStaleCsv() {

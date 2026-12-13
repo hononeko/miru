@@ -798,7 +798,24 @@ class AuthRoutesTest :
                     createdAdminKey.rawKey shouldStartWith "miru_"
                     createdAdminKey.apiKey.keyPrefix shouldBe createdAdminKey.rawKey.take(12)
 
-                    // Create key labeled ADMIN on a USER account -> effective role must be clamped to USER
+                    // Creating an ADMIN key on a USER account is rejected at creation time (MRU-193)
+                    val createEscalatedKeyResp =
+                        client.post("/api/v1/admin/api-keys") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    CreateApiKeyRequest(
+                                        accountId = userAccount.account.id,
+                                        name = "Escalated Viewer Key",
+                                        role = MiruRole.ADMIN,
+                                    ),
+                                ),
+                            )
+                        }
+                    createEscalatedKeyResp.status shouldBe HttpStatusCode.BadRequest
+
+                    // Creating a USER key on a USER account succeeds
                     val createClampedKeyResp =
                         client.post("/api/v1/admin/api-keys") {
                             cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
@@ -808,7 +825,7 @@ class AuthRoutesTest :
                                     CreateApiKeyRequest(
                                         accountId = userAccount.account.id,
                                         name = "Viewer Key",
-                                        role = MiruRole.ADMIN,
+                                        role = MiruRole.USER,
                                     ),
                                 ),
                             )
@@ -1597,7 +1614,7 @@ class AuthRoutesTest :
                     return target.split(';').any { it.trim().equals("Secure", ignoreCase = true) }
                 }
 
-                // AUTO mode: plain HTTP omits Secure, X-Forwarded-Proto: https and Forwarded proto=https set Secure
+                // AUTO mode with trustProxyHeaders=false ignores spoofed X-Forwarded-Proto
                 testApplication {
                     application { miruModule(config = harness.appConfig, authService = harness.authService) }
 
@@ -1608,9 +1625,32 @@ class AuthRoutesTest :
                         }
                     hasSecureFlag(httpLogin.headers.getAll(HttpHeaders.SetCookie).orEmpty(), SESSION_COOKIE_NAME) shouldBe false
 
-                    val httpsLogin =
+                    val spoofedForwarded =
+                        client.post("/api/v1/auth/login") {
+                            header("X-Forwarded-Proto", "https")
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(LoginRequest("admin", "Admin-strong-password-1")))
+                        }
+                    hasSecureFlag(spoofedForwarded.headers.getAll(HttpHeaders.SetCookie).orEmpty(), SESSION_COOKIE_NAME) shouldBe false
+                }
+
+                // AUTO mode with trustProxyHeaders=true honors rightmost X-Forwarded-Proto and Forwarded proto
+                testApplication {
+                    val trustedConfig =
+                        harness.appConfig.copy(server = harness.appConfig.server.copy(trustProxyHeaders = true))
+                    application { miruModule(config = trustedConfig, authService = harness.authService) }
+
+                    val rightmostHttp =
                         client.post("/api/v1/auth/login") {
                             header("X-Forwarded-Proto", "https, http")
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(LoginRequest("admin", "Admin-strong-password-1")))
+                        }
+                    hasSecureFlag(rightmostHttp.headers.getAll(HttpHeaders.SetCookie).orEmpty(), SESSION_COOKIE_NAME) shouldBe false
+
+                    val httpsLogin =
+                        client.post("/api/v1/auth/login") {
+                            header("X-Forwarded-Proto", "http, https")
                             contentType(ContentType.Application.Json)
                             setBody(MiruJson.encodeToString(LoginRequest("admin", "Admin-strong-password-1")))
                         }

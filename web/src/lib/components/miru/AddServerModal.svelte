@@ -30,7 +30,7 @@
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { modalBanner } from '$lib/motion';
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
-	import { cn } from '$lib/utils';
+	import { cn, safeHttpUrl } from '$lib/utils';
 
 	export type ServerProviderType = 'plex' | 'jellyfin' | 'silo';
 	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual';
@@ -553,8 +553,14 @@
 		try {
 			const started = unwrap(await api.POST('/api/v1/admin/plex/oauth/start'));
 			if (!isActivePlexFlow(token)) return;
+			const validatedAuthUrl = safeHttpUrl(started.authUrl);
+			if (!validatedAuthUrl) {
+				plexError = 'Plex returned an invalid authorization URL';
+				plexStep = 'expired';
+				return;
+			}
 			oauthPinId = started.pinId;
-			oauthAuthUrl = started.authUrl;
+			oauthAuthUrl = validatedAuthUrl;
 			oauthExpiresAtMs = started.expiresAtMs;
 			nowTickMs = Date.now();
 			plexStep = 'waiting';

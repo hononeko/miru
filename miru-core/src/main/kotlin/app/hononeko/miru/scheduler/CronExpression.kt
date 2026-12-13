@@ -151,12 +151,16 @@ class CronExpression private constructor(
         private const val SUNDAY_ALT = 7
         private const val LEAP_REFERENCE_YEAR = 2024
         private const val MAX_SEARCH_YEARS = 8
+        const val MAX_EXPRESSION_LENGTH = 128
 
         fun parse(raw: String): Either<MiruError.ValidationError, CronExpression> =
             either {
                 val trimmed = raw.trim()
                 ensure(trimmed.isNotEmpty()) {
                     validationError("Cron expression cannot be blank")
+                }
+                ensure(trimmed.length <= MAX_EXPRESSION_LENGTH) {
+                    validationError("Cron expression must be at most $MAX_EXPRESSION_LENGTH characters")
                 }
                 val parts = trimmed.split(Regex("\\s+"))
                 ensure(parts.size == FIELD_COUNT) {

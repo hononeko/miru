@@ -142,6 +142,7 @@ class ScheduledJobService(
         enabled: Boolean? = null,
         cronExpression: String? = null,
         runOnStartup: Boolean? = null,
+        actor: String? = null,
     ): Either<MiruError, ScheduledJobView> =
         either {
             val definition =
@@ -183,10 +184,21 @@ class ScheduledJobService(
                 )
             repository.upsertJob(updated).bind()
             rescheduleSignal.trySend(Unit)
+            logger.info(
+                "Scheduled job '{}' updated by '{}' (enabled={}, cron={}, runOnStartup={})",
+                jobId,
+                actor ?: "system",
+                updated.enabled,
+                updated.cronExpression ?: definition.defaultCron,
+                updated.runOnStartup ?: definition.defaultRunOnStartup,
+            )
             toView(definition, updated)
         }
 
-    suspend fun triggerManualRun(jobId: String): Either<MiruError, ScheduledJobRunRecord> =
+    suspend fun triggerManualRun(
+        jobId: String,
+        actor: String? = null,
+    ): Either<MiruError, ScheduledJobRunRecord> =
         either {
             val definition =
                 definitionsById[jobId]
@@ -194,6 +206,7 @@ class ScheduledJobService(
             ensure(definition.supportsManualRun) {
                 MiruError.ValidationError("Scheduled job '$jobId' does not support manual execution")
             }
+            logger.info("Scheduled job '{}' manually triggered by '{}'", jobId, actor ?: "system")
             ensureSeeded(definition).bind()
             executeJob(definition, ScheduledJobTriggerType.MANUAL, failOnConflict = true).bind()
         }
@@ -378,7 +391,13 @@ class ScheduledJobService(
                     }
                     throw e
                 } catch (e: Exception) {
-                    Either.Left(MiruError.InternalError(message = e.message ?: "Unexpected error", cause = e))
+                    logger.warn("Unhandled exception while running scheduled job '{}'", definition.id, e)
+                    Either.Left(
+                        MiruError.InternalError(
+                            message = sanitizeJobErrorDetail(e.message, fallback = e::class.simpleName ?: "Unexpected error"),
+                            cause = e,
+                        ),
+                    )
                 }
 
             val finishedAtMs = clock()
@@ -386,10 +405,11 @@ class ScheduledJobService(
             val completedRun =
                 outcome.fold(
                     ifLeft = { error ->
+                        val sanitizedError = sanitizeJobErrorDetail(error.message)
                         logger.warn(
                             "Scheduled job '{}' failed ({}) {}",
                             definition.id,
-                            error.message,
+                            sanitizedError,
                             kv("durationMs", durationMs),
                         )
                         initialRun.copy(
@@ -397,7 +417,7 @@ class ScheduledJobService(
                             durationMs = durationMs,
                             status = ScheduledJobRunStatus.FAILED,
                             summary = null,
-                            errorDetail = error.message,
+                            errorDetail = sanitizedError,
                         )
                     },
                     ifRight = { summary ->
@@ -509,7 +529,23 @@ class ScheduledJobService(
         private const val MIN_SLEEP_MS = 10L
         private const val MAX_SLEEP_MS = 60_000L
         private const val ERROR_BACKOFF_MS = 5_000L
+        internal const val MAX_ERROR_DETAIL_CHARS = 256
     }
+}
+
+fun sanitizeJobErrorDetail(
+    raw: String?,
+    fallback: String = "Unexpected error",
+): String {
+    val cleaned =
+        raw
+            ?.replace(Regex("""[\r\n\t]+"""), " ")
+            ?.filter { ch -> ch.code >= 0x20 && ch.code != 0x7F }
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+            ?: fallback
+    val maxChars = ScheduledJobService.MAX_ERROR_DETAIL_CHARS
+    return if (cleaned.length > maxChars) cleaned.take(maxChars - 3) + "..." else cleaned
 }
 
 private fun minOfNullable(

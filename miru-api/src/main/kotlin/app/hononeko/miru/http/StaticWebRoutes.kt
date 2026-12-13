@@ -1,5 +1,7 @@
 package app.hononeko.miru.http
 
+import arrow.core.Either
+import arrow.core.getOrElse
 import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
@@ -36,8 +38,13 @@ fun Route.staticWebRoutes(staticWebDir: String?) {
         staticWebLogger.info("Static web directory '{}' missing or has no index.html; SPA serving disabled", root)
         return
     }
+    val realRoot = Either.catch { root.toRealPath() }.getOrElse { root }
+    if (!isWithinRealRoot(indexFile, realRoot)) {
+        staticWebLogger.warn("Static web index.html escapes '{}' via symlink; SPA serving disabled", realRoot)
+        return
+    }
 
-    staticWebLogger.info("Serving static web PWA from '{}'", root)
+    staticWebLogger.info("Serving static web PWA from '{}'", realRoot)
 
     get("/{path...}") {
         val segments = call.parameters.getAll("path").orEmpty().filter { it.isNotEmpty() }
@@ -54,8 +61,13 @@ fun Route.staticWebRoutes(staticWebDir: String?) {
         val relativePath = segments.joinToString("/")
         if (relativePath.isNotEmpty()) {
             val candidate = root.resolve(relativePath).normalize()
-            if (candidate.startsWith(root) && Files.isRegularFile(candidate)) {
-                call.respondStaticFile(root = root, originalFile = candidate, cacheControl = cacheControlFor(relativePath))
+            if (candidate.startsWith(root) && Files.isRegularFile(candidate) && isWithinRealRoot(candidate, realRoot)) {
+                call.respondStaticFile(
+                    root = root,
+                    realRoot = realRoot,
+                    originalFile = candidate,
+                    cacheControl = cacheControlFor(relativePath),
+                )
                 return@get
             }
             if (segments.last().contains('.')) {
@@ -64,12 +76,13 @@ fun Route.staticWebRoutes(staticWebDir: String?) {
             }
         }
 
-        call.respondStaticFile(root = root, originalFile = indexFile, cacheControl = NO_CACHE_CONTROL)
+        call.respondStaticFile(root = root, realRoot = realRoot, originalFile = indexFile, cacheControl = NO_CACHE_CONTROL)
     }
 }
 
 private suspend fun ApplicationCall.respondStaticFile(
     root: Path,
+    realRoot: Path,
     originalFile: Path,
     cacheControl: String,
 ) {
@@ -78,8 +91,8 @@ private suspend fun ApplicationCall.respondStaticFile(
     val fileName = originalFile.fileName.toString()
 
     if (!fileName.endsWith(".br", ignoreCase = true) && !fileName.endsWith(".gz", ignoreCase = true)) {
-        val brVariant = resolveSiblingIfSafe(root, originalFile, ".br")
-        val gzVariant = resolveSiblingIfSafe(root, originalFile, ".gz")
+        val brVariant = resolveSiblingIfSafe(root, realRoot, originalFile, ".br")
+        val gzVariant = resolveSiblingIfSafe(root, realRoot, originalFile, ".gz")
         if (brVariant != null || gzVariant != null) {
             response.header(HttpHeaders.Vary, HttpHeaders.AcceptEncoding)
             val chosen = negotiatePrecompressedVariant(request.headers[HttpHeaders.AcceptEncoding], brVariant, gzVariant)
@@ -96,12 +109,22 @@ private suspend fun ApplicationCall.respondStaticFile(
 
 private fun resolveSiblingIfSafe(
     root: Path,
+    realRoot: Path,
     originalFile: Path,
     suffix: String,
 ): Path? {
     val sibling = originalFile.resolveSibling("${originalFile.fileName}$suffix").normalize()
-    return sibling.takeIf { it.startsWith(root) && Files.isRegularFile(it) }
+    return sibling.takeIf { it.startsWith(root) && Files.isRegularFile(it) && isWithinRealRoot(it, realRoot) }
 }
+
+private fun isWithinRealRoot(
+    candidate: Path,
+    realRoot: Path,
+): Boolean =
+    Either
+        .catch {
+            candidate.toRealPath().startsWith(realRoot)
+        }.getOrElse { false }
 
 internal fun negotiatePrecompressedVariant(
     acceptEncodingHeader: String?,

@@ -693,7 +693,7 @@ class PlexMediaServerAdapter(
                     parameter("width", width ?: MAX_ARTWORK_DIMENSION)
                     parameter("height", height ?: MAX_ARTWORK_DIMENSION)
                     parameter("minSize", if (bothDimensions) 1 else 0)
-                    parameter("upscale", if (bothDimensions) 1 else 0)
+                    parameter("upscale", 0)
                     parameter("url", path)
                 }
             }.bind()

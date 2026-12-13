@@ -25,7 +25,11 @@ export function validateAuthRedirect(path: string | null | undefined): string | 
 		pathname === '/login' ||
 		pathname.startsWith('/login/') ||
 		pathname === '/setup' ||
-		pathname.startsWith('/setup/')
+		pathname.startsWith('/setup/') ||
+		pathname === '/api' ||
+		pathname.startsWith('/api/') ||
+		pathname === '/tautulli' ||
+		pathname.startsWith('/tautulli/')
 	) {
 		return null;
 	}

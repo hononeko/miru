@@ -816,6 +816,9 @@ class ArtworkProxyService(
             ensure(scheme == "https") {
                 invalidAvatarTargetError("External avatar URL must use HTTPS")
             }
+            ensure(uri.port == -1 || uri.port == HTTPS_PORT) {
+                invalidAvatarTargetError("External avatar URL must use port 443")
+            }
             ensure(!isIpLiteral(host)) {
                 invalidAvatarTargetError("External avatar host must not be an IP address")
             }
@@ -1120,6 +1123,7 @@ class ArtworkProxyService(
         }
 
         private const val EXTERNAL_AVATAR_PROVIDER = "avatar"
+        private const val HTTPS_PORT = 443
         private const val PLEX_TRANSCODE_PATH = "/photo/:/transcode"
         private val ALLOWED_RELATIVE_SERVER_IMAGE_PREFIXES =
             listOf(

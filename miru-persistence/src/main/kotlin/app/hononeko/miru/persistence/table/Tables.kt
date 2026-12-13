@@ -168,6 +168,14 @@ object MediaEntityKeysTable : Table("media_entity_keys") {
     override val primaryKey = PrimaryKey(serverId, ratingKey)
 }
 
+object MediaEntityGuidsTable : Table("media_entity_guids") {
+    val mediaType = text("media_type")
+    val providerGuid = text("provider_guid")
+    val entityId = long("entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.CASCADE)
+
+    override val primaryKey = PrimaryKey(mediaType, providerGuid)
+}
+
 object HistoryMediaDimTable : Table("history_media_dim") {
     val id = long("id").autoIncrement()
     val serverId = text("server_id").references(MediaServersTable.id, onDelete = ReferenceOption.CASCADE)

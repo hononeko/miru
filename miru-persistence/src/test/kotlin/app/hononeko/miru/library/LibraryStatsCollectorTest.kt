@@ -1686,4 +1686,87 @@ class LibraryStatsCollectorTest :
                 }
             }
         }
+
+        test("syncDeep propagates show providerGuid onto episodes as grandparentProviderGuid without overwriting existing values") {
+            runTest {
+                createCollectorHarness().use { harness ->
+                    val showMinimal =
+                        movieItem("s-1", sectionKey = "2").copy(
+                            mediaType = MediaType.SHOW,
+                            title = "Breaking Bad",
+                            providerGuid = "tmdb://1396",
+                            genres = emptyList(),
+                            directors = emptyList(),
+                            cast = emptyList(),
+                            studio = null,
+                        )
+                    val showEnriched =
+                        movieItem("s-2", sectionKey = "2").copy(
+                            mediaType = MediaType.SHOW,
+                            title = "Better Call Saul",
+                            providerGuid = "tvdb://273181",
+                            genres = listOf("Drama"),
+                        )
+                    val episodeMissingGrandparentGuid =
+                        movieItem("e-1", sectionKey = "2").copy(
+                            mediaType = MediaType.EPISODE,
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "s-1",
+                            grandparentProviderGuid = null,
+                            genres = emptyList(),
+                        )
+                    val episodeWithGrandparentGuid =
+                        movieItem("e-2", sectionKey = "2").copy(
+                            mediaType = MediaType.EPISODE,
+                            title = "Uno",
+                            grandparentTitle = "Better Call Saul",
+                            grandparentRatingKey = "s-2",
+                            grandparentProviderGuid = "imdb://tt3032476",
+                            genres = emptyList(),
+                        )
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
+                            countHandler = { _, _ -> 2.right() },
+                            itemsHandler = { _, _, _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW ->
+                                        LibraryItemsPage(
+                                            totalSize = 2,
+                                            offset = 0,
+                                            items = listOf(showMinimal, showEnriched),
+                                        ).right()
+                                    else ->
+                                        LibraryItemsPage(
+                                            totalSize = 2,
+                                            offset = 0,
+                                            items = listOf(episodeMissingGrandparentGuid, episodeWithGrandparentGuid),
+                                        ).right()
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    collector.syncDeep(sectionKeyFilter = "2").shouldBeRight().syncedSections shouldBe 1
+
+                    val cached =
+                        harness.libraryRepository
+                            .findRecentlyAdded(harness.serverId, "2", limit = 10)
+                            .shouldBeRight()
+                            .associateBy { it.ratingKey }
+                    cached["e-1"].shouldNotBeNull().grandparentProviderGuid shouldBe "tmdb://1396"
+                    cached["e-2"].shouldNotBeNull().grandparentProviderGuid shouldBe "imdb://tt3032476"
+                    cached["e-2"].shouldNotBeNull().genres shouldContainExactly listOf("Drama")
+                }
+            }
+        }
     })

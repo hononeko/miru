@@ -191,6 +191,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V63 and V64 index secondary GUIDs and merge split cross-server media entities from V62") {
+            val dir = Files.createTempDirectory("miru-sqlite-media-graph-reconcile-")
+            try {
+                assertMediaGraphReconciliationUpgradeFromV62(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 

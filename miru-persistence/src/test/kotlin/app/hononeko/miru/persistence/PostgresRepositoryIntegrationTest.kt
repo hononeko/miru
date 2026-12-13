@@ -213,6 +213,12 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("V63 and V64 index secondary GUIDs and merge split cross-server media entities from V62") {
+            assertMediaGraphReconciliationUpgradeFromV62(
+                SharedPostgresContainer.createDatabaseConfig("miru_media_graph_reconcile", maxPoolSize = 2),
+            )
+        }
+
         test("creates and drops PostgreSQL BRIN index on playback_history(stopped_at_ms) according to DATABASE_PG_BRIN_ENABLED") {
             val baseConfig =
                 SharedPostgresContainer

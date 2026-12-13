@@ -2,6 +2,8 @@ suite: Chart validation rules
 templates:
   - templates/deployment.yaml
   - templates/statefulset.yaml
+  - templates/configmap.yaml
+  - templates/secret.yaml
 set:
   auth.sessionSecret: unittest-session-secret-0123456789abcdef
 tests:
@@ -296,3 +298,97 @@ tests:
       - template: templates/deployment.yaml
         failedTemplate:
           errorMessage: 'existingSecret is set, so the chart creates no Secret and would ignore mediaServers.servers[home].token. Put these in the "miru-ext-secret" Secret instead.'
+
+  - it: rejects database.postgres.url containing userinfo credentials (user:pass@)
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://miru:secret@postgres:5432/miru
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.url must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.url containing postgresql:// userinfo credentials
+    set:
+      database:
+        engine: postgresql
+        postgres:
+          url: postgresql://miru:secret@postgres:5432/miru
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.url must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.url containing ?password= query parameter
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: "jdbc:postgresql://postgres:5432/miru?password=secret"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.url must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.url containing &password= query parameter (case-insensitive)
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: "jdbc:postgresql://postgres:5432/miru?sslmode=require&PASSWORD=secret"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.url must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.readUrl containing userinfo credentials (user:pass@)
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          readUrl: jdbc:postgresql://miru:secret@postgres-ro:5432/miru
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.readUrl must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.readUrl containing ?password= query parameter
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          readUrl: "jdbc:postgresql://postgres-ro:5432/miru?password=secret"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.readUrl must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: rejects database.postgres.readUrl containing &password= query parameter
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+          readUrl: "jdbc:postgresql://postgres-ro:5432/miru?sslmode=require&password=secret"
+    asserts:
+      - template: templates/deployment.yaml
+        failedTemplate:
+          errorMessage: "database.postgres.readUrl must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead."
+
+  - it: allows clean database.postgres.url and readUrl without embedded credentials
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: "jdbc:postgresql://postgres:5432/miru?sslmode=require&applicationName=miru@prod"
+          readUrl: "jdbc:postgresql://postgres-ro:5432/miru?sslmode=require"
+          user: miru
+          password: pg-password
+    asserts:
+      - template: templates/deployment.yaml
+        isKind:
+          of: Deployment

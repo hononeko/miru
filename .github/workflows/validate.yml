@@ -43,6 +43,8 @@ on:
         type: boolean
         default: true
 
+permissions: {}
+
 jobs:
   lint:
     name: Lint
@@ -302,6 +304,20 @@ jobs:
             --set metrics.grafanaOperator.enabled=true \
             --set metrics.grafanaOperator.instanceSelector.matchLabels.dashboards=grafana \
             --set 'metrics.grafanaOperator.uid=invalid uid!'
+          expect_failure "${secret[@]}" \
+            --set database.engine=postgres \
+            --set database.postgres.url=jdbc:postgresql://miru:secret@postgres:5432/miru
+          expect_failure "${secret[@]}" \
+            --set database.engine=postgres \
+            --set 'database.postgres.url=jdbc:postgresql://postgres:5432/miru?password=secret'
+          expect_failure "${secret[@]}" \
+            --set database.engine=postgres \
+            --set database.postgres.url=jdbc:postgresql://postgres:5432/miru \
+            --set database.postgres.readUrl=jdbc:postgresql://miru:secret@postgres-ro:5432/miru
+          expect_failure "${secret[@]}" \
+            --set database.engine=postgres \
+            --set database.postgres.url=jdbc:postgresql://postgres:5432/miru \
+            --set 'database.postgres.readUrl=jdbc:postgresql://postgres-ro:5432/miru?sslmode=require&password=secret'
 
       - name: Run Helm unit tests
         if: inputs.run-helm

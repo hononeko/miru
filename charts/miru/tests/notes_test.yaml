@@ -1,0 +1,93 @@
+suite: NOTES.txt output
+templates:
+  - templates/NOTES.txt
+set:
+  auth.sessionSecret: unittest-session-secret-0123456789abcdef
+tests:
+  - it: omits NetworkPolicy warning when networkPolicy.enabled is false
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "WARNING: NetworkPolicy is enabled"
+
+  - it: warns about empty peer selectors when networkPolicy.enabled is true with defaults
+    set:
+      networkPolicy:
+        enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "WARNING: NetworkPolicy is enabled"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.ingressFrom"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.dns\\.to"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.plex\\.to"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.jellyfin\\.to"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.silo\\.to"
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.https\\.to"
+      - notMatchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.postgres\\.to"
+
+  - it: includes networkPolicy.egress.postgres.to warning when database.engine is postgres
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+      networkPolicy:
+        enabled: true
+    asserts:
+      - matchRegexRaw:
+          pattern: "- networkPolicy\\.egress\\.postgres\\.to"
+
+  - it: omits NetworkPolicy warning when all enabled rules have explicit peer selectors
+    set:
+      database:
+        engine: postgres
+        postgres:
+          url: jdbc:postgresql://postgres:5432/miru
+      networkPolicy:
+        enabled: true
+        ingressFrom:
+          - namespaceSelector:
+              matchLabels:
+                kubernetes.io/metadata.name: ingress
+        egress:
+          dns:
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: kube-system
+          plex:
+            enabled: true
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: media
+          jellyfin:
+            enabled: true
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: media
+          silo:
+            enabled: false
+          https:
+            enabled: true
+            to:
+              - ipBlock:
+                  cidr: 0.0.0.0/0
+                  except:
+                    - 10.0.0.0/8
+          postgres:
+            enabled: true
+            to:
+              - namespaceSelector:
+                  matchLabels:
+                    kubernetes.io/metadata.name: database
+    asserts:
+      - notMatchRegexRaw:
+          pattern: "WARNING: NetworkPolicy is enabled"

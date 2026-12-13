@@ -5,6 +5,8 @@ name: E2E (Playwright)
 on:
   workflow_call: {}
 
+permissions: {}
+
 jobs:
   e2e:
     name: E2E (Playwright - ${{ matrix.suite }})

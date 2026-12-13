@@ -20,6 +20,10 @@ private val SQLITE_MAGIC_HEADER = "SQLite format 3\u0000".toByteArray(Charsets.U
 private const val TAUTULLI_READER_CACHE_SIZE_KIB = -16_000
 private const val TAUTULLI_READER_MMAP_SIZE_BYTES = 134_217_728L
 private const val SECONDS_TIMESTAMP_THRESHOLD_SQL = 10_000_000_000L
+internal const val TAUTULLI_QUERY_TIMEOUT_SECONDS = 120
+internal const val MAX_TAUTULLI_USERS = 10_000
+internal const val MAX_TAUTULLI_FIELD_LENGTH = 4_096
+private val VIRTUAL_TABLE_SQL_REGEX = Regex("""^\s*create\s+virtual\s+table\b""", RegexOption.IGNORE_CASE)
 private val REQUIRED_TABLES =
     listOf(
         "users",
@@ -27,6 +31,14 @@ private val REQUIRED_TABLES =
         "session_history_metadata",
         "session_history_media_info",
     )
+
+private enum class HistoryJoinTable(
+    val tableName: String,
+) {
+    SESSION_HISTORY("session_history"),
+    SESSION_HISTORY_METADATA("session_history_metadata"),
+    SESSION_HISTORY_MEDIA_INFO("session_history_media_info"),
+}
 
 data class TautulliHistoryUserSummary(
     val externalUserId: String,
@@ -155,6 +167,7 @@ private data class HistoryColumnIndices(
 internal class TautulliSqliteSession(
     private val conn: Connection,
     private val tableColumns: Map<String, Set<String>>,
+    private val queryTimeoutSeconds: Int = TAUTULLI_QUERY_TIMEOUT_SECONDS,
 ) : TautulliDataSession {
     override suspend fun readUsers(
         warnings: MutableList<String>,
@@ -162,16 +175,22 @@ internal class TautulliSqliteSession(
         runSqlite {
             val job = currentCoroutineContext()[Job]
             val userCols = tableColumns.getValue("users")
+            val textColumns = setOf("user_id", "username", "friendly_name", "email", "thumb")
             val selectColumns =
                 listOf("user_id", "username", "friendly_name", "email", "thumb", "is_admin")
                     .joinToString(", ") { col ->
-                        if (col in userCols) col else "NULL AS $col"
+                        when {
+                            col !in userCols -> "NULL AS $col"
+                            col in textColumns -> "SUBSTR(CAST($col AS TEXT), 1, $MAX_TAUTULLI_FIELD_LENGTH) AS $col"
+                            else -> col
+                        }
                     }
-            val sql = "SELECT $selectColumns FROM users"
+            val sql = "SELECT $selectColumns FROM users LIMIT ${MAX_TAUTULLI_USERS + 1}"
             val users = mutableListOf<TautulliUserRow>()
             var malformed = 0
 
             conn.createStatement().use { stmt ->
+                stmt.queryTimeout = queryTimeoutSeconds
                 stmt.executeQuery(sql).use { rs ->
                     val userIdIdx = rs.findColumn("user_id")
                     val usernameIdx = rs.findColumn("username")
@@ -183,6 +202,11 @@ internal class TautulliSqliteSession(
                     while (rs.next()) {
                         job?.ensureActive()
                         rowNum++
+                        if (rowNum > MAX_TAUTULLI_USERS) {
+                            throw TautulliLimitExceededException(
+                                "Tautulli database exceeds maximum supported user count ($MAX_TAUTULLI_USERS)",
+                            )
+                        }
                         try {
                             users +=
                                 TautulliUserRow(
@@ -214,12 +238,20 @@ internal class TautulliSqliteSession(
 
             val summaries = mutableListOf<TautulliHistoryUserSummary>()
             conn.createStatement().use { stmt ->
+                stmt.queryTimeout = queryTimeoutSeconds
                 stmt.executeQuery(sql).use { rs ->
                     while (rs.next()) {
                         job?.ensureActive()
-                        val externalUserId = rs.getString(1)?.trim()?.takeIf { it.isNotEmpty() } ?: "unknown"
+                        if (summaries.size >= MAX_TAUTULLI_USERS) {
+                            throw TautulliLimitExceededException(
+                                "Tautulli database exceeds maximum supported history user count ($MAX_TAUTULLI_USERS)",
+                            )
+                        }
+                        val externalUserId =
+                            rs.getString(1)?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TAUTULLI_FIELD_LENGTH) ?: "unknown"
                         val lastSeenAtMs = rs.getLong(2)
-                        val fallbackUsername = rs.getString(3)?.trim()?.takeIf { it.isNotEmpty() }
+                        val fallbackUsername =
+                            rs.getString(3)?.trim()?.takeIf { it.isNotEmpty() }?.take(MAX_TAUTULLI_FIELD_LENGTH)
                         summaries +=
                             TautulliHistoryUserSummary(
                                 externalUserId = externalUserId,
@@ -254,9 +286,9 @@ internal class TautulliSqliteSession(
             }
         return """
             SELECT
-                external_user_id,
+                SUBSTR(external_user_id, 1, $MAX_TAUTULLI_FIELD_LENGTH) AS external_user_id,
                 MAX(stopped_ms) AS last_seen_at_ms,
-                MIN(fallback_username) AS fallback_username
+                SUBSTR(MIN(fallback_username), 1, $MAX_TAUTULLI_FIELD_LENGTH) AS fallback_username
             FROM (
                 SELECT
                     COALESCE(
@@ -333,6 +365,7 @@ internal class TautulliSqliteSession(
             )
             WHERE stopped_ms >= started_ms
             GROUP BY external_user_id
+            LIMIT ${MAX_TAUTULLI_USERS + 1}
         """.trimIndent()
     }
 
@@ -392,6 +425,7 @@ internal class TautulliSqliteSession(
 
             try {
                 conn.createStatement().use { stmt ->
+                    stmt.queryTimeout = queryTimeoutSeconds
                     stmt.executeQuery(sql).use { rs ->
                         val cols = HistoryColumnIndices.resolve(rs)
                         while (rs.next()) {
@@ -433,6 +467,8 @@ internal class TautulliSqliteSession(
     private inline fun <T> runSqlite(block: () -> T): Either<MiruError.ValidationError, T> =
         try {
             Either.Right(block())
+        } catch (ex: TautulliLimitExceededException) {
+            Either.Left(MiruError.ValidationError(message = ex.message ?: "Tautulli database limit exceeded"))
         } catch (ex: SQLException) {
             Either.Left(
                 MiruError.ValidationError(
@@ -441,6 +477,10 @@ internal class TautulliSqliteSession(
             )
         }
 }
+
+private class TautulliLimitExceededException(
+    message: String,
+) : RuntimeException(message)
 
 /**
  * Opens Tautulli / PlexPy SQLite databases in read-only mode for streaming import.
@@ -466,12 +506,15 @@ object TautulliSqliteReader : TautulliDataSource {
             var conn: Connection? = null
             try {
                 conn = DriverManager.getConnection(jdbcUrl, config.toProperties())
+                applyDefensivePragmas(conn)
                 runCatching {
                     conn.createStatement().use { stmt ->
+                        stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
                         stmt.execute("PRAGMA mmap_size = $TAUTULLI_READER_MMAP_SIZE_BYTES")
                     }
                 }
                 val tableColumns = inspectRequiredTables(conn).bind()
+                validateUniqueHistoryJoinIds(conn, tableColumns).bind()
                 TautulliSqliteSession(conn = conn, tableColumns = tableColumns)
             } catch (ex: SQLException) {
                 runCatching { conn?.close() }
@@ -523,15 +566,37 @@ object TautulliSqliteReader : TautulliDataSource {
             }
         }
 
+    private fun applyDefensivePragmas(conn: Connection) {
+        conn.createStatement().use { stmt ->
+            stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+            stmt.execute("PRAGMA query_only = ON")
+            stmt.execute("PRAGMA trusted_schema = OFF")
+        }
+    }
+
     private fun inspectRequiredTables(conn: Connection): Either<MiruError.ValidationError, Map<String, Set<String>>> =
         either {
             val presentTables = linkedSetOf<String>()
+            val virtualTables = mutableListOf<String>()
             conn.createStatement().use { stmt ->
-                stmt.executeQuery("SELECT name FROM sqlite_master WHERE type = 'table'").use { rs ->
+                stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+                stmt.executeQuery("SELECT name, sql FROM sqlite_master WHERE type = 'table'").use { rs ->
                     while (rs.next()) {
-                        rs.getString(1)?.lowercase()?.let { presentTables.add(it) }
+                        val name = rs.getString(1)?.lowercase() ?: continue
+                        val ddl = rs.getString(2).orEmpty()
+                        if (VIRTUAL_TABLE_SQL_REGEX.containsMatchIn(ddl)) {
+                            virtualTables += name
+                        }
+                        presentTables.add(name)
                     }
                 }
+            }
+            ensure(virtualTables.isEmpty()) {
+                MiruError.ValidationError(
+                    message =
+                        "Tautulli SQLite database contains unsupported virtual table(s): " +
+                            virtualTables.sorted().joinToString(", "),
+                )
             }
             val missingTables = REQUIRED_TABLES.filterNot { it in presentTables }
             ensure(missingTables.isEmpty()) {
@@ -545,12 +610,39 @@ object TautulliSqliteReader : TautulliDataSource {
             }
         }
 
+    private fun validateUniqueHistoryJoinIds(
+        conn: Connection,
+        tableColumns: Map<String, Set<String>>,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            for (table in HistoryJoinTable.entries) {
+                val cols = tableColumns[table.tableName].orEmpty()
+                if ("id" !in cols) continue
+                val hasDuplicateId =
+                    conn.createStatement().use { stmt ->
+                        stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
+                        stmt
+                            .executeQuery(
+                                "SELECT 1 FROM ${table.tableName} WHERE id IS NOT NULL GROUP BY id HAVING COUNT(*) > 1 LIMIT 1",
+                            ).use { rs -> rs.next() }
+                    }
+                ensure(!hasDuplicateId) {
+                    MiruError.ValidationError(
+                        message =
+                            "Tautulli SQLite table '${table.tableName}' contains duplicate 'id' values; " +
+                                "cannot safely join history tables",
+                    )
+                }
+            }
+        }
+
     private fun readTableColumns(
         conn: Connection,
         tableName: String,
     ): Set<String> {
         val columns = linkedSetOf<String>()
         conn.createStatement().use { stmt ->
+            stmt.queryTimeout = TAUTULLI_QUERY_TIMEOUT_SECONDS
             stmt.executeQuery("PRAGMA table_info($tableName)").use { rs ->
                 while (rs.next()) {
                     rs.getString("name")?.lowercase()?.let { columns.add(it) }
@@ -574,50 +666,50 @@ private fun buildHistorySelectList(sources: List<Pair<String, Set<String>>>): St
             selectExpr("paused_counter", listOf(sh)),
             selectExpr("view_offset", listOf(sh, shm)),
             selectExpr("watched_status", listOf(sh)),
-            selectExpr("user_id", listOf(sh)),
-            selectExpr("user", listOf(sh)),
-            selectExpr("rating_key", listOf(sh, shm)),
-            selectExpr("media_type", listOf(sh, shm)),
-            selectExpr("section_id", listOf(sh, shm)),
-            selectExpr("player", listOf(sh)),
-            selectExpr("product", listOf(sh)),
-            selectExpr("platform", listOf(sh)),
-            selectExpr("platform_version", listOf(sh)),
-            selectExpr("machine_id", listOf(sh)),
-            selectExpr("ip_address", listOf(sh)),
-            selectExpr("location", listOf(sh, shmi)),
-            selectExpr("title", listOf(shm)),
-            selectExpr("parent_title", listOf(shm)),
-            selectExpr("grandparent_title", listOf(shm)),
+            selectTextExpr("user_id", listOf(sh)),
+            selectTextExpr("user", listOf(sh)),
+            selectTextExpr("rating_key", listOf(sh, shm)),
+            selectTextExpr("media_type", listOf(sh, shm)),
+            selectTextExpr("section_id", listOf(sh, shm)),
+            selectTextExpr("player", listOf(sh)),
+            selectTextExpr("product", listOf(sh)),
+            selectTextExpr("platform", listOf(sh)),
+            selectTextExpr("platform_version", listOf(sh)),
+            selectTextExpr("machine_id", listOf(sh)),
+            selectTextExpr("ip_address", listOf(sh)),
+            selectTextExpr("location", listOf(sh, shmi)),
+            selectTextExpr("title", listOf(shm)),
+            selectTextExpr("parent_title", listOf(shm)),
+            selectTextExpr("grandparent_title", listOf(shm)),
             selectExpr("parent_media_index", listOf(shm)),
             selectExpr("media_index", listOf(shm)),
-            selectExpr("full_title", listOf(shm)),
+            selectTextExpr("full_title", listOf(shm)),
             selectExpr("year", listOf(shm)),
-            selectExpr("thumb", listOf(shm)),
+            selectTextExpr("thumb", listOf(shm)),
             selectExpr("duration", listOf(shm, sh)),
-            selectExpr("transcode_decision", listOf(shmi)),
-            selectExpr("video_decision", listOf(shmi)),
-            selectExpr("audio_decision", listOf(shmi)),
+            selectTextExpr("transcode_decision", listOf(shmi)),
+            selectTextExpr("video_decision", listOf(shmi)),
+            selectTextExpr("audio_decision", listOf(shmi)),
             selectExpr("transcode_hw_decoding", listOf(shmi)),
             selectExpr("transcode_hw_encoding", listOf(shmi)),
-            selectExpr("video_codec", listOf(shmi)),
-            selectExpr("audio_codec", listOf(shmi)),
-            selectExpr("video_resolution", listOf(shmi)),
-            selectExpr("stream_video_resolution", listOf(shmi)),
-            selectExpr("stream_video_codec", listOf(shmi)),
-            selectExpr("stream_audio_codec", listOf(shmi)),
-            selectExpr("container", listOf(shmi)),
-            selectExpr("stream_container", listOf(shmi)),
-            selectExpr("transcode_container", listOf(shmi)),
-            selectExpr("transcode_video_codec", listOf(shmi)),
-            selectExpr("transcode_audio_codec", listOf(shmi)),
-            selectExpr("stream_subtitle_decision", listOf(shmi)),
-            selectExpr("subtitle_codec", listOf(shmi)),
-            selectExpr("stream_subtitle_codec", listOf(shmi)),
+            selectTextExpr("video_codec", listOf(shmi)),
+            selectTextExpr("audio_codec", listOf(shmi)),
+            selectTextExpr("video_resolution", listOf(shmi)),
+            selectTextExpr("stream_video_resolution", listOf(shmi)),
+            selectTextExpr("stream_video_codec", listOf(shmi)),
+            selectTextExpr("stream_audio_codec", listOf(shmi)),
+            selectTextExpr("container", listOf(shmi)),
+            selectTextExpr("stream_container", listOf(shmi)),
+            selectTextExpr("transcode_container", listOf(shmi)),
+            selectTextExpr("transcode_video_codec", listOf(shmi)),
+            selectTextExpr("transcode_audio_codec", listOf(shmi)),
+            selectTextExpr("stream_subtitle_decision", listOf(shmi)),
+            selectTextExpr("subtitle_codec", listOf(shmi)),
+            selectTextExpr("stream_subtitle_codec", listOf(shmi)),
             selectExpr("audio_channels", listOf(shmi)),
             selectExpr("stream_audio_channels", listOf(shmi)),
-            selectExpr("video_dynamic_range", listOf(shmi)),
-            selectExpr("stream_video_dynamic_range", listOf(shmi)),
+            selectTextExpr("video_dynamic_range", listOf(shmi)),
+            selectTextExpr("stream_video_dynamic_range", listOf(shmi)),
             selectExpr("bandwidth", listOf(shmi)),
             selectExpr("bitrate", listOf(shmi)),
         )
@@ -640,6 +732,18 @@ private fun selectExpr(
     column: String,
     candidates: List<Pair<String, Set<String>>>,
 ): String = "${rawSelectExpr(column, candidates)} AS $column"
+
+private fun selectTextExpr(
+    column: String,
+    candidates: List<Pair<String, Set<String>>>,
+): String {
+    val raw = rawSelectExpr(column, candidates)
+    return if (raw == "NULL") {
+        "NULL AS $column"
+    } else {
+        "SUBSTR(CAST($raw AS TEXT), 1, $MAX_TAUTULLI_FIELD_LENGTH) AS $column"
+    }
+}
 
 private fun parseHistoryRow(
     rs: ResultSet,
@@ -705,7 +809,13 @@ private fun parseHistoryRow(
 
 private fun ResultSet.readOptionalString(colIndex: Int): String? {
     val raw = getObject(colIndex) ?: return null
-    return raw.toString().trim().takeIf { it.isNotEmpty() }
+    val trimmed = raw.toString().trim()
+    if (trimmed.isEmpty()) return null
+    return if (trimmed.length > MAX_TAUTULLI_FIELD_LENGTH) {
+        trimmed.substring(0, MAX_TAUTULLI_FIELD_LENGTH)
+    } else {
+        trimmed
+    }
 }
 
 private fun ResultSet.readRequiredLong(

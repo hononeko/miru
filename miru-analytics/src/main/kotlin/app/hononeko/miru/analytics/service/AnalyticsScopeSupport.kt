@@ -38,6 +38,7 @@ internal const val SECONDS_PER_HOUR = 3_600L
 internal const val DEFAULT_HEATMAP_RANGE = "7d"
 internal val HEATMAP_RANGE_DAYS = mapOf("7d" to 7, "30d" to 30)
 internal val SHORT_DAILY_MEDIA_RANGES = setOf("7d", "30d", "90d")
+private val AVAILABLE_IANA_ZONE_IDS: Set<String> = ZoneId.getAvailableZoneIds()
 
 enum class AnalyticsMetric(
     val code: String,
@@ -158,6 +159,14 @@ internal fun parseHeatmapRange(rangeRaw: String?): Either<MiruError.ValidationEr
 internal fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =
     either {
         val trimmed = tzRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+        if (trimmed !in AVAILABLE_IANA_ZONE_IDS) {
+            raise(
+                MiruError.ValidationError(
+                    message = "Invalid time zone",
+                    fieldErrors = mapOf("tz" to "Must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"),
+                ),
+            )
+        }
         runCatching { ZoneId.of(trimmed) }.getOrElse {
             raise(
                 MiruError.ValidationError(
@@ -167,6 +176,12 @@ internal fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, Zo
             )
         }
     }
+
+internal fun parseStoredIanaTimeZone(raw: String?): ZoneId? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    if (trimmed !in AVAILABLE_IANA_ZONE_IDS) return null
+    return runCatching { ZoneId.of(trimmed) }.getOrNull()
+}
 
 internal fun isUtcZone(zone: ZoneId): Boolean =
     zone == ZoneOffset.UTC || (zone.rules.isFixedOffset && zone.rules.getOffset(Instant.EPOCH) == ZoneOffset.UTC)
@@ -415,9 +430,7 @@ internal class AnalyticsScopeSupport(
                     .findByAccountId(principal.accountId)
                     .bind()
                     ?.timeZone
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            parseStoredIanaTimeZone(storedTz)
         }
     /**
      * Serves a stats payload from [statsCache] when there is one. [resolveKey] runs on every call, hit or miss,

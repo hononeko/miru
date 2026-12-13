@@ -2359,11 +2359,17 @@ class AuthService(
                     request.timeZone.isBlank() -> null
                     else -> {
                         val trimmed = request.timeZone.trim()
-                        runCatching { ZoneId.of(trimmed).id }.getOrElse {
+                        val validIana =
+                            if (trimmed in AVAILABLE_IANA_ZONE_IDS) {
+                                runCatching { ZoneId.of(trimmed).id }.getOrNull()
+                            } else {
+                                null
+                            }
+                        if (validIana == null) {
                             errors["timeZone"] =
                                 "must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"
-                            null
                         }
+                        validIana
                     }
                 }
 
@@ -2485,6 +2491,7 @@ class AuthService(
         val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")
         val ALLOWED_ANALYTICS_METRICS = listOf("plays", "duration")
         val ALLOWED_MOTION_PREFERENCES = listOf("system", "full", "reduced")
+        private val AVAILABLE_IANA_ZONE_IDS: Set<String> = ZoneId.getAvailableZoneIds()
         private val USERNAME_REGEX = Regex("^[A-Za-z0-9._-]+$")
     }
 }

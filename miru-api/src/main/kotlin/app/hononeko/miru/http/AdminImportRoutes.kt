@@ -51,6 +51,9 @@ const val MAX_TAUTULLI_UPLOAD_BYTES: Long = 256L * 1024L * 1024L
 const val MULTIPART_OVERHEAD_BYTES: Long = 16L * 1024L * 1024L
 private const val STREAM_BUFFER_SIZE = 16 * 1024
 private const val BYTES_PER_MIB = 1024.0 * 1024.0
+/** Maximum character length of non-file multipart form fields accepted by the Tautulli upload endpoint. */
+const val MAX_MULTIPART_FORM_FIELD_LENGTH: Int = 1_024
+private const val MAX_MULTIPART_PARTS = 16
 
 @Suppress("LongMethod", "LongParameterList")
 fun Route.adminImportRoutes(
@@ -359,6 +362,7 @@ private suspend fun readMultipartUpload(
     var formDryRun: Boolean? = null
     var formServerId: String? = null
     var uploadError: MiruError? = null
+    var partCount = 0
 
     try {
         // Other errors still read (and discard) the remaining parts, so the client can finish sending.
@@ -366,6 +370,15 @@ private suspend fun readMultipartUpload(
             val part = multipart.readPart() ?: break
             try {
                 if (uploadError != null) continue
+                partCount++
+                if (partCount > MAX_MULTIPART_PARTS) {
+                    uploadError =
+                        MiruError.ValidationError(
+                            message = "Multipart upload exceeds maximum supported part count ($MAX_MULTIPART_PARTS)",
+                            fieldErrors = mapOf("multipart" to "must contain at most $MAX_MULTIPART_PARTS parts"),
+                        )
+                    continue
+                }
                 when (part) {
                     is PartData.FileItem -> {
                         if (part.name == "file" && !hasFilePart) {
@@ -380,16 +393,28 @@ private suspend fun readMultipartUpload(
                     }
 
                     is PartData.FormItem -> {
+                        val fieldName = part.name?.takeIf { it.isNotBlank() } ?: "form"
+                        val fieldValue = part.value
+                        if (fieldValue.length > MAX_MULTIPART_FORM_FIELD_LENGTH) {
+                            uploadError =
+                                MiruError.ValidationError(
+                                    message =
+                                        "Multipart form field '$fieldName' exceeds maximum length " +
+                                            "($MAX_MULTIPART_FORM_FIELD_LENGTH characters)",
+                                    fieldErrors = mapOf(fieldName to "must be <= $MAX_MULTIPART_FORM_FIELD_LENGTH characters"),
+                                )
+                            continue
+                        }
                         when (part.name) {
                             "dryRun" -> {
-                                parseBooleanString(part.value, "dryRun").fold(
+                                parseBooleanString(fieldValue, "dryRun").fold(
                                     ifLeft = { uploadError = it },
                                     ifRight = { formDryRun = it },
                                 )
                             }
 
                             "serverId" -> {
-                                formServerId = part.value.trim().takeIf { it.isNotEmpty() }
+                                formServerId = fieldValue.trim().takeIf { it.isNotEmpty() }
                             }
                         }
                     }

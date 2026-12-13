@@ -320,9 +320,7 @@ class WrappedPatternsService(
                         ?.findByAccountId(accountId)
                         ?.bind()
                         ?.timeZone
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                val timeZone = storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                val timeZone = parseStoredIanaTimeZone(storedTz)
                 val accountYear = Instant.ofEpochMilli(nowMs).atZone(timeZone ?: ZoneOffset.UTC).year
                 getOrComputePatterns(
                     viewerScopeKey = accountViewerScopeKey(accountId),

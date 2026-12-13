@@ -233,6 +233,14 @@
 		if (monitoredCount === 0) return;
 		onChangeExcludedKeys(new Set(libraries.map((lib) => lib.sectionKey)));
 	}
+	const isFiltering = $derived(showSearch && normalizedQuery.length > 0);
+
+	function handleRowClick(e: MouseEvent, sectionKey: string, monitored: boolean) {
+		if (disabled) return;
+		const target = e.target as HTMLElement | null;
+		if (target?.closest('button, a, input, label, [role="switch"]')) return;
+		setMonitored(sectionKey, !monitored);
+	}
 </script>
 
 {#if libraries.length === 0}
@@ -246,12 +254,12 @@
 		{/if}
 	</div>
 {:else}
-	<div class="flex flex-col gap-3">
+	<div class="flex flex-col gap-4">
 		{#if monitoredCount === 0}
 			<div
 				role="status"
 				data-testid="zero-monitored-warning"
-				class="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary"
+				class="flex items-start gap-2.5 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
 			>
 				<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
 				<span class="text-pretty">
@@ -260,27 +268,27 @@
 			</div>
 		{/if}
 
-		<div class="flex flex-wrap items-center justify-between gap-2">
+		<div class="flex flex-col gap-2.5">
 			{#if showSearch}
-				<div class="relative min-w-[12rem] flex-1">
+				<div class="relative">
 					<Search
-						class="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+						class="pointer-events-none absolute top-1/2 left-3 h-4 w-4 -translate-y-1/2 text-fg-muted"
 						aria-hidden="true"
 					/>
 					<input
 						type="search"
 						aria-label="Filter libraries"
-						placeholder="Filter libraries…"
+						placeholder="Filter by library name or type…"
 						bind:value={searchQuery}
 						{disabled}
-						class="w-full rounded-lg border border-input-border bg-canvas py-1.5 pr-8 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas py-2 pr-9 pl-9 text-sm text-fg-primary placeholder:text-fg-muted transition-colors focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:opacity-50 [&::-webkit-search-cancel-button]:appearance-none [&::-webkit-search-decoration]:appearance-none"
 					/>
 					{#if searchQuery}
 						<button
 							type="button"
 							aria-label="Clear library filter"
 							onclick={() => (searchQuery = '')}
-							class="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							class="absolute top-1/2 right-1.5 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 						>
 							<X class="h-3.5 w-3.5" />
 						</button>
@@ -288,37 +296,49 @@
 				</div>
 			{/if}
 
-			<div class={cn('flex flex-wrap items-center gap-1.5', !showSearch && 'ml-auto')}>
-				{#if monitoredQuickExcludeKeys.length > 0}
-					<Button
-						type="button"
-						variant="outline"
-						size="sm"
-						{disabled}
-						onclick={quickExcludeEmptyOrZeroSize}
-					>
-						{mode === 'onboarding'
-							? `Exclude empty (${monitoredQuickExcludeKeys.length})`
-							: `Exclude 0 B (${monitoredQuickExcludeKeys.length})`}
-					</Button>
+			<div class="flex flex-wrap items-center justify-between gap-2">
+				{#if isFiltering}
+					<span class="text-xs text-fg-muted tabular-nums">
+						Showing {filteredLibraries.length} of {libraries.length}
+					</span>
+				{:else if mode === 'onboarding'}
+					<span class="text-xs text-fg-muted sm:hidden">
+						<span class="font-mono font-medium text-fg-secondary tabular-nums">{monitoredCount}/{libraries.length}</span> monitored
+					</span>
 				{/if}
-				{#if excludedCount > 0}
-					<Button type="button" variant="ghost" size="sm" {disabled} onclick={monitorAllLibraries}>
-						Monitor all
-					</Button>
-				{/if}
-				{#if monitoredCount > 0}
-					<Button type="button" variant="ghost" size="sm" {disabled} onclick={excludeAllLibraries}>
-						Exclude all
-					</Button>
-				{/if}
+
+				<div class="ml-auto flex flex-wrap items-center gap-1.5">
+					{#if monitoredQuickExcludeKeys.length > 0}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							{disabled}
+							onclick={quickExcludeEmptyOrZeroSize}
+						>
+							{mode === 'onboarding'
+								? `Exclude empty (${monitoredQuickExcludeKeys.length})`
+								: `Exclude 0 B (${monitoredQuickExcludeKeys.length})`}
+						</Button>
+					{/if}
+					{#if excludedCount > 0}
+						<Button type="button" variant="ghost" size="sm" {disabled} onclick={monitorAllLibraries}>
+							Monitor all
+						</Button>
+					{/if}
+					{#if monitoredCount > 0}
+						<Button type="button" variant="ghost" size="sm" {disabled} onclick={excludeAllLibraries}>
+							Exclude all
+						</Button>
+					{/if}
+				</div>
 			</div>
 		</div>
 
 		{#if groupedLibraries.length === 0}
-			<div class="flex flex-col items-center gap-2 rounded-xl border border-border bg-elevated/40 px-4 py-6 text-center">
+			<div class="flex flex-col items-center gap-2 rounded-xl bg-elevated/55 px-4 py-7 text-center">
 				<p class="font-heading text-sm font-semibold text-fg-primary">No matching libraries</p>
-				<p class="text-xs text-fg-secondary">
+				<p class="text-xs text-fg-secondary text-pretty">
 					No libraries match &ldquo;{searchQuery.trim()}&rdquo;.
 				</p>
 				<Button type="button" variant="outline" size="sm" onclick={() => (searchQuery = '')}>
@@ -326,52 +346,61 @@
 				</Button>
 			</div>
 		{:else}
-			<div class="flex flex-col gap-3">
+			<div class="flex flex-col gap-5">
 				{#each groupedLibraries as group (group.key)}
 					<section aria-label={totalGroupCount > 1 ? `${group.label} libraries` : undefined} class="flex flex-col">
 						{#if totalGroupCount > 1}
 							<div
 								data-testid="library-group-header"
 								data-group={group.key}
-								class="flex items-center justify-between gap-2 pb-1.5"
+								class="flex items-baseline justify-between gap-2 px-1 pb-2"
 							>
 								<h3 class="font-heading text-xs font-semibold text-fg-secondary">
 									{group.label}
 								</h3>
-								<span class="font-mono text-xs text-fg-muted tabular-nums">
-									{group.monitoredCount}/{group.items.length} monitored
-								</span>
+								<span class="text-xs text-fg-muted"><span class="font-mono tabular-nums">{group.monitoredCount}/{group.items.length}</span> monitored</span>
 							</div>
 						{/if}
 
-						<div class="divide-y divide-border border-y border-border">
+						<div class="overflow-hidden rounded-xl bg-elevated/45 divide-y divide-border/70">
 							{#each group.items as lib (lib.sectionKey)}
 								{@const Icon = sectionIcon(lib.sectionType)}
 								{@const monitored = !excludedKeys.has(lib.sectionKey)}
 								{@const switchId = `${idPrefix}-${lib.sectionKey}`}
+								<!-- svelte-ignore a11y_no_static_element_interactions -->
+								<!-- svelte-ignore a11y_click_events_have_key_events -->
 								<div
 									data-testid="excluded-library-row"
 									data-section-key={lib.sectionKey}
+									onclick={(e) => handleRowClick(e, lib.sectionKey, monitored)}
 									class={cn(
-										'flex items-center justify-between gap-3 py-3 transition-opacity duration-150',
-										!monitored && 'opacity-75'
+										'group flex items-start justify-between gap-3 px-3.5 py-3 transition-colors duration-150 motion-reduce:transition-none',
+										disabled
+											? 'cursor-not-allowed'
+											: 'cursor-pointer hover:bg-elevated/90'
 									)}
 								>
-									<div class="flex min-w-0 flex-1 items-center gap-2.5">
+									<div class="flex min-w-0 flex-1 items-start gap-3">
 										<div
 											class={cn(
-												'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-												monitored ? 'bg-elevated text-fg-secondary' : 'bg-subtle text-fg-muted'
+												'mt-0.5 flex h-8 w-8 shrink-0 items-center justify-center rounded-lg transition-colors duration-150 motion-reduce:transition-none',
+												monitored
+													? 'bg-surface text-fg-secondary ring-1 ring-border/70'
+													: 'bg-subtle/75 text-fg-muted'
 											)}
 											aria-hidden="true"
 										>
 											<Icon class="h-4 w-4" />
 										</div>
 										<div class="min-w-0 flex-1">
-											<div class="flex flex-wrap items-center gap-1.5">
+											<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1">
 												<label
 													for={switchId}
-													class="cursor-pointer truncate font-heading text-sm font-semibold text-fg-primary"
+													class={cn(
+														'truncate font-heading text-sm font-semibold transition-colors duration-150',
+														disabled ? 'cursor-not-allowed' : 'cursor-pointer',
+														monitored ? 'text-fg-primary' : 'text-fg-secondary'
+													)}
 												>
 													{lib.title}
 												</label>
@@ -408,8 +437,10 @@
 										aria-label={`Monitor ${lib.title} on ${serverName ?? 'server'}`}
 										{disabled}
 										class={cn(
-											'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
-											monitored ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
+											'mt-1.5 relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-[background-color,border-color] duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
+											monitored
+												? 'border-switch-on bg-switch-on'
+												: 'border-input-border bg-subtle/80 group-hover:border-fg-muted'
 										)}
 									>
 										<Switch.Thumb

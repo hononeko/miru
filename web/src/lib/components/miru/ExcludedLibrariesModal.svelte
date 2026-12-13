@@ -243,20 +243,26 @@
 	{/snippet}
 
 	{#if loading}
-		<div role="status" aria-busy="true" class="flex flex-col divide-y divide-border">
+		<div role="status" aria-busy="true" class="flex flex-col gap-3">
 			<span class="sr-only">Loading server libraries…</span>
-			{#each [0, 1, 2, 3] as idx (idx)}
-				<div class="flex items-center justify-between gap-3 py-3">
-					<div class="flex items-center gap-2.5">
-						<Skeleton rounded="lg" class="h-8 w-8" />
-						<div class="flex flex-col gap-1.5">
-							<Skeleton class="h-3.5 w-32" />
-							<Skeleton tone="muted" class="h-3 w-24" />
+			<div class="flex items-center justify-between gap-2">
+				<Skeleton class="h-3.5 w-24" />
+				<Skeleton class="h-7 w-28" />
+			</div>
+			<div class="overflow-hidden rounded-xl bg-elevated/45 divide-y divide-border/70">
+				{#each [0, 1, 2, 3] as idx (idx)}
+					<div class="flex items-center justify-between gap-3 px-3.5 py-3">
+						<div class="flex items-center gap-3">
+							<Skeleton rounded="lg" class="h-8 w-8" />
+							<div class="flex flex-col gap-1.5">
+								<Skeleton class="h-3.5 w-32" />
+								<Skeleton tone="muted" class="h-3 w-24" />
+							</div>
 						</div>
+						<Skeleton rounded="full" class="h-5 w-9" />
 					</div>
-					<Skeleton rounded="full" class="h-5 w-9" />
-				</div>
-			{/each}
+				{/each}
+			</div>
 		</div>
 	{:else if loadError}
 		<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-4 py-3 text-xs text-danger">
@@ -288,12 +294,12 @@
 	{/if}
 
 	{#snippet footer()}
-		<span class="font-mono text-xs text-fg-muted tabular-nums">
+		<span class="text-xs text-fg-muted tabular-nums">
 			{#if !loading && !loadError && libraries.length > 0}
 				{monitoredCount} monitored · {excludedCount} excluded
 			{/if}
 		</span>
-		<div class="flex items-center gap-2">
+		<div class="ml-auto flex items-center gap-2">
 			<Button variant="outline" size="md" disabled={submitting} onclick={() => handleOpenChange(false)}>
 				Cancel
 			</Button>

@@ -208,6 +208,15 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- if and .Values.persistence.existingClaim (or (not (empty $dataSource)) (not (empty $dataSourceRef))) -}}
 {{- fail "persistence.dataSource and persistence.dataSourceRef cannot be set when persistence.existingClaim is set." -}}
 {{- end -}}
+{{- if include "miru.isPostgres" . -}}
+{{- $pg := .Values.database.postgres | default dict -}}
+{{- range $field := list "url" "readUrl" -}}
+{{- $val := (get $pg $field) | default "" -}}
+{{- if and $val (regexMatch "(?i)(://[^/?#]*@|[?&;]password=)" $val) -}}
+{{- fail (printf "database.postgres.%s must not contain embedded credentials because it is written to a ConfigMap. Set database.postgres.user and database.postgres.password (or existingSecret) instead." $field) -}}
+{{- end -}}
+{{- end -}}
+{{- end -}}
 {{- $leaderElection := .Values.leaderElection | default dict -}}
 {{- $leaderElectionEnabled := get $leaderElection "enabled" | default false -}}
 {{- if and $leaderElectionEnabled (not (include "miru.isPostgres" .)) -}}

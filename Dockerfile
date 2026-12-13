@@ -4,7 +4,7 @@ ARG WEB_STAGE=web-build
 ARG BACKEND_STAGE=build
 
 # Build the SvelteKit static PWA bundle natively on the build host
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine AS web-build
+FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS web-build
 WORKDIR /web
 
 COPY web/package.json web/bun.lock ./
@@ -14,7 +14,7 @@ COPY web/ ./
 RUN bun run build
 
 # Bytecode is platform-independent: build natively, even for a cross-platform image
-FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble AS build
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS build
 WORKDIR /src
 
 # Copy only the build scripts and version catalog, then download every jar the build needs. This layer changes only
@@ -60,7 +60,7 @@ FROM ${BACKEND_STAGE} AS backend-artifacts
 # Pre-extract the target architecture's SQLite native library into a read-only directory and strip
 # unused cross-platform native libraries (other OS/arches + Netty HTTP/3 Quiche) from the container JAR.
 # This lets runtime containers mount /tmp with noexec,nosuid,nodev while shrinking the image.
-FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble AS app-prepare
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS app-prepare
 ARG TARGETARCH
 WORKDIR /work
 COPY --from=backend-artifacts /miru-all.jar /in/miru-all.jar
@@ -81,7 +81,7 @@ RUN set -eu; \
     chmod 0444 /out/miru-all.jar; \
     rm -rf /work/* /in /tmp/MANIFEST.MF
 
-FROM eclipse-temurin:25.0.5.1_2-jdk-noble AS jre-build
+FROM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS jre-build
 RUN jlink \
     --add-modules java.base,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.management,jdk.unsupported,jdk.zipfs \
     --strip-debug \
@@ -90,11 +90,11 @@ RUN jlink \
     --compress=zip-6 \
     --output /opt/jre \
     && mkdir -p /data \
-    && chmod 0755 /data
+    && chmod 0750 /data
 
 # Compile Miru's native image downscaler / WebP-JPEG encoder natively for TARGETARCH.
 # Bundles libgcc_s.so.1 with RPATH=$ORIGIN so base-nossl-debian13 stays OpenSSL-free and minimal.
-FROM rust:1.100.1-trixie AS native-img-build
+FROM rust:1.100.1-trixie@sha256:df62ac7989cb1de3fe91497ed50fdb5148534baafcb75bdabef0a5f7b965f7a2 AS native-img-build
 SHELL ["/bin/bash", "-euo", "pipefail", "-c"]
 WORKDIR /native
 COPY native/miru-img/Cargo.toml native/miru-img/Cargo.lock ./

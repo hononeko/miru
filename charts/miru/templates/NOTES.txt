@@ -49,3 +49,24 @@ NOTE: StatefulSet persistence uses the data-{{ include "miru.fullname" . }}-0 Pe
 NOTE: `helm uninstall` keeps the {{ include "miru.pvcName" . }} PersistentVolumeClaim and the playback history on it.
 Delete it with: kubectl -n {{ .Release.Namespace }} delete pvc {{ include "miru.pvcName" . }}
 {{- end }}
+{{- if .Values.networkPolicy.enabled }}
+{{- $np := .Values.networkPolicy -}}
+{{- $egress := $np.egress | default dict -}}
+{{- $openSelectors := list -}}
+{{- if empty $np.ingressFrom }}{{ $openSelectors = append $openSelectors "networkPolicy.ingressFrom" }}{{ end -}}
+{{- if and (include "miru.dedicatedMetricsPort" .) (empty $np.metricsFrom) }}{{ $openSelectors = append $openSelectors "networkPolicy.metricsFrom" }}{{ end -}}
+{{- if empty (($egress.dns | default dict).to) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.dns.to" }}{{ end -}}
+{{- if and (($egress.plex | default dict).enabled) (empty (($egress.plex | default dict).to)) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.plex.to" }}{{ end -}}
+{{- if and (($egress.jellyfin | default dict).enabled) (empty (($egress.jellyfin | default dict).to)) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.jellyfin.to" }}{{ end -}}
+{{- if and (($egress.silo | default dict).enabled) (empty (($egress.silo | default dict).to)) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.silo.to" }}{{ end -}}
+{{- if and (($egress.https | default dict).enabled) (empty (($egress.https | default dict).to)) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.https.to" }}{{ end -}}
+{{- if and (or (($egress.postgres | default dict).enabled) (ne (lower .Values.database.engine) "sqlite")) (empty (($egress.postgres | default dict).to)) }}{{ $openSelectors = append $openSelectors "networkPolicy.egress.postgres.to" }}{{ end -}}
+{{- if $openSelectors }}
+
+WARNING: NetworkPolicy is enabled, but the following enabled rules have empty peer selectors and allow any peer on those ports until restricted:
+{{- range $openSelectors }}
+  - {{ . }}
+{{- end }}
+Set explicit podSelector/namespaceSelector/ipBlock rules (or disable unused egress entries) to tighten cluster network isolation.
+{{- end }}
+{{- end }}

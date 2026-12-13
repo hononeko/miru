@@ -26,6 +26,8 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.dry_run }}
   cancel-in-progress: ${{ inputs.dry_run }}
 
+permissions: {}
+
 env:
   REGISTRY: ghcr.io
   IMAGE: ghcr.io/${{ github.repository_owner }}/miru

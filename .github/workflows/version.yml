@@ -42,6 +42,8 @@ on:
         description: With pr-number, the snapshot version, e.g. 0.1.0-pr.12.1
         value: ${{ jobs.version.outputs.snapshot_version }}
 
+permissions: {}
+
 jobs:
   version:
     name: Calculate Version

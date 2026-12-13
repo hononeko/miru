@@ -18,6 +18,8 @@ concurrency:
     ${{ github.workflow }}-${{ github.event.pull_request.head.repo.full_name || github.event.workflow_run.head_repository.full_name }}-${{ github.event.pull_request.head.ref || github.event.workflow_run.head_branch }}
   cancel-in-progress: true
 
+permissions: {}
+
 jobs:
   plan:
     name: "Snapshot: Plan"
@@ -85,7 +87,11 @@ jobs:
               -f event=pull_request \
               -f "head_sha=${head_sha}" \
               -F per_page=10)
-            latest_run=$(jq -c '.workflow_runs | sort_by(.created_at) | last // empty' <<<"$runs_json")
+            latest_run=$(jq -c --arg repo "$REPO" '
+              [.workflow_runs[] | select(.head_repository.full_name == $repo)]
+              | sort_by(.created_at)
+              | last // empty
+            ' <<<"$runs_json")
 
             if [ -z "$latest_run" ]; then
               echo "::error::No PR Validation run found for ${head_sha:0:7}. Run PR Validation before publishing a snapshot."

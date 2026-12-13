@@ -214,10 +214,33 @@ class PostgresRepositoryIntegrationTest :
         }
 
         test("creates and drops PostgreSQL BRIN index on playback_history(stopped_at_ms) according to DATABASE_PG_BRIN_ENABLED") {
-            val baseConfig = SharedPostgresContainer.createDatabaseConfig("miru_pg_brin_opt_in", maxPoolSize = 2)
+            val baseConfig =
+                SharedPostgresContainer
+                    .createDatabaseConfig("miru_pg_brin_opt_in", maxPoolSize = 4)
+                    .copy(statementTimeoutMs = 15_000)
             val defaultHandle = DatabaseFactory.createAndMigrate(baseConfig).shouldBeRight()
             try {
                 indexColumns(defaultHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
+                // Concurrent multi-replica enable race serializes cleanly via PostgreSQL advisory lock
+                val startBarrier = java.util.concurrent.CountDownLatch(1)
+                val pool = java.util.concurrent.Executors.newFixedThreadPool(4)
+                try {
+                    val futures =
+                        (1..4).map {
+                            pool.submit {
+                                startBarrier.await()
+                                PostgresStorageTuning.reconcileBrinIndex(
+                                    dataSource = defaultHandle.dataSource,
+                                    enabled = true,
+                                    statementTimeoutMs = 15_000,
+                                )
+                            }
+                        }
+                    startBarrier.countDown()
+                    futures.forEach { it.get() }
+                } finally {
+                    pool.shutdownNow()
+                }
             } finally {
                 defaultHandle.close()
             }
@@ -229,7 +252,7 @@ class PostgresRepositoryIntegrationTest :
                         stmt
                             .executeQuery(
                                 """
-                                SELECT am.amname, pg_get_indexdef(c.oid, 1, true)
+                                SELECT am.amname, pg_get_indexdef(c.oid, 1, true), i.indisvalid
                                 FROM pg_class c
                                 JOIN pg_index i ON i.indexrelid = c.oid
                                 JOIN pg_am am ON am.oid = c.relam
@@ -239,21 +262,35 @@ class PostgresRepositoryIntegrationTest :
                                 rs.next() shouldBe true
                                 rs.getString(1) shouldBe "brin"
                                 rs.getString(2) shouldBe "stopped_at_ms"
+                                rs.getBoolean(3) shouldBe true
                             }
+                        stmt.executeQuery("SHOW statement_timeout").use { rs ->
+                            rs.next() shouldBe true
+                            rs.getString(1) shouldBe "15s"
+                        }
                     }
                 }
                 // Idempotent on subsequent startups while enabled
-                PostgresStorageTuning.reconcileBrinIndex(brinHandle.dataSource, enabled = true)
+                PostgresStorageTuning.reconcileBrinIndex(brinHandle.dataSource, enabled = true, statementTimeoutMs = 15_000)
             } finally {
                 brinHandle.close()
             }
 
-            // Disabling DATABASE_PG_BRIN_ENABLED automatically drops the BRIN index online on startup
+            // Disabling DATABASE_PG_BRIN_ENABLED automatically drops the BRIN index online on startup and restores statement_timeout
             val revertedHandle = DatabaseFactory.createAndMigrate(baseConfig.copy(brinIndexEnabled = false)).shouldBeRight()
             try {
                 indexColumns(revertedHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
+                revertedHandle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeQuery("SHOW statement_timeout").use { rs ->
+                            rs.next() shouldBe true
+                            rs.getString(1) shouldBe "15s"
+                        }
+                    }
+                }
                 // Idempotent no-op when already absent
-                PostgresStorageTuning.reconcileBrinIndex(revertedHandle.dataSource, enabled = false) shouldBe null
+                PostgresStorageTuning.reconcileBrinIndex(revertedHandle.dataSource, enabled = false, statementTimeoutMs = 15_000) shouldBe
+                    null
                 indexColumns(revertedHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
             } finally {
                 revertedHandle.close()

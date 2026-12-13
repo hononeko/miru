@@ -588,7 +588,7 @@ class ExposedAnalyticsQueryRepository(
             val bigintCast = if (isPostgres) "::bigint" else ""
             val maxPairExpr =
                 if (isPostgres) {
-                    "lpad(ph.stopped_at_ms::text, 19, '0') || ':' || ph.id"
+                    """(lpad(ph.stopped_at_ms::text, 19, '0') || ':' || ph.id) COLLATE "C""""
                 } else {
                     "printf('%019d:%s', ph.stopped_at_ms, ph.id)"
                 }

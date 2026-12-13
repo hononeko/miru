@@ -284,9 +284,26 @@
 		return isReconnecting ? `Reconnect ${label} Manually` : `Connect ${label} Manually`;
 	});
 
+	const isInLibrariesStep = $derived(
+		(activeFlow === 'plex-oauth' && plexStep === 'libraries') ||
+			(activeFlow === 'jellyfin-qc' && jellyfinStep === 'libraries') ||
+			(activeFlow === 'manual' && manualStep === 'libraries')
+	);
+
+	const isScanningLibraries = $derived(
+		(activeFlow === 'plex-oauth' && plexStep === 'scanning-libraries') ||
+			(activeFlow === 'manual' && manualStep === 'probing')
+	);
+
 	const modalDescription = $derived.by(() => {
 		if (activeFlow === 'choose') {
 			return `Choose a media server type and connection method (${activeCount} of ${maxServers} active)`;
+		}
+		if (isInLibrariesStep) {
+			return 'Choose which libraries Miru monitors before saving. Excluded libraries skip initial syncs and live tracking.';
+		}
+		if (isScanningLibraries) {
+			return 'Verifying server connectivity and scanning available library sections.';
 		}
 		if (activeFlow === 'plex-oauth') {
 			return 'Sign in with Plex PIN OAuth to auto-retrieve credentials and discover servers';
@@ -1288,7 +1305,7 @@
 {/snippet}
 
 {#snippet libraryScanningSkeleton(heading: string, subtitle: string)}
-	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-2">
+	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
 		<div class="flex items-center gap-2.5">
 			<Loader2 class="h-4 w-4 shrink-0 animate-spin text-cyan-hi motion-reduce:animate-none" aria-hidden="true" />
 			<div class="min-w-0">
@@ -1296,10 +1313,10 @@
 				<p class="text-xs text-fg-muted">{subtitle}</p>
 			</div>
 		</div>
-		<div class="flex flex-col divide-y divide-border border-y border-border">
+		<div class="overflow-hidden rounded-xl bg-elevated/45 divide-y divide-border/70">
 			{#each [0, 1, 2, 3] as idx (idx)}
-				<div class="flex items-center justify-between gap-3 py-3">
-					<div class="flex items-center gap-2.5">
+				<div class="flex items-center justify-between gap-3 px-3.5 py-3">
+					<div class="flex items-center gap-3">
 						<Skeleton rounded="lg" class="h-8 w-8" />
 						<div class="flex flex-col gap-1.5">
 							<Skeleton class="h-3.5 w-36" />
@@ -1315,8 +1332,8 @@
 
 {#snippet librarySelectionStep(onRetryScan: () => void)}
 	<div class="flex flex-col gap-4">
-		<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated/60 px-3.5 py-2.5">
-			<div class="min-w-0">
+		<div class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-elevated/70 px-3.5 py-2.5">
+			<div class="min-w-0 flex-1">
 				<p class="truncate font-heading text-sm font-semibold text-fg-primary">
 					{probedServerName || 'Media Server'}
 				</p>
@@ -1325,8 +1342,9 @@
 				{/if}
 			</div>
 			{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-				<Tag tone="cyan" mono>
-					{probedLibraries.length} {pluralize(probedLibraries.length, 'library', 'libraries')} found
+				<Tag tone="cyan">
+					<span class="font-mono tabular-nums">{probedLibraries.length}</span>
+					{pluralize(probedLibraries.length, 'library', 'libraries')}
 				</Tag>
 			{/if}
 		</div>
@@ -1334,7 +1352,7 @@
 		{#if probedLibrariesUnavailable}
 			<div
 				role="status"
-				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary"
+				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
 			>
 				<div class="flex min-w-0 flex-1 items-start gap-2">
 					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
@@ -1353,10 +1371,6 @@
 					{libraryRescanning ? 'Scanning…' : 'Retry scan'}
 				</Button>
 			</div>
-		{:else}
-			<p class="text-xs text-fg-secondary text-pretty">
-				Choose which libraries Miru should monitor before saving. Excluded libraries are skipped from initial syncs and live playback tracking.
-			</p>
 		{/if}
 
 		{#if libraryRescanning}
@@ -2372,7 +2386,7 @@
 					Back
 				</Button>
 				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
 						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
 					</span>
 				{/if}
@@ -2465,7 +2479,7 @@
 					Change URL
 				</Button>
 				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
 						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
 					</span>
 				{/if}
@@ -2559,7 +2573,7 @@
 					Back
 				</Button>
 				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
-					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+					<span class="hidden text-xs text-fg-muted tabular-nums sm:inline">
 						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
 					</span>
 				{/if}

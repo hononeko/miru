@@ -129,6 +129,7 @@ describe('LibrarySelectionList', () => {
 		await fireEvent.input(searchInput, { target: { value: 'Music' } });
 		const musicRows = screen.getAllByTestId('excluded-library-row');
 		expect(musicRows.length).toBeGreaterThan(0);
+		expect(screen.getByText(`Showing ${musicRows.length} of 8`)).toBeTruthy();
 		for (const row of musicRows) {
 			expect(within(row).getByText(/artist/i)).toBeTruthy();
 		}
@@ -137,6 +138,35 @@ describe('LibrarySelectionList', () => {
 		expect(screen.getByText('No matching libraries')).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Clear filter' }));
 		expect(screen.getAllByTestId('excluded-library-row')).toHaveLength(8);
+	});
+
+	it('toggles monitoring when clicking anywhere on a row unless disabled', async () => {
+		const onChange = vi.fn();
+		const libraries = makeLibraries(2);
+
+		const rendered = render(LibrarySelectionList, {
+			libraries,
+			excludedKeys: new Set<string>(),
+			mode: 'manage',
+			onChangeExcludedKeys: onChange
+		});
+
+		const rows = screen.getAllByTestId('excluded-library-row');
+		await fireEvent.click(rows[0]);
+		expect(onChange).toHaveBeenCalledTimes(1);
+		expect(onChange).toHaveBeenLastCalledWith(new Set([rows[0].getAttribute('data-section-key')]));
+
+		onChange.mockClear();
+		await rendered.rerender({
+			libraries,
+			excludedKeys: new Set<string>(),
+			mode: 'manage',
+			disabled: true,
+			onChangeExcludedKeys: onChange
+		});
+
+		await fireEvent.click(rows[0]);
+		expect(onChange).not.toHaveBeenCalled();
 	});
 
 	it('renders empty state with Retry scan button when onRetry is provided', async () => {

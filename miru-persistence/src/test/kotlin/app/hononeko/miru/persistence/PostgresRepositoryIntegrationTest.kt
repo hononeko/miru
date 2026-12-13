@@ -213,7 +213,7 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
-        test("creates PostgreSQL BRIN index on playback_history(stopped_at_ms) only when DATABASE_PG_BRIN_ENABLED is true") {
+        test("creates and drops PostgreSQL BRIN index on playback_history(stopped_at_ms) according to DATABASE_PG_BRIN_ENABLED") {
             val baseConfig = SharedPostgresContainer.createDatabaseConfig("miru_pg_brin_opt_in", maxPoolSize = 2)
             val defaultHandle = DatabaseFactory.createAndMigrate(baseConfig).shouldBeRight()
             try {
@@ -242,10 +242,21 @@ class PostgresRepositoryIntegrationTest :
                             }
                     }
                 }
-                // Idempotent on subsequent startups
-                PostgresStorageTuning.ensureBrinIndexIfEnabled(brinHandle.dataSource, enabled = true)
+                // Idempotent on subsequent startups while enabled
+                PostgresStorageTuning.reconcileBrinIndex(brinHandle.dataSource, enabled = true)
             } finally {
                 brinHandle.close()
+            }
+
+            // Disabling DATABASE_PG_BRIN_ENABLED automatically drops the BRIN index online on startup
+            val revertedHandle = DatabaseFactory.createAndMigrate(baseConfig.copy(brinIndexEnabled = false)).shouldBeRight()
+            try {
+                indexColumns(revertedHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
+                // Idempotent no-op when already absent
+                PostgresStorageTuning.reconcileBrinIndex(revertedHandle.dataSource, enabled = false) shouldBe null
+                indexColumns(revertedHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
+            } finally {
+                revertedHandle.close()
             }
         }
 

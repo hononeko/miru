@@ -24,36 +24,75 @@ internal object PostgresStorageTuning {
             "ON playback_history USING brin (stopped_at_ms) " +
             "WITH (pages_per_range = 32, autosummarize = on)"
 
+    private const val DROP_BRIN_INDEX_SQL =
+        "DROP INDEX CONCURRENTLY IF EXISTS $BRIN_INDEX_NAME"
+
+    private const val BRIN_INDEX_EXISTS_SQL =
+        "SELECT 1 FROM pg_indexes " +
+            "WHERE schemaname = current_schema() " +
+            "AND tablename = 'playback_history' " +
+            "AND indexname = '$BRIN_INDEX_NAME'"
+
     private const val READ_CORRELATION_SQL =
         "SELECT correlation FROM pg_stats " +
             "WHERE schemaname = current_schema() " +
             "AND tablename = 'playback_history' " +
             "AND attname = 'stopped_at_ms'"
 
-    fun ensureBrinIndexIfEnabled(
+    fun reconcileBrinIndex(
         dataSource: DataSource,
         enabled: Boolean,
-    ): Double? {
-        if (!enabled) return null
+    ): Double? =
         dataSource.connection.use { conn ->
-            val previousAutoCommit = conn.autoCommit
-            try {
-                if (!previousAutoCommit) {
-                    conn.autoCommit = true
-                }
-                conn.createStatement().use { stmt ->
-                    stmt.execute(CREATE_BRIN_INDEX_SQL)
+            if (enabled) {
+                withAutoCommit(conn) {
+                    conn.createStatement().use { stmt ->
+                        stmt.execute(CREATE_BRIN_INDEX_SQL)
+                    }
                 }
                 val correlation = readStoppedAtCorrelation(conn)
                 logBrinStatus(correlation)
-                return correlation
-            } finally {
-                if (!previousAutoCommit) {
-                    conn.autoCommit = false
+                correlation
+            } else {
+                if (brinIndexExists(conn)) {
+                    withAutoCommit(conn) {
+                        conn.createStatement().use { stmt ->
+                            stmt.execute(DROP_BRIN_INDEX_SQL)
+                        }
+                    }
+                    logger.info(
+                        "Dropped PostgreSQL BRIN index {} on playback_history(stopped_at_ms) " +
+                            "because DATABASE_PG_BRIN_ENABLED is false",
+                        BRIN_INDEX_NAME,
+                    )
                 }
+                null
+            }
+        }
+
+    private inline fun withAutoCommit(
+        conn: Connection,
+        block: () -> Unit,
+    ) {
+        val previousAutoCommit = conn.autoCommit
+        try {
+            if (!previousAutoCommit) {
+                conn.autoCommit = true
+            }
+            block()
+        } finally {
+            if (!previousAutoCommit) {
+                conn.autoCommit = false
             }
         }
     }
+
+    private fun brinIndexExists(conn: Connection): Boolean =
+        conn.createStatement().use { stmt ->
+            stmt.executeQuery(BRIN_INDEX_EXISTS_SQL).use { rs ->
+                rs.next()
+            }
+        }
 
     private fun readStoppedAtCorrelation(conn: Connection): Double? =
         conn.createStatement().use { stmt ->

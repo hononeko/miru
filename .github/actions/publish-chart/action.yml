@@ -37,7 +37,7 @@ runs:
     - name: Set up Helm
       uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
       with:
-        version: "v4.3.2"
+        version: "v4.3.3"
 
     # The chart in the repository has placeholder versions (0.0.0 and edge). They are stamped in a copy, so that the
     # checkout stays as it is, and the rendered Deployment is checked to run the image of this version.

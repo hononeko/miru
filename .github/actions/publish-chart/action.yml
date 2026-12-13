@@ -111,3 +111,38 @@ runs:
         subject-digest: ${{ steps.push.outputs.digest }}
         push-to-registry: true
         github-token: ${{ inputs.token }}
+
+    - name: Set up ORAS
+      if: inputs.dry-run != 'true'
+      uses: oras-project/setup-oras@ac735097e22fe643015b0d19645f7c9a69942128 # v2.0.4
+      with:
+        version: "1.4.0"
+
+    - name: Push Artifact Hub repository metadata
+      if: inputs.dry-run != 'true'
+      shell: bash
+      env:
+        REGISTRY_TOKEN: ${{ inputs.token }}
+        REPO_REF: ghcr.io/${{ github.repository_owner }}/charts/miru:artifacthub.io
+      run: |
+        set -euo pipefail
+        src="$RUNNER_TEMP/chart-src/miru"
+        if [ ! -f "$src/artifacthub-repo.yml" ]; then
+          exit 0
+        fi
+        echo "$REGISTRY_TOKEN" | oras login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+        cd "$src"
+        attempt=1
+        until oras push "$REPO_REF" \
+          --config /dev/null:application/vnd.cncf.artifacthub.config.v1+yaml \
+          artifacthub-repo.yml:application/vnd.cncf.artifacthub.repository-metadata.layer.v1.yaml; do
+          if [ "$attempt" -ge 3 ]; then
+            echo "::error::oras push failed for $REPO_REF after $attempt attempts"
+            exit 1
+          fi
+          delay=$((attempt * 5))
+          echo "::warning::oras push failed (attempt $attempt/3); retrying in ${delay}s..."
+          sleep "$delay"
+          attempt=$((attempt + 1))
+        done
+        echo "Updated Artifact Hub metadata \`$REPO_REF\`" >> "$GITHUB_STEP_SUMMARY"

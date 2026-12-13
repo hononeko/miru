@@ -648,7 +648,7 @@ class PlexOAuthRoutesTest :
                             ServerConfig(
                                 host = "127.0.0.1",
                                 port = 8080,
-                                corsAllowedOrigins = listOf("https://miru.example.com", "http://localhost:5173", "app.local"),
+                                corsAllowedOrigins = listOf("https://miru.example.com", "http://localhost:5173", "https://app.local"),
                             ),
                     )
 

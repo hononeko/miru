@@ -1388,4 +1388,91 @@ class AppConfigLoaderTest :
             invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_DISK_MAX_MB"
             invalid.fieldErrors shouldContainKey "ARTWORK_CACHE_DISK_TTL_SECONDS"
         }
+
+        test("validates and normalizes MIRU_CORS_ALLOWED_ORIGINS entries (MRU-185)") {
+            val env =
+                baseSqliteEnv(
+                    mapOf(
+                        "MIRU_CORS_ALLOWED_ORIGINS" to
+                            listOf(
+                                "HTTP://LocalHost:5173",
+                                "HTTPS://Miru.Example.COM:443",
+                                "https://app.example.com:8443",
+                                "http://[::1]:5173",
+                                "http://127.0.0.1:80",
+                            ).joinToString(", "),
+                    ),
+                )
+            val config = AppConfigLoader.load(env = env).shouldBeRight()
+            config.server.corsAllowedOrigins shouldBe
+                listOf(
+                    "http://localhost:5173",
+                    "https://miru.example.com",
+                    "https://app.example.com:8443",
+                    "http://[::1]:5173",
+                    "http://127.0.0.1",
+                )
+
+            CorsOrigin.parse("https://miru.example.com:443")!!.matches(CorsOrigin.parse("https://miru.example.com")!!) shouldBe true
+            CorsOrigin.parse("http://miru.example.com")!!.matches(CorsOrigin.parse("https://miru.example.com")!!) shouldBe false
+        }
+
+        test("rejects wildcard, scheme-less, and malformed MIRU_CORS_ALLOWED_ORIGINS entries (MRU-185)") {
+            val invalidValues =
+                listOf(
+                    "*",
+                    "https://*",
+                    "http://*",
+                    "https://*.example.com",
+                    "https://app.*.example.com",
+                    "app.local",
+                    "localhost:5173",
+                    "//example.com",
+                    "ftp://example.com",
+                    "javascript:alert(1)",
+                    "file:///etc/passwd",
+                    "null",
+                    "https://user@example.com",
+                    "https://user:pass@example.com",
+                    "https://@example.com",
+                    "https://example.com/",
+                    "https://example.com/api",
+                    "https://example.com?foo=bar",
+                    "https://example.com?",
+                    "https://example.com#frag",
+                    "https://example.com#",
+                    "https://",
+                    "http://:8080",
+                    "https://example.com:",
+                    "https://example.com:0",
+                    "https://example.com:080",
+                    "https://example.com:65536",
+                    "https://example.com:abc",
+                    "https://exam ple.com",
+                    "https://example.com\\evil",
+                    "https://.example.com",
+                    "https://example.com.",
+                    "https://a..example.com",
+                    ",",
+                    "https://good.example.com, *",
+                    "https://good.example.com, app.local",
+                )
+
+            for (raw in invalidValues) {
+                val err =
+                    AppConfigLoader
+                        .load(env = baseSqliteEnv(mapOf("MIRU_CORS_ALLOWED_ORIGINS" to raw)))
+                        .shouldBeLeft()
+                err.fieldErrors shouldContainKey "MIRU_CORS_ALLOWED_ORIGINS"
+            }
+
+            // HOCON fallback also rejects invalid origins
+            val hoconErr =
+                AppConfigLoader
+                    .load(
+                        env = baseSqliteEnv(),
+                        hocon = ConfigSource.of("miru.server.corsAllowedOrigins" to "https://*"),
+                    ).shouldBeLeft()
+            hoconErr.fieldErrors shouldContainKey "MIRU_CORS_ALLOWED_ORIGINS"
+        }
     })

@@ -84,6 +84,7 @@ import io.ktor.http.headersOf
 import io.mockk.coEvery
 import io.mockk.mockk
 import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
@@ -669,7 +670,7 @@ class PlexReconcileResilienceTest :
             val webhookEvents = CopyOnWriteArrayList<WebhookEvent>()
             val webhookSource = ServerHealthWebhookSource(WebhookEmitter { event -> webhookEvents.add(event) })
             val webhookJob =
-                sseScope.launch {
+                sseScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     runtime.reconcileHealth.collect { signal ->
                         rawHealthSignals += signal.reachable
                         webhookSource.onHealthSignal(signal)
@@ -677,17 +678,24 @@ class PlexReconcileResilienceTest :
                 }
             val sseSnapshots = CopyOnWriteArrayList<ServerStatusSnapshot>()
             val sseJob =
-                sseScope.launch {
+                sseScope.launch(start = CoroutineStart.UNDISPATCHED) {
                     statusFrames.snapshots.collect { snapshot -> sseSnapshots += snapshot }
                 }
 
             try {
                 registry.start()
 
+                // Wait for the initial reconcile to succeed (not just the WS-connected fallback) and for
+                // reconciler listeners to subscribe before injecting a transient failure.
                 eventually(5.seconds) {
                     val server = statusService.listPublicServers().servers.singleOrNull().shouldNotBeNull()
                     server.reachable.shouldBeTrue()
                     server.websocketState shouldBe "CONNECTED"
+                    runtime.lastReconcileHealth().shouldNotBeNull().reachable.shouldBeTrue()
+                    rawHealthSignals.count { it } shouldBeGreaterThanOrEqual 1
+                    runtime.websocketConnected.value.shouldBeTrue()
+                    notificationSource.mutableEvents.subscriptionCount.value shouldBeGreaterThanOrEqual 2
+                    notificationSource.mutableReconnected.subscriptionCount.value shouldBeGreaterThanOrEqual 2
                 }
 
                 // Trigger 1 transient reconcile failure via a state change (playing -> paused bypasses fast path).
@@ -719,6 +727,7 @@ class PlexReconcileResilienceTest :
                 sseJob.cancel()
                 webhookJob.cancel()
                 sseScope.cancel()
+                statusService.close()
                 registry.stop()
                 handle.close()
                 tempDir.toFile().deleteRecursively()

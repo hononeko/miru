@@ -1220,7 +1220,7 @@ export interface paths {
         };
         /**
          * List child items (seasons, episodes, albums, or tracks) of a media container
-         * @description Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`) of a container such as a show, season, artist, or album. Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
+         * @description Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`) of a container such as a show, season, artist, or album (capped at 5,000 child items). Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
          */
         get: operations["listMediaChildren"];
         put?: never;
@@ -10157,7 +10157,7 @@ export interface operations {
                 q?: string;
                 /** @description Exact media item `ratingKey` filter (may be repeated up to 50 times, matched with OR) */
                 ratingKey?: string | string[];
-                /** @description Parent container `ratingKey` filter (e.g. season or album; requires `serverId`, resolved via live media children; may be repeated up to 50 times) */
+                /** @description Parent container `ratingKey` filter (e.g. season or album; requires `serverId`, resolved via live media children; may be repeated up to 5 times) */
                 parentRatingKey?: string | string[];
                 /** @description Grandparent container `ratingKey` filter (e.g. show or artist; resolved from synced library cache with live children fallback when `serverId` is set; may be repeated up to 50 times) */
                 grandparentRatingKey?: string | string[];

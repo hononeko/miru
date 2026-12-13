@@ -23,6 +23,7 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 import java.time.OffsetDateTime
+import java.time.format.DateTimeParseException
 
 private const val DEFAULT_TOP_DAYS = 30
 private const val MAX_TOP_DAYS = 36_500
@@ -238,12 +239,37 @@ private suspend fun computeTopStats(
                         ).bind()
                 }.bind()
 
+        val allowedLiveTargetServerIds =
+            if (principal.isAdmin() || resolvedServerId != null) {
+                null
+            } else if (principal.linkedMediaUserIds.isEmpty()) {
+                emptySet()
+            } else {
+                userRepository
+                    .findByIds(principal.linkedMediaUserIds)
+                    .bind()
+                    .filterNot { it.isDeactivated }
+                    .mapTo(HashSet()) { it.serverId }
+            }
+
         val items =
             when (validated.entity) {
                 TopStatsEntity.MOVIES ->
-                    enrichMovieTopItems(page.items, validated.offset, resolvedServerId, scopeSupport)
+                    enrichMovieTopItems(
+                        rows = page.items,
+                        offset = validated.offset,
+                        scopeServerId = resolvedServerId,
+                        allowedTargetServerIds = allowedLiveTargetServerIds,
+                        scopeSupport = scopeSupport,
+                    )
                 TopStatsEntity.SHOWS ->
-                    enrichShowTopItems(page.items, validated.offset, resolvedServerId, scopeSupport)
+                    enrichShowTopItems(
+                        rows = page.items,
+                        offset = validated.offset,
+                        scopeServerId = resolvedServerId,
+                        allowedTargetServerIds = allowedLiveTargetServerIds,
+                        scopeSupport = scopeSupport,
+                    )
                 TopStatsEntity.ARTISTS ->
                     enrichArtistTopItems(page.items, validated.offset, scopeSupport, libraryRepository)
                 TopStatsEntity.USERS ->
@@ -268,6 +294,7 @@ private suspend fun enrichMovieTopItems(
     rows: List<TopStatRow>,
     offset: Int,
     scopeServerId: String?,
+    allowedTargetServerIds: Set<String>?,
     scopeSupport: AnalyticsScopeSupport,
 ): List<TopStatsItem> {
     if (rows.isEmpty()) return emptyList()
@@ -283,7 +310,10 @@ private suspend fun enrichMovieTopItems(
     val targets = scopeSupport.resolveLiveMovieTargets(lookups, scopeServerId)
     val resolvedRows =
         rows.mapIndexed { idx, row ->
-            val target = targets[lookups[idx]]
+            val target =
+                targets[lookups[idx]]?.takeIf { candidate ->
+                    allowedTargetServerIds == null || candidate.serverId in allowedTargetServerIds
+                }
             if (target != null) {
                 row.copy(
                     serverId = target.serverId,
@@ -324,6 +354,7 @@ private suspend fun enrichShowTopItems(
     rows: List<TopStatRow>,
     offset: Int,
     scopeServerId: String?,
+    allowedTargetServerIds: Set<String>?,
     scopeSupport: AnalyticsScopeSupport,
 ): List<TopStatsItem> {
     if (rows.isEmpty()) return emptyList()
@@ -338,7 +369,10 @@ private suspend fun enrichShowTopItems(
     val targets = scopeSupport.resolveLiveShowTargets(lookups, scopeServerId)
     val resolvedRows =
         rows.mapIndexed { idx, row ->
-            val target = targets[lookups[idx]]
+            val target =
+                targets[lookups[idx]]?.takeIf { candidate ->
+                    allowedTargetServerIds == null || candidate.serverId in allowedTargetServerIds
+                }
             if (target != null) {
                 row.copy(
                     serverId = target.serverId,
@@ -525,7 +559,9 @@ private fun parseIsoTimestampMs(
     fieldErrors: MutableMap<String, String>,
 ): Long? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return runCatching { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }.getOrElse {
+    return try {
+        OffsetDateTime.parse(trimmed).toInstant().toEpochMilli()
+    } catch (_: DateTimeParseException) {
         fieldErrors[field] = "Must be a valid ISO-8601 timestamp"
         null
     }

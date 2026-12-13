@@ -1701,7 +1701,15 @@ class ExposedHistoryReadRepository(
         }
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
-        filter.ratingKeys?.let { predicates += PlaybackHistoryTable.ratingKey inList it }
+        filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
+            val chunks = keys.chunked(QUERY_KEY_CHUNK_SIZE)
+            predicates +=
+                if (chunks.size == 1) {
+                    PlaybackHistoryTable.ratingKey inList chunks.first()
+                } else {
+                    chunks.map<List<String>, Op<Boolean>> { PlaybackHistoryTable.ratingKey inList it }.reduce { acc, next -> acc or next }
+                }
+        }
         filter.librarySectionKeys?.let { predicates += HistoryMediaDimTable.librarySectionKey inList it }
         filter.mediaTypes?.let { predicates += HistoryMediaDimTable.mediaType inList it }
         filter.startedFromMs?.let { predicates += PlaybackHistoryTable.startedAtMs greaterEq it }

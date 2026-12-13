@@ -445,9 +445,11 @@ class MediaDetailsService(
                 raise(MiruError.Conflict("Media server does not support listing media children"))
             }
             val adapter =
-                adapterResolver.adapterForServer(resolvedServerId)
-                    ?: adapterResolver.activeServerAdapters().firstOrNull()?.second
-                    ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = resolvedServerId ?: "default"))
+                if (resolvedServerId != null) {
+                    adapterResolver.adapterForServer(resolvedServerId)
+                } else {
+                    adapterResolver.activeServerAdapters().firstOrNull()?.second
+                } ?: raise(MiruError.NotFound(resource = MEDIA_SERVER_RESOURCE, id = resolvedServerId ?: "default"))
             val children = adapter.fetchMediaChildren(ratingKey = ratingKey, allLeaves = allLeaves).bind()
             val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
             MediaChildrenResult(

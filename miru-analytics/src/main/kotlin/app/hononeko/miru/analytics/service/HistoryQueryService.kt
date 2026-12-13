@@ -30,6 +30,9 @@ import java.time.OffsetDateTime
 private const val DEFAULT_PAGE_SIZE = 50
 private const val MAX_PAGE_SIZE = 100
 private const val MAX_MULTI_FILTER_VALUES = 50
+private const val MAX_LIVE_PARENT_FILTER_VALUES = 5
+private const val MAX_EXPANDED_RATING_KEYS = 5_000
+private val RATING_KEY_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val VALID_MEDIA_TYPES = setOf("movie", "episode", "track", "clip", "live_tv")
 private val VALID_DECISIONS = setOf("direct_play", "direct_stream", "audio_transcode", "transcode")
 
@@ -139,6 +142,15 @@ class HistoryQueryService(
             for (requestedUserId in validated.userIds) {
                 ViewerIdentityResolver.requireTargetViewerAccess(principal, requestedUserId).bind()
             }
+            val scopedUserIds = resolveScopedUserIdsForHistory(principal, validated, resolvedServerId).bind()
+            if (scopedUserIds != null && scopedUserIds.isEmpty()) {
+                return@either emptyHistoryResult(validated)
+            }
+            val needsServerChildLookup =
+                resolvedServerId != null && (validated.parentRatingKeys.isNotEmpty() || validated.grandparentRatingKeys.isNotEmpty())
+            if (needsServerChildLookup && !hasLinkedUserOnServer(principal, resolvedServerId).bind()) {
+                return@either emptyHistoryResult(validated)
+            }
             val effectiveRatingKeys = resolveEffectiveRatingKeys(validated, resolvedServerId).bind()
             if (effectiveRatingKeys != null && effectiveRatingKeys.isEmpty()) {
                 return@either emptyHistoryResult(validated)
@@ -146,11 +158,6 @@ class HistoryQueryService(
 
             transactionRunner
                 .withReadTransaction("history_query") {
-                    val scopedUserIds = resolveScopedUserIdsForHistory(principal, validated, resolvedServerId).bind()
-                    if (scopedUserIds != null && scopedUserIds.isEmpty()) {
-                        return@withReadTransaction emptyHistoryResult(validated)
-                    }
-
                     val filter =
                         HistoryFilter(
                             serverId = resolvedServerId,
@@ -341,16 +348,17 @@ class HistoryQueryService(
                     if (resolver != null && resolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) {
                         val adapter = resolver.adapterForServer(resolvedServerId)
                         if (adapter != null) {
-                            for (gpKey in validated.grandparentRatingKeys) {
+                            for (gpKey in validated.grandparentRatingKeys.take(MAX_LIVE_PARENT_FILTER_VALUES)) {
                                 when (val children = adapter.fetchMediaChildren(gpKey, allLeaves = true)) {
                                     is Either.Right -> matched += children.value.map { it.ratingKey }
                                     is Either.Left -> Unit
                                 }
+                                if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
                             }
                         }
                     }
                 }
-                candidateSets += matched
+                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
             }
             if (validated.parentRatingKeys.isNotEmpty()) {
                 val targetServerId =
@@ -381,14 +389,26 @@ class HistoryQueryService(
                             }
                         }
                     }
+                    if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
                 }
-                candidateSets += matched
+                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
             }
             if (candidateSets.isEmpty()) {
                 return@either null
             }
             candidateSets.reduce { acc, next -> acc.intersect(next) }
         }
+
+    private suspend fun hasLinkedUserOnServer(
+        principal: MiruPrincipal,
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Boolean> {
+        if (principal.isAdmin()) return Either.Right(true)
+        if (principal.linkedMediaUserIds.isEmpty()) return Either.Right(false)
+        return userRepository
+            .findByIds(principal.linkedMediaUserIds)
+            .map { users -> users.any { !it.isDeactivated && it.serverId == serverId } }
+    }
 
     private fun emptyHistoryResult(validated: ValidatedHistoryQuery): HistoryListResult =
         HistoryListResult(
@@ -567,16 +587,41 @@ class HistoryQueryService(
             platforms = parseMultiStringFilter(params.platform, params.platforms, "platform", true, fieldErrors),
             ratingKeys = parseMultiStringFilter(params.ratingKey, params.ratingKeys, "ratingKey", false, fieldErrors),
             parentRatingKeys =
-                parseMultiStringFilter(params.parentRatingKey, params.parentRatingKeys, "parentRatingKey", false, fieldErrors),
+                parseValidatedRatingKeyFilter(
+                    single = params.parentRatingKey,
+                    many = params.parentRatingKeys,
+                    field = "parentRatingKey",
+                    maxValues = MAX_LIVE_PARENT_FILTER_VALUES,
+                    fieldErrors = fieldErrors,
+                ),
             grandparentRatingKeys =
-                parseMultiStringFilter(
-                    params.grandparentRatingKey,
-                    params.grandparentRatingKeys,
-                    "grandparentRatingKey",
-                    false,
-                    fieldErrors,
+                parseValidatedRatingKeyFilter(
+                    single = params.grandparentRatingKey,
+                    many = params.grandparentRatingKeys,
+                    field = "grandparentRatingKey",
+                    maxValues = MAX_MULTI_FILTER_VALUES,
+                    fieldErrors = fieldErrors,
                 ),
         )
+
+    private fun parseValidatedRatingKeyFilter(
+        single: String?,
+        many: List<String>,
+        field: String,
+        maxValues: Int,
+        fieldErrors: MutableMap<String, String>,
+    ): Set<String> {
+        val raw = buildRawFilterValues(single, many)
+        if (raw.size > maxValues) {
+            fieldErrors[field] = "Must contain at most $maxValues values"
+            return emptySet()
+        }
+        if (raw.any { !RATING_KEY_REGEX.matches(it) }) {
+            fieldErrors[field] = "Must match ^[A-Za-z0-9_-]+$"
+            return emptySet()
+        }
+        return raw.toCollection(LinkedHashSet())
+    }
 
     private fun parseMultiEnumFilter(
         single: String?,

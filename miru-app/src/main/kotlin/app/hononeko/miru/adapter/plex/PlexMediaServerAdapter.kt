@@ -583,10 +583,14 @@ class PlexMediaServerAdapter(
         either {
             validateRatingKey(ratingKey).bind()
             val path = if (allLeaves) "allLeaves" else "children"
-            val pageSize = 200
             val children = linkedMapOf<String, MediaItemDetails>()
             var offset = 0
+            var pageCount = 0
             do {
+                pageCount++
+                ensure(pageCount <= MAX_MEDIA_CHILDREN_PAGES) {
+                    tooManyMediaChildrenError()
+                }
                 val container =
                     executeJsonGet<PlexLibraryItemsResponse>(
                         url = "$baseUrl/library/metadata/$ratingKey/$path",
@@ -596,10 +600,13 @@ class PlexMediaServerAdapter(
                     ) {
                         if (!allLeaves) parameter("excludeAllLeaves", 1)
                         parameter("X-Plex-Container-Start", offset)
-                        parameter("X-Plex-Container-Size", pageSize)
+                        parameter("X-Plex-Container-Size", MEDIA_CHILDREN_PAGE_SIZE)
                     }.bind().mediaContainer
                 val page = container.metadata.orEmpty()
                 val total = container.totalSize
+                ensure(total == null || total <= MAX_MEDIA_CHILDREN) {
+                    tooManyMediaChildrenError()
+                }
                 ensure(page.isNotEmpty() || (total ?: offset) <= offset) {
                     MiruError.UpstreamUnavailable("plex", "Plex returned an incomplete media hierarchy")
                 }
@@ -610,10 +617,13 @@ class PlexMediaServerAdapter(
                     ensure(key !in children) {
                         MiruError.UpstreamUnavailable("plex", "Plex repeated a child while paging the media hierarchy")
                     }
+                    ensure(children.size < MAX_MEDIA_CHILDREN) {
+                        tooManyMediaChildrenError()
+                    }
                     children[key] = PlexMapper.mapMediaItemDetails(entry)
                 }
                 offset += page.size
-                val hasMore = if (total == null) page.size >= pageSize else offset < total
+                val hasMore = if (total == null) page.size >= MEDIA_CHILDREN_PAGE_SIZE else offset < total
             } while (hasMore)
             children.values.toList()
         }
@@ -1222,6 +1232,15 @@ class PlexMediaServerAdapter(
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
         private const val MAX_TERMINATION_SESSION_ID_LENGTH = 256
         private const val MAX_TERMINATION_REASON_LENGTH = 500
+        private const val MEDIA_CHILDREN_PAGE_SIZE = 200
+        internal const val MAX_MEDIA_CHILDREN = 5_000
+        private const val MAX_MEDIA_CHILDREN_PAGES = 30
+
+        private fun tooManyMediaChildrenError(): MiruError.ValidationError =
+            MiruError.ValidationError(
+                message = "Media item exceeds maximum supported children ($MAX_MEDIA_CHILDREN)",
+                fieldErrors = mapOf("ratingKey" to "container has more than $MAX_MEDIA_CHILDREN child items"),
+            )
         private const val TERMINATION_NOT_ENABLED_DETAIL =
             "Plex refused to stop the stream because the server does not have this feature enabled. " +
                 "Check that the server owner has Plex Pass and that Miru is connected with the owner's account."

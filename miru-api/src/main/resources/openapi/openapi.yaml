@@ -3783,8 +3783,8 @@ paths:
       summary: List child items (seasons, episodes, albums, or tracks) of a media container
       description: >-
         Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`)
-        of a container such as a show, season, artist, or album. Returns `409 Conflict` when the
-        target server advertises `capabilities.supportsMediaChildren = false`.
+        of a container such as a show, season, artist, or album (capped at 5,000 child items).
+        Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -4772,12 +4772,12 @@ paths:
           explode: true
           description: >-
             Parent container `ratingKey` filter (e.g. season or album; requires `serverId`, resolved via
-            live media children; may be repeated up to 50 times)
+            live media children; may be repeated up to 5 times)
           schema:
             oneOf:
               - type: string
               - type: array
-                maxItems: 50
+                maxItems: 5
                 items:
                   type: string
         - name: grandparentRatingKey

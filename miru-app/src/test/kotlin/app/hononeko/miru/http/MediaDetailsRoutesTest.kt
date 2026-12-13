@@ -2475,4 +2475,104 @@ class MediaDetailsRoutesTest :
                 }
             }
         }
+
+        test("getMediaChildren never falls back to another server adapter when resolved server disappears mid-request") {
+            createHarness().use { harness ->
+                var srv2Called = false
+                var srv1Available = true
+                val srv1Adapter =
+                    object : app.hononeko.miru.adapter.MediaServerAdapter {
+                        override val serverType: String = "plex"
+                        override suspend fun checkHealth() = error("unused")
+                        override suspend fun fetchActiveSessions() = error("unused")
+                        override suspend fun fetchUsers() = error("unused")
+                        override suspend fun fetchLibrarySections() = error("unused")
+                        override suspend fun fetchLibraryCount(
+                            sectionKey: String,
+                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                        ) = error("unused")
+                        override suspend fun fetchLibraryItems(
+                            sectionKey: String,
+                            start: Int,
+                            size: Int,
+                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                        ) = error("unused")
+                        override suspend fun fetchMediaDetails(ratingKey: String) =
+                            arrow.core.Either.Right(
+                                app.hononeko.miru.adapter.MediaItemDetails(
+                                    ratingKey = ratingKey,
+                                    mediaType = app.hononeko.miru.adapter.MediaType.SHOW,
+                                    title = "Severance",
+                                    librarySectionId = "2",
+                                ),
+                            ).also {
+                                // Simulate concurrent server removal after details lookup & section RBAC
+                                srv1Available = false
+                            }
+                        override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
+                        override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                        override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
+                    }
+                val srv2Adapter =
+                    object : app.hononeko.miru.adapter.MediaServerAdapter {
+                        override val serverType: String = "plex"
+                        override suspend fun checkHealth() = error("unused")
+                        override suspend fun fetchActiveSessions() = error("unused")
+                        override suspend fun fetchUsers() = error("unused")
+                        override suspend fun fetchLibrarySections() = error("unused")
+                        override suspend fun fetchLibraryCount(
+                            sectionKey: String,
+                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                        ) = error("unused")
+                        override suspend fun fetchLibraryItems(
+                            sectionKey: String,
+                            start: Int,
+                            size: Int,
+                            itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                        ) = error("unused")
+                        override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
+                        override suspend fun fetchMediaChildren(ratingKey: String, allLeaves: Boolean) =
+                            arrow.core.Either.Right(emptyList<app.hononeko.miru.adapter.MediaItemDetails>()).also {
+                                srv2Called = true
+                            }
+                        override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
+                        override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                        override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
+                    }
+                val raceResolver =
+                    object : app.hononeko.miru.adapter.ServerAdapterResolver {
+                        override suspend fun adapterForServer(serverId: String?): app.hononeko.miru.adapter.MediaServerAdapter? =
+                            when (serverId) {
+                                "srv-1" -> if (srv1Available) srv1Adapter else null
+                                "srv-2" -> srv2Adapter
+                                else -> null
+                            }
+
+                        override suspend fun activeServerAdapters(): List<Pair<String?, app.hononeko.miru.adapter.MediaServerAdapter>> =
+                            listOfNotNull(
+                                if (srv1Available) "srv-1" to srv1Adapter else null,
+                                "srv-2" to srv2Adapter,
+                            )
+                    }
+
+                val service =
+                    MediaDetailsService(
+                        adapterResolver = raceResolver,
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                    )
+                val adminPrincipal =
+                    app.hononeko.miru.auth.MiruPrincipal(
+                        accountId = "acct-admin",
+                        username = "admin",
+                        role = MiruRole.ADMIN,
+                        authSource = app.hononeko.miru.auth.AuthSource.SESSION_COOKIE,
+                    )
+                val err = service.getMediaChildren(adminPrincipal, ratingKey = "54000", serverId = "srv-1").leftOrNull()
+                (err is app.hononeko.miru.domain.error.MiruError.NotFound) shouldBe true
+                srv2Called shouldBe false
+            }
+        }
     })

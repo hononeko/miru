@@ -1002,4 +1002,18 @@ class JellyfinMediaServerAdapterTest :
             seenQueries.last()["IncludeItemTypes"] shouldBe "Movie,Episode,Audio,Video"
             seenQueries.last()["StartIndex"] shouldBe "2"
         }
+
+        test("fetchMediaChildren fails fast when upstream TotalRecordCount exceeds safety cap") {
+            var requestCount = 0
+            val (adapter, _) =
+                adapterWithMock { _ ->
+                    requestCount++
+                    respondJson(
+                        """{"TotalRecordCount": ${JellyfinMediaServerAdapter.MAX_MEDIA_CHILDREN + 1}, "Items": []}""",
+                    )
+                }
+
+            adapter.fetchMediaChildren("lib-huge", allLeaves = true).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            requestCount shouldBe 1
+        }
     })

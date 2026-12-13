@@ -17,6 +17,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { cn, formatBytes, pluralize } from '$lib/utils';
 
@@ -336,11 +337,11 @@
 	{/snippet}
 
 	{#if loading}
-		<div role="status" class="flex flex-col gap-3">
+		<div role="status" aria-busy="true" class="flex flex-col gap-3">
 			<span class="sr-only">Loading libraries across servers…</span>
-			<div class="h-9 w-full animate-pulse rounded-lg bg-subtle"></div>
+			<Skeleton rounded="lg" class="h-9 w-full" />
 			{#each [0, 1, 2] as idx (idx)}
-				<div class="h-12 w-full animate-pulse rounded-lg bg-subtle"></div>
+				<Skeleton rounded="lg" class="h-12 w-full" />
 			{/each}
 		</div>
 	{:else if loadError}

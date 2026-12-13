@@ -10,6 +10,7 @@
 	import BackLink from '$components/ui/BackLink.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
 	import { cn, formatBytes, formatCount } from '$lib/utils';
@@ -105,8 +106,36 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
 	{:else if loading && !bundle}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
-			Loading library bundle…
+		<div role="status" aria-busy="true" class="flex flex-col gap-5">
+			<span class="sr-only">Loading library bundle…</span>
+			<div class="flex flex-col gap-2">
+				<div class="flex items-center gap-2">
+					<Skeleton rounded="md" class="h-7 w-7 shrink-0" />
+					<Skeleton class="h-7 w-52 max-w-full" />
+				</div>
+				<Skeleton tone="muted" class="h-4 w-80 max-w-full" />
+			</div>
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				{#each [0, 1, 2] as idx (idx)}
+					<div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4">
+						<Skeleton tone="muted" class="h-3.5 w-24" />
+						<Skeleton class="h-7 w-28" />
+						<Skeleton tone="muted" class="h-3.5 w-36" />
+					</div>
+				{/each}
+			</div>
+			<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+				<Skeleton class="h-4 w-44" />
+				<Skeleton tone="muted" rounded="lg" class="h-14 w-full" />
+			</div>
+			<div class="grid grid-cols-2 gap-3 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6">
+				{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+					<div class="flex flex-col gap-1.5">
+						<Skeleton rounded="lg" class="aspect-[2/3] w-full border border-border/70" />
+						<Skeleton class="h-3.5 w-4/5" />
+					</div>
+				{/each}
+			</div>
 		</div>
 	{:else if accessDenied}
 		<div role="alert">

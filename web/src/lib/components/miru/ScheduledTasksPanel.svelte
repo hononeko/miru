@@ -15,6 +15,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -367,18 +368,18 @@
 						<div class="flex flex-col gap-3 lg:flex-row lg:items-start lg:justify-between">
 							<div class="min-w-0 flex-1 space-y-2">
 								<div class="flex flex-wrap items-center gap-1.5">
-									<div class="h-4 w-40 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
-									<div class="h-5 w-16 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
-									<div class="h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+									<Skeleton class="h-4 w-40" />
+									<Skeleton rounded="full" class="h-5 w-16" />
+									<Skeleton rounded="md" class="h-5 w-20" />
 								</div>
-								<div class="h-3.5 w-3/4 max-w-md animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
-								<div class="h-12 animate-pulse rounded-lg bg-elevated/70 motion-reduce:animate-none"></div>
+								<Skeleton class="h-3.5 w-3/4 max-w-md opacity-80" />
+								<Skeleton tone="muted" rounded="lg" class="h-12 opacity-70" />
 							</div>
 							<div class="flex flex-wrap items-center gap-1.5 lg:shrink-0">
-								<div class="h-8 w-24 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-								<div class="h-8 w-20 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+								<Skeleton tone="muted" rounded="lg" class="h-8 w-24" />
+								<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
+								<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
+								<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
 							</div>
 						</div>
 					</li>
@@ -691,13 +692,13 @@
 					<li class="py-3 first:pt-0 last:pb-0">
 						<div class="flex items-center justify-between gap-2">
 							<div class="flex items-center gap-1.5">
-								<div class="h-5 w-16 animate-pulse rounded-full bg-subtle motion-reduce:animate-none"></div>
-								<div class="h-5 w-16 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+								<Skeleton rounded="full" class="h-5 w-16" />
+								<Skeleton rounded="md" class="h-5 w-16" />
 							</div>
-							<div class="h-3.5 w-12 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+							<Skeleton class="h-3.5 w-12" />
 						</div>
-						<div class="mt-2 h-3.5 w-36 animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
-						<div class="mt-1.5 h-3.5 w-52 animate-pulse rounded bg-subtle/60 motion-reduce:animate-none"></div>
+						<Skeleton class="mt-2 h-3.5 w-36 opacity-80" />
+						<Skeleton class="mt-1.5 h-3.5 w-52 opacity-60" />
 					</li>
 				{/each}
 			</ul>

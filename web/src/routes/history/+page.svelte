@@ -22,6 +22,7 @@
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
 	import PlaybackLogFilterBar, {
@@ -1269,28 +1270,44 @@
 						{/each}
 					</tr>
 				</thead>
-				<tbody class="divide-y divide-border text-xs">
+				<tbody aria-busy={loading && items.length === 0 ? 'true' : undefined} class="divide-y divide-border text-xs">
 					{#if loading && items.length === 0}
-						<tr aria-busy="true">
-							<td colspan={visibleColumns.length} class="p-0">
-								<span class="sr-only">Loading playback history…</span>
-								<div class="divide-y divide-border">
-									{#each [0, 1, 2, 3, 4] as idx (idx)}
-										<div class="flex items-center gap-4 px-4 py-3">
-											<span class="h-3.5 w-28 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-											{#if authStore.isAdmin}
-												<span class="h-3.5 w-24 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-											{/if}
-											<span class="h-3.5 flex-1 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-											<span class="h-3.5 w-20 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-											<span class="h-5 w-24 shrink-0 animate-pulse rounded-full bg-elevated motion-reduce:animate-none"></span>
-											<span class="h-3.5 w-14 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-											<span class="h-3.5 w-10 shrink-0 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-										</div>
-									{/each}
-								</div>
-							</td>
-						</tr>
+						{#each [0, 1, 2, 3, 4] as idx (idx)}
+							<tr>
+								<td class="whitespace-nowrap px-4 py-3.5">
+									{#if idx === 0}
+										<span role="status" class="sr-only">Loading playback history…</span>
+									{/if}
+									<Skeleton class="h-3.5 w-24" />
+								</td>
+								{#if authStore.isAdmin}
+									<td class="whitespace-nowrap px-4 py-3.5">
+										<Skeleton class="h-3.5 w-20" />
+									</td>
+								{/if}
+								<td class="px-4 py-3.5">
+									<div class="flex flex-col gap-1.5">
+										<Skeleton class={cn('h-3.5', idx % 2 === 0 ? 'w-44' : 'w-36')} />
+										<Skeleton tone="muted" class={cn('h-3', idx % 2 === 0 ? 'w-28' : 'w-32')} />
+									</div>
+								</td>
+								<td class="whitespace-nowrap px-4 py-3.5">
+									<Skeleton tone="muted" class="h-3.5 w-24" />
+								</td>
+								<td class="whitespace-nowrap px-4 py-3.5">
+									<Skeleton rounded="full" class="h-5 w-24" />
+								</td>
+								<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<Skeleton inline tone="muted" class="h-3.5 w-12" />
+								</td>
+								<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<Skeleton inline tone="muted" class="h-3.5 w-9" />
+								</td>
+								<td class="whitespace-nowrap px-4 py-3.5 text-right">
+									<Skeleton inline tone="muted" class="h-3.5 w-11" />
+								</td>
+							</tr>
+						{/each}
 					{:else if !error && items.length === 0}
 						<tr>
 							<td colspan={visibleColumns.length}>
@@ -1420,20 +1437,20 @@
 	<!-- COMPACT CARDS (< xl: phone, tablet & narrow desktop) -->
 	<div class={cn('flex flex-col gap-2.5 transition-opacity duration-150', refreshing && items.length > 0 && 'opacity-65')}>
 		{#if loading && items.length === 0}
-			<div aria-busy="true" class="flex flex-col gap-2.5">
+			<div role="status" aria-busy="true" class="flex flex-col gap-2.5">
 				<span class="sr-only">Loading playback history…</span>
 				{#each [0, 1, 2] as idx (idx)}
 					<div class="flex flex-col gap-2.5 rounded-xl border border-border bg-surface p-3">
 						<div class="flex items-start justify-between gap-2">
 							<div class="flex flex-1 flex-col gap-1.5">
-								<span class="h-4 w-40 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
-								<span class="h-3 w-56 max-w-full animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+								<Skeleton class="h-4 w-40" />
+								<Skeleton tone="muted" class="h-3 w-56 max-w-full" />
 							</div>
-							<span class="h-3.5 w-10 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+							<Skeleton tone="muted" class="h-3.5 w-10 shrink-0" />
 						</div>
 						<div class="flex items-center justify-between gap-2">
-							<span class="h-5 w-24 animate-pulse rounded-full bg-elevated motion-reduce:animate-none"></span>
-							<span class="h-3 w-28 animate-pulse rounded bg-elevated motion-reduce:animate-none"></span>
+							<Skeleton rounded="full" class="h-5 w-24" />
+							<Skeleton tone="muted" class="h-3 w-28" />
 						</div>
 					</div>
 				{/each}
@@ -1553,7 +1570,35 @@
 	description="Technical stream, player, and timing breakdown"
 >
 	{#if detailLoading}
-		<div class="py-10 text-center text-xs text-fg-muted">Loading session details…</div>
+		<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
+			<span class="sr-only">Loading session details…</span>
+			<div class="flex items-start gap-3.5">
+				<Skeleton rounded="lg" class="h-24 w-16 shrink-0" />
+				<div class="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
+					<Skeleton class="h-5 w-3/4 max-w-52" />
+					<Skeleton tone="muted" class="h-3.5 w-1/2 max-w-36" />
+					<div class="flex flex-wrap gap-1.5 pt-0.5">
+						<Skeleton rounded="md" class="h-5 w-20" />
+						<Skeleton tone="muted" rounded="md" class="h-5 w-16" />
+					</div>
+				</div>
+			</div>
+			<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
+				<div class="flex items-center justify-between">
+					<Skeleton class="h-3.5 w-20" />
+					<Skeleton class="h-3.5 w-28" />
+				</div>
+				<Skeleton rounded="full" class="h-1.5 w-full" />
+			</div>
+			<div class="grid grid-cols-2 gap-2.5">
+				{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+					<div class="flex flex-col gap-1.5 rounded-lg border border-border p-2.5">
+						<Skeleton tone="muted" class="h-3 w-16" />
+						<Skeleton class="h-4 w-24" />
+					</div>
+				{/each}
+			</div>
+		</div>
 	{:else if detailError}
 		<div class="rounded-lg border border-danger/50 bg-danger-soft p-3 text-xs text-danger">
 			{detailError}

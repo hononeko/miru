@@ -326,4 +326,22 @@ describe('TopWatchedPanel', () => {
 		expect(screen.getByText('Severance')).toBeTruthy();
 		expect(initialBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
 	});
+
+	it('renders ranked row skeletons with status semantics while loading', () => {
+		const { container } = render(TopWatchedPanel, {
+			props: {
+				shows: [],
+				movies: [],
+				range: '30d',
+				metric: 'plays',
+				loading: true,
+				onselect: vi.fn()
+			}
+		});
+
+		const status = screen.getByRole('status');
+		expect(status.getAttribute('aria-busy')).toBe('true');
+		expect(status.textContent).toContain('Loading stats…');
+		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+	});
 });

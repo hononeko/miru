@@ -17,6 +17,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -459,8 +460,27 @@
 				{error}
 			</div>
 		{:else if loading && !hasLoaded}
-			<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
-				Loading users…
+			<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				<span class="sr-only">Loading users…</span>
+				{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
+						<div class="flex items-center gap-3">
+							<Skeleton rounded="full" class="h-10 w-10 shrink-0" />
+							<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+								<Skeleton class="h-4 w-32" />
+								<Skeleton tone="muted" class="h-3 w-24" />
+							</div>
+						</div>
+						<div class="flex flex-wrap gap-1.5">
+							<Skeleton rounded="md" class="h-5 w-16" />
+							<Skeleton tone="muted" rounded="md" class="h-5 w-20" />
+						</div>
+						<div class="flex items-center justify-between border-t border-border pt-2.5">
+							<Skeleton tone="muted" class="h-3.5 w-20" />
+							<Skeleton tone="muted" class="h-3.5 w-24" />
+						</div>
+					</div>
+				{/each}
 			</div>
 		{:else if filteredEntries.length === 0}
 			<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>

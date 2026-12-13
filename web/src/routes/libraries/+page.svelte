@@ -36,6 +36,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
@@ -1177,36 +1178,36 @@
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
 	{:else if loadingList && !hasLoaded}
-		<div role="status" class="flex flex-col gap-5">
+		<div role="status" aria-busy="true" class="flex flex-col gap-5">
 			<span class="sr-only">Loading library sections…</span>
 			<div class="overflow-hidden rounded-xl border border-border bg-surface">
 				<div class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
 					{#each [0, 1, 2] as idx (idx)}
 						<div class="flex flex-col gap-2.5 px-4 py-3.5">
-							<div class="h-3.5 w-24 animate-pulse rounded bg-subtle"></div>
-							<div class="h-7 w-32 animate-pulse rounded bg-subtle"></div>
-							<div class="h-3.5 w-40 animate-pulse rounded bg-subtle"></div>
+							<Skeleton class="h-3.5 w-24" />
+							<Skeleton class="h-7 w-32" />
+							<Skeleton tone="muted" class="h-3.5 w-40" />
 						</div>
 					{/each}
 				</div>
 				<div class="flex flex-col gap-2 border-t border-border px-4 py-3">
-					<div class="h-3.5 w-28 animate-pulse rounded bg-subtle"></div>
-					<div class="h-2 w-full animate-pulse rounded-full bg-subtle"></div>
+					<Skeleton class="h-3.5 w-28" />
+					<Skeleton rounded="full" class="h-2 w-full" />
 				</div>
 			</div>
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4">
 				{#each [0, 1, 2] as idx (idx)}
 					<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
 						<div class="flex items-center gap-2.5">
-							<div class="h-8 w-8 animate-pulse rounded-lg bg-subtle"></div>
-							<div class="h-4 w-32 animate-pulse rounded bg-subtle"></div>
+							<Skeleton rounded="lg" class="h-8 w-8" />
+							<Skeleton class="h-4 w-32" />
 						</div>
 						<div class="flex items-baseline justify-between">
-							<div class="h-7 w-24 animate-pulse rounded bg-subtle"></div>
-							<div class="h-4 w-16 animate-pulse rounded bg-subtle"></div>
+							<Skeleton class="h-7 w-24" />
+							<Skeleton tone="muted" class="h-4 w-16" />
 						</div>
-						<div class="h-1 w-full animate-pulse rounded-full bg-subtle"></div>
-						<div class="h-3.5 w-40 animate-pulse rounded bg-subtle pt-1"></div>
+						<Skeleton rounded="full" class="h-1 w-full" />
+						<Skeleton tone="muted" class="mt-1 h-3.5 w-40" />
 					</div>
 				{/each}
 			</div>
@@ -1341,8 +1342,8 @@
 							</div>
 
 							{#if loadingHygiene && !hygiene}
-								<div class="h-7 w-28 animate-pulse rounded bg-subtle"></div>
-								<div class="mt-auto h-3.5 w-36 animate-pulse rounded bg-subtle pt-0.5"></div>
+								<Skeleton class="h-7 w-28" />
+								<Skeleton tone="muted" class="mt-auto h-3.5 w-36" />
 							{:else if hygiene && hygiene.totalStaleCount > 0}
 								<p class="font-mono leading-none tabular-nums">
 									<span class="text-2xl font-bold tracking-tight text-fg-primary sm:text-[1.625rem]">
@@ -1520,12 +1521,13 @@
 							{storageRoiError}
 						</div>
 					{:else if loadingStorageRoi && !storageRoi}
-						<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+							<span class="sr-only">Loading storage ROI…</span>
 							{#each [0, 1, 2] as idx (idx)}
 								<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
-									<div class="h-3.5 w-24 animate-pulse rounded bg-subtle"></div>
-									<div class="h-7 w-28 animate-pulse rounded bg-subtle"></div>
-									<div class="h-3.5 w-36 animate-pulse rounded bg-subtle"></div>
+									<Skeleton class="h-3.5 w-24" />
+									<Skeleton class="h-7 w-28" />
+									<Skeleton class="h-3.5 w-36" />
 								</div>
 							{/each}
 						</div>

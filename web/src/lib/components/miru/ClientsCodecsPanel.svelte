@@ -6,6 +6,7 @@
 		ClientStatsResponse
 	} from '$api/types';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
@@ -160,7 +161,38 @@
 
 {#snippet groupBody(group: SectionGroup)}
 	{#if loading && !clientStats}
-		<p class="py-6 text-center text-xs text-fg-muted">Loading breakdown…</p>
+		<div role="status" aria-busy="true" class="flex flex-col gap-3 py-1">
+			<span class="sr-only">Loading breakdown…</span>
+			{#if group.stacked}
+				<div class="flex flex-col gap-2.5">
+					<Skeleton class="h-3 w-24" />
+					<Skeleton rounded="full" class="h-2.5 w-full" />
+					<div class="flex flex-wrap gap-2">
+						<Skeleton tone="muted" rounded="full" class="h-4 w-20" />
+						<Skeleton tone="muted" rounded="full" class="h-4 w-16" />
+						<Skeleton tone="muted" rounded="full" class="h-4 w-14" />
+					</div>
+				</div>
+				<div class="flex flex-col gap-2.5 border-t border-border pt-3">
+					<Skeleton class="h-3 w-20" />
+					<Skeleton rounded="full" class="h-2.5 w-full" />
+					<div class="flex flex-wrap gap-2">
+						<Skeleton tone="muted" rounded="full" class="h-4 w-18" />
+						<Skeleton tone="muted" rounded="full" class="h-4 w-16" />
+					</div>
+				</div>
+			{:else}
+				{#each [78, 56, 38, 24] as barPct, idx (idx)}
+					<div class="flex flex-col gap-1.5">
+						<div class="flex items-center justify-between gap-2">
+							<Skeleton class="h-3.5 w-28" />
+							<Skeleton tone="muted" class="h-3.5 w-14" />
+						</div>
+						<Skeleton rounded="full" class="h-1.5" style={`width: ${barPct}%`} />
+					</div>
+				{/each}
+			{/if}
+		</div>
 	{:else if group.lists.every((list) => list.items.length === 0)}
 		<p class="rounded-lg bg-elevated/50 px-3 py-6 text-center text-xs text-fg-muted">
 			{group.emptyLabel}
@@ -258,7 +290,11 @@
 							<p class="mt-0.5 text-xs text-fg-muted">{activeGroup.subtitle}</p>
 						{/if}
 					</div>
-					<span class="font-mono text-xs text-fg-muted tabular-nums">{activeGroup.total}</span>
+					{#if loading && !clientStats}
+						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
+					{:else}
+						<span class="font-mono text-xs text-fg-muted tabular-nums">{activeGroup.total}</span>
+					{/if}
 				</div>
 
 				{@render groupBody(activeGroup)}
@@ -279,7 +315,11 @@
 							<p class="mt-0.5 text-xs text-fg-muted">{group.subtitle}</p>
 						{/if}
 					</div>
-					<span class="font-mono text-xs text-fg-muted tabular-nums">{group.total}</span>
+					{#if loading && !clientStats}
+						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
+					{:else}
+						<span class="font-mono text-xs text-fg-muted tabular-nums">{group.total}</span>
+					{/if}
 				</div>
 
 				{@render groupBody(group)}

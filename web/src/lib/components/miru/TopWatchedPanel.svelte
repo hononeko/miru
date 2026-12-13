@@ -2,6 +2,7 @@
 	import { untrack } from 'svelte';
 	import type { AnalyticsMetricPreference, StatsRange, TopMediaStatDto } from '$api/types';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn, formatCount, formatDurationSec, statBarScale } from '$lib/utils';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
@@ -110,7 +111,22 @@
 		aria-labelledby={`top-watched-tab-${activeTab}`}
 		class="flex flex-1 flex-col"
 	>
-		{#if visibleItems.length === 0}
+		{#if loading && visibleItems.length === 0}
+			<div role="status" aria-busy="true" class="flex flex-col gap-2">
+				<span class="sr-only">Loading stats…</span>
+				{#each [82, 68, 56, 44, 34] as barPct, idx (idx)}
+					<div class="flex items-center gap-3 rounded-lg bg-elevated px-3 py-2.5">
+						<Skeleton class="h-3.5 w-5 shrink-0" />
+						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+							<Skeleton class="h-3.5 w-3/4 max-w-44" />
+							<Skeleton class="h-3 w-20" />
+							<Skeleton rounded="full" class="mt-0.5 h-1" style={`width: ${barPct}%`} />
+						</div>
+						<Skeleton class="h-3.5 w-14 shrink-0" />
+					</div>
+				{/each}
+			</div>
+		{:else if visibleItems.length === 0}
 			<div
 				class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
 			>

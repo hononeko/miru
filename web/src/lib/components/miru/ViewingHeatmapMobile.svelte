@@ -11,6 +11,7 @@
 	} from '$api/types';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
@@ -295,9 +296,27 @@
 		</div>
 	</div>
 
-	{#if days.length === 0}
+	{#if loading && days.length === 0}
+		<div role="status" aria-busy="true" class="flex flex-col gap-1.5 py-1">
+			<span class="sr-only">Loading heatmap…</span>
+			{#each [0, 1, 2, 3, 4, 5, 6] as rowIdx (rowIdx)}
+				<div class="flex items-center gap-2">
+					<Skeleton class="h-5 w-14 shrink-0" />
+					<div class="grid flex-1 grid-cols-6 gap-1">
+						{#each [0, 1, 2, 3, 4, 5] as blockIdx (blockIdx)}
+							<Skeleton
+								tone={(rowIdx + blockIdx) % 3 === 0 ? 'default' : 'muted'}
+								rounded="sm"
+								class="h-6 w-full"
+							/>
+						{/each}
+					</div>
+				</div>
+			{/each}
+		</div>
+	{:else if days.length === 0}
 		<div class="flex h-36 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
-			{loading ? 'Loading heatmap…' : 'No plays in this range'}
+			No plays in this range
 		</div>
 	{:else}
 		{#if totalPages > 1}
@@ -506,7 +525,15 @@
 							</p>
 						{/if}
 					{:else}
-						<p class="py-4 text-center text-xs text-fg-muted">Loading plays…</p>
+						<div role="status" aria-busy="true" class="flex flex-col gap-2 py-2">
+							<span class="sr-only">Loading plays…</span>
+							{#each [0, 1, 2] as idx (idx)}
+								<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-3 py-2.5">
+									<Skeleton class="h-3.5 w-40" />
+									<Skeleton class="h-3.5 w-12" />
+								</div>
+							{/each}
+						</div>
 					{/if}
 
 					{#if cell.playCount > 0}

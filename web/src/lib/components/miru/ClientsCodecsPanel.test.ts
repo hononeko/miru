@@ -268,4 +268,20 @@ describe('ClientsCodecsPanel', () => {
 		expect(switchedPopover.textContent).toContain('Infuse');
 		expect(infuseRow.getAttribute('aria-expanded')).toBe('true');
 	});
+
+	it('renders breakdown skeletons with status semantics while loading', () => {
+		const { container } = render(ClientsCodecsPanel, {
+			props: {
+				clientStats: null,
+				loading: true
+			}
+		});
+
+		const statuses = screen.getAllByRole('status');
+		expect(statuses.length).toBeGreaterThan(0);
+		expect(statuses[0].getAttribute('aria-busy')).toBe('true');
+		expect(statuses[0].textContent).toContain('Loading breakdown…');
+		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+		expect(screen.queryByText('0')).toBeNull();
+	});
 });

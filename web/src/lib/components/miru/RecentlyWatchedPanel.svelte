@@ -4,6 +4,7 @@
 	import type { HistoryItemDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, sweepIn, sweepOut } from '$lib/motion';
 	import { serversStore } from '$stores/servers.svelte';
@@ -64,23 +65,23 @@
 			{/if}
 		</div>
 	{:else if items.length === 0 && loading}
-		<div role="status" class="grid grid-cols-1 gap-3 xl:grid-cols-2">
+		<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 xl:grid-cols-2">
 			<span class="sr-only">Loading recent plays…</span>
 			{#each [0, 1, 2, 3] as idx (idx)}
 				<div
 					aria-hidden="true"
 					class="flex items-center gap-3 rounded-xl border border-border bg-surface p-3"
 				>
-					<div class="h-[78px] w-[52px] shrink-0 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none sm:h-[84px] sm:w-14"></div>
+					<Skeleton rounded="lg" class="h-[78px] w-[52px] shrink-0 sm:h-[84px] sm:w-14" />
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="flex items-center justify-between gap-2">
-							<div class="h-4 w-2/5 animate-pulse rounded bg-elevated motion-reduce:animate-none"></div>
-							<div class="h-3.5 w-8 animate-pulse rounded bg-elevated motion-reduce:animate-none"></div>
+							<Skeleton class="h-4 w-2/5" />
+							<Skeleton tone="muted" class="h-3.5 w-8" />
 						</div>
-						<div class="h-3 w-3/5 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none"></div>
+						<Skeleton tone="muted" class="h-3 w-3/5" />
 						<div class="flex items-center justify-between gap-2 pt-1">
-							<div class="h-5 w-20 animate-pulse rounded-full bg-elevated motion-reduce:animate-none"></div>
-							<div class="h-3 w-28 animate-pulse rounded bg-elevated/80 motion-reduce:animate-none"></div>
+							<Skeleton rounded="full" class="h-5 w-20" />
+							<Skeleton tone="muted" class="h-3 w-28" />
 						</div>
 					</div>
 				</div>

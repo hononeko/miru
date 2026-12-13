@@ -1,4 +1,7 @@
 <script lang="ts">
+	import Film from '@lucide/svelte/icons/film';
+	import Music from '@lucide/svelte/icons/music';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import {
 		ARTWORK_WIDTH_BUCKETS,
 		BACKDROP_SRCSET_BUCKETS,
@@ -51,6 +54,7 @@
 
 	let failedSrc = $state<string | null>(null);
 	let loadedSrc = $state<string | null>(null);
+	let skipFadeSrc = $state<string | null>(null);
 
 	// Security guard: only allow same-origin Miru artwork/avatar proxy URLs
 	const resolvedSrc = $derived(
@@ -93,8 +97,17 @@
 	const intrinsic = $derived(resolveIntrinsicDimensions({ variant, aspect, width, height }));
 	const resolvedFetchPriority = $derived(fetchpriority ?? (eager ? 'high' : undefined));
 
+	const isCompactPoster = $derived(intrinsic.width < 44);
+	const posterPlaceholderIconClass = $derived(
+		intrinsic.width >= 120 ? 'h-7 w-7' : intrinsic.width >= 68 ? 'h-5 w-5' : 'h-4 w-4'
+	);
+
+	const initiallyCached = $derived(safeSrc !== null && isCachedImageUrl(safeSrc));
+	const shouldTransitionOpacity = $derived(
+		safeSrc !== null && !initiallyCached && skipFadeSrc !== safeSrc
+	);
 	const isLoaded = $derived(
-		safeSrc !== null && (loadedSrc === safeSrc || isCachedImageUrl(safeSrc))
+		safeSrc !== null && (loadedSrc === safeSrc || initiallyCached)
 	);
 
 	function extractSafeApiPath(raw: string | undefined): string | null {
@@ -130,7 +143,26 @@
 		return img.naturalWidth === 1 && img.naturalHeight === 1;
 	}
 
-	function syncCompleteAvatar(node: HTMLImageElement, target: string | null) {
+	function handleImageLoad(img: HTMLImageElement) {
+		if (!safeSrc) return;
+		if (isDegenerateImage(img)) {
+			evictImageLoaded(safeSrc, img);
+			failedSrc = safeSrc;
+			if (loadedSrc === safeSrc) loadedSrc = null;
+			return;
+		}
+		markImageLoaded(safeSrc, img);
+		loadedSrc = safeSrc;
+	}
+
+	function handleImageError(img: HTMLImageElement) {
+		if (!safeSrc) return;
+		evictImageLoaded(safeSrc, img);
+		failedSrc = safeSrc;
+		if (loadedSrc === safeSrc) loadedSrc = null;
+	}
+
+	function syncCompleteImage(node: HTMLImageElement, target: string | null) {
 		const check = (url: string | null) => {
 			if (!url) return;
 			if (node.complete && node.naturalWidth > 0) {
@@ -140,6 +172,7 @@
 					if (loadedSrc === url) loadedSrc = null;
 				} else {
 					markImageLoaded(url, node);
+					skipFadeSrc = url;
 					loadedSrc = url;
 				}
 			}
@@ -166,7 +199,7 @@
 		{/if}
 		{#if safeSrc}
 			<img
-				use:syncCompleteAvatar={safeSrc}
+				use:syncCompleteImage={safeSrc}
 				src={safeSrc}
 				{alt}
 				width={intrinsic.width}
@@ -174,51 +207,59 @@
 				loading={eager ? 'eager' : 'lazy'}
 				fetchpriority={resolvedFetchPriority}
 				decoding="async"
-				onload={(e) => {
-					const el = e.currentTarget as HTMLImageElement;
-					if (isDegenerateImage(el)) {
-						if (safeSrc) evictImageLoaded(safeSrc, el);
-						if (safeSrc) failedSrc = safeSrc;
-						if (loadedSrc === safeSrc) loadedSrc = null;
-						return;
-					}
-					if (safeSrc) markImageLoaded(safeSrc, el);
-					loadedSrc = safeSrc;
-				}}
-				onerror={(e) => {
-					const el = e.currentTarget as HTMLImageElement;
-					if (safeSrc) evictImageLoaded(safeSrc, el);
-					if (safeSrc) failedSrc = safeSrc;
-					if (loadedSrc === safeSrc) loadedSrc = null;
-				}}
+				onload={(e) => handleImageLoad(e.currentTarget as HTMLImageElement)}
+				onerror={(e) => handleImageError(e.currentTarget as HTMLImageElement)}
 				class={cn(
 					'absolute inset-0 h-full w-full object-cover text-transparent',
-					!isCachedImageUrl(safeSrc) && 'transition-opacity duration-150',
+					shouldTransitionOpacity && 'transition-opacity duration-150 motion-reduce:transition-none',
 					isLoaded ? 'bg-surface opacity-100' : 'opacity-0'
 				)}
 			/>
 		{/if}
 	</span>
 {:else if safeSrc}
-	<img
-		src={safeSrc}
-		srcset={resolvedSrcSet}
-		sizes={resolvedSizes}
-		{alt}
-		width={intrinsic.width}
-		height={intrinsic.height}
-		loading={eager ? 'eager' : 'lazy'}
-		fetchpriority={resolvedFetchPriority}
-		decoding="async"
-		onload={(e) => {
-			if (safeSrc) markImageLoaded(safeSrc, e.currentTarget as HTMLImageElement);
-		}}
-		onerror={(e) => {
-			if (safeSrc) evictImageLoaded(safeSrc, e.currentTarget as HTMLImageElement);
-			if (safeSrc) failedSrc = safeSrc;
-		}}
-		class={cn('shrink-0 rounded-lg border border-border-strong bg-elevated object-cover', className)}
-	/>
+	<span
+		class={cn(
+			'relative flex shrink-0 items-center justify-center overflow-hidden rounded-lg border border-border-strong bg-elevated',
+			className
+		)}
+	>
+		{#if !isLoaded}
+			<Skeleton
+				inline
+				rounded="none"
+				data-poster-placeholder=""
+				class="pointer-events-none absolute inset-0 flex h-full w-full items-center justify-center"
+			>
+				{#if !isCompactPoster}
+					{#if aspect === 'square'}
+						<Music class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
+					{:else}
+						<Film class={cn('text-fg-muted/50', posterPlaceholderIconClass)} aria-hidden="true" />
+					{/if}
+				{/if}
+			</Skeleton>
+		{/if}
+		<img
+			use:syncCompleteImage={safeSrc}
+			src={safeSrc}
+			srcset={resolvedSrcSet}
+			sizes={resolvedSizes}
+			{alt}
+			width={intrinsic.width}
+			height={intrinsic.height}
+			loading={eager ? 'eager' : 'lazy'}
+			fetchpriority={resolvedFetchPriority}
+			decoding="async"
+			onload={(e) => handleImageLoad(e.currentTarget as HTMLImageElement)}
+			onerror={(e) => handleImageError(e.currentTarget as HTMLImageElement)}
+			class={cn(
+				'h-full w-full object-cover text-transparent',
+				shouldTransitionOpacity && 'transition-opacity duration-150 motion-reduce:transition-none',
+				isLoaded ? 'opacity-100' : 'opacity-0'
+			)}
+		/>
+	</span>
 {:else}
 	<div
 		aria-label={alt}

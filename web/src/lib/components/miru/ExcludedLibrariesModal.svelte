@@ -18,6 +18,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { cn, formatBytes, formatCount, pluralize } from '$lib/utils';
 
@@ -326,18 +327,18 @@
 	{/snippet}
 
 	{#if loading}
-		<div role="status" class="flex flex-col divide-y divide-border">
+		<div role="status" aria-busy="true" class="flex flex-col divide-y divide-border">
 			<span class="sr-only">Loading server libraries…</span>
 			{#each [0, 1, 2, 3] as idx (idx)}
 				<div class="flex items-center justify-between gap-3 py-3">
 					<div class="flex items-center gap-2.5">
-						<div class="h-8 w-8 animate-pulse rounded-lg bg-subtle"></div>
+						<Skeleton rounded="lg" class="h-8 w-8" />
 						<div class="flex flex-col gap-1.5">
-							<div class="h-3.5 w-32 animate-pulse rounded bg-subtle"></div>
-							<div class="h-3 w-24 animate-pulse rounded bg-subtle"></div>
+							<Skeleton class="h-3.5 w-32" />
+							<Skeleton tone="muted" class="h-3 w-24" />
 						</div>
 					</div>
-					<div class="h-5 w-9 animate-pulse rounded-full bg-subtle"></div>
+					<Skeleton rounded="full" class="h-5 w-9" />
 				</div>
 			{/each}
 		</div>

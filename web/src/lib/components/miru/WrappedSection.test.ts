@@ -397,4 +397,20 @@ describe('WrappedSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
 		expect(screen.getByText('Modal Soul · 2 listeners · 21m · 7 plays')).toBeTruthy();
 	});
+
+	it('renders summary card skeletons with status semantics while loading', () => {
+		const { container } = render(WrappedSection, {
+			wrapped: null,
+			year: 2026,
+			years: [2026, 2025],
+			loading: true,
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays'
+		});
+
+		const status = screen.getByRole('status');
+		expect(status.getAttribute('aria-busy')).toBe('true');
+		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+	});
 });

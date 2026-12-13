@@ -157,6 +157,9 @@ data class AdminServerLibraryDto(
     val synced: Boolean,
     val excluded: Boolean,
     val activeStreamCount: Int = 0,
+    val bundleId: String? = null,
+    val bundleName: String? = null,
+    val bundleActiveMemberCount: Int? = null,
 )
 
 @Serializable
@@ -312,6 +315,9 @@ fun AdminServerLibraryEntry.toDto(): AdminServerLibraryDto =
         synced = synced,
         excluded = excluded,
         activeStreamCount = activeStreamCount,
+        bundleId = bundleId,
+        bundleName = bundleName,
+        bundleActiveMemberCount = bundleActiveMemberCount,
     )
 
 fun AdminServerLibrariesResult.toResponse(): AdminServerLibrariesResponse =

@@ -182,6 +182,15 @@ class SqliteRepositoryTest :
             }
         }
 
+        test("V62 creates library_bundles and library_bundle_members with unique member PK and cascade delete from V61") {
+            val dir = Files.createTempDirectory("miru-sqlite-library-bundles-upgrade-")
+            try {
+                assertLibraryBundlesUpgradeFromV61(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString()))
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
         test("plans unscoped stats, library access checks and stale media plays on the query indexes") {
             val db = requireHandle()
 
@@ -477,6 +486,7 @@ class SqliteRepositoryTest :
 
         include(repositoryContractSpec { requireHandle() })
         include(libraryExclusionContractSpec { requireHandle() })
+        include(libraryBundleContractSpec { requireHandle() })
         include(referenceSnapshotContractSpec { requireHandle() })
         include(statsCacheContractSpec { requireHandle() })
         include(analyticsPushdownParitySpec { requireHandle() })

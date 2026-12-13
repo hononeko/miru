@@ -15,6 +15,7 @@ import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
+import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingUserPreferencesRepository
@@ -23,6 +24,7 @@ import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
@@ -33,6 +35,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.HistoryDimensionStore
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
@@ -60,6 +63,7 @@ internal class PersistenceRuntime(
     val analyticsQueryRepository: AnalyticsQueryRepository,
     val libraryRepository: LibraryRepository,
     val libraryExclusionRepository: LibraryExclusionRepository,
+    val libraryBundleRepository: LibraryBundleRepository,
     val accountRepository: AuthAccountRepository,
     val sessionRepository: ExposedAuthSessionRepository,
     val apiKeyRepository: ApiKeyRepository,
@@ -72,6 +76,7 @@ internal class PersistenceRuntime(
     val identityCache: MediaUserIdentityCache,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
+    private val cachingLibraryBundleRepository: CachingLibraryBundleRepository,
     private val cachingAccountLinksRepository: CachingAuthAccountLinksRepository,
     private val cachingUserPreferencesRepository: CachingUserPreferencesRepository,
 ) : RuntimeBundle,
@@ -113,6 +118,7 @@ internal class PersistenceRuntime(
         identityCache.invalidate()
         exposedLibraryRepository.invalidateDeepSyncCache()
         cachingLibraryExclusionRepository.invalidateCache()
+        cachingLibraryBundleRepository.invalidateCache()
         cachingAccountLinksRepository.invalidateCache()
         cachingUserPreferencesRepository.invalidateCache()
     }
@@ -139,6 +145,12 @@ internal fun createPersistenceRuntime(
             isCacheActive = isLeader,
         )
     val libraryExclusionRepository = cachingLibraryExclusionRepository.invalidatingStats(statsCache)
+    val cachingLibraryBundleRepository =
+        CachingLibraryBundleRepository(
+            delegate = ExposedLibraryBundleRepository(databaseHandle),
+            isCacheActive = isLeader,
+        )
+    val libraryBundleRepository = cachingLibraryBundleRepository.invalidatingStats(statsCache)
     val cachingAccountLinksRepository =
         CachingAuthAccountLinksRepository(
             delegate = ExposedAuthAccountRepository(databaseHandle),
@@ -154,6 +166,7 @@ internal fun createPersistenceRuntime(
                         personalHighlightsSnapshotRepository.deleteAll()
                         exposedLibraryRepository.invalidateDeepSyncCache()
                         cachingLibraryExclusionRepository.invalidateCache()
+                        cachingLibraryBundleRepository.invalidateCache()
                         cachingAccountLinksRepository.invalidateCache()
                     },
                     onMutated = { identityCache.invalidate() },
@@ -202,6 +215,7 @@ internal fun createPersistenceRuntime(
         analyticsQueryRepository = analyticsQueryRepository,
         libraryRepository = libraryRepository,
         libraryExclusionRepository = libraryExclusionRepository,
+        libraryBundleRepository = libraryBundleRepository,
         accountRepository = accountRepository,
         sessionRepository = sessionRepository,
         apiKeyRepository = apiKeyRepository,
@@ -214,6 +228,7 @@ internal fun createPersistenceRuntime(
         identityCache = identityCache,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,
+        cachingLibraryBundleRepository = cachingLibraryBundleRepository,
         cachingAccountLinksRepository = cachingAccountLinksRepository,
         cachingUserPreferencesRepository = cachingUserPreferencesRepository,
     )

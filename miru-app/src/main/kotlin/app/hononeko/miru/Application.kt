@@ -58,6 +58,7 @@ import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
 import app.hononeko.miru.http.installSecurityHeaders
 import app.hononeko.miru.http.jellyfinQuickConnectRoutes
+import app.hononeko.miru.http.libraryBundleRoutes
 import app.hononeko.miru.http.libraryRoutes
 import app.hononeko.miru.http.mediaDetailsRoutes
 import app.hononeko.miru.http.metricsRoutes
@@ -89,12 +90,14 @@ import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
@@ -103,6 +106,7 @@ import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRep
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.HistoryReadRepository
+import app.hononeko.miru.persistence.repository.LibraryBundleRepository
 import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
@@ -130,6 +134,7 @@ import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runStatsRollupMaintenance
 import app.hononeko.miru.service.JellyfinQuickConnectService
+import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
@@ -251,6 +256,7 @@ internal data class CoreServiceWiring(
     val streamControlService: StreamControlService,
     val libraryQueryService: LibraryQueryService,
     val libraryExclusionService: LibraryExclusionService,
+    val libraryBundleService: LibraryBundleService,
     val webhookBundle: WebhookServicesBundle,
     val mediaDetailsService: MediaDetailsService,
     val tautulliCompatService: TautulliCompatService,
@@ -583,6 +589,7 @@ internal fun buildMainServer(
             mediaServerManagementService = mediaServerManagementService,
             mediaServerOnboardingService = wiring.mediaServerOnboardingService,
             libraryExclusionService = wiring.libraryExclusionService,
+            libraryBundleService = wiring.libraryBundleService,
             syncServerUsers = { serverId -> wiring.mediaServerRegistry.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = wiring.webhookBundle.rail,
@@ -622,6 +629,13 @@ internal fun createCoreServiceWiring(
     libraryExclusionRepository: LibraryExclusionRepository =
         CachingLibraryExclusionRepository(
             delegate = ExposedLibraryExclusionRepository(databaseHandle),
+            isCacheActive = isCacheActive,
+        ).let { repo ->
+            if (statsCache != null) repo.invalidatingStats(statsCache) else repo
+        },
+    libraryBundleRepository: LibraryBundleRepository =
+        CachingLibraryBundleRepository(
+            delegate = ExposedLibraryBundleRepository(databaseHandle),
             isCacheActive = isCacheActive,
         ).let { repo ->
             if (statsCache != null) repo.invalidatingStats(statsCache) else repo
@@ -745,6 +759,7 @@ internal fun createCoreServiceWiring(
             libraryRepository = libraryRepository,
             mediaServerRepository = mediaServerRepository,
             statsCache = statsCache,
+            libraryBundleRepository = libraryBundleRepository,
         )
     val libraryExclusionService =
         LibraryExclusionService(
@@ -752,7 +767,15 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             libraryRepository = libraryRepository,
             libraryExclusionRepository = libraryExclusionRepository,
+            libraryBundleRepository = libraryBundleRepository,
             onExclusionsChanged = { sectionAccessChecker.invalidateCache() },
+        )
+    val libraryBundleService =
+        LibraryBundleService(
+            libraryBundleRepository = libraryBundleRepository,
+            libraryRepository = libraryRepository,
+            libraryExclusionRepository = libraryExclusionRepository,
+            mediaServerRepository = mediaServerRepository,
         )
     val mediaDetailsService =
         createMediaDetailsService(
@@ -832,6 +855,7 @@ internal fun createCoreServiceWiring(
         streamControlService = streamControlService,
         libraryQueryService = libraryQueryService,
         libraryExclusionService = libraryExclusionService,
+        libraryBundleService = libraryBundleService,
         webhookBundle = webhookBundle,
         mediaDetailsService = mediaDetailsService,
         tautulliCompatService = tautulliCompatService,
@@ -1569,6 +1593,7 @@ fun Application.miruModule(
     mediaServerManagementService: MediaServerManagementService? = null,
     mediaServerOnboardingService: MediaServerOnboardingService? = null,
     libraryExclusionService: LibraryExclusionService? = null,
+    libraryBundleService: LibraryBundleService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)? = null,
     tautulliMaxUploadBytes: Long = MAX_TAUTULLI_UPLOAD_BYTES,
     tautulliTempDir: Path? = null,
@@ -1681,6 +1706,7 @@ fun Application.miruModule(
                 mediaServerManagementService = mediaServerManagementService,
                 mediaServerOnboardingService = mediaServerOnboardingService,
                 libraryExclusionService = libraryExclusionService,
+                libraryBundleService = libraryBundleService,
                 syncServerUsers = syncServerUsers,
                 tautulliMaxUploadBytes = tautulliMaxUploadBytes,
                 tautulliTempDir = tautulliTempDir,
@@ -1724,6 +1750,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     mediaServerManagementService: MediaServerManagementService?,
     mediaServerOnboardingService: MediaServerOnboardingService?,
     libraryExclusionService: LibraryExclusionService? = null,
+    libraryBundleService: LibraryBundleService? = null,
     syncServerUsers: (suspend (serverId: String) -> Unit)?,
     tautulliMaxUploadBytes: Long,
     tautulliTempDir: Path?,
@@ -1796,6 +1823,12 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
         libraryRoutes(
             libraryQueryService = libraryQueryService,
             librarySyncTrigger = librarySyncTrigger,
+            leadershipState = leadershipState,
+        )
+    }
+    if (libraryBundleService != null) {
+        libraryBundleRoutes(
+            libraryBundleService = libraryBundleService,
             leadershipState = leadershipState,
         )
     }

@@ -4,6 +4,7 @@ import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.ExcludedLibraryRecord
+import app.hononeko.miru.persistence.model.LibraryBundleMemberRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
 import app.hononeko.miru.persistence.model.MediaItemCacheRecord
@@ -23,6 +24,7 @@ import app.hononeko.miru.persistence.table.ActiveSessionsTable
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
+import app.hononeko.miru.persistence.table.LibraryBundleMembersTable
 import app.hononeko.miru.persistence.table.LibrarySectionsTable
 import app.hononeko.miru.persistence.table.LibrarySnapshotsTable
 import app.hononeko.miru.persistence.table.MediaItemsCacheTable
@@ -433,3 +435,11 @@ internal fun ResultRow.toUserLibraryAccessRecord(): UserLibraryAccessRecord {
         updatedAtMs = this[UserLibraryAccessTable.updatedAtMs],
     )
 }
+
+internal fun ResultRow.toLibraryBundleMemberRecord(): LibraryBundleMemberRecord =
+    LibraryBundleMemberRecord(
+        bundleId = this[LibraryBundleMembersTable.bundleId],
+        serverId = this[LibraryBundleMembersTable.serverId],
+        sectionKey = this[LibraryBundleMembersTable.sectionKey],
+        createdAtMs = this[LibraryBundleMembersTable.createdAtMs],
+    )

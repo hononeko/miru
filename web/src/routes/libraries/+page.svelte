@@ -16,10 +16,16 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Tv from '@lucide/svelte/icons/tv';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
+		BundleHygieneSummaryResponse,
+		LibraryBundleSuggestionDto,
+		LibraryBundleSummaryResponse,
 		LibraryHygieneSummaryResponse,
+		LibraryListResponse,
 		LibrarySectionResponse,
 		LibraryStorageRoiResponse,
 		RecentMediaItemResponse,
@@ -55,8 +61,9 @@
 		formatStorageRoiWindowLabel,
 		formatWatchHoursPerTiB,
 		INITIAL_STORAGE_ROI_SORT_DIR,
-		sortStorageRoiSections,
+		sortStorageRoiRows,
 		STORAGE_ROI_RANGE_OPTIONS,
+		type StorageRoiRowItem,
 		type StorageRoiSortDirection,
 		type StorageRoiSortField
 	} from '$lib/storageRoi';
@@ -74,11 +81,17 @@
 	} from '$lib/utils';
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
+	type LibraryViewMode = 'unified' | 'by-server';
 
 	const SORT_OPTIONS: ReadonlyArray<SegmentOption<LibrarySortMode>> = [
 		{ value: 'size', label: 'Largest' },
 		{ value: 'items', label: 'Most items' },
 		{ value: 'name', label: 'A–Z' }
+	];
+
+	const VIEW_MODE_OPTIONS: ReadonlyArray<SegmentOption<LibraryViewMode>> = [
+		{ value: 'unified', label: 'Unified' },
+		{ value: 'by-server', label: 'By server' }
 	];
 
 	const STORAGE_PALETTE = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4', 'bg-fg-muted'] as const;
@@ -88,6 +101,9 @@
 	let selectedServerId = $state<string | null>(null);
 	let hideZeroSize = $state(true);
 	let sortBy = $state<LibrarySortMode>('size');
+	let viewMode = $state<LibraryViewMode>('unified');
+	let viewAnnouncement = $state('');
+	let dismissOverlapPrompt = $state(false);
 	let roiRange = $state<StorageRoiRange>('90d');
 	let roiSortField = $state<StorageRoiSortField>('size');
 	let roiSortDir = $state<StorageRoiSortDirection>('desc');
@@ -98,7 +114,7 @@
 	let syncNotice = $state<string | null>(null);
 	let syncError = $state<string | null>(null);
 
-	const librariesQuery = createMiruQuery<LibrarySectionResponse[]>(() => {
+	const librariesQuery = createMiruQuery<LibraryListResponse>(() => {
 		const sid = selectedServerId;
 		return {
 			key: queryKeys.libraries(sid),
@@ -112,14 +128,39 @@
 						signal
 					})
 					.then(unwrap)
-					.then((res) => res.libraries)
 		};
 	});
 
+	const rawBundles = $derived(librariesQuery.data?.bundles ?? []);
+	const hasActiveBundles = $derived(selectedServerId === null && rawBundles.length > 0);
+	const isUnifiedBundled = $derived(hasActiveBundles && viewMode === 'unified');
+	const requestBundledParam = $derived(hasActiveBundles && viewMode === 'by-server' ? false : undefined);
+
+	const suggestionsQuery = createMiruQuery<LibraryBundleSuggestionDto[]>(() => ({
+		key: queryKeys.adminLibraryBundleSuggestions(),
+		enabled:
+			authStore.isAdmin &&
+			!authStore.isUnlinkedUser &&
+			selectedServerId === null &&
+			serversStore.libraryServers.length >= 2 &&
+			rawBundles.length === 0 &&
+			!dismissOverlapPrompt,
+		keepPreviousData: false,
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/library-bundles/suggestions', { signal })
+				.then(unwrap)
+				.then((res) => res?.suggestions ?? [])
+				.catch(() => [])
+	}));
+
+	const overlapSuggestions = $derived(suggestionsQuery.data ?? []);
+
 	const recentQuery = createMiruQuery<RecentMediaItemResponse[]>(() => {
 		const sid = selectedServerId;
+		const bundled = requestBundledParam;
 		return {
-			key: queryKeys.librariesRecent(sid),
+			key: queryKeys.librariesRecent(sid, bundled !== false),
 			enabled: !authStore.isUnlinkedUser,
 			keepPreviousData: true,
 			fetcher: (signal) =>
@@ -128,7 +169,8 @@
 						params: {
 							query: {
 								limit: RECENT_LIMIT,
-								...(sid ? { serverId: sid } : {})
+								...(sid ? { serverId: sid } : {}),
+								...(bundled === false ? { bundled: false } : {})
 							}
 						},
 						signal
@@ -140,8 +182,9 @@
 
 	const hygieneQuery = createMiruQuery<LibraryHygieneSummaryResponse>(() => {
 		const sid = selectedServerId;
+		const bundled = requestBundledParam;
 		return {
-			key: queryKeys.librariesHygiene(sid),
+			key: queryKeys.librariesHygiene(sid, bundled !== false),
 			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
 			keepPreviousData: false,
 			clearOnError: true,
@@ -150,7 +193,8 @@
 					.GET('/api/v1/libraries/hygiene', {
 						params: {
 							query: {
-								...(sid ? { serverId: sid } : {})
+								...(sid ? { serverId: sid } : {}),
+								...(bundled === false ? { bundled: false } : {})
 							}
 						},
 						signal
@@ -162,8 +206,9 @@
 	const storageRoiQuery = createMiruQuery<LibraryStorageRoiResponse>(() => {
 		const sid = selectedServerId;
 		const range = roiRange;
+		const bundled = requestBundledParam;
 		return {
-			key: queryKeys.librariesStorageRoi(range, sid),
+			key: queryKeys.librariesStorageRoi(range, sid, bundled !== false),
 			enabled: authStore.isAdmin && !authStore.isUnlinkedUser,
 			keepPreviousData: true,
 			fallbackError: 'Failed to load storage ROI report',
@@ -173,7 +218,8 @@
 						params: {
 							query: {
 								range,
-								...(sid ? { serverId: sid } : {})
+								...(sid ? { serverId: sid } : {}),
+								...(bundled === false ? { bundled: false } : {})
 							}
 						},
 						signal
@@ -182,15 +228,36 @@
 		};
 	});
 
-	const libraries = $derived(librariesQuery.data ?? []);
-	const zeroSizeLibraries = $derived(libraries.filter((l) => l.totalSizeBytes <= 0));
-	const zeroSizeLibraryCount = $derived(zeroSizeLibraries.length);
+	const libraries = $derived(librariesQuery.data?.libraries ?? []);
+	const bundledMemberKeys = $derived.by(() => {
+		const keys = new Set<string>();
+		if (!isUnifiedBundled) return keys;
+		for (const bundle of rawBundles) {
+			for (const member of bundle.members) {
+				keys.add(`${member.serverId}:${member.sectionKey}`);
+			}
+		}
+		return keys;
+	});
+	const visibleBundles = $derived.by(() => {
+		if (!isUnifiedBundled) return [] as LibraryBundleSummaryResponse[];
+		return hideZeroSize ? rawBundles.filter((b) => b.totalSizeBytes > 0) : rawBundles;
+	});
+	const zeroSizeBundlesCount = $derived(
+		isUnifiedBundled ? rawBundles.filter((b) => b.totalSizeBytes <= 0).length : 0
+	);
+	const standaloneLibraries = $derived(
+		isUnifiedBundled ? libraries.filter((l) => !bundledMemberKeys.has(libraryKey(l))) : libraries
+	);
+	const zeroSizeLibraries = $derived(standaloneLibraries.filter((l) => l.totalSizeBytes <= 0));
+	const zeroSizeLibraryCount = $derived(zeroSizeLibraries.length + zeroSizeBundlesCount);
 	const hiddenZeroSizeKeys = $derived.by(() =>
 		hideZeroSize ? new Set(zeroSizeLibraries.map(libraryKey)) : new Set<string>()
 	);
 	const visibleLibraries = $derived(
-		hideZeroSize ? libraries.filter((l) => l.totalSizeBytes > 0) : libraries
+		hideZeroSize ? standaloneLibraries.filter((l) => l.totalSizeBytes > 0) : standaloneLibraries
 	);
+	const visibleCatalogUnitCount = $derived(visibleBundles.length + visibleLibraries.length);
 	const hiddenZeroSizeCount = $derived(hideZeroSize ? zeroSizeLibraryCount : 0);
 	const recentItems = $derived(recentQuery.data ?? []);
 	const rawHygiene = $derived(authStore.isAdmin ? hygieneQuery.data : null);
@@ -199,13 +266,23 @@
 		const sections = rawHygiene.sections.filter(
 			(sec) => sec.totalSizeBytes > 0 && !hiddenZeroSizeKeys.has(libraryKey(sec))
 		);
-		if (sections.length === rawHygiene.sections.length) return rawHygiene;
+		const bundles = (rawHygiene.bundles ?? []).filter((b) => b.totalSizeBytes > 0);
+		if (sections.length === rawHygiene.sections.length && bundles.length === (rawHygiene.bundles ?? []).length) {
+			return rawHygiene;
+		}
 		return {
 			...rawHygiene,
 			sections,
-			totalStaleCount: sections.reduce((sum, sec) => sum + sec.staleCount, 0),
-			totalReclaimableBytes: sections.reduce((sum, sec) => sum + sec.reclaimableBytes, 0),
-			neverPlayedCount: sections.reduce((sum, sec) => sum + sec.neverPlayedCount, 0)
+			bundles,
+			totalStaleCount:
+				sections.reduce((sum, sec) => sum + sec.staleCount, 0) +
+				bundles.reduce((sum, b) => sum + b.staleCount, 0),
+			totalReclaimableBytes:
+				sections.reduce((sum, sec) => sum + sec.reclaimableBytes, 0) +
+				bundles.reduce((sum, b) => sum + b.reclaimableBytes, 0),
+			neverPlayedCount:
+				sections.reduce((sum, sec) => sum + sec.neverPlayedCount, 0) +
+				bundles.reduce((sum, b) => sum + b.neverPlayedCount, 0)
 		};
 	});
 	const rawStorageRoi = $derived(authStore.isAdmin ? storageRoiQuery.data : null);
@@ -216,8 +293,10 @@
 	const loadingHygiene = $derived(authStore.isAdmin && hygieneQuery.loading);
 	const loadingStorageRoi = $derived(authStore.isAdmin && storageRoiQuery.fetching);
 	const storageRoiError = $derived(authStore.isAdmin ? storageRoiQuery.error : null);
-	const sortedRoiSections = $derived.by(() =>
-		storageRoi ? sortStorageRoiSections(storageRoi.sections, roiSortField, roiSortDir) : []
+	const sortedRoiRows = $derived.by<StorageRoiRowItem[]>(() =>
+		storageRoi
+			? sortStorageRoiRows(storageRoi.sections, storageRoi.bundles ?? [], roiSortField, roiSortDir)
+			: []
 	);
 	const overviewActivitySlices = $derived(storageRoi ? buildStorageActivitySlices(storageRoi) : []);
 	const ROI_COLUMNS: ReadonlyArray<{
@@ -251,6 +330,21 @@
 		const seg = dk.slice('libraries:'.length);
 		return seg === 'all' ? null : seg;
 	});
+
+	function bundleHref(bundleId: string, tab?: 'hygiene'): string {
+		const base = `/libraries/bundles/${encodeURIComponent(bundleId)}`;
+		return tab === 'hygiene' ? `${base}?tab=hygiene` : base;
+	}
+
+	function handleViewModeChange(next: LibraryViewMode) {
+		if (next === viewMode) return;
+		animateGrouping = true;
+		viewMode = next;
+		viewAnnouncement =
+			next === 'unified'
+				? `Switched to Unified view, deduplicated across ${formatCount(rawBundles.length, 'bundle', 'bundles')}.`
+				: 'Switched to By server view showing raw per-server totals.';
+	}
 
 	function libraryKey(lib: Pick<LibrarySectionResponse, 'serverId' | 'sectionKey'>): string {
 		return `${lib.serverId}:${lib.sectionKey}`;
@@ -354,13 +448,35 @@
 		}
 	});
 
-	const totalBytes = $derived(visibleLibraries.reduce((sum, l) => sum + l.totalSizeBytes, 0));
-	const totalDurationSec = $derived(
-		Math.floor(visibleLibraries.reduce((sum, l) => sum + l.totalDurationMs, 0) / 1000)
+	const totalBytes = $derived(
+		visibleBundles.reduce((sum, b) => sum + b.totalSizeBytes, 0) +
+			visibleLibraries.reduce((sum, l) => sum + l.totalSizeBytes, 0)
 	);
-	const distinctServerCount = $derived(new Set(visibleLibraries.map((l) => l.serverId)).size);
-	const canGroupByServer = $derived(!selectedServerId && distinctServerCount > 1);
-	const effectiveGroupByServer = $derived(canGroupByServer && groupByServer);
+	const totalDurationSec = $derived(
+		Math.floor(
+			(visibleBundles.reduce((sum, b) => sum + b.totalDurationMs, 0) +
+				visibleLibraries.reduce((sum, l) => sum + l.totalDurationMs, 0)) /
+				1000
+		)
+	);
+	const unsyncedBundleMembersTotal = $derived(
+		visibleBundles.reduce((sum, b) => sum + (b.unsyncedMemberCount ?? 0), 0)
+	);
+	const unmatchedBundleItemsTotal = $derived(
+		visibleBundles.reduce((sum, b) => sum + (b.unmatchedItemCount ?? 0), 0)
+	);
+	const distinctServerCount = $derived.by(() => {
+		const ids = new Set<string>();
+		for (const lib of visibleLibraries) ids.add(lib.serverId);
+		for (const bundle of visibleBundles) {
+			for (const member of bundle.members) ids.add(member.serverId);
+		}
+		return ids.size;
+	});
+	const canGroupByServer = $derived(!selectedServerId && !hasActiveBundles && distinctServerCount > 1);
+	const effectiveGroupByServer = $derived(
+		hasActiveBundles ? viewMode === 'by-server' : canGroupByServer && groupByServer
+	);
 
 	const latestSync = $derived.by(() => {
 		const times = libraries.map((l) => l.lastSyncedAtMs ?? 0).filter((t) => t > 0);
@@ -378,7 +494,13 @@
 		let tracks = 0;
 		let photos = 0;
 		let other = 0;
-		for (const lib of visibleLibraries) {
+		const itemsForCatalog: Array<{
+			sectionType: string;
+			itemCount: number;
+			childCount: number;
+			leafCount: number;
+		}> = [...visibleBundles, ...visibleLibraries];
+		for (const lib of itemsForCatalog) {
 			switch (lib.sectionType.toLowerCase()) {
 				case 'movie':
 					movies += lib.itemCount;
@@ -423,10 +545,42 @@
 		return map;
 	});
 
-	const topHygieneSection = $derived(hygiene?.sections[0] ?? null);
+	const hygieneByBundleId = $derived.by(() => {
+		const map = new Map<string, BundleHygieneSummaryResponse>();
+		if (!hygiene) return map;
+		for (const bundle of hygiene.bundles ?? []) {
+			map.set(bundle.bundleId, bundle);
+		}
+		return map;
+	});
+
+	const topHygieneTarget = $derived.by<{ href: string; title: string } | null>(() => {
+		if (!hygiene) return null;
+		const candidates: Array<{ href: string; title: string; bytes: number }> = [
+			...hygiene.sections.map((s) => ({
+				href: libraryHref(s, 'hygiene'),
+				title: s.title,
+				bytes: s.reclaimableBytes
+			})),
+			...(hygiene.bundles ?? []).map((b) => ({
+				href: bundleHref(b.bundleId, 'hygiene'),
+				title: b.name,
+				bytes: b.reclaimableBytes
+			}))
+		].sort((a, b) => b.bytes - a.bytes);
+		return candidates[0] ?? null;
+	});
 	const hygieneParts = $derived(splitFormattedUnit(formatBytes(hygiene?.totalReclaimableBytes ?? 0)));
 
-	function compareLibraries(a: LibrarySectionResponse, b: LibrarySectionResponse, mode: LibrarySortMode): number {
+	type LibraryGridCardItem =
+		| { kind: 'bundle'; key: string; bundle: LibraryBundleSummaryResponse }
+		| { kind: 'section'; key: string; section: LibrarySectionResponse };
+
+	function compareCatalogItems(
+		a: { title: string; totalSizeBytes: number; itemCount: number; leafCount: number; tieKey: string },
+		b: { title: string; totalSizeBytes: number; itemCount: number; leafCount: number; tieKey: string },
+		mode: LibrarySortMode
+	): number {
 		if (mode === 'size') {
 			if (b.totalSizeBytes !== a.totalSizeBytes) return b.totalSizeBytes - a.totalSizeBytes;
 			if (b.itemCount !== a.itemCount) return b.itemCount - a.itemCount;
@@ -436,51 +590,143 @@
 		}
 		const titleCmp = a.title.localeCompare(b.title, undefined, { sensitivity: 'base' });
 		if (titleCmp !== 0) return titleCmp;
-		return (a.serverName ?? a.serverId).localeCompare(b.serverName ?? b.serverId, undefined, {
-			sensitivity: 'base'
-		});
+		return a.tieKey.localeCompare(b.tieKey, undefined, { sensitivity: 'base' });
 	}
 
 	const sortedLibraries = $derived.by(() =>
-		[...visibleLibraries].sort((a, b) => compareLibraries(a, b, sortBy))
+		[...visibleLibraries].sort((a, b) =>
+			compareCatalogItems(
+				{
+					title: a.title,
+					totalSizeBytes: a.totalSizeBytes,
+					itemCount: a.itemCount,
+					leafCount: a.leafCount,
+					tieKey: a.serverName ?? a.serverId
+				},
+				{
+					title: b.title,
+					totalSizeBytes: b.totalSizeBytes,
+					itemCount: b.itemCount,
+					leafCount: b.leafCount,
+					tieKey: b.serverName ?? b.serverId
+				},
+				sortBy
+			)
+		)
 	);
+
+	const sortedUnifiedCards = $derived.by<LibraryGridCardItem[]>(() => {
+		const cards: LibraryGridCardItem[] = [
+			...visibleBundles.map((bundle): LibraryGridCardItem => ({
+				kind: 'bundle',
+				key: `bundle:${bundle.id}`,
+				bundle
+			})),
+			...visibleLibraries.map((section): LibraryGridCardItem => ({
+				kind: 'section',
+				key: libraryKey(section),
+				section
+			}))
+		];
+		return cards.sort((a, b) => {
+			const metaA =
+				a.kind === 'bundle'
+					? {
+							title: a.bundle.name,
+							totalSizeBytes: a.bundle.totalSizeBytes,
+							itemCount: a.bundle.itemCount,
+							leafCount: a.bundle.leafCount,
+							tieKey: a.bundle.id
+						}
+					: {
+							title: a.section.title,
+							totalSizeBytes: a.section.totalSizeBytes,
+							itemCount: a.section.itemCount,
+							leafCount: a.section.leafCount,
+							tieKey: a.section.serverName ?? a.section.serverId
+						};
+			const metaB =
+				b.kind === 'bundle'
+					? {
+							title: b.bundle.name,
+							totalSizeBytes: b.bundle.totalSizeBytes,
+							itemCount: b.bundle.itemCount,
+							leafCount: b.bundle.leafCount,
+							tieKey: b.bundle.id
+						}
+					: {
+							title: b.section.title,
+							totalSizeBytes: b.section.totalSizeBytes,
+							itemCount: b.section.itemCount,
+							leafCount: b.section.leafCount,
+							tieKey: b.section.serverName ?? b.section.serverId
+						};
+			return compareCatalogItems(metaA, metaB, sortBy);
+		});
+	});
 
 	// Storage footprint bar segments and per-card bar color mapping (consistent color between bar & card)
 	const storageFootprint = $derived.by(() => {
 		const colorByKey = new Map<string, string>();
-		const sized = [...visibleLibraries]
-			.filter((l) => l.totalSizeBytes > 0)
-			.sort((a, b) => b.totalSizeBytes - a.totalSizeBytes || a.title.localeCompare(b.title));
+		const sized: Array<{
+			key: string;
+			title: string;
+			serverLabel: string | null;
+			sectionType: string;
+			itemCount: number;
+			totalSizeBytes: number;
+		}> = [
+			...visibleBundles
+				.filter((b) => b.totalSizeBytes > 0)
+				.map((b) => ({
+					key: `bundle:${b.id}`,
+					title: b.name,
+					serverLabel: `${b.members.length} servers`,
+					sectionType: b.sectionType,
+					itemCount: b.itemCount,
+					totalSizeBytes: b.totalSizeBytes
+				})),
+			...visibleLibraries
+				.filter((l) => l.totalSizeBytes > 0)
+				.map((l) => ({
+					key: libraryKey(l),
+					title: l.title,
+					serverLabel: l.serverName ?? serversStore.byId(l.serverId)?.name ?? l.serverId,
+					sectionType: l.sectionType,
+					itemCount: l.itemCount,
+					totalSizeBytes: l.totalSizeBytes
+				}))
+		].sort((a, b) => b.totalSizeBytes - a.totalSizeBytes || a.title.localeCompare(b.title));
+
 		if (sized.length === 0 || totalBytes <= 0) {
 			return { segments: [] as ShareSegment[], colorByKey };
 		}
 
 		const titleCounts = new Map<string, number>();
-		for (const lib of sized) {
-			const norm = lib.title.trim().toLowerCase();
+		for (const item of sized) {
+			const norm = item.title.trim().toLowerCase();
 			titleCounts.set(norm, (titleCounts.get(norm) ?? 0) + 1);
 		}
-		const uniqueName = (lib: LibrarySectionResponse) => {
-			const dup = (titleCounts.get(lib.title.trim().toLowerCase()) ?? 0) > 1;
-			if (!dup) return lib.title;
-			const serverLabel = lib.serverName ?? serversStore.byId(lib.serverId)?.name ?? lib.serverId;
-			return `${lib.title} (${serverLabel})`;
+		const uniqueName = (item: (typeof sized)[number]) => {
+			const dup = (titleCounts.get(item.title.trim().toLowerCase()) ?? 0) > 1;
+			if (!dup || !item.serverLabel) return item.title;
+			return `${item.title} (${item.serverLabel})`;
 		};
 
 		const useOtherBucket = sized.length > 5;
 		const head = useOtherBucket ? sized.slice(0, 4) : sized;
 		const tail = useOtherBucket ? sized.slice(4) : [];
 
-		const segments: ShareSegment[] = head.map((lib, idx) => {
+		const segments: ShareSegment[] = head.map((item, idx) => {
 			const colorClass = STORAGE_PALETTE[idx % STORAGE_PALETTE.length];
-			colorByKey.set(libraryKey(lib), colorClass);
-			const percent = (lib.totalSizeBytes / totalBytes) * 100;
-			const name = uniqueName(lib);
+			colorByKey.set(item.key, colorClass);
+			const percent = (item.totalSizeBytes / totalBytes) * 100;
+			const name = uniqueName(item);
 			return {
 				name,
 				percent,
 				colorClass,
-				title: `${formatBytes(lib.totalSizeBytes)} · ${lib.itemCount.toLocaleString()} ${sectionUnit(lib.sectionType, lib.itemCount)}`
+				title: `${formatBytes(item.totalSizeBytes)} · ${item.itemCount.toLocaleString()} ${sectionUnit(item.sectionType, item.itemCount)}`
 			};
 		});
 
@@ -488,17 +734,17 @@
 			const otherBytes = tail.reduce((sum, l) => sum + l.totalSizeBytes, 0);
 			const otherPercent = (otherBytes / totalBytes) * 100;
 			const otherColor = STORAGE_PALETTE[4];
-			for (const lib of tail) {
-				colorByKey.set(libraryKey(lib), otherColor);
+			for (const item of tail) {
+				colorByKey.set(item.key, otherColor);
 			}
 			segments.push({
 				name: 'Other',
 				percent: otherPercent,
 				colorClass: otherColor,
-				title: `${formatBytes(otherBytes)} across ${formatCount(tail.length, 'section', 'sections')}`,
-				items: tail.map((lib) => ({
-					name: uniqueName(lib),
-					summary: formatBytes(lib.totalSizeBytes)
+				title: `${formatBytes(otherBytes)} across ${formatCount(tail.length, 'library', 'libraries')}`,
+				items: tail.map((item) => ({
+					name: uniqueName(item),
+					summary: formatBytes(item.totalSizeBytes)
 				}))
 			});
 		}
@@ -565,6 +811,103 @@
 <svelte:head>
 	<title>Libraries · Miru</title>
 </svelte:head>
+
+{#snippet bundleCard(bundle: LibraryBundleSummaryResponse)}
+	{@const Icon = sectionIcon(bundle.sectionType)}
+	{@const sharePct = totalBytes > 0 && bundle.totalSizeBytes > 0 ? (bundle.totalSizeBytes / totalBytes) * 100 : 0}
+	{@const barColor = storageFootprint.colorByKey.get(`bundle:${bundle.id}`) ?? 'bg-chart-1'}
+	{@const bundleHygiene = authStore.isAdmin ? hygieneByBundleId.get(bundle.id) : undefined}
+	<a
+		href={bundleHref(bundle.id)}
+		data-testid="library-bundle-card"
+		class="group miru-card-hover flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 text-left shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none"
+	>
+		<div class="flex items-start gap-2.5">
+			<div
+				class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary transition-colors duration-150 motion-reduce:transition-none group-hover:bg-cyan-soft group-hover:text-cyan-hi"
+				aria-hidden="true"
+			>
+				<Icon class="h-4 w-4" />
+			</div>
+			<div class="min-w-0 flex-1">
+				<h3 class="flex items-center gap-1.5 truncate font-heading text-base font-semibold text-fg-primary group-hover:text-cyan-hi">
+					<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+					<span class="truncate">{bundle.name}</span>
+				</h3>
+				<div class="mt-1 hidden flex-nowrap items-center gap-1 overflow-hidden sm:flex">
+					{#each bundle.members as member (`${member.serverId}:${member.sectionKey}`)}
+						<ServerBadge
+							serverId={member.serverId}
+							serverType={member.serverType}
+							serverName={member.serverName}
+							compact
+						/>
+					{/each}
+				</div>
+				<p class="mt-0.5 font-mono text-xs text-fg-muted tabular-nums sm:hidden">
+					{formatCount(bundle.members.length, 'server', 'servers')}
+				</p>
+			</div>
+			<ChevronRight
+				aria-hidden="true"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+			/>
+		</div>
+
+		<div class="flex flex-col gap-2">
+			<div class="flex items-baseline justify-between gap-2">
+				<div class="flex items-baseline gap-1.5 font-mono tabular-nums">
+					<span class="text-2xl font-bold tracking-tight text-fg-primary">
+						{bundle.itemCount.toLocaleString()}
+					</span>
+					<span class="text-xs font-medium text-fg-muted">
+						{sectionUnit(bundle.sectionType, bundle.itemCount)}
+					</span>
+				</div>
+				<div class="flex items-baseline gap-1.5 text-right font-mono tabular-nums">
+					<span class="text-sm font-semibold text-fg-primary">
+						{formatBytes(bundle.totalSizeBytes)}
+					</span>
+					{#if sharePct > 0}
+						<span class="text-xs text-fg-muted">
+							{formatStatPercent(sharePct, 0)}
+						</span>
+					{/if}
+				</div>
+			</div>
+
+			<div aria-hidden="true" class="h-1 w-full overflow-hidden rounded-full bg-subtle">
+				<div
+					class={cn('h-full w-full origin-left rounded-full transition-transform duration-300 ease-[var(--ease-out-quart)] motion-reduce:transition-none', barColor)}
+					style:transform={statBarScale(sharePct)}
+				></div>
+			</div>
+		</div>
+
+		<div class="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1 border-t border-border pt-2.5 text-xs">
+			<p class="min-w-0 truncate text-fg-muted">
+				{#if bundle.sectionType === 'show'}
+					{formatCount(bundle.childCount, 'season', 'seasons')} · {formatCount(bundle.leafCount, 'episode', 'episodes')}
+				{:else if bundle.sectionType === 'artist'}
+					{formatCount(bundle.childCount, 'album', 'albums')} · {formatCount(bundle.leafCount, 'track', 'tracks')}
+				{:else if bundle.totalDurationMs > 0}
+					{formatCatalogDuration(Math.floor(bundle.totalDurationMs / 1000))} runtime
+				{:else}
+					Deduplicated bundle
+				{/if}
+			</p>
+			{#if bundleHygiene && bundleHygiene.reclaimableBytes > 0}
+				<span class="shrink-0 font-mono text-xs text-warning tabular-nums">
+					{formatBytes(bundleHygiene.reclaimableBytes)} stale
+				</span>
+			{:else if (bundle.sectionType === 'show' || bundle.sectionType === 'artist') && bundle.totalDurationMs > 0}
+				<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+					{formatCatalogDuration(Math.floor(bundle.totalDurationMs / 1000))} runtime
+				</span>
+			{/if}
+		</div>
+	</a>
+{/snippet}
 
 {#snippet sectionCard(lib: LibrarySectionResponse, hideServerBadge: boolean)}
 	{@const Icon = sectionIcon(lib.sectionType)}
@@ -659,14 +1002,17 @@
 {/snippet}
 
 <div class="flex flex-col gap-5">
+	<span class="sr-only" aria-live="polite">{viewAnnouncement}</span>
 	<PageHeader
 		title="Libraries"
 		subtitle={hasLoaded
-			? visibleLibraries.length === 0 && hiddenZeroSizeCount > 0
+			? visibleCatalogUnitCount === 0 && hiddenZeroSizeCount > 0
 				? `0 sections shown · ${formatCount(hiddenZeroSizeCount, '0 B section', '0 B sections')} hidden`
-				: distinctServerCount > 1
-					? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
-					: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
+				: isUnifiedBundled
+					? `${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` · ${formatCount(visibleLibraries.length, 'standalone section', 'standalone sections')}` : ''}`
+					: distinctServerCount > 1
+						? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
+						: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
 			: 'Synced library sections & storage overview'}
 	>
 		{#snippet actions()}
@@ -701,16 +1047,26 @@
 
 	{#if libraryCapableServers.length > 1 || (!authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
 		<div class="flex flex-wrap items-center justify-between gap-3">
-			<ServerFilterBar
-				{selectedServerId}
-				servers={libraryCapableServers}
-				onchange={(serverId) => {
-					if (serverId === selectedServerId) return;
-					selectedServerId = serverId;
-					showAllRecent = false;
-					syncError = null;
-				}}
-			/>
+			<div class="flex flex-wrap items-center gap-2.5">
+				<ServerFilterBar
+					{selectedServerId}
+					servers={libraryCapableServers}
+					onchange={(serverId) => {
+						if (serverId === selectedServerId) return;
+						selectedServerId = serverId;
+						showAllRecent = false;
+						syncError = null;
+					}}
+				/>
+				{#if hasActiveBundles}
+					<SegmentedControl
+						options={VIEW_MODE_OPTIONS}
+						value={viewMode}
+						onchange={handleViewModeChange}
+						label="Library totals view mode"
+					/>
+				{/if}
+			</div>
 			{#if !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
 				<div
 					class={cn(
@@ -773,6 +1129,36 @@
 				<Link2 class="h-3.5 w-3.5" />
 				Connect in Admin
 			</a>
+		</div>
+	{/if}
+
+	{#if authStore.isAdmin && !dismissOverlapPrompt && overlapSuggestions.length > 0 && selectedServerId === null && rawBundles.length === 0}
+		<div
+			data-testid="bundle-overlap-prompt"
+			class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs"
+		>
+			<div class="flex min-w-0 flex-1 items-center gap-2 text-fg-secondary">
+				<Sparkles class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+				<span class="text-pretty">
+					Detected {formatCount(overlapSuggestions.length, 'overlapping library group', 'overlapping library groups')} across your servers. Bundle them to deduplicate Storage ROI and totals.
+				</span>
+			</div>
+			<div class="flex shrink-0 items-center gap-2">
+				<a
+					href="/admin?manage=bundles#servers"
+					class="font-heading text-xs font-semibold text-cyan-hi hover:underline"
+				>
+					Review in Admin
+				</a>
+				<button
+					type="button"
+					aria-label="Dismiss overlap suggestion"
+					onclick={() => (dismissOverlapPrompt = true)}
+					class="inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
 		</div>
 	{/if}
 
@@ -861,7 +1247,7 @@
 				/>
 			{/if}
 		</div>
-	{:else if libraries.length > 0 && visibleLibraries.length === 0}
+	{:else if libraries.length > 0 && visibleCatalogUnitCount === 0}
 		<div class={cn('transition-opacity duration-150', refreshing && 'opacity-65')}>
 			<EmptyState
 				title="All libraries have 0 B size"
@@ -872,7 +1258,7 @@
 				}}
 			/>
 		</div>
-	{:else if visibleLibraries.length > 0}
+	{:else if visibleCatalogUnitCount > 0}
 		<div class={cn('flex flex-col gap-5 transition-opacity duration-150', refreshing && 'opacity-65')}>
 			<!-- Library Overview Hero Card -->
 			<section
@@ -894,8 +1280,14 @@
 								{storageParts.unit}
 							</span>{/if}
 						</p>
-						<p class="mt-auto pt-0.5 text-xs text-fg-muted">
-							Across {formatCount(visibleLibraries.length, 'section', 'sections')}{#if distinctServerCount > 1}{' '}· {formatCount(distinctServerCount, 'server', 'servers')}{/if}
+						<p class="mt-auto pt-0.5 text-xs text-fg-muted" data-testid="storage-provenance">
+							{#if isUnifiedBundled}
+								Deduplicated across {formatCount(visibleBundles.length, 'bundle', 'bundles')}{#if unsyncedBundleMembersTotal > 0}{' '}· {formatCount(unsyncedBundleMembersTotal, 'server unsynced', 'servers unsynced')}{/if}{#if unmatchedBundleItemsTotal > 0}{' '}· {unmatchedBundleItemsTotal.toLocaleString()} unmatched{/if}
+							{:else if hasActiveBundles && viewMode === 'by-server'}
+								Raw per-server totals · shared files counted per server
+							{:else}
+								Across {formatCount(visibleLibraries.length, 'section', 'sections')}{#if distinctServerCount > 1}{' '}· {formatCount(distinctServerCount, 'server', 'servers')}{/if}
+							{/if}
 						</p>
 					</div>
 
@@ -963,10 +1355,10 @@
 									<span class="text-fg-muted">
 										{formatCount(hygiene.totalStaleCount, 'stale item', 'stale items')}
 									</span>
-									{#if topHygieneSection}
+									{#if topHygieneTarget}
 										<a
-											href={libraryHref(topHygieneSection, 'hygiene')}
-											title={`Inspect stale media in ${topHygieneSection.title}`}
+											href={topHygieneTarget.href}
+											title={`Inspect stale media in ${topHygieneTarget.title}`}
 											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline"
 										>
 											Inspect<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
@@ -1012,11 +1404,11 @@
 
 			<!-- Section Cards Header + Sort / Grouping Controls -->
 			<div use:smoothResize class="flex flex-col gap-3">
-				<div class={cn('flex flex-wrap items-center justify-between gap-2', visibleLibraries.length <= 1 && !canGroupByServer && 'sr-only')}>
+				<div class={cn('flex flex-wrap items-center justify-between gap-2', visibleCatalogUnitCount <= 1 && !canGroupByServer && 'sr-only')}>
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Sections
+						{isUnifiedBundled ? 'Libraries & Bundles' : 'Sections'}
 					</h2>
-					{#if visibleLibraries.length > 1 || canGroupByServer}
+					{#if visibleCatalogUnitCount > 1 || canGroupByServer}
 						<div class="flex flex-wrap items-center gap-2">
 							{#if canGroupByServer}
 								<button
@@ -1037,7 +1429,7 @@
 									By server
 								</button>
 							{/if}
-							{#if visibleLibraries.length > 1}
+							{#if visibleCatalogUnitCount > 1}
 								<SegmentedControl
 									options={SORT_OPTIONS}
 									value={sortBy}
@@ -1073,6 +1465,19 @@
 							</section>
 						{/each}
 					</div>
+				{:else if isUnifiedBundled}
+					<section
+						aria-label="Library bundles and sections"
+						class={cn('grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3 lg:gap-4', animateGrouping && 'animate-panel-in')}
+					>
+						{#each sortedUnifiedCards as card (card.key)}
+							{#if card.kind === 'bundle'}
+								{@render bundleCard(card.bundle)}
+							{:else}
+								{@render sectionCard(card.section, false)}
+							{/if}
+						{/each}
+					</section>
 				{:else}
 					<section
 						aria-label="Library sections"
@@ -1165,7 +1570,7 @@
 								/>
 							</div>
 
-							{#if sortedRoiSections.length > 0}
+							{#if sortedRoiRows.length > 0}
 								<div class="overflow-hidden rounded-xl border border-border bg-surface">
 									<div class="overflow-x-auto">
 										<table class="w-full border-collapse text-left">
@@ -1204,54 +1609,75 @@
 												</tr>
 											</thead>
 											<tbody class="divide-y divide-border text-xs">
-												{#each sortedRoiSections as sec (libraryKey(sec))}
-													{@const Icon = sectionIcon(sec.sectionType)}
-													{@const showRowBadge = serversStore.hasMultipleServers || serversStore.isDisconnected(sec.serverId)}
+												{#each sortedRoiRows as row (row.key)}
+													{@const Icon = sectionIcon(row.sectionType)}
+													{@const rowHref =
+														row.kind === 'bundle'
+															? bundleHref(row.bundleId, 'hygiene')
+															: libraryHref(row, 'hygiene')}
+													{@const showSectionBadge =
+														row.kind === 'section' &&
+														(serversStore.hasMultipleServers || serversStore.isDisconnected(row.serverId))}
 													<tr class="transition-colors hover:bg-elevated/60">
 														<td class="px-3.5 py-2.5">
 															<div class="flex min-w-0 flex-col gap-1">
 																<div class="flex flex-wrap items-center gap-2">
 																	<a
-																		href={libraryHref(sec, 'hygiene')}
+																		href={rowHref}
 																		class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
 																	>
-																		<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-																		<span class="truncate">{sec.title}</span>
+																		{#if row.kind === 'bundle'}
+																			<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+																		{:else}
+																			<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+																		{/if}
+																		<span class="truncate">{row.title}</span>
 																	</a>
-																	{#if showRowBadge}
+																	{#if row.kind === 'bundle'}
+																		<div class="hidden flex-nowrap items-center gap-1 sm:flex">
+																			{#each row.members as member (`${member.serverId}:${member.sectionKey}`)}
+																				<ServerBadge
+																					serverId={member.serverId}
+																					serverType={member.serverType}
+																					serverName={member.serverName}
+																					compact
+																				/>
+																			{/each}
+																		</div>
+																		<span class="font-mono text-xs text-fg-muted tabular-nums sm:hidden">
+																			{formatCount(row.members.length, 'server', 'servers')}
+																		</span>
+																	{:else if showSectionBadge}
 																		<ServerBadge
-																			serverId={sec.serverId}
-																			serverType={sec.serverType}
-																			serverName={sec.serverName}
+																			serverId={row.serverId}
+																			serverType={row.serverType}
+																			serverName={row.serverName}
 																		/>
 																	{/if}
 																</div>
 																<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-fg-muted tabular-nums md:hidden">
-																	<span>{formatRoiWatchTime(sec.watchDurationSec)} watched</span>
+																	<span>{formatRoiWatchTime(row.watchDurationSec)} watched</span>
 																	<span>·</span>
-																	<span>{formatRoiActivePercent(sec.activePercent)} active</span>
+																	<span>{formatRoiActivePercent(row.activePercent)} active</span>
 																	<span>·</span>
-																	<span>{formatRoiActivePercent(sec.neverPlayedPercent)} never played</span>
+																	<span>{formatRoiActivePercent(row.neverPlayedPercent)} never played</span>
 																</div>
 															</div>
 														</td>
 														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums">
-															{sec.totalSizeBytes > 0 ? formatBytes(sec.totalSizeBytes) : '—'}
+															{row.totalSizeBytes > 0 ? formatBytes(row.totalSizeBytes) : '—'}
 														</td>
 														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
-															{formatRoiWatchTime(sec.watchDurationSec)}
+															{formatRoiWatchTime(row.watchDurationSec)}
 														</td>
 														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
-															{formatWatchHoursPerTiB(sec.watchHoursPerTiB)}
+															{formatWatchHoursPerTiB(row.watchHoursPerTiB)}
 														</td>
 														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
-															{formatRoiActivePercent(sec.activePercent)}
+															{formatRoiActivePercent(row.activePercent)}
 														</td>
-														<td
-															class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell"
-															title={sec.totalSizeBytes > 0 ? `${formatBytes(sec.neverPlayedSizeBytes)} never played · ${formatBytes(sec.archiveSizeBytes)} archive` : undefined}
-														>
-															{formatRoiActivePercent(sec.neverPlayedPercent)}
+														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
+															{formatRoiActivePercent(row.neverPlayedPercent)}
 														</td>
 													</tr>
 												{/each}

@@ -86,12 +86,24 @@ export const queryKeys = {
 
 	libraries: (serverId: string | null) => `libraries:${serverId ?? 'all'}`,
 
-	librariesRecent: (serverId: string | null) => `libraries:recent:${serverId ?? 'all'}`,
+	librariesRecent: (serverId: string | null, bundled = true) =>
+		`libraries:recent:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,
 
-	librariesHygiene: (serverId: string | null) => `libraries:hygiene:${serverId ?? 'all'}`,
+	librariesHygiene: (serverId: string | null, bundled = true) =>
+		`libraries:hygiene:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,
 
-	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null) =>
-		`libraries:storage-roi:${range}:${serverId ?? 'all'}`,
+	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null, bundled = true) =>
+		`libraries:storage-roi:${range}:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,
+
+	libraryBundle: (bundleId: string) => `libraries:bundle:${bundleId}`,
+
+	libraryBundleRecent: (bundleId: string) => `libraries:bundle-recent:${bundleId}`,
+
+	libraryBundleStorageRoi: (bundleId: string, range: StorageRoiRange) =>
+		`libraries:bundle-storage-roi:${bundleId}:${range}`,
+
+	libraryBundleStale: (bundleId: string, days: number, sort: StaleMediaSort) =>
+		`libraries:bundle-stale:${bundleId}:${days}:${sort}`,
 
 	librarySection: (key: string, serverId: string | null) =>
 		`libraries:section:${serverId ?? 'default'}:${key}`,
@@ -118,6 +130,10 @@ export const queryKeys = {
 	adminServers: () => 'admin:console:servers',
 
 	adminServerLibraries: (serverId: string) => `admin:server-libraries:${serverId}`,
+
+	adminLibraryBundles: () => 'admin:bundles',
+
+	adminLibraryBundleSuggestions: () => 'admin:bundles:suggestions',
 
 	adminAudit: (source: 'ALL' | TerminationAuditSource, offset: number) =>
 		`admin:audit:${source}:${offset}`,

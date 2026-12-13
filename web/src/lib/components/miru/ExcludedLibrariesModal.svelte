@@ -5,6 +5,7 @@
 	import Film from '@lucide/svelte/icons/film';
 	import Folder from '@lucide/svelte/icons/folder';
 	import Image from '@lucide/svelte/icons/image';
+	import Layers from '@lucide/svelte/icons/layers';
 	import Radio from '@lucide/svelte/icons/radio';
 	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -62,6 +63,23 @@
 	const activeStreamsImpacted = $derived(
 		newlyExcludedLibraries.reduce((sum, lib) => sum + (lib.activeStreamCount ?? 0), 0)
 	);
+
+	const degradedBundles = $derived.by(() => {
+		const countsByBundle = new Map<string, { name: string; remaining: number }>();
+		for (const lib of newlyExcludedLibraries) {
+			if (!lib.bundleId || !lib.bundleName || lib.bundleActiveMemberCount == null) continue;
+			const existing = countsByBundle.get(lib.bundleId);
+			if (existing) {
+				existing.remaining = Math.max(0, existing.remaining - 1);
+			} else {
+				countsByBundle.set(lib.bundleId, {
+					name: lib.bundleName,
+					remaining: Math.max(0, lib.bundleActiveMemberCount - 1)
+				});
+			}
+		}
+		return [...countsByBundle.values()].filter((entry) => entry.remaining < 2);
+	});
 
 	const monitoredZeroSizeKeys = $derived(
 		libraries
@@ -282,6 +300,21 @@
 				</span>
 			</div>
 		{/if}
+		{#if degradedBundles.length > 0}
+			<div
+				role="status"
+				class="flex items-start gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs text-fg-secondary"
+			>
+				<Layers class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+				<span>
+					{#if degradedBundles.length === 1}
+						Part of '{degradedBundles[0].name}' bundle — excluding leaves {formatCount(degradedBundles[0].remaining, 'active server', 'active servers')} and falls back to standalone view.
+					{:else}
+						Excluding these libraries leaves {degradedBundles.length} bundles with fewer than 2 active servers, falling back to standalone view.
+					{/if}
+				</span>
+			</div>
+		{/if}
 		{#if !loading && liveFetchUnavailable && libraries.length > 0}
 			<div
 				role="status"
@@ -383,6 +416,14 @@
 									</label>
 									{#if !monitored}
 										<Tag tone="neutral">Excluded</Tag>
+									{/if}
+									{#if lib.bundleName}
+										<Tag tone="cyan">
+											<span class="inline-flex items-center gap-1">
+												<Layers class="h-3 w-3" aria-hidden="true" />
+												{lib.bundleName}
+											</span>
+										</Tag>
 									{/if}
 									{#if lib.activeStreamCount > 0}
 										<Tag tone="warning" mono>

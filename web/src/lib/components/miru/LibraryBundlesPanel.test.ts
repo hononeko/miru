@@ -1,0 +1,217 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { api } from '$api/client';
+import type {
+	AdminLibraryBundleDto,
+	AdminServerStatusDto,
+	LibraryBundleSuggestionDto
+} from '$api/types';
+import LibraryBundlesPanel from './LibraryBundlesPanel.svelte';
+
+function makeServer(id: string, name: string, serverType: string): AdminServerStatusDto {
+	return {
+		id,
+		slug: id,
+		name,
+		serverType,
+		configured: true,
+		credentialSource: 'STORED_ENCRYPTED',
+		envManaged: false,
+		envKey: null,
+		machineId: `mach-${id}`,
+		baseUrl: `http://${id}.local`,
+		externalUrl: null,
+		pollIntervalSeconds: 10,
+		reachable: true,
+		websocketEnabled: true,
+		websocketState: 'CONNECTED',
+		statusMessage: null,
+		lastCheckedAtMs: 1_700_000_000_000,
+		canDisconnect: true,
+		canRemove: false,
+		dataSummary: { plays: 5, users: 2, libraries: 2 },
+		tautulliBasePath: null,
+		excludedLibraryCount: 0
+	};
+}
+
+describe('LibraryBundlesPanel', () => {
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+	});
+
+	it('accepts >=80% suggestion with Undo + View on Libraries, previews <80% suggestion in modal, and displays degraded bundles', async () => {
+		const highSuggestion: LibraryBundleSuggestionDto = {
+			suggestedName: 'Movies',
+			sectionType: 'movie',
+			sharedEntityCount: 200,
+			overlapPercent: 95,
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Movies',
+					itemCount: 205,
+					totalSizeBytes: 2_000_000_000_000
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: 'jf-1',
+					title: 'Movies',
+					itemCount: 200,
+					totalSizeBytes: 2_000_000_000_000
+				}
+			]
+		};
+		const mediumSuggestion: LibraryBundleSuggestionDto = {
+			suggestedName: 'Anime',
+			sectionType: 'show',
+			sharedEntityCount: 30,
+			overlapPercent: 65,
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '2',
+					title: 'Anime',
+					itemCount: 45,
+					totalSizeBytes: 500_000_000_000
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: 'jf-2',
+					title: 'Anime',
+					itemCount: 40,
+					totalSizeBytes: 500_000_000_000
+				}
+			]
+		};
+		const degradedBundle: AdminLibraryBundleDto = {
+			id: 'b-degraded',
+			name: 'Music',
+			sectionType: 'artist',
+			activeMemberCount: 1,
+			degraded: true,
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000,
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '3',
+					title: 'Music',
+					itemCount: 50,
+					totalSizeBytes: 10_000_000,
+					status: 'ACTIVE'
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: 'jf-3',
+					title: 'Music',
+					itemCount: 50,
+					totalSizeBytes: 10_000_000,
+					status: 'EXCLUDED'
+				}
+			]
+		};
+
+		let currentBundles: AdminLibraryBundleDto[] = [degradedBundle];
+		let currentSuggestions: LibraryBundleSuggestionDto[] = [highSuggestion, mediumSuggestion];
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({
+					data: { bundles: currentBundles },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/admin/library-bundles/suggestions') {
+				return Promise.resolve({
+					data: { suggestions: currentSuggestions },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					liveFetchUnavailable: false,
+					libraries: []
+				},
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		const createdMovies: AdminLibraryBundleDto = {
+			id: 'b-movies',
+			name: 'Movies',
+			sectionType: 'movie',
+			activeMemberCount: 2,
+			degraded: false,
+			createdAtMs: 2_000,
+			updatedAtMs: 2_000,
+			members: highSuggestion.members.map((m) => ({ ...m, status: 'ACTIVE' as const }))
+		};
+
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async () => {
+			currentBundles = [degradedBundle, createdMovies];
+			currentSuggestions = [mediumSuggestion];
+			return { data: createdMovies, response: new Response(null, { status: 201 }) };
+		}) as never);
+
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockImplementation((async () => {
+			currentBundles = [degradedBundle];
+			currentSuggestions = [highSuggestion, mediumSuggestion];
+			return { data: undefined, response: new Response(null, { status: 204 }) };
+		}) as never);
+
+		render(LibraryBundlesPanel, {
+			servers: [makeServer('srv-plex', 'Home Plex', 'plex'), makeServer('srv-jf', 'Studio Jellyfin', 'jellyfin')]
+		});
+
+		await screen.findByText('Detected overlapping libraries');
+		expect(screen.getByText('Inactive · 1 active server')).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Bundle' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Review & bundle' })).toBeTruthy();
+
+		// Accepting >=80% suggestion shows Undo + View on Libraries
+		await fireEvent.click(screen.getByRole('button', { name: 'Bundle' }));
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/library-bundles', {
+				body: {
+					name: 'Movies',
+					members: [
+						{ serverId: 'srv-plex', sectionKey: '1' },
+						{ serverId: 'srv-jf', sectionKey: 'jf-1' }
+					]
+				}
+			});
+			expect(screen.getByRole('button', { name: 'Undo' })).toBeTruthy();
+			expect(screen.getByRole('link', { name: /View on Libraries/i }).getAttribute('href')).toBe('/libraries');
+		});
+
+		// Clicking Undo deletes the newly created bundle
+		await fireEvent.click(screen.getByRole('button', { name: 'Undo' }));
+		await waitFor(() => {
+			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/library-bundles/{id}', {
+				params: { path: { id: 'b-movies' } }
+			});
+		});
+
+		// Clicking <80% suggestion opens prefilled modal
+		await fireEvent.click(screen.getByRole('button', { name: 'Review & bundle' }));
+		await screen.findByRole('heading', { name: 'New library bundle' });
+	});
+});

@@ -1,5 +1,9 @@
 import { describe, expect, it } from 'vitest';
-import type { LibraryStorageRoiResponse, SectionStorageRoiSummaryResponse } from '$api/types';
+import type {
+	BundleStorageRoiSummaryResponse,
+	LibraryStorageRoiResponse,
+	SectionStorageRoiSummaryResponse
+} from '$api/types';
 import {
 	buildStorageActivitySlices,
 	filterLibraryStorageRoi,
@@ -8,6 +12,7 @@ import {
 	formatStorageActivitySubtitle,
 	formatStorageRoiWindowLabel,
 	formatWatchHoursPerTiB,
+	sortStorageRoiRows,
 	sortStorageRoiSections
 } from './storageRoi';
 
@@ -267,5 +272,106 @@ describe('storageRoi helpers', () => {
 		expect(allExcluded.watchHoursPerTiB).toBeNull();
 		expect(allExcluded.activePercent).toBeNull();
 		expect(allExcluded.qualityTiers).toEqual([]);
+	});
+
+	it('sorts mixed bundle and section ROI rows and preserves non-zero bundles in filterLibraryStorageRoi', () => {
+		const tib = 1_099_511_627_776;
+		const bundle: BundleStorageRoiSummaryResponse = {
+			bundleId: 'b-1',
+			name: 'Shared Movies',
+			sectionType: 'movie',
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Movies'
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: '1',
+					title: 'Movies'
+				}
+			],
+			itemCount: 80,
+			totalSizeBytes: tib,
+			watchDurationSec: 72_000,
+			playCount: 14,
+			watchHoursPerTiB: 20,
+			activeSizeBytes: tib * 0.6,
+			archiveSizeBytes: tib * 0.2,
+			neverPlayedSizeBytes: tib * 0.2,
+			dormantSizeBytes: tib * 0.4,
+			activePercent: 60,
+			archivePercent: 20,
+			neverPlayedPercent: 20
+		};
+		const emptyBundle: BundleStorageRoiSummaryResponse = {
+			...bundle,
+			bundleId: 'b-empty',
+			name: 'Empty Bundle',
+			totalSizeBytes: 0,
+			watchDurationSec: 0,
+			playCount: 0,
+			watchHoursPerTiB: null,
+			activeSizeBytes: 0,
+			archiveSizeBytes: 0,
+			neverPlayedSizeBytes: 0,
+			dormantSizeBytes: 0,
+			activePercent: null,
+			archivePercent: null,
+			neverPlayedPercent: null
+		};
+		const standalone = makeRow('2', 'Anime', {
+			totalSizeBytes: tib * 0.5,
+			watchDurationSec: 54_000,
+			playCount: 10,
+			watchHoursPerTiB: 30,
+			activeSizeBytes: tib * 0.4,
+			archiveSizeBytes: 0,
+			neverPlayedSizeBytes: tib * 0.1,
+			dormantSizeBytes: tib * 0.1,
+			activePercent: 80,
+			archivePercent: 0,
+			neverPlayedPercent: 20
+		});
+
+		expect(sortStorageRoiRows([standalone], [bundle, emptyBundle], 'roi', 'desc').map((r) => r.title)).toEqual([
+			'Anime',
+			'Shared Movies',
+			'Empty Bundle'
+		]);
+		expect(sortStorageRoiRows([standalone], [bundle, emptyBundle], 'size', 'desc').map((r) => r.title)).toEqual([
+			'Shared Movies',
+			'Anime',
+			'Empty Bundle'
+		]);
+
+		const roiWithBundles: LibraryStorageRoiResponse = {
+			range: '90d',
+			totalSizeBytes: tib * 1.5,
+			itemCount: 90,
+			watchDurationSec: 126_000,
+			playCount: 24,
+			watchHoursPerTiB: 23.33,
+			activeSizeBytes: tib,
+			archiveSizeBytes: tib * 0.2,
+			neverPlayedSizeBytes: tib * 0.3,
+			dormantSizeBytes: tib * 0.5,
+			activePercent: 66.7,
+			archivePercent: 13.3,
+			neverPlayedPercent: 20,
+			sections: [standalone],
+			bundles: [bundle, emptyBundle],
+			qualityTiers: []
+		};
+		const filtered = filterLibraryStorageRoi(roiWithBundles, true);
+		expect(filtered.bundles?.map((b) => b.bundleId)).toEqual(['b-1']);
+		expect(filtered.sections.map((s) => s.title)).toEqual(['Anime']);
+		expect(filtered.totalSizeBytes).toBe(tib * 1.5);
+		expect(filtered.playCount).toBe(24);
 	});
 });

@@ -995,4 +995,287 @@ describe('Libraries page', () => {
 		await waitFor(() => expect(screen.getAllByText('Movies').length).toBeGreaterThanOrEqual(1));
 		expect(screen.queryByRole('link', { name: 'Manage libraries' })).toBeNull();
 	});
+
+	it('renders unified bundles, hoisted Unified | By server toggle, provenance subtitle, and bundle ROI rows', async () => {
+		const plexMovies = makeLibrary('srv-plex', '1', 'Plex Movies', {
+			totalSizeBytes: 500 * 1024 ** 3,
+			itemCount: 100
+		});
+		const jfMovies = makeLibrary('srv-jf', '1', 'JF Movies', {
+			totalSizeBytes: 500 * 1024 ** 3,
+			itemCount: 100
+		});
+		const standaloneAnime = makeLibrary('srv-jf', '2', 'Anime', {
+			sectionType: 'show',
+			totalSizeBytes: 200 * 1024 ** 3,
+			itemCount: 50,
+			childCount: 80,
+			leafCount: 900
+		});
+		const bundleSummary = {
+			id: 'b-movies',
+			name: 'Shared Movies',
+			sectionType: 'movie',
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '1',
+					title: 'Plex Movies'
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: '1',
+					title: 'JF Movies'
+				}
+			],
+			itemCount: 100,
+			childCount: 0,
+			leafCount: 100,
+			totalSizeBytes: 500 * 1024 ** 3,
+			totalDurationMs: 400_000_000,
+			unmatchedItemCount: 0,
+			unsyncedMemberCount: 0
+		};
+
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((
+			url: string,
+			opts?: { params?: { query?: { bundled?: boolean } } }
+		) => {
+			const unbundled = opts?.params?.query?.bundled === false;
+			if (url === '/api/v1/admin/library-bundles/suggestions') {
+				return Promise.resolve({ data: { suggestions: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 2,
+						totalReclaimableBytes: 10 * 1024 ** 3,
+						neverPlayedCount: 2,
+						sections: [],
+						bundles: unbundled
+							? []
+							: [
+									{
+										bundleId: 'b-movies',
+										name: 'Shared Movies',
+										sectionType: 'movie',
+										members: bundleSummary.members,
+										staleCount: 2,
+										reclaimableBytes: 10 * 1024 ** 3,
+										neverPlayedCount: 2,
+										totalSizeBytes: 500 * 1024 ** 3
+									}
+								]
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: unbundled ? 1_200 * 1024 ** 3 : 700 * 1024 ** 3,
+						itemCount: unbundled ? 250 : 150,
+						watchDurationSec: 36_000,
+						playCount: 12,
+						watchHoursPerTiB: 14.5,
+						activeSizeBytes: 350 * 1024 ** 3,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 350 * 1024 ** 3,
+						dormantSizeBytes: 350 * 1024 ** 3,
+						activePercent: 50,
+						archivePercent: 0,
+						neverPlayedPercent: 50,
+						sections: unbundled
+							? []
+							: [
+									{
+										serverId: 'srv-jf',
+										serverName: 'Studio Jellyfin',
+										serverType: 'jellyfin',
+										sectionKey: '2',
+										title: 'Anime',
+										sectionType: 'show',
+										itemCount: 50,
+										totalSizeBytes: 200 * 1024 ** 3,
+										watchDurationSec: 7_200,
+										playCount: 4,
+										watchHoursPerTiB: 10.2,
+										activeSizeBytes: 100 * 1024 ** 3,
+										archiveSizeBytes: 0,
+										neverPlayedSizeBytes: 100 * 1024 ** 3,
+										dormantSizeBytes: 100 * 1024 ** 3,
+										activePercent: 50,
+										archivePercent: 0,
+										neverPlayedPercent: 50
+									}
+								],
+						bundles: unbundled
+							? []
+							: [
+									{
+										bundleId: 'b-movies',
+										name: 'Shared Movies',
+										sectionType: 'movie',
+										members: bundleSummary.members,
+										itemCount: 100,
+										totalSizeBytes: 500 * 1024 ** 3,
+										watchDurationSec: 28_800,
+										playCount: 8,
+										watchHoursPerTiB: 16.4,
+										activeSizeBytes: 250 * 1024 ** 3,
+										archiveSizeBytes: 0,
+										neverPlayedSizeBytes: 250 * 1024 ** 3,
+										dormantSizeBytes: 250 * 1024 ** 3,
+										activePercent: 50,
+										archivePercent: 0,
+										neverPlayedPercent: 50
+									}
+								],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: {
+					libraries: [plexMovies, jfMovies, standaloneAnime],
+					bundles: [bundleSummary]
+				},
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibrariesPage);
+		const bundleCard = await screen.findByTestId('library-bundle-card');
+		expect(bundleCard.getAttribute('href')).toBe('/libraries/bundles/b-movies');
+		expect(bundleCard.textContent).toContain('Shared Movies');
+
+		// Hero shows deduplicated totals (500 + 200 = 700 GB) and provenance subtitle
+		const overview = screen.getByRole('region', { name: 'Library overview' });
+		expect(overview.textContent).toContain('700 GB');
+		expect(overview.textContent).toContain('Deduplicated across 1 bundle');
+
+		// Storage ROI table links bundle row to /libraries/bundles/b-movies?tab=hygiene
+		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });
+		const bundleRoiLink = within(roiSection).getByRole('link', { name: 'Shared Movies' });
+		expect(bundleRoiLink.getAttribute('href')).toBe('/libraries/bundles/b-movies?tab=hygiene');
+
+		// Switch hoisted top-bar SegmentedControl to By server -> passes bundled=false and updates provenance
+		const modeGroup = screen.getByRole('radiogroup', { name: 'Library totals view mode' });
+		await fireEvent.click(within(modeGroup).getByRole('radio', { name: 'By server' }));
+		await waitFor(() => {
+			expect(screen.getByRole('region', { name: 'Library overview' }).textContent).toContain(
+				'Raw per-server totals'
+			);
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/libraries/storage-roi',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ bundled: false })
+					})
+				})
+			);
+		});
+		expect(screen.queryByTestId('library-bundle-card')).toBeNull();
+		expect(screen.getByRole('heading', { name: 'Plex Movies' })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'JF Movies' })).toBeTruthy();
+	});
+
+	it('shows a dismissible overlap suggestion prompt for admins when no bundles exist yet', async () => {
+		const plexMovies = makeLibrary('srv-plex', '1', 'Plex Movies');
+		const jfMovies = makeLibrary('srv-jf', '1', 'JF Movies');
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles/suggestions') {
+				return Promise.resolve({
+					data: {
+						suggestions: [
+							{
+								suggestedName: 'Movies',
+								sectionType: 'movie',
+								overlapPercent: 95,
+								sharedItemCount: 95,
+								members: [
+									{
+										serverId: 'srv-plex',
+										serverName: 'Home Plex',
+										serverType: 'plex',
+										sectionKey: '1',
+										sectionTitle: 'Plex Movies'
+									},
+									{
+										serverId: 'srv-jf',
+										serverName: 'Studio Jellyfin',
+										serverType: 'jellyfin',
+										sectionKey: '1',
+										sectionTitle: 'JF Movies'
+									}
+								]
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 200_000_000_000,
+						itemCount: 84,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: 0,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 200_000_000_000,
+						dormantSizeBytes: 200_000_000_000,
+						activePercent: 0,
+						archivePercent: 0,
+						neverPlayedPercent: 100,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { libraries: [plexMovies, jfMovies], bundles: [] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibrariesPage);
+		const prompt = await screen.findByTestId('bundle-overlap-prompt');
+		expect(prompt.textContent).toContain('Detected 1 overlapping library group');
+		const reviewLink = within(prompt).getByRole('link', { name: 'Review in Admin' });
+		expect(reviewLink.getAttribute('href')).toBe('/admin?manage=bundles#servers');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss overlap suggestion' }));
+		expect(screen.queryByTestId('bundle-overlap-prompt')).toBeNull();
+	});
 });

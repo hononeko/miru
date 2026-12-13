@@ -1,7 +1,13 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.BundleHygieneSummaryRecord
+import app.hononeko.miru.persistence.model.BundleStorageRoiQueryResult
+import app.hononeko.miru.persistence.model.BundledLibrarySummaryRecord
+import app.hononeko.miru.persistence.model.BundledRecentMediaItemRecord
+import app.hononeko.miru.persistence.model.BundledStaleMediaReportRecord
 import app.hononeko.miru.persistence.model.GrandparentItemRecord
+import app.hononeko.miru.persistence.model.LibraryBundleOverlapPairRecord
 import app.hononeko.miru.persistence.model.LibraryGrowthDayRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.LibrarySnapshotRecord
@@ -247,4 +253,40 @@ interface LibraryRepository {
      * Returns distinct `server_id` values that have at least one cached media item with `metadata_synced_at_ms IS NULL`.
      */
     suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
+    suspend fun summarizeBundledCatalog(
+        bundleSpecs: List<Triple<String, String, Set<Pair<String, String>>>>,
+    ): Either<MiruError.PersistenceError, Map<String, BundledLibrarySummaryRecord>> = Either.Right(emptyMap())
+
+    suspend fun summarizeBundleStorageRoi(
+        members: Set<Pair<String, String>>,
+        fromMs: Long?,
+    ): Either<MiruError.PersistenceError, BundleStorageRoiQueryResult> =
+        Either.Right(BundleStorageRoiQueryResult(emptyList(), emptyList()))
+
+    suspend fun summarizeBundledStaleMedia(
+        bundleMembers: Map<String, Set<Pair<String, String>>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean = false,
+    ): Either<MiruError.PersistenceError, Map<String, BundleHygieneSummaryRecord>> = Either.Right(emptyMap())
+
+    suspend fun findBundledStaleMedia(
+        members: Set<Pair<String, String>>,
+        unwatchedCutoffMs: Long?,
+        neverPlayedOnly: Boolean = false,
+        sort: StaleMediaSort = StaleMediaSort.SIZE_DESC,
+        limit: Int = 50,
+        offset: Int = 0,
+    ): Either<MiruError.PersistenceError, BundledStaleMediaReportRecord> =
+        Either.Right(BundledStaleMediaReportRecord(emptyList(), 0, 0L, 0))
+
+    suspend fun findBundledRecentlyAdded(
+        standaloneSections: Set<Pair<String, String>>,
+        bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> = Either.Right(emptyList())
+
+    suspend fun findBundleOverlapPairs(
+        candidateSections: List<Triple<String, String, String>>,
+    ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> = Either.Right(emptyList())
 }

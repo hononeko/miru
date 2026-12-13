@@ -9,6 +9,7 @@ import app.hononeko.miru.analytics.service.UserStats
 import app.hononeko.miru.analytics.service.WrappedStats
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.library.BundleStorageRoi as BundleStorageRoiResult
 import app.hononeko.miru.library.LibraryStorageRoi as LibraryStorageRoiResult
 import app.hononeko.miru.library.SectionStorageRoi as SectionStorageRoiResult
 import arrow.core.Either
@@ -192,6 +193,13 @@ sealed class StatsCacheEndpoint<T : Any>(
         SectionStorageRoiResult.serializer(),
         isLibraryBacked = true,
     )
+
+    object BundleStorageRoi : StatsCacheEndpoint<BundleStorageRoiResult>(
+        "bundle_storage_roi",
+        BundleStorageRoiResult::class.java,
+        BundleStorageRoiResult.serializer(),
+        isLibraryBacked = true,
+    )
 }
 
 /**
@@ -228,6 +236,7 @@ data class StatsCacheKey<T : Any>(
             StatsCacheEndpoint.Wrapped,
             StatsCacheEndpoint.LibraryStorageRoi,
             StatsCacheEndpoint.SectionStorageRoi,
+            StatsCacheEndpoint.BundleStorageRoi,
             -> true
             StatsCacheEndpoint.Overview,
             StatsCacheEndpoint.User,

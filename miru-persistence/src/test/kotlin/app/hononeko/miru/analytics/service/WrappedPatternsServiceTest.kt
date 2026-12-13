@@ -4,9 +4,11 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.patterns.CURRENT_DETECTOR_VERSION
 import app.hononeko.miru.analytics.persistence.ExposedWrappedSnapshotRepository
+import app.hononeko.miru.analytics.persistence.WrappedSnapshotRecord
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseFactory
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.model.AuthAccountRecord
@@ -26,6 +28,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.scheduler.ScheduledJobDefinition
 import app.hononeko.miru.scheduler.ScheduledJobService
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldNotBeEmpty
@@ -33,6 +36,7 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.types.shouldBeInstanceOf
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -610,5 +614,50 @@ class WrappedPatternsServiceTest :
                     .shouldBeRight()
             otherUtcResult.timeZone shouldBe "UTC"
             otherUtcResult.totalPlays shouldBe 0L
+
+            // Reject arbitrary fixed-offset ?tz= parameters
+            for (badTz in listOf("+00:00:01", "+05:30", "UTC+2", "Z")) {
+                wrappedService
+                    .getWrappedStats(otherAdmin, "2026", userId = "u-1", tzRaw = badTz)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            }
+        }
+
+        test("ExposedWrappedSnapshotRepository bounds rows per viewer-year and total per viewer") {
+            val h = db()
+            val repo = ExposedWrappedSnapshotRepository(h, maxTimeZonesPerViewerYear = 2, maxSnapshotsPerViewer = 3)
+            val scopeKey = "account:acc-bounded"
+
+            fun snap(
+                year: Int,
+                tz: String,
+                computedAtMs: Long,
+            ) = WrappedSnapshotRecord(
+                viewerScopeKey = scopeKey,
+                utcYear = year,
+                timeZoneId = tz,
+                detectorVersion = CURRENT_DETECTOR_VERSION,
+                payloadJson = """{"patterns":[]}""",
+                computedAtMs = computedAtMs,
+                sourcePlayCount = 1L,
+                sourceMaxStoppedAtMs = 1_000L,
+            )
+
+            // 3 timezones in the same year -> oldest timezone evicted (cap = 2)
+            repo.upsert(snap(2026, "UTC", 1_000L)).shouldBeRight()
+            repo.upsert(snap(2026, "America/New_York", 2_000L)).shouldBeRight()
+            repo.upsert(snap(2026, "Asia/Tokyo", 3_000L)).shouldBeRight()
+            repo.find(scopeKey, 2026, "UTC").shouldBeRight().shouldBeNull()
+            repo.find(scopeKey, 2026, "America/New_York").shouldBeRight().shouldNotBeNull()
+            repo.find(scopeKey, 2026, "Asia/Tokyo").shouldBeRight().shouldNotBeNull()
+
+            // Add 2 more years -> total viewer cap = 3 evicts oldest overall (2026 America/New_York)
+            repo.upsert(snap(2025, "UTC", 4_000L)).shouldBeRight()
+            repo.upsert(snap(2024, "UTC", 5_000L)).shouldBeRight()
+            repo.find(scopeKey, 2026, "America/New_York").shouldBeRight().shouldBeNull()
+            repo.find(scopeKey, 2026, "Asia/Tokyo").shouldBeRight().shouldNotBeNull()
+            repo.find(scopeKey, 2025, "UTC").shouldBeRight().shouldNotBeNull()
+            repo.find(scopeKey, 2024, "UTC").shouldBeRight().shouldNotBeNull()
         }
     })

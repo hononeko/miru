@@ -44,6 +44,7 @@ import java.util.zip.GZIPInputStream
 import kotlin.time.Duration.Companion.seconds
 
 private const val STREAM_BUFFER_SIZE = 16 * 1024
+private const val STAGED_FILE_PREFIX = "miru-tautulli-staged-"
 private val SHUTDOWN_JOIN_TIMEOUT = 3.seconds
 private val DELETE_JOIN_TIMEOUT = 2.seconds
 
@@ -502,7 +503,7 @@ class TautulliImportJobManager(
         return Either.Right(entry.snapshot())
     }
 
-    /** Re-enables staged uploads and ensures an active scope after an earlier [stop] (e.g. leadership re-acquisition). */
+    /** Re-enables staged uploads, sweeps crash-orphaned staging files, and ensures an active scope. */
     override fun start() {
         synchronized(stateLock) {
             stopped = false
@@ -510,6 +511,40 @@ class TautulliImportJobManager(
                 activeScope = createActiveScope()
             }
         }
+        sweepOrphanedStagedFiles()
+    }
+
+    /** Deletes any `miru-tautulli-staged-*` files in [stagingDir] not owned by an active staged upload. */
+    internal fun sweepOrphanedStagedFiles(): Int {
+        if (!Files.isDirectory(stagingDir)) return 0
+        val activePaths =
+            synchronized(stateLock) {
+                uploads.values
+                    .flatMap { entry -> listOfNotNull(entry.gzFile, entry.dbFile) }
+                    .map { it.toAbsolutePath().normalize() }
+                    .toSet()
+            }
+        var deletedCount = 0
+        runCatching {
+            Files.list(stagingDir).use { stream ->
+                val candidates = stream.toList()
+                for (candidate in candidates) {
+                    val fileName = candidate.fileName?.toString() ?: continue
+                    if (!fileName.startsWith(STAGED_FILE_PREFIX)) continue
+                    if (!Files.isRegularFile(candidate)) continue
+                    if (candidate.toAbsolutePath().normalize() in activePaths) continue
+                    if (runCatching { Files.deleteIfExists(candidate) }.getOrDefault(false)) {
+                        deletedCount++
+                    }
+                }
+            }
+        }.onFailure { ex ->
+            logger.warn("Failed to sweep orphaned Tautulli staging files in '{}': {}", stagingDir, ex.message)
+        }
+        if (deletedCount > 0) {
+            logger.info("Swept {} orphaned Tautulli staged file(s) from '{}'", deletedCount, stagingDir)
+        }
+        return deletedCount
     }
 
     /** Cancels all running import jobs, shuts down the active child scope, and deletes all staged files. */

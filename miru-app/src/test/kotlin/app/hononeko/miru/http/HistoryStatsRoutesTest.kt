@@ -68,6 +68,7 @@ import io.kotest.matchers.shouldBe
 import io.ktor.client.request.cookie
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
 import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
@@ -2954,19 +2955,24 @@ class HistoryStatsRoutesTest :
                 testApplication {
                     setupApp(harness)
 
-                    // 1. Invalid ?tz= returns 400 Problem Details on heatmap, overview, and user stats
-                    client
-                        .get("/api/v1/stats/heatmap?tz=Not/AZone") {
-                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
-                        }.shouldBeProblem(field = "tz")
-                    client
-                        .get("/api/v1/stats/overview?tz=Not/AZone") {
-                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
-                        }.shouldBeProblem(field = "tz")
-                    client
-                        .get("/api/v1/users/u-alice/stats?tz=Not/AZone") {
-                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
-                        }.shouldBeProblem(field = "tz")
+                    // 1. Invalid ?tz= (unknown or fixed offset) returns 400 Problem Details on heatmap, overview, and user stats
+                    for (badTz in listOf("Not/AZone", "+00:00:01", "UTC+2")) {
+                        client
+                            .get("/api/v1/stats/heatmap") {
+                                parameter("tz", badTz)
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.shouldBeProblem(field = "tz")
+                        client
+                            .get("/api/v1/stats/overview") {
+                                parameter("tz", badTz)
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.shouldBeProblem(field = "tz")
+                        client
+                            .get("/api/v1/users/u-alice/stats") {
+                                parameter("tz", badTz)
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.shouldBeProblem(field = "tz")
+                    }
 
                     // 2. Heatmap shifts peak from 2026-11-20 23:00 UTC to 2026-11-21 00:00 Europe/Berlin with exact UTC bounds
                     val utcHeat =

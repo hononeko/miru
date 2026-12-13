@@ -38,9 +38,14 @@ import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.shouldBe
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.parameter
+import io.ktor.client.request.put
+import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsText
+import io.ktor.http.ContentType
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
 import java.nio.file.Files
 import java.time.Instant
@@ -158,13 +163,25 @@ class PersonalHighlightsRoutesTest :
                     // 401 when unauthenticated
                     client.get("/api/v1/stats/highlights/current").status shouldBe HttpStatusCode.Unauthorized
 
-                    // 400 Problem Details on invalid tz
-                    val badTz =
-                        client.get("/api/v1/stats/highlights/current?tz=Invalid/Zone") {
+                    // 400 Problem Details on invalid tz (unknown or arbitrary fixed offset)
+                    for (invalidTz in listOf("Invalid/Zone", "+00:00:01", "UTC+2", "Z")) {
+                        val badTz =
+                            client.get("/api/v1/stats/highlights/current") {
+                                parameter("tz", invalidTz)
+                                header(HttpHeaders.Cookie, aliceCookie)
+                            }
+                        badTz.status shouldBe HttpStatusCode.BadRequest
+                        badTz.headers[HttpHeaders.ContentType]?.startsWith("application/problem+json") shouldBe true
+                    }
+
+                    // 400 Problem Details on arbitrary fixed-offset timeZone saved in user preferences
+                    val badPrefTz =
+                        client.put("/api/v1/auth/me/preferences") {
                             header(HttpHeaders.Cookie, aliceCookie)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"timeZone":"+00:00:01"}""")
                         }
-                    badTz.status shouldBe HttpStatusCode.BadRequest
-                    badTz.headers[HttpHeaders.ContentType]?.startsWith("application/problem+json") shouldBe true
+                    badPrefTz.status shouldBe HttpStatusCode.BadRequest
 
                     // 200 OK for linked user -> Halloween window with patterns
                     val okResp =

@@ -887,4 +887,66 @@ class PersonalHighlightsServiceTest :
             fresh.window shouldBe "festive"
             fresh.title shouldBe "Festive Season"
         }
+
+        test("rejects arbitrary fixed-offset tz values, ignores legacy non-IANA stored prefs, and bounds snapshots per viewer") {
+            val h = db()
+            seedTopology(h)
+            val history = ExposedPlaybackHistoryRepository(h)
+            val accounts = ExposedAuthAccountRepository(h)
+            val prefs = ExposedUserPreferencesRepository(h)
+            val boundedSnapshots = ExposedPersonalHighlightsSnapshotRepository(h, maxSnapshotsPerViewer = 3)
+
+            val fixedNow = Instant.parse("2026-10-25T15:00:00Z").toEpochMilli()
+            val service =
+                PersonalHighlightsService(
+                    analyticsQueryRepository = history,
+                    snapshotRepository = boundedSnapshots,
+                    authAccountRepository = accounts,
+                    userPreferencesRepository = prefs,
+                    clock = { fixedNow },
+                )
+            val alice =
+                MiruPrincipal(
+                    accountId = "acc-alice",
+                    username = "alice",
+                    role = MiruRole.USER,
+                    linkedMediaUserIds = setOf("u-1"),
+                )
+
+            // Reject arbitrary fixed offsets and abbreviations outside ZoneId.getAvailableZoneIds()
+            for (badTz in listOf("+00:00:01", "+02:00", "-05:00", "UTC+2", "GMT+03:00", "Z")) {
+                service
+                    .getCurrentHighlights(alice, tzRaw = badTz)
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            }
+
+            // Legacy non-IANA stored preference is safely ignored (falls back to UTC)
+            prefs.upsert(UserPreferencesRecord(accountId = "acc-alice", timeZone = "+00:00:01", updatedAtMs = 1_000L)).shouldBeRight()
+            service.getCurrentHighlights(alice, tzRaw = null).shouldBeRight()
+            boundedSnapshots.find("account:acc-alice", "2026:halloween", "+00:00:01").shouldBeRight().shouldBeNull()
+
+            // Bound persistent snapshot rows per viewer_scope_key (evicts oldest beyond maxSnapshotsPerViewer = 3)
+            val zones = listOf("UTC", "America/New_York", "Europe/London", "Asia/Tokyo", "Australia/Sydney")
+            zones.forEachIndexed { idx, tzId ->
+                boundedSnapshots
+                    .upsert(
+                        PersonalHighlightsSnapshotRecord(
+                            viewerScopeKey = "account:acc-bounded",
+                            windowKey = "2026:halloween",
+                            timeZoneId = tzId,
+                            detectorVersion = CURRENT_HIGHLIGHTS_DETECTOR_VERSION,
+                            payloadJson = """{"window":"halloween","title":"Spooky Season"}""",
+                            computedAtMs = 10_000L + idx * 1_000L,
+                            sourcePlayCount = 1L,
+                            sourceMaxStoppedAtMs = 9_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+            boundedSnapshots.find("account:acc-bounded", "2026:halloween", "UTC").shouldBeRight().shouldBeNull()
+            boundedSnapshots.find("account:acc-bounded", "2026:halloween", "America/New_York").shouldBeRight().shouldBeNull()
+            boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Europe/London").shouldBeRight().shouldNotBeNull()
+            boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Asia/Tokyo").shouldBeRight().shouldNotBeNull()
+            boundedSnapshots.find("account:acc-bounded", "2026:halloween", "Australia/Sydney").shouldBeRight().shouldNotBeNull()
+        }
     })

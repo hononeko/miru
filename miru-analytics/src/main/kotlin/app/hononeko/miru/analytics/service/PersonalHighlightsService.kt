@@ -198,9 +198,7 @@ class PersonalHighlightsService(
                         ?.findByAccountId(accountId)
                         ?.bind()
                         ?.timeZone
-                        ?.trim()
-                        ?.takeIf { it.isNotEmpty() }
-                val timeZone = storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+                val timeZone = parseStoredIanaTimeZone(storedTz)
                 val effectiveZone = timeZone ?: ZoneOffset.UTC
                 val today = Instant.ofEpochMilli(nowMs).atZone(effectiveZone).toLocalDate()
                 val scopeKey = accountViewerScopeKey(accountId)
@@ -320,22 +318,7 @@ class PersonalHighlightsService(
                     .findByAccountId(principal.accountId)
                     .bind()
                     ?.timeZone
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
-        }
-
-    private fun parseTimeZone(tzRaw: String?): Either<MiruError.ValidationError, ZoneId?> =
-        either {
-            val trimmed = tzRaw?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
-            runCatching { ZoneId.of(trimmed) }.getOrElse {
-                raise(
-                    MiruError.ValidationError(
-                        message = "Invalid time zone",
-                        fieldErrors = mapOf("tz" to "Must be a valid IANA time zone identifier (e.g. America/New_York, UTC)"),
-                    ),
-                )
-            }
+            parseStoredIanaTimeZone(storedTz)
         }
 
     private fun isSnapshotUsable(

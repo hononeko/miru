@@ -7,6 +7,7 @@ import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.table.PersonalHighlightsSnapshotsTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.ResultRow
+import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
@@ -14,16 +15,22 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteAll
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.update
 
 class ExposedPersonalHighlightsSnapshotRepository(
     private val database: Database,
     private val readDatabase: Database = database,
+    private val maxSnapshotsPerViewer: Int = DEFAULT_MAX_SNAPSHOTS_PER_VIEWER,
 ) : PersonalHighlightsSnapshotRepository {
-    constructor(handle: DatabaseHandle) : this(
+    constructor(
+        handle: DatabaseHandle,
+        maxSnapshotsPerViewer: Int = DEFAULT_MAX_SNAPSHOTS_PER_VIEWER,
+    ) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
+        maxSnapshotsPerViewer = maxSnapshotsPerViewer,
     )
 
     override suspend fun find(
@@ -69,9 +76,31 @@ class ExposedPersonalHighlightsSnapshotRepository(
                     it[sourcePlayCount] = record.sourcePlayCount
                     it[sourceMaxStoppedAtMs] = record.sourceMaxStoppedAtMs
                 }
+                evictExcessSnapshotsForViewer(record.viewerScopeKey)
             }
             record
         }
+
+    private fun evictExcessSnapshotsForViewer(viewerScopeKey: String) {
+        if (maxSnapshotsPerViewer <= 0) return
+        val staleKeys =
+            PersonalHighlightsSnapshotsTable
+                .select(PersonalHighlightsSnapshotsTable.windowKey, PersonalHighlightsSnapshotsTable.timeZoneId)
+                .where { PersonalHighlightsSnapshotsTable.viewerScopeKey eq viewerScopeKey }
+                .orderBy(
+                    PersonalHighlightsSnapshotsTable.computedAtMs to SortOrder.DESC,
+                    PersonalHighlightsSnapshotsTable.windowKey to SortOrder.ASC,
+                    PersonalHighlightsSnapshotsTable.timeZoneId to SortOrder.ASC,
+                ).drop(maxSnapshotsPerViewer)
+                .map { it[PersonalHighlightsSnapshotsTable.windowKey] to it[PersonalHighlightsSnapshotsTable.timeZoneId] }
+        for ((oldWindowKey, oldTz) in staleKeys) {
+            PersonalHighlightsSnapshotsTable.deleteWhere {
+                (PersonalHighlightsSnapshotsTable.viewerScopeKey eq viewerScopeKey) and
+                    (PersonalHighlightsSnapshotsTable.windowKey eq oldWindowKey) and
+                    (PersonalHighlightsSnapshotsTable.timeZoneId eq oldTz)
+            }
+        }
+    }
 
     override suspend fun deleteByViewerScopeKey(viewerScopeKey: String): Either<MiruError.PersistenceError, Int> =
         database.exposedQuery("personal_highlights_snapshot_delete_by_viewer") {
@@ -94,6 +123,10 @@ class ExposedPersonalHighlightsSnapshotRepository(
         database.exposedQuery("personal_highlights_snapshot_delete_all") {
             PersonalHighlightsSnapshotsTable.deleteAll()
         }
+
+    companion object {
+        const val DEFAULT_MAX_SNAPSHOTS_PER_VIEWER: Int = 8
+    }
 }
 
 private fun ResultRow.toPersonalHighlightsSnapshotRecord(): PersonalHighlightsSnapshotRecord =

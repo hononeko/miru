@@ -1162,4 +1162,136 @@ class TautulliImporterTest :
                 report.historyImported shouldBe 1
             }
         }
+
+        test("rejects crafted Tautulli SQLite databases with virtual tables or duplicate join IDs") {
+            createImporterHarness().use { harness ->
+                // 1. Virtual table in sqlite_master -> rejected
+                val virtualTableDb = harness.tempDir.resolve("tautulli-virtual-table.db")
+                DriverManager.getConnection("jdbc:sqlite:${virtualTableDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("CREATE VIRTUAL TABLE evil_fts USING fts5(content)")
+                    }
+                }
+                val vtErr = harness.service.import(virtualTableDb).shouldBeLeft()
+                vtErr.shouldBeInstanceOf<MiruError.ValidationError>().message shouldContain "virtual table"
+
+                // 2. Duplicate id in session_history_metadata (Cartesian join bomb) -> rejected
+                val dupIdDb = harness.tempDir.resolve("tautulli-dup-join-id.db")
+                DriverManager.getConnection("jdbc:sqlite:${dupIdDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate("CREATE TABLE users (user_id INTEGER, username TEXT)")
+                        stmt.executeUpdate(
+                            "CREATE TABLE session_history (id INTEGER, reference_id INTEGER, started INTEGER, stopped INTEGER, " +
+                                "rating_key TEXT, user_id INTEGER, user TEXT, media_type TEXT)",
+                        )
+                        stmt.executeUpdate("CREATE TABLE session_history_metadata (id INTEGER, rating_key TEXT, title TEXT)")
+                        stmt.executeUpdate("CREATE TABLE session_history_media_info (id INTEGER, transcode_decision TEXT)")
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice')")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history VALUES (1, 1, 1700000000, 1700001000, 'rk-1', 101, 'alice', 'movie')",
+                        )
+                        stmt.executeUpdate("INSERT INTO session_history_metadata VALUES (1, 'rk-1', 'Dup A')")
+                        stmt.executeUpdate("INSERT INTO session_history_metadata VALUES (1, 'rk-1', 'Dup B')")
+                        stmt.executeUpdate("INSERT INTO session_history_media_info VALUES (1, 'direct play')")
+                    }
+                }
+                val dupErr = harness.service.import(dupIdDb).shouldBeLeft()
+                dupErr.shouldBeInstanceOf<MiruError.ValidationError>().message shouldContain "duplicate 'id'"
+            }
+        }
+
+        test("caps oversized Tautulli field strings, rejects excessive reference_id groups, and caps user counts") {
+            createImporterHarness().use { harness ->
+                // 1. Oversized title (> MAX_TAUTULLI_FIELD_LENGTH) is truncated cleanly
+                val longTextDb = harness.tempDir.resolve("tautulli-long-field.db")
+                val oversizedTitle = "A".repeat(MAX_TAUTULLI_FIELD_LENGTH + 500)
+                DriverManager.getConnection("jdbc:sqlite:${longTextDb.toAbsolutePath()}").use { conn ->
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, " +
+                                "user, paused_counter, player, product, platform, location, media_type, view_offset, section_id) " +
+                                "VALUES (1, 1, 1700000000, 1700003600, 'rk-long', 101, 'alice', 0, 'Web', 'Plex Web', 'Web', " +
+                                "'lan', 'movie', 3600000, '1')",
+                        )
+                    }
+                    conn.prepareStatement(
+                        "INSERT INTO session_history_metadata VALUES (1, 'rk-long', ?, ?, NULL, NULL, NULL, NULL, 2024, NULL, 3600000)",
+                    ).use { ps ->
+                        ps.setString(1, oversizedTitle)
+                        ps.setString(2, oversizedTitle)
+                        ps.executeUpdate()
+                    }
+                    conn.createStatement().use { stmt ->
+                        stmt.executeUpdate(
+                            "INSERT INTO session_history_media_info VALUES (1, 'direct play', NULL, 'direct play', 0, 0, " +
+                                "'h264', 'aac', '1080p', 'h264', 'aac', '1080p', 8000, 8000, 'mkv', 'mkv', NULL, NULL, NULL)",
+                        )
+                    }
+                }
+                val longReport = harness.service.import(longTextDb).shouldBeRight()
+                longReport.historyImported shouldBe 1
+                val imported = harness.historyRepo.query(HistoryFilter()).shouldBeRight().items.single()
+                imported.media.title.length shouldBe MAX_TAUTULLI_FIELD_LENGTH
+
+                // 2. Group exceeding MAX_TAUTULLI_GROUP_SIZE rows with the same reference_id -> rejected
+                val bigGroupDb = harness.tempDir.resolve("tautulli-big-group.db")
+                DriverManager.getConnection("jdbc:sqlite:${bigGroupDb.toAbsolutePath()}").use { conn ->
+                    conn.autoCommit = false
+                    conn.createStatement().use { stmt ->
+                        createRichTautulliSchema(stmt)
+                        stmt.executeUpdate("INSERT INTO users VALUES (101, 'alice', 'Alice', NULL, NULL, 1)")
+                    }
+                    conn.prepareStatement(
+                        "INSERT INTO session_history (id, reference_id, started, stopped, rating_key, user_id, user, media_type) " +
+                            "VALUES (?, 99, ?, ?, 'rk-grp', 101, 'alice', 'movie')",
+                    ).use { shStmt ->
+                        conn.prepareStatement(
+                            "INSERT INTO session_history_metadata (id, rating_key, title) VALUES (?, 'rk-grp', 'Big Group')",
+                        ).use { shmStmt ->
+                            conn.prepareStatement(
+                                "INSERT INTO session_history_media_info (id, transcode_decision) VALUES (?, 'direct play')",
+                            ).use { shmiStmt ->
+                                for (i in 1..(MAX_TAUTULLI_GROUP_SIZE + 1)) {
+                                    shStmt.setInt(1, i)
+                                    shStmt.setLong(2, 1_700_000_000L + i * 10L)
+                                    shStmt.setLong(3, 1_700_000_005L + i * 10L)
+                                    shStmt.addBatch()
+                                    shmStmt.setInt(1, i)
+                                    shmStmt.addBatch()
+                                    shmiStmt.setInt(1, i)
+                                    shmiStmt.addBatch()
+                                }
+                                shStmt.executeBatch()
+                                shmStmt.executeBatch()
+                                shmiStmt.executeBatch()
+                            }
+                        }
+                    }
+                    conn.commit()
+                }
+                val groupErr = harness.service.import(bigGroupDb, TautulliImportOptions(dryRun = true)).shouldBeLeft()
+                groupErr.shouldBeInstanceOf<MiruError.ValidationError>().message shouldContain "exceeds maximum supported row count"
+
+                // 3. Users table exceeding MAX_TAUTULLI_USERS -> rejected
+                val manyUsersDb = harness.tempDir.resolve("tautulli-many-users.db")
+                DriverManager.getConnection("jdbc:sqlite:${manyUsersDb.toAbsolutePath()}").use { conn ->
+                    conn.autoCommit = false
+                    conn.createStatement().use { stmt -> createRichTautulliSchema(stmt) }
+                    conn.prepareStatement("INSERT INTO users (user_id, username) VALUES (?, ?)").use { ps ->
+                        for (i in 1..(MAX_TAUTULLI_USERS + 1)) {
+                            ps.setInt(1, i)
+                            ps.setString(2, "user-$i")
+                            ps.addBatch()
+                        }
+                        ps.executeBatch()
+                    }
+                    conn.commit()
+                }
+                val usersErr = harness.service.import(manyUsersDb, TautulliImportOptions(dryRun = true)).shouldBeLeft()
+                usersErr.shouldBeInstanceOf<MiruError.ValidationError>().message shouldContain "maximum supported user count"
+            }
+        }
     })

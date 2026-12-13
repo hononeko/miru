@@ -422,6 +422,22 @@ class AdminImportRoutesTest :
                     formFieldsResp.status shouldBe HttpStatusCode.OK
                     MiruJson.decodeFromString<TautulliImportReport>(formFieldsResp.bodyAsText()).dryRun shouldBe true
                     harness.historyRepo.query(HistoryFilter()).shouldBeRight().totalCount shouldBe 0L
+
+                    // Oversized non-file FormItem -> 400 Bad Request Problem Details
+                    val oversizedFormResp =
+                        client.post("/api/v1/admin/imports/tautulli") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            setBody(
+                                MultiPartFormDataContent(
+                                    formData {
+                                        append("serverId", "x".repeat(MAX_MULTIPART_FORM_FIELD_LENGTH + 1))
+                                        appendTautulliFile(dbBytes)
+                                    },
+                                ),
+                            )
+                        }
+                    oversizedFormResp.status shouldBe HttpStatusCode.BadRequest
+                    oversizedFormResp.bodyAsText() shouldContain "serverId"
                 }
             }
         }

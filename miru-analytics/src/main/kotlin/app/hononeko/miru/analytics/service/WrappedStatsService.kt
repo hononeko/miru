@@ -544,8 +544,6 @@ class WrappedStatsService(
                     .findByAccountId(principal.accountId)
                     .bind()
                     ?.timeZone
-                    ?.trim()
-                    ?.takeIf { it.isNotEmpty() }
-            storedTz?.let { runCatching { ZoneId.of(it) }.getOrNull() }
+            parseStoredIanaTimeZone(storedTz)
         }
 }

@@ -466,4 +466,29 @@ class TautulliImportJobManagerTest :
                 }
             }
         }
+
+        test("start sweeps crash-orphaned staged files while keeping unrelated files and active uploads intact") {
+            createJobManagerHarness().use { harness ->
+                Files.createDirectories(harness.stagingDir)
+                val orphanDb = Files.writeString(harness.stagingDir.resolve("miru-tautulli-staged-crashed-1.db"), "orphan")
+                val orphanGz = Files.writeString(harness.stagingDir.resolve("miru-tautulli-staged-crashed-2.db.gz"), "orphan")
+                val unrelated = Files.writeString(harness.stagingDir.resolve("keep-me.txt"), "unrelated")
+
+                val manager = harness.createManager()
+                try {
+                    val active = manager.createUpload("live.db", "identity", null).shouldBeRight()
+                    val activeFilesBefore = harness.stagedFiles().filter { it.fileName.toString().contains(active.uploadId) }
+                    activeFilesBefore.size shouldBe 1
+
+                    manager.start()
+
+                    Files.exists(orphanDb) shouldBe false
+                    Files.exists(orphanGz) shouldBe false
+                    Files.exists(unrelated) shouldBe true
+                    activeFilesBefore.all { Files.exists(it) } shouldBe true
+                } finally {
+                    manager.stop()
+                }
+            }
+        }
     })

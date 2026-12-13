@@ -15,6 +15,7 @@ import app.hononeko.miru.importer.core.LegacyImportKeyResolver
 import app.hononeko.miru.importer.core.moreConvertedCanonicalStreamTech
 import arrow.core.Either
 import arrow.core.raise.either
+import arrow.core.raise.ensure
 import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.ensureActive
 import org.slf4j.LoggerFactory
@@ -25,6 +26,7 @@ private const val SECONDS_TIMESTAMP_THRESHOLD = 10_000_000_000L
 private const val MILLIS_PER_SECOND = 1_000L
 private const val DEFAULT_IMPORT_SERVER_MACHINE_ID = "tautulli-import"
 private const val DRY_RUN_SERVER_ID = "dry-run-server"
+internal const val MAX_TAUTULLI_GROUP_SIZE = 1_000
 
 /**
  * Legacy Miru 1.x imports wrote `"tautulli:<refId>"` without `serverId`; resolve only for the
@@ -80,7 +82,7 @@ class TautulliImporterService(
 
                 val serverId = resolveServerId(options).bind()
                 val historyUsers = collectHistoryUserHints(session).bind()
-                val discoveredUsers = collectCanonicalUsers(rawUsers, historyUsers, warnings)
+                val discoveredUsers = collectCanonicalUsers(rawUsers, historyUsers, warnings).bind()
 
                 var rowsReadSoFar = 0
                 var parseMalformedSoFar = 0
@@ -168,6 +170,13 @@ class TautulliImporterService(
                                                     if (currentGroupKey != null && validated.sourcePlayId != currentGroupKey) {
                                                         writer.emitPlay(mergeGroupToCanonicalPlay(currentGroup)).bind()
                                                         currentGroup.clear()
+                                                    }
+                                                    ensure(currentGroup.size < MAX_TAUTULLI_GROUP_SIZE) {
+                                                        MiruError.ValidationError(
+                                                            message =
+                                                                "Tautulli history group '${validated.sourcePlayId}' exceeds " +
+                                                                    "maximum supported row count ($MAX_TAUTULLI_GROUP_SIZE)",
+                                                        )
                                                     }
                                                     currentGroupKey = validated.sourcePlayId
                                                     currentGroup += validated
@@ -299,7 +308,7 @@ class TautulliImporterService(
                 dataSource.open(file).bind().use { session ->
                     val (rawUsers, _) = session.readUsers(warnings).bind()
                     val historyUsers = collectHistoryUserHints(session).bind()
-                    val discoveredUsers = collectCanonicalUsers(rawUsers, historyUsers, warnings)
+                    val discoveredUsers = collectCanonicalUsers(rawUsers, historyUsers, warnings).bind()
 
                     val records = mutableListOf<CanonicalImportRecord>()
                     records +=
@@ -321,6 +330,13 @@ class TautulliImporterService(
                                     if (currentGroupKey != null && validated.sourcePlayId != currentGroupKey) {
                                         records += mergeGroupToCanonicalPlay(currentGroup)
                                         currentGroup.clear()
+                                    }
+                                    ensure(currentGroup.size < MAX_TAUTULLI_GROUP_SIZE) {
+                                        MiruError.ValidationError(
+                                            message =
+                                                "Tautulli history group '${validated.sourcePlayId}' exceeds " +
+                                                    "maximum supported row count ($MAX_TAUTULLI_GROUP_SIZE)",
+                                        )
                                     }
                                     currentGroupKey = validated.sourcePlayId
                                     currentGroup += validated
@@ -376,8 +392,8 @@ private fun validateHistoryRow(
     row: TautulliHistoryRow,
     warnings: MutableList<String>,
 ): ValidatedHistoryRow? {
-    val ratingKey = row.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
-    val title = row.title?.trim()?.takeIf { it.isNotEmpty() } ?: row.fullTitle?.trim()?.takeIf { it.isNotEmpty() }
+    val ratingKey = boundField(row.ratingKey)
+    val title = boundField(row.title) ?: boundField(row.fullTitle)
     if (ratingKey == null || title == null) {
         warnings.addBoundedWarning("Skipped Tautulli row id=${row.id}: missing rating_key or title")
         return null
@@ -403,8 +419,8 @@ private fun validateHistoryRow(
 
     val refId = row.referenceId?.takeIf { it > 0L } ?: row.id
     val externalUserId =
-        row.userId?.trim()?.takeIf { it.isNotEmpty() }
-            ?: row.user?.trim()?.takeIf { it.isNotEmpty() }
+        boundField(row.userId)
+            ?: boundField(row.user)
             ?: "unknown"
 
     val pausedSec = (row.pausedCounter ?: 0L).coerceIn(0L, Int.MAX_VALUE.toLong()).toInt()
@@ -429,63 +445,90 @@ private fun collectCanonicalUsers(
     rawUsers: List<TautulliUserRow>,
     historyUsers: TautulliHistoryUserHints,
     warnings: MutableList<String>,
-): Map<String, CanonicalImportRecord.User> {
-    val lastSeenByExternalId = historyUsers.lastSeenByExternalId
-    val discovered = linkedMapOf<String, CanonicalImportRecord.User>()
-    var skippedWithoutHistory = 0
-    for (user in rawUsers) {
-        val externalId =
-            user.userId?.trim()?.takeIf { it.isNotEmpty() }
-                ?: user.username?.trim()?.takeIf { it.isNotEmpty() }
-        if (externalId == null) {
-            warnings.addBoundedWarning("Skipped Tautulli user without user_id or username")
-            continue
-        }
-        val username =
-            user.username?.trim()?.takeIf { it.isNotEmpty() }
-                ?: user.friendlyName?.trim()?.takeIf { it.isNotEmpty() }
-                ?: "user-$externalId"
-        // Tautulli keeps users who no longer have access to the server (and its dummy "Local" account), and an offline
-        // database cannot say who has access today. Import users only when their history needs them; the media
-        // server's user sync adds everyone who currently has access.
-        if (externalId !in lastSeenByExternalId) {
-            skippedWithoutHistory++
-            continue
-        }
-        discovered[externalId] =
-            CanonicalImportRecord.User(
-                externalUserId = externalId,
-                username = username,
-                friendlyName = user.friendlyName?.trim()?.takeIf { it.isNotEmpty() },
-                email = user.email?.trim()?.takeIf { it.isNotEmpty() },
-                thumbUrl = user.thumb?.trim()?.takeIf { it.isNotEmpty() },
-                isAdmin = user.isAdmin,
-                lastSeenAtMs = lastSeenByExternalId[externalId],
+): Either<MiruError.ValidationError, Map<String, CanonicalImportRecord.User>> =
+    either {
+        ensure(rawUsers.size <= MAX_TAUTULLI_USERS) {
+            MiruError.ValidationError(
+                message = "Tautulli database exceeds maximum supported user count ($MAX_TAUTULLI_USERS)",
             )
-    }
-
-    for ((externalUserId, fallbackUser) in historyUsers.fallbackNameByExternalId) {
-        if (externalUserId !in discovered) {
-            val fallbackName = fallbackUser ?: "user-$externalUserId"
-            discovered[externalUserId] =
+        }
+        val lastSeenByExternalId = historyUsers.lastSeenByExternalId
+        ensure(lastSeenByExternalId.size <= MAX_TAUTULLI_USERS) {
+            MiruError.ValidationError(
+                message = "Tautulli database exceeds maximum supported history user count ($MAX_TAUTULLI_USERS)",
+            )
+        }
+        val discovered = linkedMapOf<String, CanonicalImportRecord.User>()
+        var skippedWithoutHistory = 0
+        for (user in rawUsers) {
+            val externalId =
+                boundField(user.userId)
+                    ?: boundField(user.username)
+            if (externalId == null) {
+                warnings.addBoundedWarning("Skipped Tautulli user without user_id or username")
+                continue
+            }
+            val username =
+                boundField(user.username)
+                    ?: boundField(user.friendlyName)
+                    ?: "user-$externalId"
+            // Tautulli keeps users who no longer have access to the server (and its dummy "Local" account), and an offline
+            // database cannot say who has access today. Import users only when their history needs them; the media
+            // server's user sync adds everyone who currently has access.
+            if (externalId !in lastSeenByExternalId) {
+                skippedWithoutHistory++
+                continue
+            }
+            discovered[externalId] =
                 CanonicalImportRecord.User(
-                    externalUserId = externalUserId,
-                    username = fallbackName,
-                    friendlyName = null,
-                    email = null,
-                    thumbUrl = null,
-                    isAdmin = false,
-                    lastSeenAtMs = lastSeenByExternalId[externalUserId],
+                    externalUserId = externalId,
+                    username = username,
+                    friendlyName = boundField(user.friendlyName),
+                    email = boundField(user.email),
+                    thumbUrl = boundField(user.thumb),
+                    isAdmin = user.isAdmin,
+                    lastSeenAtMs = lastSeenByExternalId[externalId],
                 )
         }
+
+        for ((externalUserId, fallbackUser) in historyUsers.fallbackNameByExternalId) {
+            val boundedId = boundField(externalUserId) ?: continue
+            if (boundedId !in discovered) {
+                ensure(discovered.size < MAX_TAUTULLI_USERS) {
+                    MiruError.ValidationError(
+                        message = "Tautulli database exceeds maximum supported user count ($MAX_TAUTULLI_USERS)",
+                    )
+                }
+                val fallbackName = boundField(fallbackUser) ?: "user-$boundedId"
+                discovered[boundedId] =
+                    CanonicalImportRecord.User(
+                        externalUserId = boundedId,
+                        username = fallbackName,
+                        friendlyName = null,
+                        email = null,
+                        thumbUrl = null,
+                        isAdmin = false,
+                        lastSeenAtMs = lastSeenByExternalId[externalUserId],
+                    )
+            }
+        }
+        if (skippedWithoutHistory > 0) {
+            warnings.addBoundedWarning(
+                "Skipped $skippedWithoutHistory Tautulli user(s) with no playback history; " +
+                    "the media server's user sync adds the ones who still have access",
+            )
+        }
+        discovered
     }
-    if (skippedWithoutHistory > 0) {
-        warnings.addBoundedWarning(
-            "Skipped $skippedWithoutHistory Tautulli user(s) with no playback history; " +
-                "the media server's user sync adds the ones who still have access",
-        )
+
+private fun boundField(raw: String?): String? {
+    val trimmed = raw?.trim() ?: return null
+    if (trimmed.isEmpty()) return null
+    return if (trimmed.length > MAX_TAUTULLI_FIELD_LENGTH) {
+        trimmed.substring(0, MAX_TAUTULLI_FIELD_LENGTH)
+    } else {
+        trimmed
     }
-    return discovered
 }
 
 private fun mergeGroupToCanonicalPlay(group: List<ValidatedHistoryRow>): CanonicalImportRecord.Play {
@@ -515,36 +558,36 @@ private fun mergeGroupToCanonicalPlay(group: List<ValidatedHistoryRow>): Canonic
     return CanonicalImportRecord.Play(
         sourcePlayId = latest.sourcePlayId,
         userExternalId = latest.externalUserId,
-        userName = raw.user?.trim()?.takeIf { it.isNotEmpty() },
+        userName = boundField(raw.user),
         media =
             CanonicalImportMedia(
                 ratingKey = latest.ratingKey,
                 mediaType = mediaType,
                 title = latest.title,
-                parentTitle = raw.parentTitle,
-                grandparentTitle = raw.grandparentTitle,
+                parentTitle = boundField(raw.parentTitle),
+                grandparentTitle = boundField(raw.grandparentTitle),
                 parentIndex = raw.parentMediaIndex,
                 mediaIndex = raw.mediaIndex,
                 year = raw.year,
-                thumbPath = raw.thumb,
-                librarySectionKey = raw.sectionId,
+                thumbPath = boundField(raw.thumb),
+                librarySectionKey = boundField(raw.sectionId),
                 durationMs = durationMs,
             ),
         player =
             CanonicalImportPlayer(
-                playerName = raw.player,
+                playerName = boundField(raw.player),
                 playerPlatform =
                     PlayerPlatformNormalizer.resolvePlatform(
-                        platform = raw.platform,
-                        platformVersion = raw.platformVersion,
-                        product = raw.product,
-                        title = raw.player,
+                        platform = boundField(raw.platform),
+                        platformVersion = boundField(raw.platformVersion),
+                        product = boundField(raw.product),
+                        title = boundField(raw.player),
                     ),
-                playerPlatformVersion = raw.platformVersion,
-                playerProduct = raw.product,
-                playerMachineId = raw.machineId,
-                ipAddress = raw.ipAddress,
-                location = raw.location?.trim()?.lowercase()?.takeIf { it.isNotEmpty() },
+                playerPlatformVersion = boundField(raw.platformVersion),
+                playerProduct = boundField(raw.product),
+                playerMachineId = boundField(raw.machineId),
+                ipAddress = boundField(raw.ipAddress),
+                location = boundField(raw.location)?.lowercase(),
             ),
         streamTech = streamTech,
         viewOffsetMs = viewOffsetMs,

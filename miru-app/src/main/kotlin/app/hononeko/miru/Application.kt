@@ -206,6 +206,7 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeoutOrNull
 import kotlinx.serialization.json.Json
 import org.slf4j.LoggerFactory
 import org.slf4j.bridge.SLF4JBridgeHandler
@@ -556,6 +557,11 @@ internal fun buildMainServer(
             realtime = wiring.mediaServerRegistry,
             tautulliImportJobManager = null,
             wiring.plexOAuthHttpClient,
+            AutoCloseable {
+                runBlocking {
+                    withTimeoutOrNull(3_000L) { wiring.jellyfinQuickConnectService.cleanupPendingAttempts() }
+                }
+            },
             wiring.jellyfinQuickConnectHttpClient,
             wiring.mediaServerHttpEngine,
             wiring.releaseCheckHttpClient,
@@ -679,18 +685,20 @@ internal fun createCoreServiceWiring(
             tautulliCompatEnabled = appConfig.tautulliCompat.enabled,
             libraryExclusionRepository = libraryExclusionRepository,
         )
-    val mediaServerOnboardingService =
-        MediaServerOnboardingService(
-            mediaServerRegistry = mediaServerRegistry,
-            mediaServerRepository = mediaServerRepository,
-            encryptionKey = appConfig.security.encryptionKey,
-        )
     val sectionAccessChecker =
         MediaSectionAccessChecker(
             libraryRepository = libraryRepository,
             adapterResolver = mediaServerRegistry,
             isCacheActive = isCacheActive,
             userRepository = userRepository,
+        )
+    val mediaServerOnboardingService =
+        MediaServerOnboardingService(
+            mediaServerRegistry = mediaServerRegistry,
+            mediaServerRepository = mediaServerRepository,
+            encryptionKey = appConfig.security.encryptionKey,
+            libraryExclusionRepository = libraryExclusionRepository,
+            onExclusionsChanged = { sectionAccessChecker.invalidateCache() },
         )
     val plexOAuthHttpClient =
         LazyCloseableHttpClient { createPlexHttpClient(engine = mediaServerHttpEngine.engine) }

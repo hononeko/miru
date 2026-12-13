@@ -80,6 +80,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(dialog.getByText('2. Choose Connection URI')).toBeVisible();
 		await expect(dialog).toContainText(mockPlex.baseUrl);
 
+		await dialog.getByRole('button', { name: 'Continue to Libraries' }).click();
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Miru Lab Plex Saved')).toBeVisible();
 		await expect(dialog).toContainText('Miru hot-reloaded the live Plex pipeline without restarting.');

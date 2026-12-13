@@ -126,21 +126,23 @@ describe('ExcludedLibrariesModal', () => {
 			onSaved
 		});
 
-		await screen.findByText('Movies');
+		await screen.findByRole('switch', { name: 'Monitor Movies on Home Plex' });
 		expect(screen.getByText('2 monitored · 1 excluded')).toBeTruthy();
 		expect(screen.getByText('2 live streams')).toBeTruthy();
 		expect(screen.getByText('Not synced yet')).toBeTruthy();
+		expect(screen.getAllByTestId('library-group-header')).toHaveLength(2);
 
 		// Exclude 0 B quick action marks Empty Clips excluded without touching Movies
 		await fireEvent.click(screen.getByRole('button', { name: 'Exclude 0 B (1)' }));
 		expect(screen.getByText('1 monitored · 2 excluded')).toBeTruthy();
 
-		// Toggling Movies off triggers the live-stream impact warning
+		// Toggling Movies off triggers the live-stream impact warning and 0-monitored warning
 		const moviesSwitch = screen.getByRole('switch', { name: 'Monitor Movies on Home Plex' });
 		await fireEvent.click(moviesSwitch);
 		expect(
 			screen.getByText(/2 active streams in newly excluded libraries will stop tracking immediately/i)
 		).toBeTruthy();
+		expect(screen.getByTestId('zero-monitored-warning')).toBeTruthy();
 
 		// Clicking Cancel while dirty opens the discard confirmation banner instead of closing
 		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));

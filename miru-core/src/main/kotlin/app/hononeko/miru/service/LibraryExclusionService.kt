@@ -105,7 +105,7 @@ class LibraryExclusionService(
     ): Either<MiruError, UpdateExcludedLibrariesResult> =
         either {
             val record = loadServer(serverId).bind()
-            val normalizedRequested = validateSectionKeys(excludedSectionKeys).bind()
+            val normalizedRequested = validateExcludedSectionKeys(excludedSectionKeys).bind()
             val previousExcluded = libraryExclusionRepository.findByServer(record.id).bind()
 
             val persisted = libraryExclusionRepository.replaceForServer(record.id, normalizedRequested, clock()).bind()
@@ -184,29 +184,6 @@ class LibraryExclusionService(
             mediaServerRepository.findById(trimmedId).bind()
                 ?: raise(MiruError.NotFound(resource = "Media server", id = trimmedId))
         }
-
-    private fun validateSectionKeys(rawKeys: Set<String>): Either<MiruError.ValidationError, Set<String>> =
-        either {
-            val normalized = LinkedHashSet<String>(rawKeys.size)
-            for (raw in rawKeys) {
-                val trimmed = raw.trim()
-                ensure(trimmed.isNotEmpty() && trimmed.length <= MAX_SECTION_KEY_LENGTH && !hasControlChars(raw)) {
-                    MiruError.ValidationError(
-                        message = "Invalid excluded library section key",
-                        fieldErrors =
-                            mapOf(
-                                "excludedSectionKeys" to
-                                    "each section key must be 1..$MAX_SECTION_KEY_LENGTH characters without control characters",
-                            ),
-                    )
-                }
-                normalized += trimmed
-            }
-            normalized
-        }
-
-    private fun hasControlChars(value: String): Boolean =
-        value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
     private suspend fun fetchLiveSections(serverId: String): Pair<List<LibrarySectionInfo>, Boolean> {
         val runtime = mediaServerRegistry.runtimeForServerId(serverId)
@@ -314,3 +291,24 @@ class LibraryExclusionService(
             )
     }
 }
+
+internal fun validateExcludedSectionKeys(rawKeys: Collection<String>): Either<MiruError.ValidationError, Set<String>> =
+    either {
+        val normalized = LinkedHashSet<String>(rawKeys.size)
+        for (raw in rawKeys) {
+            val trimmed = raw.trim()
+            val hasControl = raw.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
+            ensure(trimmed.isNotEmpty() && trimmed.length <= MAX_SECTION_KEY_LENGTH && !hasControl) {
+                MiruError.ValidationError(
+                    message = "Invalid excluded library section key",
+                    fieldErrors =
+                        mapOf(
+                            "excludedSectionKeys" to
+                                "each section key must be 1..$MAX_SECTION_KEY_LENGTH characters without control characters",
+                        ),
+                )
+            }
+            normalized += trimmed
+        }
+        normalized
+    }

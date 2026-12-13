@@ -2604,6 +2604,69 @@ paths:
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
+  /api/v1/admin/plex/oauth/libraries:
+    post:
+      tags: [Admin]
+      operationId: probePlexServerLibraries
+      summary: Probe library sections and fast item counts for a selected Plex server before saving
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PlexProbeLibrariesRequest'
+      responses:
+        '200':
+          description: Discovered Plex libraries and any existing saved exclusions
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PlexDiscoveredLibrariesResponse'
+        '400':
+          description: Validation error or missing MIRU_ENCRYPTION_KEY
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: OAuth session or Plex server not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: OAuth PIN session expired/unauthorized, env-managed server, server cap reached, or slug conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '502':
+          description: Upstream Plex.tv or Plex server error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
   /api/v1/admin/plex/oauth/select:
     post:
       tags: [Admin]
@@ -2741,7 +2804,7 @@ paths:
             type: string
       responses:
         '200':
-          description: Current Quick Connect attempt status (or final authorized/failed outcome)
+          description: Current Quick Connect attempt status (or libraries-ready / final authorized outcome)
           content:
             application/json:
               schema:
@@ -2770,12 +2833,173 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Active server cap reached, server is env-managed, or requested slug conflicts
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
         '502':
           description: Jellyfin server unreachable or returned an upstream error
           content:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+    delete:
+      tags: [Admin]
+      operationId: cancelJellyfinQuickConnect
+      summary: Cancel a pending Jellyfin Quick Connect session and revoke any unconfirmed API key best-effort
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Quick Connect session cancelled
+        '400':
+          description: Invalid Quick Connect attempt identifier
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/jellyfin/quick-connect/{attemptId}/libraries:
+    post:
+      tags: [Admin]
+      operationId: probeJellyfinQuickConnectLibraries
+      summary: Re-scan library sections and fast item counts for an approved, unsaved Jellyfin Quick Connect session
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Updated Quick Connect LIBRARIES_READY payload with discovered libraries
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellyfinQuickConnectPollResponse'
+        '400':
+          description: Invalid Quick Connect attempt identifier
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Quick Connect attempt not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Quick Connect session expired or not ready for library discovery
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
+
+  /api/v1/admin/jellyfin/quick-connect/{attemptId}/complete:
+    post:
+      tags: [Admin]
+      operationId: completeJellyfinQuickConnect
+      summary: Persist encrypted Jellyfin credentials and initial library exclusions for an approved Quick Connect session
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: attemptId
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/JellyfinQuickConnectCompleteRequest'
+      responses:
+        '200':
+          description: Jellyfin server persisted and activated
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/JellyfinQuickConnectPollResponse'
+        '400':
+          description: Invalid attempt identifier, invalid excluded section key, or missing MIRU_ENCRYPTION_KEY
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Quick Connect attempt not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Quick Connect session expired, not ready, env-managed, cap reached, or slug conflict
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
         '503':
           $ref: '#/components/responses/ServiceUnavailable'
 
@@ -3079,6 +3303,77 @@ paths:
             application/problem+json:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/servers/probe:
+    post:
+      tags: [Admin, Servers]
+      operationId: probeAdminServer
+      summary: Probe a media server's identity, library sections, and fast item counts before saving (admin only)
+      description: >
+        Validates the base URL against SSRF targets, verifies credentials against the upstream media server, checks
+        server limits and env-managed/slug conflicts, and discovers library sections with fast item counts without
+        persisting credentials or activating a runtime.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ProbeMediaServerRequest'
+      responses:
+        '200':
+          description: Media server verified and libraries probed
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ProbeMediaServerResponse'
+        '400':
+          description: Invalid server type, URL, SSRF-blocked target, token, slug, name, or missing/invalid `MIRU_ENCRYPTION_KEY`
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Active server cap (MIRU_MAX_MEDIA_SERVERS) reached, server is env-managed, or requested slug is already in use
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '429':
+          description: Rate limit exceeded for admin outbound server probes
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Upstream server rejected the credentials or is unreachable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          $ref: '#/components/responses/ServiceUnavailable'
 
   /api/v1/admin/servers/connect:
     post:
@@ -10344,7 +10639,7 @@ components:
           items:
             $ref: '#/components/schemas/PlexDiscoveredServerDto'
 
-    PlexSelectServerRequest:
+    PlexProbeLibrariesRequest:
       type: object
       required: [pinId, machineId, connectionUri]
       properties:
@@ -10366,6 +10661,59 @@ components:
           pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           nullable: true
 
+    PlexDiscoveredLibrariesResponse:
+      type: object
+      required: [pinId, machineId, serverName, baseUrl, supportsLibraries, librariesFetchUnavailable, libraries, existingExcludedSectionKeys]
+      properties:
+        pinId:
+          type: integer
+          format: int64
+        machineId:
+          type: string
+        serverName:
+          type: string
+        baseUrl:
+          type: string
+        supportsLibraries:
+          type: boolean
+        librariesFetchUnavailable:
+          type: boolean
+        libraries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveredServerLibraryDto'
+        existingExcludedSectionKeys:
+          type: array
+          items:
+            type: string
+
+    PlexSelectServerRequest:
+      type: object
+      required: [pinId, machineId, connectionUri]
+      properties:
+        pinId:
+          type: integer
+          format: int64
+        machineId:
+          type: string
+        connectionUri:
+          type: string
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+          nullable: true
+        excludedSectionKeys:
+          type: array
+          nullable: true
+          items:
+            type: string
+
     PlexSelectServerResponse:
       type: object
       required: [serverId, slug, saved, hotReloaded, serverName, machineId, baseUrl, credentialSource]
@@ -10386,10 +10734,14 @@ components:
           type: string
         credentialSource:
           $ref: '#/components/schemas/PlexCredentialSource'
+        excludedLibraryCount:
+          type: integer
+          format: int32
+          default: 0
 
     JellyfinQuickConnectStatus:
       type: string
-      enum: [PENDING, AUTHORIZED, EXPIRED, NOT_ADMIN, FAILED]
+      enum: [PENDING, LIBRARIES_READY, AUTHORIZED, EXPIRED, NOT_ADMIN, FAILED]
 
     JellyfinQuickConnectStartRequest:
       type: object
@@ -10407,6 +10759,19 @@ components:
           maxLength: 63
           pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           nullable: true
+        deferSave:
+          type: boolean
+          default: false
+          description: When true, holds approved sessions in LIBRARIES_READY with discovered libraries until completed via POST .../complete.
+
+    JellyfinQuickConnectCompleteRequest:
+      type: object
+      properties:
+        excludedSectionKeys:
+          type: array
+          nullable: true
+          items:
+            type: string
 
     JellyfinQuickConnectStartResponse:
       type: object
@@ -10463,6 +10828,26 @@ components:
         credentialSource:
           $ref: '#/components/schemas/PlexCredentialSource'
           nullable: true
+        excludedLibraryCount:
+          type: integer
+          format: int32
+          nullable: true
+        supportsLibraries:
+          type: boolean
+          nullable: true
+        librariesFetchUnavailable:
+          type: boolean
+          nullable: true
+        libraries:
+          type: array
+          nullable: true
+          items:
+            $ref: '#/components/schemas/DiscoveredServerLibraryDto'
+        existingExcludedSectionKeys:
+          type: array
+          nullable: true
+          items:
+            type: string
 
     MediaTechnicalSpecsDto:
       type: object
@@ -11431,6 +11816,78 @@ components:
           pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
           description: Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected).
 
+    DiscoveredServerLibraryDto:
+      type: object
+      required: [sectionKey, title, sectionType]
+      properties:
+        sectionKey:
+          type: string
+        title:
+          type: string
+        sectionType:
+          type: string
+        itemCount:
+          type: integer
+          format: int32
+          nullable: true
+
+    ProbeMediaServerRequest:
+      type: object
+      required: [serverType, baseUrl, token]
+      properties:
+        serverType:
+          type: string
+          enum: [plex, jellyfin, silo]
+        baseUrl:
+          type: string
+          minLength: 1
+          maxLength: 2048
+        token:
+          type: string
+          format: password
+          minLength: 1
+          maxLength: 4096
+        externalUrl:
+          type: string
+          maxLength: 2048
+          nullable: true
+        slug:
+          type: string
+          minLength: 1
+          maxLength: 63
+          pattern: '^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$'
+          nullable: true
+        name:
+          type: string
+          maxLength: 128
+          nullable: true
+
+    ProbeMediaServerResponse:
+      type: object
+      required: [serverName, serverType, machineId, baseUrl, supportsLibraries, librariesFetchUnavailable, libraries, existingExcludedSectionKeys]
+      properties:
+        serverName:
+          type: string
+        serverType:
+          type: string
+          enum: [plex, jellyfin, silo]
+        machineId:
+          type: string
+        baseUrl:
+          type: string
+        supportsLibraries:
+          type: boolean
+        librariesFetchUnavailable:
+          type: boolean
+        libraries:
+          type: array
+          items:
+            $ref: '#/components/schemas/DiscoveredServerLibraryDto'
+        existingExcludedSectionKeys:
+          type: array
+          items:
+            type: string
+
     ConnectMediaServerRequest:
       type: object
       required: [serverType, baseUrl, token]
@@ -11466,6 +11923,12 @@ components:
           maxLength: 128
           nullable: true
           description: Optional display-name override (defaults to the upstream server friendly name).
+        excludedSectionKeys:
+          type: array
+          nullable: true
+          items:
+            type: string
+          description: Optional initial library section keys to exclude before activating sync and stream monitoring.
 
     ConnectMediaServerResponse:
       type: object
@@ -11491,6 +11954,10 @@ components:
           type: boolean
         reachable:
           type: boolean
+        excludedLibraryCount:
+          type: integer
+          format: int32
+          default: 0
 
     DisconnectServerResponse:
       type: object

@@ -64,6 +64,17 @@ data class PlexDiscoveredServersResult(
     val servers: List<PlexDiscoveredServerItem>,
 )
 
+data class PlexDiscoveredLibrariesResult(
+    val pinId: Long,
+    val machineId: String,
+    val serverName: String,
+    val baseUrl: String,
+    val supportsLibraries: Boolean,
+    val librariesFetchUnavailable: Boolean,
+    val libraries: List<DiscoveredServerLibrary>,
+    val existingExcludedSectionKeys: List<String> = emptyList(),
+)
+
 data class PlexSelectServerResult(
     val serverId: String,
     val slug: String,
@@ -73,6 +84,7 @@ data class PlexSelectServerResult(
     val machineId: String,
     val baseUrl: String,
     val credentialSource: CredentialSource,
+    val excludedLibraryCount: Int = 0,
 )
 
 /**
@@ -227,6 +239,66 @@ class PlexOAuthService(
             )
         }
 
+    private data class ResolvedPlexSelection(
+        val resolvedPinId: Long,
+        val selectedServer: DiscoveredPlexServer,
+        val validatedUri: String,
+        val normalizedExternalUrl: String?,
+        val explicitSlug: String?,
+        val plaintextToken: String,
+        val clientIdentifier: String,
+        val excludedSectionKeys: Set<String>?,
+    ) {
+        override fun toString(): String =
+            "ResolvedPlexSelection(resolvedPinId=$resolvedPinId, machineId=${selectedServer.machineId}, " +
+                "validatedUri=$validatedUri, explicitSlug=$explicitSlug, plaintextToken=***)"
+    }
+
+    @Suppress("LongParameterList")
+    suspend fun probeServerLibraries(
+        pinId: Long?,
+        machineId: String,
+        connectionUri: String,
+        externalUrl: String? = null,
+        slug: String? = null,
+        ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
+    ): Either<MiruError, PlexDiscoveredLibrariesResult> =
+        either {
+            val resolved =
+                resolveSelectionTarget(
+                    pinId = pinId,
+                    machineId = machineId,
+                    connectionUri = connectionUri,
+                    externalUrl = externalUrl,
+                    slug = slug,
+                    excludedSectionKeys = null,
+                    ownerAccountId = ownerAccountId,
+                ).bind()
+
+            val probed =
+                onboarding
+                    .probeLibrariesForServer(
+                        serverType = "plex",
+                        machineId = resolved.selectedServer.machineId,
+                        serverName = resolved.selectedServer.name,
+                        baseUrl = resolved.validatedUri,
+                        token = resolved.plaintextToken,
+                        clientIdentifier = resolved.clientIdentifier,
+                        explicitSlug = resolved.explicitSlug,
+                    ).bind()
+
+            PlexDiscoveredLibrariesResult(
+                pinId = resolved.resolvedPinId,
+                machineId = resolved.selectedServer.machineId,
+                serverName = resolved.selectedServer.name,
+                baseUrl = resolved.validatedUri,
+                supportsLibraries = probed.supportsLibraries,
+                librariesFetchUnavailable = probed.librariesFetchUnavailable,
+                libraries = probed.libraries,
+                existingExcludedSectionKeys = probed.existingExcludedSectionKeys,
+            )
+        }
+
     @Suppress("LongParameterList")
     suspend fun selectServer(
         pinId: Long?,
@@ -234,8 +306,34 @@ class PlexOAuthService(
         connectionUri: String,
         externalUrl: String? = null,
         slug: String? = null,
+        excludedSectionKeys: List<String>? = null,
         ownerAccountId: String = DEFAULT_OWNER_ACCOUNT_ID,
     ): Either<MiruError, PlexSelectServerResult> =
+        either {
+            val resolved =
+                resolveSelectionTarget(
+                    pinId = pinId,
+                    machineId = machineId,
+                    connectionUri = connectionUri,
+                    externalUrl = externalUrl,
+                    slug = slug,
+                    excludedSectionKeys = excludedSectionKeys,
+                    ownerAccountId = ownerAccountId,
+                ).bind()
+
+            persistAndActivateSelection(resolved).bind()
+        }
+
+    @Suppress("LongParameterList")
+    private suspend fun resolveSelectionTarget(
+        pinId: Long?,
+        machineId: String,
+        connectionUri: String,
+        externalUrl: String?,
+        slug: String?,
+        excludedSectionKeys: List<String>?,
+        ownerAccountId: String,
+    ): Either<MiruError, ResolvedPlexSelection> =
         either {
             val trimmedMachineId = machineId.trim()
             val validationErrors = linkedMapOf<String, String>()
@@ -264,6 +362,16 @@ class PlexOAuthService(
             val normalizedSlug =
                 slug?.let { rawSlug ->
                     MediaServerSlug.validate(rawSlug).fold(
+                        ifLeft = { err ->
+                            validationErrors.putAll(err.fieldErrors)
+                            null
+                        },
+                        ifRight = { it },
+                    )
+                }
+            val normalizedExcluded =
+                excludedSectionKeys?.let { keys ->
+                    validateExcludedSectionKeys(keys).fold(
                         ifLeft = { err ->
                             validationErrors.putAll(err.fieldErrors)
                             null
@@ -335,26 +443,20 @@ class PlexOAuthService(
                 selectedServer.accessToken?.takeIf { it.isNotBlank() }
                     ?: authToken
 
-            persistAndActivateSelection(
+            ResolvedPlexSelection(
                 resolvedPinId = resolvedPinId,
                 selectedServer = selectedServer,
-                normalizedUri = validatedUri,
+                validatedUri = validatedUri,
                 normalizedExternalUrl = normalizedExternalUrl,
                 explicitSlug = normalizedSlug,
                 plaintextToken = tokenToStore,
                 clientIdentifier = clientIdentifier,
-            ).bind()
+                excludedSectionKeys = normalizedExcluded,
+            )
         }
 
-    @Suppress("LongParameterList")
     private suspend fun persistAndActivateSelection(
-        resolvedPinId: Long,
-        selectedServer: DiscoveredPlexServer,
-        normalizedUri: String,
-        normalizedExternalUrl: String?,
-        explicitSlug: String?,
-        plaintextToken: String,
-        clientIdentifier: String,
+        resolved: ResolvedPlexSelection,
     ): Either<MiruError, PlexSelectServerResult> =
         either {
             val activated =
@@ -362,18 +464,19 @@ class PlexOAuthService(
                     .persistAndActivate(
                         PersistServerCommand(
                             serverType = "plex",
-                            machineId = selectedServer.machineId,
-                            serverName = selectedServer.name,
-                            baseUrl = normalizedUri,
-                            externalUrl = normalizedExternalUrl,
-                            explicitSlug = explicitSlug,
-                            plaintextToken = plaintextToken,
-                            clientIdentifier = clientIdentifier,
+                            machineId = resolved.selectedServer.machineId,
+                            serverName = resolved.selectedServer.name,
+                            baseUrl = resolved.validatedUri,
+                            externalUrl = resolved.normalizedExternalUrl,
+                            explicitSlug = resolved.explicitSlug,
+                            plaintextToken = resolved.plaintextToken,
+                            clientIdentifier = resolved.clientIdentifier,
+                            excludedSectionKeys = resolved.excludedSectionKeys,
                         ),
                     ).bind()
 
             sessionsMutex.withLock {
-                sessions.remove(resolvedPinId)
+                sessions.remove(resolved.resolvedPinId)
             }
 
             PlexSelectServerResult(
@@ -385,6 +488,7 @@ class PlexOAuthService(
                 machineId = activated.record.machineId,
                 baseUrl = activated.record.baseUrl,
                 credentialSource = activated.credentialSource,
+                excludedLibraryCount = activated.excludedLibraryCount,
             )
         }
 

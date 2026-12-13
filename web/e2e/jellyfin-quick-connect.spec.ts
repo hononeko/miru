@@ -62,6 +62,9 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await expect(dialog.getByTestId('jellyfin-qc-code')).toBeVisible();
 
 		mockJellyfin.approveQuickConnect({ isAdministrator: true, userName: 'alice' });
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
+		await expect(dialog).toContainText('Jellyfin Movies');
+		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Studio Jellyfin Connected')).toBeVisible();
 		await expect(dialog).toContainText('Miru hot-reloaded the live Jellyfin pipeline without restarting.');
 
@@ -89,6 +92,8 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 		await dialog.getByRole('button', { name: 'Connect', exact: true }).click();
 		await expect(dialog.getByTestId('jellyfin-qc-code')).toBeVisible();
 		mockJellyfin.approveQuickConnect({ isAdministrator: true, userName: 'alice' });
+		await expect(dialog.getByRole('button', { name: 'Reconnect Server' })).toBeVisible({ timeout: 15_000 });
+		await dialog.getByRole('button', { name: 'Reconnect Server' }).click();
 		await expect(dialog.getByText('Studio Jellyfin Connected')).toBeVisible();
 		await dialog.getByRole('button', { name: 'Done' }).click();
 

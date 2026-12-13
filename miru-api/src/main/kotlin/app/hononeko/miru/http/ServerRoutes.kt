@@ -57,6 +57,20 @@ fun Route.serverRoutes(
             detail = "Connecting a media server is temporarily unavailable while this instance is standing by " +
                 "during a rolling update; please retry shortly.",
         ) {
+            post("/api/v1/admin/servers/probe") {
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                val service =
+                    mediaServerOnboardingService
+                        ?: return@post call.respondError(MiruError.InternalError("Server onboarding service is not configured"))
+                val request = call.receive<ProbeMediaServerRequest>()
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        service.probeServer(principal, request.toCommand()).bind().toResponse()
+                    }
+                call.respondEither(result)
+            }
+
             post("/api/v1/admin/servers/connect") {
                 val service =
                     mediaServerOnboardingService

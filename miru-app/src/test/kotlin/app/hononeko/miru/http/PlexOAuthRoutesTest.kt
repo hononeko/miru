@@ -41,6 +41,7 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
@@ -87,6 +88,7 @@ private class OAuthTestHarness(
     val tempDir: Path,
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
+    val exclusionRepo: ExposedLibraryExclusionRepository,
     val userRepo: ExposedUserRepository,
     val authService: AuthService,
     val registry: MediaServerRegistry,
@@ -141,6 +143,41 @@ private fun createPlexServerMockEngine(
                 "/status/sessions" ->
                     respond(
                         content = """{"MediaContainer":{"size":0,"Metadata":[]}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                "/library/sections" ->
+                    respond(
+                        content =
+                            """
+                            {
+                              "MediaContainer": {
+                                "Directory": [
+                                  {"key":"1","title":"Movies","type":"movie"},
+                                  {"key":"2","title":"TV Shows","type":"show"},
+                                  {"key":"3","title":"Test Empty","type":"photo"}
+                                ]
+                              }
+                            }
+                            """.trimIndent(),
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                "/library/sections/1/all" ->
+                    respond(
+                        content = """{"MediaContainer":{"totalSize":42,"size":0}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                "/library/sections/2/all" ->
+                    respond(
+                        content = """{"MediaContainer":{"totalSize":12,"size":0}}""",
+                        status = HttpStatusCode.OK,
+                        headers = jsonHeaders,
+                    )
+                "/library/sections/3/all" ->
+                    respond(
+                        content = """{"MediaContainer":{"totalSize":0,"size":0}}""",
                         status = HttpStatusCode.OK,
                         headers = jsonHeaders,
                     )
@@ -211,6 +248,7 @@ private fun createOAuthHarness(
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
     val nowMs = AtomicLong(1_700_000_000_000L)
     val serverRepo = ExposedMediaServerRepository(handle)
+    val exclusionRepo = ExposedLibraryExclusionRepository(handle)
     val userRepo = ExposedUserRepository(handle)
     val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = SESSION_SECRET)
     val authService =
@@ -267,6 +305,7 @@ private fun createOAuthHarness(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
             encryptionKey = encryptionKey,
+            libraryExclusionRepository = exclusionRepo,
             clock = { nowMs.get() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.50")) },
         )
@@ -302,6 +341,7 @@ private fun createOAuthHarness(
         tempDir = dir,
         dbHandle = handle,
         serverRepo = serverRepo,
+        exclusionRepo = exclusionRepo,
         userRepo = userRepo,
         authService = authService,
         registry = registry,
@@ -1284,6 +1324,133 @@ class PlexOAuthRoutesTest :
                             )
                         }.shouldBeProblem(field = "connectionUri")
                     harness.serverRepo.findAll().shouldBeRight() shouldHaveSize 0
+                }
+            }
+        }
+
+        test("probes Plex server libraries before saving, persists exclusions on select, and restores on reconnect") {
+            createOAuthHarness().use { harness ->
+                val (adminKey, userKey) = seedKeys(harness)
+                testApplication {
+                    setupApp(harness)
+
+                    val started =
+                        MiruJson.decodeFromString<PlexOAuthStartResponse>(
+                            client.post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    client.get("/api/v1/admin/plex/oauth/poll/${started.pinId}") {
+                        header("X-Api-Key", adminKey)
+                    }.status shouldBe HttpStatusCode.OK
+
+                    // Viewer cannot probe libraries
+                    client
+                        .post("/api/v1/admin/plex/oauth/libraries") {
+                            header("X-Api-Key", userKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexProbeLibrariesRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                    ),
+                                ),
+                            )
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Admin probes libraries without saving the server or consuming the PIN session
+                    val probeRes =
+                        client.post("/api/v1/admin/plex/oauth/libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexProbeLibrariesRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                    ),
+                                ),
+                            )
+                        }
+                    probeRes.status shouldBe HttpStatusCode.OK
+                    val probed = MiruJson.decodeFromString<PlexDiscoveredLibrariesResponse>(probeRes.bodyAsText())
+                    probed.supportsLibraries shouldBe true
+                    probed.librariesFetchUnavailable shouldBe false
+                    probed.existingExcludedSectionKeys shouldBe emptyList()
+                    probed.libraries.map { Triple(it.sectionKey, it.title, it.itemCount) } shouldContainExactlyInAnyOrder
+                        listOf(
+                            Triple("1", "Movies", 42),
+                            Triple("2", "TV Shows", 12),
+                            Triple("3", "Test Empty", 0),
+                        )
+                    // Server is not yet persisted after library probe
+                    harness.serverRepo.findAll().shouldBeRight() shouldHaveSize 0
+
+                    // Invalid excludedSectionKeys are rejected with 400 without consuming PIN session
+                    client
+                        .post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                        excludedSectionKeys = listOf("   "),
+                                    ),
+                                ),
+                            )
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // Select server with section "3" excluded
+                    val selectRes =
+                        client.post("/api/v1/admin/plex/oauth/select") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexSelectServerRequest(
+                                        pinId = started.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                        excludedSectionKeys = listOf("3"),
+                                    ),
+                                ),
+                            )
+                        }
+                    selectRes.status shouldBe HttpStatusCode.OK
+                    val selected = MiruJson.decodeFromString<PlexSelectServerResponse>(selectRes.bodyAsText())
+                    selected.excludedLibraryCount shouldBe 1
+                    harness.exclusionRepo.findByServer(selected.serverId).shouldBeRight() shouldBe setOf("3")
+
+                    // Reconnect probe pre-populates previously saved exclusions
+                    val reconnectStart =
+                        MiruJson.decodeFromString<PlexOAuthStartResponse>(
+                            client.post("/api/v1/admin/plex/oauth/start") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    client.get("/api/v1/admin/plex/oauth/poll/${reconnectStart.pinId}") {
+                        header("X-Api-Key", adminKey)
+                    }.status shouldBe HttpStatusCode.OK
+                    val reconnectProbeRes =
+                        client.post("/api/v1/admin/plex/oauth/libraries") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    PlexProbeLibrariesRequest(
+                                        pinId = reconnectStart.pinId,
+                                        machineId = "mach-plex-1",
+                                        connectionUri = MOCK_SERVER_URL,
+                                    ),
+                                ),
+                            )
+                        }
+                    reconnectProbeRes.status shouldBe HttpStatusCode.OK
+                    val reconnectProbed =
+                        MiruJson.decodeFromString<PlexDiscoveredLibrariesResponse>(reconnectProbeRes.bodyAsText())
+                    reconnectProbed.existingExcludedSectionKeys shouldBe listOf("3")
                 }
             }
         }

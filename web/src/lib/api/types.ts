@@ -187,6 +187,9 @@ export type ServerDataSummaryDto = Schemas['ServerDataSummaryDto'];
 export type AdminServerStatusDto = Schemas['AdminServerStatusDto'];
 export type AdminServersResponse = Schemas['AdminServersResponse'];
 export type UpdateMediaServerRequest = Schemas['UpdateMediaServerRequest'];
+export type DiscoveredServerLibraryDto = Schemas['DiscoveredServerLibraryDto'];
+export type ProbeMediaServerRequest = Schemas['ProbeMediaServerRequest'];
+export type ProbeMediaServerResponse = Schemas['ProbeMediaServerResponse'];
 export type ConnectMediaServerRequest = Schemas['ConnectMediaServerRequest'];
 export type ConnectMediaServerResponse = Schemas['ConnectMediaServerResponse'];
 export type DisconnectServerResponse = Schemas['DisconnectServerResponse'];
@@ -203,12 +206,15 @@ export type PlexOAuthPollResponse = Schemas['PlexOAuthPollResponse'];
 export type PlexConnectionOptionDto = Schemas['PlexConnectionOptionDto'];
 export type PlexDiscoveredServerDto = Schemas['PlexDiscoveredServerDto'];
 export type PlexDiscoveredServersResponse = Schemas['PlexDiscoveredServersResponse'];
+export type PlexProbeLibrariesRequest = Schemas['PlexProbeLibrariesRequest'];
+export type PlexDiscoveredLibrariesResponse = Schemas['PlexDiscoveredLibrariesResponse'];
 export type PlexSelectServerRequest = Schemas['PlexSelectServerRequest'];
 export type PlexSelectServerResponse = Schemas['PlexSelectServerResponse'];
 
 export type JellyfinQuickConnectStatus = Schemas['JellyfinQuickConnectStatus'];
 export type JellyfinQuickConnectStartRequest = Schemas['JellyfinQuickConnectStartRequest'];
 export type JellyfinQuickConnectStartResponse = Schemas['JellyfinQuickConnectStartResponse'];
+export type JellyfinQuickConnectCompleteRequest = Schemas['JellyfinQuickConnectCompleteRequest'];
 export type JellyfinQuickConnectPollResponse = Schemas['JellyfinQuickConnectPollResponse'];
 
 export type MediaTechnicalSpecsDto = Schemas['MediaTechnicalSpecsDto'];

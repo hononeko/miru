@@ -17,20 +17,23 @@
 	import type {
 		AdminServerStatusDto,
 		ConnectMediaServerResponse,
+		DiscoveredServerLibraryDto,
 		JellyfinQuickConnectPollResponse,
 		PlexConnectionOptionDto,
 		PlexDiscoveredServerDto,
 		PlexSelectServerResponse
 	} from '$api/types';
+	import LibrarySelectionList from '$components/miru/LibrarySelectionList.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { copyTextWhenReady } from '$lib/clipboard';
 	import { jellyfinQuickConnectTarget, jellyfinQuickConnectUrl } from '$lib/jellyfin';
 	import { modalBanner } from '$lib/motion';
 	import { normalizeServerSlug, validateServerSlug } from '$lib/serverSlug';
-	import { cn, safeHttpUrl } from '$lib/utils';
+	import { cn, pluralize, safeHttpUrl } from '$lib/utils';
 
 	export type ServerProviderType = 'plex' | 'jellyfin' | 'silo';
 	export type ServerOnboardingMethod = 'oauth' | 'quick-connect' | 'manual';
@@ -67,19 +70,44 @@
 	}: Props = $props();
 
 	type ActiveFlow = 'choose' | 'plex-oauth' | 'jellyfin-qc' | 'manual';
-	type PlexWizardStep = 'starting' | 'waiting' | 'expired' | 'discovering' | 'select' | 'saving' | 'done';
-	type JellyfinWizardStep = 'url' | 'starting' | 'waiting' | 'expired' | 'error' | 'done';
-	type ManualStep = 'form' | 'submitting' | 'done';
+	type PlexWizardStep =
+		| 'starting'
+		| 'waiting'
+		| 'expired'
+		| 'discovering'
+		| 'select'
+		| 'scanning-libraries'
+		| 'libraries'
+		| 'saving'
+		| 'done';
+	type JellyfinWizardStep =
+		| 'url'
+		| 'starting'
+		| 'waiting'
+		| 'expired'
+		| 'error'
+		| 'libraries'
+		| 'saving'
+		| 'done';
+	type ManualStep = 'form' | 'probing' | 'libraries' | 'submitting' | 'done';
 
-	const PLEX_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
+	const PLEX_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
 		{ step: 1, label: 'Authorize', shortLabel: 'Sign In' },
 		{ step: 2, label: 'Select Server', shortLabel: 'Server' },
-		{ step: 3, label: 'Connected', shortLabel: 'Done' }
+		{ step: 3, label: 'Choose Libraries', shortLabel: 'Libraries' },
+		{ step: 4, label: 'Connected', shortLabel: 'Done' }
 	];
 
-	const JELLYFIN_WIZARD_STEPS: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }> = [
+	const JELLYFIN_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
 		{ step: 1, label: 'Server URL', shortLabel: 'URL' },
 		{ step: 2, label: 'Approve Code', shortLabel: 'Approve' },
+		{ step: 3, label: 'Choose Libraries', shortLabel: 'Libraries' },
+		{ step: 4, label: 'Connected', shortLabel: 'Done' }
+	];
+
+	const MANUAL_WIZARD_STEPS: ReadonlyArray<{ step: number; label: string; shortLabel: string }> = [
+		{ step: 1, label: 'Credentials', shortLabel: 'Connect' },
+		{ step: 2, label: 'Choose Libraries', shortLabel: 'Libraries' },
 		{ step: 3, label: 'Connected', shortLabel: 'Done' }
 	];
 
@@ -134,6 +162,16 @@
 	let manualError = $state<string | null>(null);
 	let manualResult = $state<ConnectMediaServerResponse | null>(null);
 
+	// Shared pre-save library discovery state
+	let probedLibraries = $state.raw<DiscoveredServerLibraryDto[]>([]);
+	let probedLibrariesUnavailable = $state(false);
+	let probedServerName = $state('');
+	let probedServerBaseUrl = $state('');
+	let excludedLibraryKeys = $state<Set<string>>(new Set());
+	let libraryRescanning = $state(false);
+	let lastSavedMonitoredCount = $state<number | null>(null);
+	let lastSavedTotalLibraries = $state<number | null>(null);
+
 	let wasOpen = false;
 
 	const isReconnecting = $derived(mode.kind === 'reconnect' && mode.server.configured);
@@ -178,18 +216,37 @@
 		discoveredServers.filter((srv) => !isAlreadyConnectedPlex(srv.machineId))
 	);
 
-	const plexWizardStepIndex = $derived<1 | 2 | 3>(
-		plexStep === 'done'
-			? 3
-			: plexStep === 'discovering' || plexStep === 'select' || plexStep === 'saving'
-				? 2
-				: 1
+	const monitoredLibraryCount = $derived(
+		probedLibraries.filter((lib) => !excludedLibraryKeys.has(lib.sectionKey)).length
+	);
+	const excludedLibraryCount = $derived(
+		probedLibraries.filter((lib) => excludedLibraryKeys.has(lib.sectionKey)).length
 	);
 
-	const jellyfinWizardStepIndex = $derived<1 | 2 | 3>(
+	const plexWizardStepIndex = $derived<number>(
+		plexStep === 'done'
+			? 4
+			: plexStep === 'scanning-libraries' || plexStep === 'libraries' || plexStep === 'saving'
+				? 3
+				: plexStep === 'discovering' || plexStep === 'select'
+					? 2
+					: 1
+	);
+
+	const jellyfinWizardStepIndex = $derived<number>(
 		jellyfinStep === 'done'
+			? 4
+			: jellyfinStep === 'libraries' || jellyfinStep === 'saving'
+				? 3
+				: jellyfinStep === 'waiting' || jellyfinStep === 'expired' || jellyfinStep === 'error'
+					? 2
+					: 1
+	);
+
+	const manualWizardStepIndex = $derived<number>(
+		manualStep === 'done'
 			? 3
-			: jellyfinStep === 'waiting' || jellyfinStep === 'expired' || jellyfinStep === 'error'
+			: manualStep === 'libraries' || manualStep === 'submitting'
 				? 2
 				: 1
 	);
@@ -209,9 +266,10 @@
 	});
 
 	const modalBusy = $derived(
-		(activeFlow === 'plex-oauth' && plexStep === 'saving') ||
-			(activeFlow === 'jellyfin-qc' && jellyfinStep === 'starting') ||
-			(activeFlow === 'manual' && manualStep === 'submitting')
+		(activeFlow === 'plex-oauth' && (plexStep === 'scanning-libraries' || plexStep === 'saving')) ||
+			(activeFlow === 'jellyfin-qc' && (jellyfinStep === 'starting' || jellyfinStep === 'saving')) ||
+			(activeFlow === 'manual' && (manualStep === 'probing' || manualStep === 'submitting')) ||
+			libraryRescanning
 	);
 
 	const modalTitle = $derived.by(() => {
@@ -258,14 +316,32 @@
 		if (activeFlow === 'plex-oauth' && plexStep === 'select' && availableDiscoveredServers.length > 0) {
 			return (e: SubmitEvent) => {
 				e.preventDefault();
-				void handleConfirmPlexSelection();
+				void handleProbePlexLibraries();
+			};
+		}
+		if (activeFlow === 'plex-oauth' && plexStep === 'libraries') {
+			return (e: SubmitEvent) => {
+				e.preventDefault();
+				void handleConfirmPlexSelection(true);
 			};
 		}
 		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'url') {
 			return startJellyfinQuickConnect;
 		}
+		if (activeFlow === 'jellyfin-qc' && jellyfinStep === 'libraries') {
+			return (e: SubmitEvent) => {
+				e.preventDefault();
+				void handleConfirmJellyfinConnect();
+			};
+		}
 		if (activeFlow === 'manual' && manualStep === 'form') {
-			return handleManualConnectSubmit;
+			return handleManualProbeSubmit;
+		}
+		if (activeFlow === 'manual' && manualStep === 'libraries') {
+			return (e: SubmitEvent) => {
+				e.preventDefault();
+				void handleManualConfirmConnect(true);
+			};
 		}
 		return undefined;
 	});
@@ -344,6 +420,31 @@
 		clearCopyResetTimer();
 	}
 
+	function resetProbedLibraryState() {
+		probedLibraries = [];
+		probedLibrariesUnavailable = false;
+		probedServerName = '';
+		probedServerBaseUrl = '';
+		excludedLibraryKeys = new Set();
+		libraryRescanning = false;
+		lastSavedMonitoredCount = null;
+		lastSavedTotalLibraries = null;
+	}
+
+	function cancelPendingJellyfinAttempt() {
+		const attemptId = jellyfinAttemptId;
+		if (!attemptId) return;
+		if (jellyfinStep !== 'libraries') return;
+		jellyfinAttemptId = null;
+		void api
+			.DELETE('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
+				params: { path: { attemptId } }
+			})
+			.catch(() => {
+				// best-effort cleanup of pending Quick Connect attempt
+			});
+	}
+
 	function resetManualState(server?: AdminServerStatusDto | null) {
 		manualStep = 'form';
 		manualUrlInput = server?.baseUrl ?? '';
@@ -354,9 +455,11 @@
 		manualExternalUrlInput = server?.externalUrl ?? '';
 		manualError = null;
 		manualResult = null;
+		resetProbedLibraryState();
 	}
 
 	function resetJellyfinState(server?: AdminServerStatusDto | null) {
+		cancelPendingJellyfinAttempt();
 		invalidateJellyfinFlow();
 		jellyfinStep = 'url';
 		jellyfinUrlInput = server?.baseUrl ?? '';
@@ -371,6 +474,7 @@
 		jellyfinConnectResult = null;
 		jellyfinQuickConnectHref = null;
 		jellyfinQuickConnectTargetUrl = '';
+		resetProbedLibraryState();
 	}
 
 	function resetPlexState() {
@@ -386,6 +490,7 @@
 		plexExternalUrlInput = '';
 		plexSlugInput = '';
 		plexSelectResult = null;
+		resetProbedLibraryState();
 	}
 
 	function initializeForMode(nextMode: AddServerMode) {
@@ -437,12 +542,14 @@
 			initializeForMode(mode);
 		} else if (!open && wasOpen) {
 			wasOpen = false;
+			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
 		}
 	});
 
 	onDestroy(() => {
+		cancelPendingJellyfinAttempt();
 		stopAllTimers();
 		manualTokenInput = '';
 	});
@@ -510,11 +617,13 @@
 	}
 
 	function returnToChoice() {
+		cancelPendingJellyfinAttempt();
 		stopAllTimers();
 		manualTokenInput = '';
 		plexError = null;
 		jellyfinError = null;
 		manualError = null;
+		resetProbedLibraryState();
 		activeFlow = 'choose';
 	}
 
@@ -522,6 +631,7 @@
 		if (!nextOpen && modalBusy) return;
 		open = nextOpen;
 		if (!nextOpen) {
+			cancelPendingJellyfinAttempt();
 			stopAllTimers();
 			manualTokenInput = '';
 		}
@@ -661,19 +771,30 @@
 		selectedConnectionUri = server.connections[0]?.uri ?? '';
 	}
 
-	async function handleConfirmPlexSelection() {
+	function selectedExclusionPayload(includeExclusions: boolean): { excludedSectionKeys?: string[] } {
+		if (!includeExclusions) return {};
+		if (probedLibrariesUnavailable && probedLibraries.length === 0) return {};
+		return { excludedSectionKeys: [...excludedLibraryKeys] };
+	}
+
+	async function handleProbePlexLibraries(isRetry = false) {
 		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
 		if (plexSlugError) {
 			plexError = plexSlugError;
 			return;
 		}
-		plexStep = 'saving';
+		const token = plexFlowToken;
+		if (isRetry) {
+			libraryRescanning = true;
+		} else {
+			plexStep = 'scanning-libraries';
+		}
 		plexError = null;
 		const trimmedExternalUrl = plexExternalUrlInput.trim();
 		const trimmedSlug = normalizeServerSlug(plexSlugInput);
 		try {
-			plexSelectResult = unwrap(
-				await api.POST('/api/v1/admin/plex/oauth/select', {
+			const probed = unwrap(
+				await api.POST('/api/v1/admin/plex/oauth/libraries', {
 					body: {
 						pinId: oauthPinId,
 						machineId: selectedMachineId,
@@ -683,13 +804,68 @@
 					}
 				})
 			);
-			await onConnected(
-				`Connected Plex server '${plexSelectResult.serverName}' (${plexSelectResult.slug}).`
+			if (!isActivePlexFlow(token)) return;
+			if (!probed.supportsLibraries) {
+				resetProbedLibraryState();
+				await handleConfirmPlexSelection(false);
+				return;
+			}
+			probedLibraries = probed.libraries;
+			probedLibrariesUnavailable = probed.librariesFetchUnavailable;
+			probedServerName = probed.serverName;
+			probedServerBaseUrl = probed.baseUrl;
+			excludedLibraryKeys = new Set(probed.existingExcludedSectionKeys);
+			plexStep = 'libraries';
+		} catch (err) {
+			if (!isActivePlexFlow(token)) return;
+			plexError = formatApiError(err, 'Failed to scan Plex server libraries');
+			if (!isRetry) {
+				plexStep = 'select';
+			}
+		} finally {
+			libraryRescanning = false;
+		}
+	}
+
+	async function handleConfirmPlexSelection(includeExclusions = true) {
+		if (!oauthPinId || !selectedMachineId || !selectedConnectionUri.trim()) return;
+		if (plexSlugError) {
+			plexError = plexSlugError;
+			return;
+		}
+		const token = plexFlowToken;
+		const totalLibraries = includeExclusions && !probedLibrariesUnavailable ? probedLibraries.length : null;
+		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
+		plexStep = 'saving';
+		plexError = null;
+		const trimmedExternalUrl = plexExternalUrlInput.trim();
+		const trimmedSlug = normalizeServerSlug(plexSlugInput);
+		try {
+			const result = unwrap(
+				await api.POST('/api/v1/admin/plex/oauth/select', {
+					body: {
+						pinId: oauthPinId,
+						machineId: selectedMachineId,
+						connectionUri: selectedConnectionUri.trim(),
+						...(trimmedExternalUrl ? { externalUrl: trimmedExternalUrl } : {}),
+						...(trimmedSlug ? { slug: trimmedSlug } : {}),
+						...selectedExclusionPayload(includeExclusions)
+					}
+				})
 			);
+			if (!isActivePlexFlow(token)) return;
+			plexSelectResult = result;
+			lastSavedTotalLibraries = totalLibraries;
+			lastSavedMonitoredCount = monitoredCount;
+			await onConnected(
+				`Connected Plex server '${result.serverName}' (${result.slug}).`
+			);
+			if (!isActivePlexFlow(token)) return;
 			plexStep = 'done';
 		} catch (err) {
+			if (!isActivePlexFlow(token)) return;
 			plexError = formatApiError(err, 'Failed to save Plex server selection');
-			plexStep = 'select';
+			plexStep = includeExclusions ? 'libraries' : 'select';
 		}
 	}
 
@@ -753,6 +929,7 @@
 				await api.POST('/api/v1/admin/jellyfin/quick-connect', {
 					body: {
 						baseUrl: url,
+						deferSave: true,
 						...(externalUrl ? { externalUrl } : {}),
 						...(slug ? { slug } : {})
 					}
@@ -821,8 +998,18 @@
 			);
 			if (!isActiveJellyfinFlow(token) || jellyfinStep !== 'waiting') return;
 			jellyfinExpiresAtMs = poll.expiresAtMs;
-			if (poll.status === 'AUTHORIZED') {
+			if (poll.status === 'LIBRARIES_READY') {
 				stopJellyfinTimers();
+				probedLibraries = poll.libraries ?? [];
+				probedLibrariesUnavailable = poll.librariesFetchUnavailable ?? false;
+				probedServerName = poll.serverName ?? jellyfinServerName;
+				probedServerBaseUrl = poll.baseUrl ?? jellyfinUrlInput.trim();
+				excludedLibraryKeys = new Set(poll.existingExcludedSectionKeys ?? []);
+				jellyfinError = null;
+				jellyfinStep = 'libraries';
+			} else if (poll.status === 'AUTHORIZED') {
+				stopJellyfinTimers();
+				jellyfinAttemptId = null;
 				jellyfinConnectResult = poll;
 				const name = poll.serverName ?? jellyfinServerName;
 				const slugSuffix = poll.slug ? ` (${poll.slug})` : '';
@@ -831,11 +1018,13 @@
 				jellyfinStep = 'done';
 			} else if (poll.status === 'EXPIRED') {
 				stopJellyfinTimers();
+				jellyfinAttemptId = null;
 				jellyfinError =
 					poll.message ?? 'Quick Connect code expired. Start again to generate a new code.';
 				jellyfinStep = 'expired';
 			} else if (poll.status === 'NOT_ADMIN' || poll.status === 'FAILED') {
 				stopJellyfinTimers();
+				jellyfinAttemptId = null;
 				jellyfinError = poll.message ?? 'Failed to authorize Jellyfin Quick Connect.';
 				jellyfinStep = 'error';
 			}
@@ -844,6 +1033,76 @@
 			stopJellyfinTimers();
 			jellyfinError = formatApiError(err, 'Failed to poll Jellyfin Quick Connect');
 			jellyfinStep = 'error';
+		}
+	}
+
+	async function handleRetryJellyfinLibraryScan() {
+		const attemptId = jellyfinAttemptId;
+		if (!attemptId) return;
+		const token = jellyfinFlowToken;
+		libraryRescanning = true;
+		jellyfinError = null;
+		try {
+			const res = unwrap(
+				await api.POST('/api/v1/admin/jellyfin/quick-connect/{attemptId}/libraries', {
+					params: { path: { attemptId } }
+				})
+			);
+			if (!isActiveJellyfinFlow(token)) return;
+			probedLibraries = res.libraries ?? [];
+			probedLibrariesUnavailable = res.librariesFetchUnavailable ?? false;
+			probedServerName = res.serverName ?? jellyfinServerName;
+			probedServerBaseUrl = res.baseUrl ?? jellyfinUrlInput.trim();
+			excludedLibraryKeys = new Set(res.existingExcludedSectionKeys ?? []);
+		} catch (err) {
+			if (!isActiveJellyfinFlow(token)) return;
+			if (err instanceof MiruApiError && err.status === 409 && /expired/i.test(err.detail)) {
+				jellyfinAttemptId = null;
+				jellyfinError = err.detail;
+				jellyfinStep = 'expired';
+			} else {
+				jellyfinError = formatApiError(err, 'Failed to scan Jellyfin libraries');
+			}
+		} finally {
+			libraryRescanning = false;
+		}
+	}
+
+	async function handleConfirmJellyfinConnect() {
+		const attemptId = jellyfinAttemptId;
+		if (!attemptId) return;
+		const token = jellyfinFlowToken;
+		const totalLibraries = !probedLibrariesUnavailable ? probedLibraries.length : null;
+		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
+		jellyfinStep = 'saving';
+		jellyfinError = null;
+		try {
+			const completed = unwrap(
+				await api.POST('/api/v1/admin/jellyfin/quick-connect/{attemptId}/complete', {
+					params: { path: { attemptId } },
+					body: selectedExclusionPayload(true)
+				})
+			);
+			if (!isActiveJellyfinFlow(token)) return;
+			jellyfinAttemptId = null;
+			jellyfinConnectResult = completed;
+			lastSavedTotalLibraries = totalLibraries;
+			lastSavedMonitoredCount = monitoredCount;
+			const name = completed.serverName ?? jellyfinServerName;
+			const slugSuffix = completed.slug ? ` (${completed.slug})` : '';
+			await onConnected(`Connected Jellyfin server '${name}'${slugSuffix}.`);
+			if (!isActiveJellyfinFlow(token)) return;
+			jellyfinStep = 'done';
+		} catch (err) {
+			if (!isActiveJellyfinFlow(token)) return;
+			const message = formatApiError(err, 'Failed to save Jellyfin server');
+			jellyfinError = message;
+			if (err instanceof MiruApiError && err.status === 409 && /expired/i.test(err.detail)) {
+				jellyfinAttemptId = null;
+				jellyfinStep = 'expired';
+			} else {
+				jellyfinStep = 'libraries';
+			}
 		}
 	}
 
@@ -862,8 +1121,8 @@
 
 	// --- Manual Token / API Key Connect flow ---
 
-	async function handleManualConnectSubmit(e: SubmitEvent) {
-		e.preventDefault();
+	async function handleManualProbeSubmit(e?: SubmitEvent, isRetry = false) {
+		e?.preventDefault();
 		const baseUrl = manualUrlInput.trim();
 		const token = manualTokenInput.trim();
 		const externalUrl = manualExternalUrlInput.trim();
@@ -886,6 +1145,56 @@
 			return;
 		}
 
+		if (isRetry) {
+			libraryRescanning = true;
+		} else {
+			manualStep = 'probing';
+		}
+		manualError = null;
+		try {
+			const probed = unwrap(
+				await api.POST('/api/v1/admin/servers/probe', {
+					body: {
+						serverType: selectedProvider,
+						baseUrl,
+						token,
+						...(externalUrl ? { externalUrl } : {}),
+						...(slug ? { slug } : {}),
+						...(name ? { name } : {})
+					}
+				})
+			);
+			if (!probed.supportsLibraries) {
+				resetProbedLibraryState();
+				await handleManualConfirmConnect(false);
+				return;
+			}
+			probedLibraries = probed.libraries;
+			probedLibrariesUnavailable = probed.librariesFetchUnavailable;
+			probedServerName = probed.serverName;
+			probedServerBaseUrl = probed.baseUrl;
+			excludedLibraryKeys = new Set(probed.existingExcludedSectionKeys);
+			manualStep = 'libraries';
+		} catch (err) {
+			manualError = formatApiError(err, 'Failed to verify media server connection');
+			if (!isRetry) {
+				manualStep = 'form';
+			}
+		} finally {
+			libraryRescanning = false;
+		}
+	}
+
+	async function handleManualConfirmConnect(includeExclusions = true) {
+		const baseUrl = manualUrlInput.trim();
+		const token = manualTokenInput.trim();
+		const externalUrl = manualExternalUrlInput.trim();
+		const slug = normalizeServerSlug(manualSlugInput);
+		const name = manualNameInput.trim();
+
+		const totalLibraries = includeExclusions && !probedLibrariesUnavailable ? probedLibraries.length : null;
+		const monitoredCount = totalLibraries !== null ? monitoredLibraryCount : null;
+
 		manualStep = 'submitting';
 		manualError = null;
 		try {
@@ -897,17 +1206,20 @@
 						token,
 						...(externalUrl ? { externalUrl } : {}),
 						...(slug ? { slug } : {}),
-						...(name ? { name } : {})
+						...(name ? { name } : {}),
+						...selectedExclusionPayload(includeExclusions)
 					}
 				})
 			);
 			manualResult = res;
 			manualTokenInput = '';
+			lastSavedTotalLibraries = totalLibraries;
+			lastSavedMonitoredCount = monitoredCount;
 			await onConnected(`Connected ${providerLabel(res.serverType)} server '${res.serverName}' (${res.slug}).`);
 			manualStep = 'done';
 		} catch (err) {
 			manualError = formatApiError(err, 'Failed to connect media server');
-			manualStep = 'form';
+			manualStep = includeExclusions ? 'libraries' : 'form';
 		}
 	}
 </script>
@@ -927,8 +1239,8 @@
 {/snippet}
 
 {#snippet wizardStepBar(
-	steps: ReadonlyArray<{ step: 1 | 2 | 3; label: string; shortLabel: string }>,
-	currentStep: 1 | 2 | 3,
+	steps: ReadonlyArray<{ step: number; label: string; shortLabel: string }>,
+	currentStep: number,
 	label: string
 )}
 	<ol aria-label={label} class="flex items-center gap-1.5 sm:gap-2">
@@ -975,6 +1287,119 @@
 	</ol>
 {/snippet}
 
+{#snippet libraryScanningSkeleton(heading: string, subtitle: string)}
+	<div role="status" aria-busy="true" class="flex flex-col gap-4 py-2">
+		<div class="flex items-center gap-2.5">
+			<Loader2 class="h-4 w-4 shrink-0 animate-spin text-cyan-hi motion-reduce:animate-none" aria-hidden="true" />
+			<div class="min-w-0">
+				<p class="font-heading text-sm font-semibold text-fg-primary">{heading}</p>
+				<p class="text-xs text-fg-muted">{subtitle}</p>
+			</div>
+		</div>
+		<div class="flex flex-col divide-y divide-border border-y border-border">
+			{#each [0, 1, 2, 3] as idx (idx)}
+				<div class="flex items-center justify-between gap-3 py-3">
+					<div class="flex items-center gap-2.5">
+						<Skeleton rounded="lg" class="h-8 w-8" />
+						<div class="flex flex-col gap-1.5">
+							<Skeleton class="h-3.5 w-36" />
+							<Skeleton tone="muted" class="h-3 w-24" />
+						</div>
+					</div>
+					<Skeleton rounded="full" class="h-5 w-9" />
+				</div>
+			{/each}
+		</div>
+	</div>
+{/snippet}
+
+{#snippet librarySelectionStep(onRetryScan: () => void)}
+	<div class="flex flex-col gap-4">
+		<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated/60 px-3.5 py-2.5">
+			<div class="min-w-0">
+				<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+					{probedServerName || 'Media Server'}
+				</p>
+				{#if probedServerBaseUrl}
+					<p class="truncate font-mono text-xs text-fg-muted">{probedServerBaseUrl}</p>
+				{/if}
+			</div>
+			{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+				<Tag tone="cyan" mono>
+					{probedLibraries.length} {pluralize(probedLibraries.length, 'library', 'libraries')} found
+				</Tag>
+			{/if}
+		</div>
+
+		{#if probedLibrariesUnavailable}
+			<div
+				role="status"
+				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary"
+			>
+				<div class="flex min-w-0 flex-1 items-start gap-2">
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<span class="text-pretty">
+						Could not fetch libraries from {probedServerName || 'this server'}. You can retry the scan or connect now and configure library exclusions later in Admin → Servers → Libraries.
+					</span>
+				</div>
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={libraryRescanning}
+					onclick={onRetryScan}
+				>
+					<RefreshCw class={cn('h-3.5 w-3.5', libraryRescanning && 'animate-spin motion-reduce:animate-none')} />
+					{libraryRescanning ? 'Scanning…' : 'Retry scan'}
+				</Button>
+			</div>
+		{:else}
+			<p class="text-xs text-fg-secondary text-pretty">
+				Choose which libraries Miru should monitor before saving. Excluded libraries are skipped from initial syncs and live playback tracking.
+			</p>
+		{/if}
+
+		{#if libraryRescanning}
+			{@render libraryScanningSkeleton(
+				`Scanning libraries on ${probedServerName || 'server'}…`,
+				'Fetching library sections and item counts.'
+			)}
+		{:else if !probedLibrariesUnavailable || probedLibraries.length > 0}
+			<LibrarySelectionList
+				libraries={probedLibraries}
+				excludedKeys={excludedLibraryKeys}
+				serverName={probedServerName || null}
+				mode="onboarding"
+				disabled={modalBusy}
+				liveFetchUnavailable={probedLibrariesUnavailable}
+				idPrefix="onboard-library"
+				emptyTitle="No libraries found on this server"
+				emptyDescription="You can still save the connection now; Miru will monitor libraries once they are added."
+				onRetry={onRetryScan}
+				onChangeExcludedKeys={(next) => {
+					excludedLibraryKeys = next;
+				}}
+			/>
+		{/if}
+	</div>
+{/snippet}
+
+{#snippet connectedLibrarySummary(excludedFromServer: number | undefined)}
+	{#if lastSavedTotalLibraries !== null && lastSavedTotalLibraries > 0 && lastSavedMonitoredCount !== null}
+		{@const excluded = lastSavedTotalLibraries - lastSavedMonitoredCount}
+		<p class="mt-1.5 font-mono text-xs text-fg-secondary tabular-nums">
+			{`Monitoring ${lastSavedMonitoredCount} of ${lastSavedTotalLibraries} ${pluralize(lastSavedTotalLibraries, 'library', 'libraries')}${excluded > 0 ? ` · ${excluded} excluded` : ''}`}
+		</p>
+		<p class="mt-1 text-xs text-fg-muted">
+			You can adjust library exclusions anytime in Admin → Servers → Libraries.
+		</p>
+	{:else if excludedFromServer != null && excludedFromServer > 0}
+		<p class="mt-1.5 font-mono text-xs text-fg-secondary tabular-nums">
+			{`${excludedFromServer} ${pluralize(excludedFromServer, 'library', 'libraries')} excluded`}
+		</p>
+	{/if}
+{/snippet}
+
 <Modal
 	bind:open
 	onOpenChange={handleClose}
@@ -990,6 +1415,8 @@
 			{@render wizardStepBar(PLEX_WIZARD_STEPS, plexWizardStepIndex, 'Plex connection steps')}
 		{:else if activeFlow === 'jellyfin-qc'}
 			{@render wizardStepBar(JELLYFIN_WIZARD_STEPS, jellyfinWizardStepIndex, 'Jellyfin connection steps')}
+		{:else if activeFlow === 'manual'}
+			{@render wizardStepBar(MANUAL_WIZARD_STEPS, manualWizardStepIndex, 'Manual connection steps')}
 		{/if}
 	{/snippet}
 
@@ -1225,7 +1652,12 @@
 			</div>
 		</div>
 	{:else if activeFlow === 'plex-oauth'}
-		{#if plexStep === 'starting' || plexStep === 'discovering' || plexStep === 'saving'}
+		{#if plexStep === 'scanning-libraries'}
+			{@render libraryScanningSkeleton(
+				`Scanning libraries on ${selectedPlexServer?.name ?? 'Plex server'}…`,
+				'Checking connection reachability and fetching library sections with item counts.'
+			)}
+		{:else if plexStep === 'starting' || plexStep === 'discovering' || plexStep === 'saving'}
 			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
 				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
 				<div class="space-y-1">
@@ -1458,6 +1890,8 @@
 					{/if}
 				</div>
 			{/if}
+		{:else if plexStep === 'libraries'}
+			{@render librarySelectionStep(() => void handleProbePlexLibraries(true))}
 		{:else if plexStep === 'done' && plexSelectResult}
 			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
 				<CheckCircle2 class="h-8 w-8 text-success" />
@@ -1475,6 +1909,7 @@
 							Credentials saved.
 						{/if}
 					</p>
+					{@render connectedLibrarySummary(plexSelectResult.excludedLibraryCount)}
 				</div>
 			</div>
 		{/if}
@@ -1628,6 +2063,20 @@
 					</p>
 				</div>
 			</div>
+		{:else if jellyfinStep === 'libraries'}
+			{@render librarySelectionStep(() => void handleRetryJellyfinLibraryScan())}
+		{:else if jellyfinStep === 'saving'}
+			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
+				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
+				<div class="space-y-1">
+					<p class="font-heading text-sm font-semibold text-fg-primary">
+						Saving encrypted credentials &amp; reloading…
+					</p>
+					<p class="text-xs text-fg-muted">
+						Applying server configuration, library exclusions, and live telemetry.
+					</p>
+				</div>
+			</div>
 		{:else if jellyfinStep === 'done' && jellyfinConnectResult}
 			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
 				<CheckCircle2 class="h-8 w-8 text-success" />
@@ -1651,19 +2100,27 @@
 							Credentials saved.
 						{/if}
 					</p>
+					{@render connectedLibrarySummary(jellyfinConnectResult.excludedLibraryCount ?? undefined)}
 				</div>
 			</div>
 		{/if}
 	{:else if activeFlow === 'manual'}
-		{#if manualStep === 'submitting'}
+		{#if manualStep === 'probing'}
+			{@render libraryScanningSkeleton(
+				`Verifying ${providerLabel(selectedProvider)} credentials & scanning libraries…`,
+				'Checking server health and discovering available library sections.'
+			)}
+		{:else if manualStep === 'libraries'}
+			{@render librarySelectionStep(() => void handleManualProbeSubmit(undefined, true))}
+		{:else if manualStep === 'submitting'}
 			<div class="flex flex-col items-center justify-center gap-3 py-10 text-center">
 				<Loader2 class="h-6 w-6 animate-spin text-fg-secondary motion-reduce:animate-none" />
 				<div class="space-y-1">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
-						Verifying {providerLabel(selectedProvider)} server credentials…
+						Saving {providerLabel(selectedProvider)} server connection…
 					</p>
 					<p class="text-xs text-fg-muted">
-						Probing upstream server health, encrypting credentials, and activating live monitoring.
+						Encrypting credentials, saving library exclusions, and activating live monitoring.
 					</p>
 				</div>
 			</div>
@@ -1684,6 +2141,7 @@
 							Credentials saved encrypted at rest.
 						{/if}
 					</p>
+					{@render connectedLibrarySummary(manualResult.excludedLibraryCount)}
 				</div>
 			</div>
 		{:else}
@@ -1895,22 +2353,57 @@
 							size="sm"
 							disabled={!selectedMachineId || !selectedConnectionUri.trim() || Boolean(plexSlugError)}
 						>
-							Save &amp; Connect Server
+							Continue to Libraries
 						</Button>
 					</div>
 				{/if}
+			{:else if plexStep === 'libraries'}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={libraryRescanning}
+					onclick={() => {
+						plexError = null;
+						plexStep = 'select';
+					}}
+				>
+					<ArrowLeft class="h-3.5 w-3.5" />
+					Back
+				</Button>
+				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+					</span>
+				{/if}
+				<div class="ml-auto flex items-center gap-2">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						disabled={libraryRescanning}
+						onclick={() => handleClose(false)}
+					>
+						Cancel
+					</Button>
+					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
+					</Button>
+				</div>
 			{:else if plexStep === 'done'}
 				<span class="text-xs text-fg-muted">Live telemetry ready</span>
 				<Button type="button" variant="primary" size="sm" onclick={() => handleClose(false)} class="ml-auto">
 					Done
 				</Button>
 			{:else}
-				<span class="text-xs text-fg-muted">Please wait…</span>
+				<span class="text-xs text-fg-muted">
+					{plexStep === 'scanning-libraries' ? 'Scanning libraries…' : 'Please wait…'}
+				</span>
 				<Button
 					type="button"
 					variant="ghost"
 					size="sm"
-					disabled={plexStep === 'saving'}
+					disabled={plexStep === 'saving' || plexStep === 'scanning-libraries'}
 					onclick={() => handleClose(false)}
 					class="ml-auto"
 				>
@@ -1942,6 +2435,7 @@
 					variant="outline"
 					size="sm"
 					onclick={() => {
+						cancelPendingJellyfinAttempt();
 						invalidateJellyfinFlow();
 						jellyfinError = null;
 						jellyfinStep = 'url';
@@ -1953,6 +2447,42 @@
 				<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)} class="ml-auto">
 					Cancel
 				</Button>
+			{:else if jellyfinStep === 'libraries'}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={libraryRescanning}
+					onclick={() => {
+						cancelPendingJellyfinAttempt();
+						invalidateJellyfinFlow();
+						resetProbedLibraryState();
+						jellyfinError = null;
+						jellyfinStep = 'url';
+					}}
+				>
+					<ArrowLeft class="h-3.5 w-3.5" />
+					Change URL
+				</Button>
+				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+					</span>
+				{/if}
+				<div class="ml-auto flex items-center gap-2">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						disabled={libraryRescanning}
+						onclick={() => handleClose(false)}
+					>
+						Cancel
+					</Button>
+					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
+					</Button>
+				</div>
 			{:else if jellyfinStep === 'expired'}
 				<div class="ml-auto flex items-center gap-2">
 					<Button type="button" variant="ghost" size="sm" onclick={() => handleClose(false)}>
@@ -2011,7 +2541,40 @@
 						disabled={!manualUrlInput.trim() || !manualTokenInput.trim() || Boolean(manualSlugError)}
 					>
 						<Link2 class="h-3.5 w-3.5" />
-						Connect Server
+						Continue to Libraries
+					</Button>
+				</div>
+			{:else if manualStep === 'libraries'}
+				<Button
+					type="button"
+					variant="outline"
+					size="sm"
+					disabled={libraryRescanning}
+					onclick={() => {
+						manualError = null;
+						manualStep = 'form';
+					}}
+				>
+					<ArrowLeft class="h-3.5 w-3.5" />
+					Back
+				</Button>
+				{#if !probedLibrariesUnavailable && probedLibraries.length > 0}
+					<span class="hidden font-mono text-xs text-fg-muted tabular-nums sm:inline">
+						{monitoredLibraryCount} monitored · {excludedLibraryCount} excluded
+					</span>
+				{/if}
+				<div class="ml-auto flex items-center gap-2">
+					<Button
+						type="button"
+						variant="ghost"
+						size="sm"
+						disabled={libraryRescanning}
+						onclick={() => handleClose(false)}
+					>
+						Cancel
+					</Button>
+					<Button type="submit" variant="primary" size="sm" disabled={libraryRescanning}>
+						{isReconnecting ? 'Reconnect Server' : 'Save & Connect Server'}
 					</Button>
 				</div>
 			{:else if manualStep === 'done'}
@@ -2020,7 +2583,9 @@
 					Done
 				</Button>
 			{:else}
-				<span class="text-xs text-fg-muted">Verifying connection…</span>
+				<span class="text-xs text-fg-muted">
+					{manualStep === 'probing' ? 'Scanning libraries…' : 'Saving connection…'}
+				</span>
 				<Button type="button" variant="ghost" size="sm" disabled class="ml-auto">
 					Cancel
 				</Button>

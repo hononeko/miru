@@ -54,6 +54,8 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await dialog.getByRole('button', { name: 'Connect', exact: true }).click();
 		await expect(dialog.getByTestId('jellyfin-qc-code')).toBeVisible();
 		mockJellyfin.approveQuickConnect({ isAdministrator: true, userName: 'alice' });
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
+		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Studio Jellyfin Connected')).toBeVisible();
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();

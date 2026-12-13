@@ -34,6 +34,105 @@ data class ServerConfig(
     val trustProxyHeaders: Boolean = false,
 )
 
+/**
+ * Validated, normalized HTTP(S) origin (`scheme://host[:port]`) for CORS and CSRF origin matching.
+ */
+data class CorsOrigin(
+    val scheme: String,
+    val host: String,
+    val port: Int?,
+) {
+    val defaultPort: Int
+        get() = if (scheme == "https") DEFAULT_HTTPS_PORT else DEFAULT_HTTP_PORT
+
+    val effectivePort: Int
+        get() = port ?: defaultPort
+
+    /** Canonical host[:port] omitting default ports (80/443), matching RFC 6454 / Ktor `allowHost`. */
+    val canonicalHostPort: String
+        get() = if (port == null || port == defaultPort) host else "$host:$port"
+
+    /** Normalized origin string (`scheme://host` or `scheme://host:port` for non-default ports). */
+    val normalized: String
+        get() = "$scheme://$canonicalHostPort"
+
+    fun matches(other: CorsOrigin): Boolean =
+        scheme == other.scheme && host == other.host && effectivePort == other.effectivePort
+
+    companion object {
+        private const val DEFAULT_HTTP_PORT = 80
+        private const val DEFAULT_HTTPS_PORT = 443
+        private const val MAX_PORT = 65_535
+        private val HOST_LABEL_CHAR_REGEX = Regex("^[a-z0-9.-]+$")
+
+        /**
+         * Strictly parses an origin string requiring an explicit `http://` or `https://` scheme
+         * (case-insensitive) and a valid host (with optional numeric port `1..65535`).
+         * Rejects wildcards (`*`), userinfo (`@`), paths/trailing slashes, queries, fragments,
+         * whitespace, control characters, and backslashes.
+         */
+        @Suppress("ReturnCount")
+        fun parse(raw: String): CorsOrigin? {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty() || containsDisallowedOriginChar(trimmed)) return null
+
+            val uri = Either.catch { URI(trimmed) }.getOrNull() ?: return null
+            if (uri.isOpaque) return null
+
+            val scheme = uri.scheme?.lowercase() ?: return null
+            if (scheme != "http" && scheme != "https") return null
+            if (hasDisallowedUriComponents(uri)) return null
+
+            val rawAuthority = uri.rawAuthority ?: return null
+            if ('@' in rawAuthority) return null
+
+            val host = uri.host?.lowercase() ?: return null
+            if (!isValidOriginHost(host)) return null
+
+            val port = parseAuthorityPort(rawAuthority, host, uri.port) ?: return null
+            return CorsOrigin(scheme = scheme, host = host, port = port.takeIf { it > 0 })
+        }
+
+        private fun hasDisallowedUriComponents(uri: URI): Boolean =
+            uri.rawUserInfo != null ||
+                !uri.rawPath.isNullOrEmpty() ||
+                uri.rawQuery != null ||
+                uri.rawFragment != null
+
+        private fun containsDisallowedOriginChar(value: String): Boolean =
+            value.any { ch -> ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F || ch == '*' || ch == '\\' }
+
+        private fun isValidOriginHost(host: String): Boolean {
+            if (host.isBlank()) return false
+            if (host.startsWith('[') && host.endsWith(']')) {
+                val inner = host.substring(1, host.length - 1)
+                return inner.isNotBlank() && '%' !in inner && ':' in inner
+            }
+            if (host.startsWith('.') || host.endsWith('.') || ".." in host) return false
+            return HOST_LABEL_CHAR_REGEX.matches(host)
+        }
+
+        /** Returns `0` when no explicit port is present, `1..65535` when valid, or `null` when malformed. */
+        @Suppress("ReturnCount")
+        private fun parseAuthorityPort(
+            rawAuthority: String,
+            normalizedHost: String,
+            uriPort: Int,
+        ): Int? {
+            if (!rawAuthority.startsWith(normalizedHost, ignoreCase = true)) return null
+            if (rawAuthority.length == normalizedHost.length) {
+                return if (uriPort == -1) 0 else null
+            }
+            if (rawAuthority[normalizedHost.length] != ':') return null
+            val portStr = rawAuthority.substring(normalizedHost.length + 1)
+            if (portStr.isEmpty() || portStr.startsWith('0') || !portStr.all { it in '0'..'9' }) return null
+            val parsedPort = portStr.toIntOrNull() ?: return null
+            if (parsedPort !in 1..MAX_PORT || parsedPort != uriPort) return null
+            return parsedPort
+        }
+    }
+}
+
 sealed interface DatabaseConfig {
     val slowQueryMs: Long
 
@@ -622,11 +721,7 @@ object AppConfigLoader {
         }
 
         val originsRaw = get("MIRU_CORS_ALLOWED_ORIGINS", "miru.server.corsAllowedOrigins", null).orEmpty()
-        val origins =
-            originsRaw
-                .split(',')
-                .map { it.trim() }
-                .filter { it.isNotEmpty() }
+        val origins = parseCorsAllowedOrigins(originsRaw, errors)
 
         val staticWebDir = get("STATIC_WEB_DIR", "miru.server.staticWebDir", null)
         val trustProxyRaw = get("MIRU_TRUST_PROXY_HEADERS", "miru.server.trustProxyHeaders", null) ?: "false"
@@ -1408,6 +1503,36 @@ object AppConfigLoader {
             return default
         }
         return raw
+    }
+
+    private fun parseCorsAllowedOrigins(
+        originsRaw: String,
+        errors: MutableMap<String, String>,
+    ): List<String> {
+        if (originsRaw.isBlank()) return emptyList()
+        val rawEntries = originsRaw.split(',').map { it.trim() }.filter { it.isNotEmpty() }
+        if (rawEntries.isEmpty()) {
+            errors["MIRU_CORS_ALLOWED_ORIGINS"] =
+                "must contain one or more explicit http:// or https:// origins without wildcards, paths, queries, or userinfo"
+            return emptyList()
+        }
+        val normalized = mutableListOf<String>()
+        val invalid = mutableListOf<String>()
+        for (entry in rawEntries) {
+            val parsed = CorsOrigin.parse(entry)
+            if (parsed == null) {
+                invalid += entry
+            } else {
+                normalized += parsed.normalized
+            }
+        }
+        if (invalid.isNotEmpty()) {
+            errors["MIRU_CORS_ALLOWED_ORIGINS"] =
+                "contains invalid origin(s): ${invalid.joinToString(", ")} — each entry must be an explicit " +
+                "http:// or https:// origin with a valid host (optional port) and no wildcards, userinfo, path, query, or fragment"
+            return emptyList()
+        }
+        return normalized.distinct()
     }
 
     private fun isValidHttpUrl(raw: String): Boolean =

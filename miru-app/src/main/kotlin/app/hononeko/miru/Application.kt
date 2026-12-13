@@ -1884,16 +1884,15 @@ private fun Application.installResponseCompression() {
 
 private fun Application.installConfiguredCors(allowedOrigins: List<String>) {
     if (allowedOrigins.isEmpty()) return
+    val parsedOrigins =
+        allowedOrigins.map { raw ->
+            requireNotNull(app.hononeko.miru.config.CorsOrigin.parse(raw)) {
+                "Invalid CORS allowed origin '$raw': expected explicit http:// or https:// origin without wildcards or paths"
+            }
+        }
     install(CORS) {
-        allowedOrigins.forEach { origin ->
-            val sanitized = origin.removePrefix("https://").removePrefix("http://")
-            val schemes =
-                when {
-                    origin.startsWith("https://") -> listOf("https")
-                    origin.startsWith("http://") -> listOf("http")
-                    else -> listOf("http", "https")
-                }
-            allowHost(sanitized, schemes = schemes)
+        parsedOrigins.forEach { origin ->
+            allowHost(origin.canonicalHostPort, schemes = listOf(origin.scheme))
         }
         allowCredentials = true
         allowHeader(HttpHeaders.Authorization)

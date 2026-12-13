@@ -90,17 +90,15 @@ test.describe('First-run setup, login, session persistence, sign-out & OIDC SSO'
 		await page.keyboard.press('Tab');
 		await expect(signOutConfirmation.getByRole('button', { name: 'Cancel' })).toBeFocused();
 
-		// Confirming sends one request and returns to /login
-		let logoutRequests = 0;
+		// Confirming sends one local POST logout request (hybrid mode must NOT bounce local users through OIDC) and navigates to /login
+		const logoutPaths: string[] = [];
 		page.on('request', (request) => {
-			if (/\/auth\/(oidc\/)?logout$/.test(new URL(request.url()).pathname)) logoutRequests++;
+			const pathname = new URL(request.url()).pathname;
+			if (/\/auth\/(oidc\/)?logout$/.test(pathname)) logoutPaths.push(pathname);
 		});
-		// The app shows /login right away; the redirect through the provider then loads it again
-		const redirectedBack = page.waitForEvent('load');
 		await signOutConfirmation.getByRole('button', { name: 'Sign Out' }).dblclick({ noWaitAfter: true }).catch(() => {});
-		await redirectedBack;
 		await expect(page).toHaveURL(`${miru.baseUrl}/login`);
-		expect(logoutRequests).toBe(1);
+		expect(logoutPaths).toEqual(['/api/v1/auth/logout']);
 		await expect(page.getByRole('heading', { name: 'Sign in' })).toBeVisible();
 
 		// 8. Invalid password is rejected on /login
@@ -116,11 +114,9 @@ test.describe('First-run setup, login, session persistence, sign-out & OIDC SSO'
 		await expect(page).toHaveURL(`${miru.baseUrl}/`);
 		await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 
-		// Sign out before testing OIDC SSO
+		// Sign out before testing OIDC SSO (local account again uses /api/v1/auth/logout)
 		await signOut.click();
-		const redirectedBackAgain = page.waitForEvent('load');
 		await signOutConfirmation.getByRole('button', { name: 'Sign Out' }).click();
-		await redirectedBackAgain;
 		await expect(page).toHaveURL(`${miru.baseUrl}/login`);
 
 		// 10. OIDC user outside authorized groups is denied and redirected back to /login?error=forbidden
@@ -148,5 +144,14 @@ test.describe('First-run setup, login, session persistence, sign-out & OIDC SSO'
 		await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 		await expect(page.locator('aside').first()).toContainText('ssoadmin');
 		await expect(page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Admin' })).toBeVisible();
+
+		// 12. Signing out as an OIDC user calls POST /api/v1/auth/oidc/logout and completes IdP RP-initiated logout back to /login
+		logoutPaths.length = 0;
+		await signOut.click();
+		const oidcLogoutDone = page.waitForEvent('load');
+		await signOutConfirmation.getByRole('button', { name: 'Sign Out' }).click();
+		await oidcLogoutDone;
+		await expect(page).toHaveURL(`${miru.baseUrl}/login`);
+		expect(logoutPaths).toEqual(['/api/v1/auth/oidc/logout']);
 	});
 });

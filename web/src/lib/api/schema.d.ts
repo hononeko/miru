@@ -136,10 +136,10 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Invalidate Miru session and redirect to OIDC RP-Initiated Logout endpoint if configured */
-        get: operations["oidcLogout"];
+        get?: never;
         put?: never;
-        post?: never;
+        /** Invalidate Miru session and return OIDC RP-Initiated Logout URL if configured */
+        post: operations["oidcLogout"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1921,6 +1921,10 @@ export interface components {
             setupRequired: boolean;
             /** @description Running Miru server version string, when available. */
             version?: string | null;
+        };
+        OidcLogoutResponse: {
+            /** @description Optional OIDC provider end_session_endpoint URL for RP-initiated logout. */
+            endSessionUrl?: string | null;
         };
         SetupAdminRequest: {
             username: string;
@@ -4769,14 +4773,34 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Redirect to OIDC end_session_endpoint or /login with private browser cache cleared */
-            302: {
+            /** @description Session revoked, cookies cleared, and optional IdP end_session_endpoint URL returned */
+            200: {
                 headers: {
                     /** @description Emits `"cache"` so private artwork cached by the browser is cleared on sign-out */
                     "Clear-Site-Data"?: string;
                     [name: string]: unknown;
                 };
-                content?: never;
+                content: {
+                    "application/json": components["schemas"]["OidcLogoutResponse"];
+                };
+            };
+            /** @description Blocked by CSRF protection */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description OIDC authentication is not enabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
             };
         };
     };

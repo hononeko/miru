@@ -24,6 +24,11 @@ data class AuthProvidersResponse(
 )
 
 @Serializable
+data class OidcLogoutResponse(
+    val endSessionUrl: String? = null,
+)
+
+@Serializable
 data class SetupAdminRequest(
     val username: String,
     val password: String,

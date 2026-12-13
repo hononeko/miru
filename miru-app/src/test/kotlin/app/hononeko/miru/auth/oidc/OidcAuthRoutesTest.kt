@@ -686,15 +686,29 @@ class OidcAuthRoutesTest :
                     savedAlice.shouldNotBeNull()
                     savedAlice.authProvider shouldBe "OIDC"
 
-                    // 3. RP-Initiated Logout invalidates session and redirects to IdP end_session_endpoint
-                    val logoutResp =
+                    // 3. RP-Initiated Logout requires POST (GET is rejected to prevent logout CSRF),
+                    //    invalidates session, and returns IdP end_session_endpoint in JSON
+                    val getLogoutResp =
                         noRedirectClient.get("/api/v1/auth/oidc/logout") {
                             cookie(SESSION_COOKIE_NAME, aliceSession)
                             cookie("miru_oidc_hint", aliceHint)
                         }
-                    logoutResp.status shouldBe HttpStatusCode.Found
+                    getLogoutResp.status shouldBe HttpStatusCode.MethodNotAllowed
+                    // Session must remain intact after rejected GET
+                    noRedirectClient
+                        .get("/api/v1/auth/me") {
+                            cookie(SESSION_COOKIE_NAME, aliceSession)
+                        }.status shouldBe HttpStatusCode.OK
+
+                    val logoutResp =
+                        noRedirectClient.post("/api/v1/auth/oidc/logout") {
+                            cookie(SESSION_COOKIE_NAME, aliceSession)
+                            cookie("miru_oidc_hint", aliceHint)
+                        }
+                    logoutResp.status shouldBe HttpStatusCode.OK
                     logoutResp.headers["Clear-Site-Data"] shouldBe "\"cache\""
-                    val logoutLocation = Url(logoutResp.headers[HttpHeaders.Location].shouldNotBeNull())
+                    val logoutDto = MiruJson.decodeFromString<app.hononeko.miru.http.OidcLogoutResponse>(logoutResp.bodyAsText())
+                    val logoutLocation = Url(logoutDto.endSessionUrl.shouldNotBeNull())
                     logoutLocation.host shouldBe "idp.miru.test"
                     logoutLocation.encodedPath shouldBe "/o/miru/end-session"
                     logoutLocation.parameters["client_id"] shouldBe "miru-app"
@@ -846,11 +860,13 @@ class OidcAuthRoutesTest :
                     val session3 = extractCookieValue(setCookies3, SESSION_COOKIE_NAME).shouldNotBeNull()
 
                     val logoutNoEndSession =
-                        noRedirectClient.get("/api/v1/auth/oidc/logout") {
+                        noRedirectClient.post("/api/v1/auth/oidc/logout") {
                             cookie(SESSION_COOKIE_NAME, session3)
                         }
-                    logoutNoEndSession.status shouldBe HttpStatusCode.Found
-                    logoutNoEndSession.headers[HttpHeaders.Location] shouldBe "/login"
+                    logoutNoEndSession.status shouldBe HttpStatusCode.OK
+                    val noEndSessionBody =
+                        MiruJson.decodeFromString<app.hononeko.miru.http.OidcLogoutResponse>(logoutNoEndSession.bodyAsText())
+                    noEndSessionBody.endSessionUrl shouldBe null
 
                     // Rejects local password login against OIDC account
                     harness.authService
@@ -1361,7 +1377,7 @@ class OidcAuthRoutesTest :
                         val callback = client.completeOidcCallback("code-log", expectedChallengeHolder)
                         val hint = callback.cookieValue("miru_oidc_hint")
                         secrets += listOf("code-log", callback.cookieValue(SESSION_COOKIE_NAME), hint)
-                        client.get("/api/v1/auth/oidc/logout") { cookie("miru_oidc_hint", hint) }
+                        client.post("/api/v1/auth/oidc/logout") { cookie("miru_oidc_hint", hint) }
                     }
                 }
             } finally {
@@ -1373,7 +1389,7 @@ class OidcAuthRoutesTest :
             listOf(
                 "302 Found: GET - /api/v1/auth/oidc/login in \\d+ms -> https://idp.miru.test/o/miru/authorize",
                 "302 Found: GET - /api/v1/auth/oidc/callback in \\d+ms -> /",
-                "302 Found: GET - /api/v1/auth/oidc/logout in \\d+ms -> https://idp.miru.test/o/miru/end-session",
+                "200 OK: POST - /api/v1/auth/oidc/logout in \\d+ms",
             ).forEach { expected -> messages.count { Regex(expected).matches(it) } shouldBeGreaterThanOrEqual 1 }
             secrets shouldHaveSize 6
             for (secret in secrets) {
@@ -1433,7 +1449,7 @@ class OidcAuthRoutesTest :
                     val hintCookie = extractCookieValue(callbackCookies, "miru_oidc_hint").shouldNotBeNull()
 
                     val logout =
-                        client.get("/api/v1/auth/oidc/logout") {
+                        client.post("/api/v1/auth/oidc/logout") {
                             header("X-Forwarded-Proto", "https")
                             cookie(SESSION_COOKIE_NAME, sessionCookie)
                             cookie("miru_oidc_hint", hintCookie)

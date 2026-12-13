@@ -358,42 +358,51 @@ class AuthService(
                     ensure(accountRepository.countLoginAccounts().bind() == 0L) {
                         MiruError.Conflict("First-run setup is only available before the first account exists")
                     }
-
                     val validated = validateCredentials(username, password, email).bind()
-                    val existingByUsername = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
-                    ensure(existingByUsername == null) {
-                        MiruError.Conflict("Username '${validated.username}' already exists")
-                    }
-
                     val passwordHash = hashPassword(password)
-                    val now = clock()
-                    val promoted =
-                        promoteSystemNoAuthAdminToLocalIfPresent(
-                            username = validated.username,
-                            usernameNormalized = validated.usernameNormalized,
-                            email = validated.email,
-                            passwordHash = passwordHash,
-                            nowMs = now,
-                        ).bind()
-                    if (promoted != null) {
-                        principalCache.invalidateByAccountId(promoted.id)
-                        val links = accountRepository.findLinkedMediaUserIds(promoted.id).bind()
-                        promoted to links
-                    } else {
-                        val account =
-                            AuthAccountRecord(
-                                id = idGenerator(),
-                                username = validated.username,
-                                usernameNormalized = validated.usernameNormalized,
-                                email = validated.email,
-                                passwordHash = passwordHash,
-                                role = MiruRole.ADMIN.name,
-                                disabled = false,
-                                createdAtMs = now,
-                                updatedAtMs = now,
-                            )
-                        accountRepository.insert(account).bind() to emptySet()
-                    }
+                    transactionRunner
+                        .withTransaction {
+                            either {
+                                ensure(accountRepository.countLoginAccounts().bind() == 0L) {
+                                    MiruError.Conflict("First-run setup is only available before the first account exists")
+                                }
+
+                                val existingByUsername = accountRepository.findByNormalizedUsername(validated.usernameNormalized).bind()
+                                ensure(existingByUsername == null) {
+                                    MiruError.Conflict("Username '${validated.username}' already exists")
+                                }
+
+                                val now = clock()
+                                val promoted =
+                                    promoteSystemNoAuthAdminToLocalIfPresent(
+                                        username = validated.username,
+                                        usernameNormalized = validated.usernameNormalized,
+                                        email = validated.email,
+                                        passwordHash = passwordHash,
+                                        nowMs = now,
+                                    ).bind()
+                                if (promoted != null) {
+                                    principalCache.invalidateByAccountId(promoted.id)
+                                    val links = accountRepository.findLinkedMediaUserIds(promoted.id).bind()
+                                    promoted to links
+                                } else {
+                                    val account =
+                                        AuthAccountRecord(
+                                            id = idGenerator(),
+                                            username = validated.username,
+                                            usernameNormalized = validated.usernameNormalized,
+                                            email = validated.email,
+                                            passwordHash = passwordHash,
+                                            role = MiruRole.ADMIN.name,
+                                            disabled = false,
+                                            createdAtMs = now,
+                                            updatedAtMs = now,
+                                        )
+                                    accountRepository.insert(account).bind() to emptySet()
+                                }
+                            }
+                        }.bind()
+                        .bind()
                 }
 
             logger.info("Created initial admin account '{}' via first-run setup", created.username)
@@ -1869,6 +1878,15 @@ class AuthService(
                     ?: raise(MiruError.NotFound(resource = "Account", id = accountId))
             ensure(!account.isUnclaimed()) {
                 MiruError.Conflict("API keys cannot be created for unclaimed profiles")
+            }
+            ensure(!account.disabled) {
+                MiruError.Conflict("API keys cannot be created for disabled accounts")
+            }
+            ensure(role != MiruRole.ADMIN || parseRole(account.role) == MiruRole.ADMIN) {
+                MiruError.ValidationError(
+                    message = "Cannot create an ADMIN API key for a non-admin account",
+                    fieldErrors = mapOf("role" to "cannot exceed target account role"),
+                )
             }
 
             val (rawKey, prefix) = TokenCrypto.generateApiKey()

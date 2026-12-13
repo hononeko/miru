@@ -33,13 +33,17 @@ describe('validateAuthRedirect', () => {
 		expect(validateAuthRedirect('/\t/evil.com')).toBeNull();
 	});
 
-	it('rejects /login and /setup targets to avoid redirect loops', () => {
+	it('rejects /login, /setup, /api, and /tautulli targets', () => {
 		expect(validateAuthRedirect('/login')).toBeNull();
 		expect(validateAuthRedirect('/login/')).toBeNull();
 		expect(validateAuthRedirect('/login?error=forbidden')).toBeNull();
 		expect(validateAuthRedirect('/setup')).toBeNull();
 		expect(validateAuthRedirect('/setup/')).toBeNull();
 		expect(validateAuthRedirect('/setup?step=1')).toBeNull();
+		expect(validateAuthRedirect('/api')).toBeNull();
+		expect(validateAuthRedirect('/api/v1/auth/oidc/logout')).toBeNull();
+		expect(validateAuthRedirect('/tautulli')).toBeNull();
+		expect(validateAuthRedirect('/tautulli/plex/api/v2')).toBeNull();
 	});
 });
 

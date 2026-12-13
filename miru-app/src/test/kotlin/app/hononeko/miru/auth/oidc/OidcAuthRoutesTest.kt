@@ -515,10 +515,18 @@ private suspend fun OidcTestHarness.upsertJellyfinServer() {
         ).shouldBeRight()
 }
 
-private fun ApplicationTestBuilder.setupApp(harness: OidcTestHarness) {
+private fun ApplicationTestBuilder.setupApp(
+    harness: OidcTestHarness,
+    trustProxyHeaders: Boolean = false,
+) {
     application {
         miruModule(
-            config = harness.appConfig,
+            config =
+                if (trustProxyHeaders) {
+                    harness.appConfig.copy(server = harness.appConfig.server.copy(trustProxyHeaders = true))
+                } else {
+                    harness.appConfig
+                },
             authService = harness.authService,
             oidcAuthService = harness.oidcAuthService,
         )
@@ -1413,8 +1421,19 @@ class OidcAuthRoutesTest :
             }
 
             createOidcHarness(scenarioProvider = { scenario }, expectedChallengeHolder = expectedChallengeHolder).use { harness ->
+                // Without trustProxyHeaders=true, X-Forwarded-Proto: https is ignored
                 testApplication {
-                    setupApp(harness)
+                    setupApp(harness, trustProxyHeaders = false)
+                    val untrustedClient = createClient { followRedirects = false }
+                    val untrustedStart =
+                        untrustedClient.get("/api/v1/auth/oidc/login") {
+                            header("X-Forwarded-Proto", "https")
+                        }
+                    hasSecureFlag(untrustedStart.headers.getAll(HttpHeaders.SetCookie).orEmpty(), "miru_oidc_tx") shouldBe false
+                }
+
+                testApplication {
+                    setupApp(harness, trustProxyHeaders = true)
                     val client = createClient { followRedirects = false }
 
                     // Plain HTTP omits Secure in AUTO mode

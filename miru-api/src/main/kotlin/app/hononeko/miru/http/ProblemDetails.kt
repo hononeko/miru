@@ -9,7 +9,6 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.path
-import io.ktor.server.request.uri
 import io.ktor.server.response.header
 import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
@@ -213,7 +212,7 @@ suspend fun ApplicationCall.respondError(error: MiruError) {
         response.header(HttpHeaders.RetryAfter, retryAfterSeconds.coerceAtLeast(1L).toString())
     }
 
-    val problem = error.toProblemDetails(instance = request.uri)
+    val problem = error.toProblemDetails(instance = request.path())
     respondText(
         text = problemJsonFormat.encodeToString(problem),
         contentType = ContentType.Application.ProblemJson,

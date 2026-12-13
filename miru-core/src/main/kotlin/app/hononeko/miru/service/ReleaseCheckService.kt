@@ -328,7 +328,27 @@ class ReleaseCheckService(
 
     private fun sanitizeHtmlUrl(raw: String?): String {
         val trimmed = raw?.trim().orEmpty()
-        return if (trimmed.startsWith(ALLOWED_HTML_URL_PREFIX)) trimmed else DEFAULT_RELEASES_HTML_URL
+        if (trimmed.isEmpty() || containsControlOrWhitespace(trimmed)) {
+            return DEFAULT_RELEASES_HTML_URL
+        }
+        val uri = Either.catch { java.net.URI(trimmed) }.getOrNull() ?: return DEFAULT_RELEASES_HTML_URL
+        return if (isAllowedGitHubReleaseUri(uri)) trimmed else DEFAULT_RELEASES_HTML_URL
+    }
+
+    private fun containsControlOrWhitespace(value: String): Boolean =
+        value.any { ch -> ch.isWhitespace() || ch.code < 0x20 || ch.code == 0x7F }
+
+    private fun isAllowedGitHubReleaseUri(uri: java.net.URI): Boolean {
+        val validSchemeAndHost =
+            !uri.isOpaque &&
+                uri.scheme.equals("https", ignoreCase = true) &&
+                uri.host.equals("github.com", ignoreCase = true)
+        val validAuthorityAndPath =
+            uri.port == -1 &&
+                uri.rawUserInfo == null &&
+                uri.rawAuthority?.contains('@') != true &&
+                uri.rawPath?.startsWith("/hononeko/miru/") == true
+        return validSchemeAndHost && validAuthorityAndPath
     }
 
     private fun parsePublishedAtMs(raw: String?): Long? {

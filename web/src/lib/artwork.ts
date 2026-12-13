@@ -33,11 +33,18 @@ export function quantizeArtworkWidth(requested: number): ArtworkWidthBucket {
 	return ARTWORK_WIDTH_BUCKETS[ARTWORK_WIDTH_BUCKETS.length - 1];
 }
 
+const SAFE_API_IMAGE_PATH_RE = /^\/api\/v1\/(?:media|users|auth\/accounts)\//;
+// eslint-disable-next-line no-control-regex
+const UNSAFE_IMAGE_URL_CHAR_RE = /[\u0000-\u001f\u007f\s\\]/;
+
 /**
- * Returns true when a URL is a safe same-origin Miru API path.
+ * Returns true when a URL is a safe same-origin Miru artwork or avatar proxy path.
  */
 export function isSafeApiImageUrl(src: string | null | undefined): src is string {
-	return typeof src === 'string' && src.startsWith('/api/v1/');
+	if (typeof src !== 'string') return false;
+	if (!SAFE_API_IMAGE_PATH_RE.test(src) || UNSAFE_IMAGE_URL_CHAR_RE.test(src)) return false;
+	const pathOnly = src.split(/[?#]/, 1)[0];
+	return !pathOnly.split('/').some((seg) => seg === '..');
 }
 
 function appendQueryParam(url: string, key: string, value: string): string {

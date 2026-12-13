@@ -107,6 +107,9 @@ describe('staleMediaCsv helpers', () => {
 		expect(escapeCsvCell('=SUM(A1:A5)')).toBe("'=SUM(A1:A5)");
 		expect(escapeCsvCell('+1+2')).toBe("'+1+2");
 		expect(escapeCsvCell('@evil,cell')).toBe('"\'@evil,cell"');
+		expect(escapeCsvCell('  =HYPERLINK("http://evil")')).toBe('"\'  =HYPERLINK(""http://evil"")"');
+		expect(escapeCsvCell('\n=1+1')).toBe('"\'\n=1+1"');
+		expect(escapeCsvCell('\t-2+3')).toBe("'\t-2+3");
 	});
 
 	it('builds RFC 4180 CSV with server named per row and Never for unplayed items', () => {

@@ -59,7 +59,14 @@ data class AdminServersListResult(
     val encryptionKeyConfigured: Boolean = false,
 )
 
-data class ConnectMediaServerCommand(
+data class DiscoveredServerLibrary(
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int? = null,
+)
+
+data class ProbeMediaServerCommand(
     val serverType: String,
     val baseUrl: String,
     val token: String,
@@ -68,8 +75,33 @@ data class ConnectMediaServerCommand(
     val name: String? = null,
 ) {
     override fun toString(): String =
-        "ConnectMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ProbeMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name)"
+}
+
+data class ProbeMediaServerResult(
+    val serverName: String,
+    val serverType: String,
+    val machineId: String,
+    val baseUrl: String,
+    val supportsLibraries: Boolean,
+    val librariesFetchUnavailable: Boolean,
+    val libraries: List<DiscoveredServerLibrary>,
+    val existingExcludedSectionKeys: List<String> = emptyList(),
+)
+
+data class ConnectMediaServerCommand(
+    val serverType: String,
+    val baseUrl: String,
+    val token: String,
+    val externalUrl: String? = null,
+    val slug: String? = null,
+    val name: String? = null,
+    val excludedSectionKeys: List<String>? = null,
+) {
+    override fun toString(): String =
+        "ConnectMediaServerCommand(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "externalUrl=$externalUrl, slug=$slug, name=$name, excludedCount=${excludedSectionKeys?.size})"
 }
 
 data class ConnectMediaServerResult(
@@ -82,6 +114,7 @@ data class ConnectMediaServerResult(
     val externalUrl: String? = null,
     val hotReloaded: Boolean,
     val reachable: Boolean,
+    val excludedLibraryCount: Int = 0,
 )
 
 data class DisconnectServerResult(

@@ -857,6 +857,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/plex/oauth/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Probe library sections and fast item counts for a selected Plex server before saving */
+        post: operations["probePlexServerLibraries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/plex/oauth/select": {
         parameters: {
             query?: never;
@@ -902,6 +919,41 @@ export interface paths {
         get: operations["pollJellyfinQuickConnect"];
         put?: never;
         post?: never;
+        /** Cancel a pending Jellyfin Quick Connect session and revoke any unconfirmed API key best-effort */
+        delete: operations["cancelJellyfinQuickConnect"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jellyfin/quick-connect/{attemptId}/libraries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-scan library sections and fast item counts for an approved, unsaved Jellyfin Quick Connect session */
+        post: operations["probeJellyfinQuickConnectLibraries"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/jellyfin/quick-connect/{attemptId}/complete": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Persist encrypted Jellyfin credentials and initial library exclusions for an approved Quick Connect session */
+        post: operations["completeJellyfinQuickConnect"];
         delete?: never;
         options?: never;
         head?: never;
@@ -1024,6 +1076,26 @@ export interface paths {
         get: operations["listAdminServers"];
         put?: never;
         post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/servers/probe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Probe a media server's identity, library sections, and fast item counts before saving (admin only)
+         * @description Validates the base URL against SSRF targets, verifies credentials against the upstream media server, checks server limits and env-managed/slug conflicts, and discovers library sections with fast item counts without persisting credentials or activating a runtime.
+         */
+        post: operations["probeAdminServer"];
         delete?: never;
         options?: never;
         head?: never;
@@ -3641,6 +3713,25 @@ export interface components {
             pinId: number;
             servers: components["schemas"]["PlexDiscoveredServerDto"][];
         };
+        PlexProbeLibrariesRequest: {
+            /** Format: int64 */
+            pinId: number;
+            machineId: string;
+            connectionUri: string;
+            externalUrl?: string | null;
+            slug?: string | null;
+        };
+        PlexDiscoveredLibrariesResponse: {
+            /** Format: int64 */
+            pinId: number;
+            machineId: string;
+            serverName: string;
+            baseUrl: string;
+            supportsLibraries: boolean;
+            librariesFetchUnavailable: boolean;
+            libraries: components["schemas"]["DiscoveredServerLibraryDto"][];
+            existingExcludedSectionKeys: string[];
+        };
         PlexSelectServerRequest: {
             /** Format: int64 */
             pinId: number;
@@ -3648,6 +3739,7 @@ export interface components {
             connectionUri: string;
             externalUrl?: string | null;
             slug?: string | null;
+            excludedSectionKeys?: string[] | null;
         };
         PlexSelectServerResponse: {
             serverId: string;
@@ -3658,13 +3750,26 @@ export interface components {
             machineId: string;
             baseUrl: string;
             credentialSource: components["schemas"]["PlexCredentialSource"];
+            /**
+             * Format: int32
+             * @default 0
+             */
+            excludedLibraryCount: number;
         };
         /** @enum {string} */
-        JellyfinQuickConnectStatus: "PENDING" | "AUTHORIZED" | "EXPIRED" | "NOT_ADMIN" | "FAILED";
+        JellyfinQuickConnectStatus: "PENDING" | "LIBRARIES_READY" | "AUTHORIZED" | "EXPIRED" | "NOT_ADMIN" | "FAILED";
         JellyfinQuickConnectStartRequest: {
             baseUrl: string;
             externalUrl?: string | null;
             slug?: string | null;
+            /**
+             * @description When true, holds approved sessions in LIBRARIES_READY with discovered libraries until completed via POST .../complete.
+             * @default false
+             */
+            deferSave: boolean;
+        };
+        JellyfinQuickConnectCompleteRequest: {
+            excludedSectionKeys?: string[] | null;
         };
         JellyfinQuickConnectStartResponse: {
             attemptId: string;
@@ -3688,6 +3793,12 @@ export interface components {
             baseUrl?: string | null;
             hotReloaded?: boolean | null;
             credentialSource?: components["schemas"]["PlexCredentialSource"];
+            /** Format: int32 */
+            excludedLibraryCount?: number | null;
+            supportsLibraries?: boolean | null;
+            librariesFetchUnavailable?: boolean | null;
+            libraries?: components["schemas"]["DiscoveredServerLibraryDto"][] | null;
+            existingExcludedSectionKeys?: string[] | null;
         };
         MediaTechnicalSpecsDto: {
             videoResolution?: string | null;
@@ -4102,6 +4213,34 @@ export interface components {
             /** @description Custom persistent URL-safe slug (lowercase alphanumeric and internal hyphens; reserved segments rejected). */
             slug?: string;
         };
+        DiscoveredServerLibraryDto: {
+            sectionKey: string;
+            title: string;
+            sectionType: string;
+            /** Format: int32 */
+            itemCount?: number | null;
+        };
+        ProbeMediaServerRequest: {
+            /** @enum {string} */
+            serverType: "plex" | "jellyfin" | "silo";
+            baseUrl: string;
+            /** Format: password */
+            token: string;
+            externalUrl?: string | null;
+            slug?: string | null;
+            name?: string | null;
+        };
+        ProbeMediaServerResponse: {
+            serverName: string;
+            /** @enum {string} */
+            serverType: "plex" | "jellyfin" | "silo";
+            machineId: string;
+            baseUrl: string;
+            supportsLibraries: boolean;
+            librariesFetchUnavailable: boolean;
+            libraries: components["schemas"]["DiscoveredServerLibraryDto"][];
+            existingExcludedSectionKeys: string[];
+        };
         ConnectMediaServerRequest: {
             /** @enum {string} */
             serverType: "plex" | "jellyfin" | "silo";
@@ -4118,6 +4257,8 @@ export interface components {
             slug?: string | null;
             /** @description Optional display-name override (defaults to the upstream server friendly name). */
             name?: string | null;
+            /** @description Optional initial library section keys to exclude before activating sync and stream monitoring. */
+            excludedSectionKeys?: string[] | null;
         };
         ConnectMediaServerResponse: {
             serverId: string;
@@ -4130,6 +4271,11 @@ export interface components {
             externalUrl?: string | null;
             hotReloaded: boolean;
             reachable: boolean;
+            /**
+             * Format: int32
+             * @default 0
+             */
+            excludedLibraryCount: number;
         };
         DisconnectServerResponse: {
             serverId: string;
@@ -7507,6 +7653,86 @@ export interface operations {
             503: components["responses"]["ServiceUnavailable"];
         };
     };
+    probePlexServerLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PlexProbeLibrariesRequest"];
+            };
+        };
+        responses: {
+            /** @description Discovered Plex libraries and any existing saved exclusions */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PlexDiscoveredLibrariesResponse"];
+                };
+            };
+            /** @description Validation error or missing MIRU_ENCRYPTION_KEY */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description OAuth session or Plex server not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description OAuth PIN session expired/unauthorized, env-managed server, server cap reached, or slug conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Upstream Plex.tv or Plex server error */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
     selectPlexServer: {
         parameters: {
             query?: never;
@@ -7669,7 +7895,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Current Quick Connect attempt status (or final authorized/failed outcome) */
+            /** @description Current Quick Connect attempt status (or libraries-ready / final authorized outcome) */
             200: {
                 headers: {
                     [name: string]: unknown;
@@ -7714,6 +7940,15 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            /** @description Active server cap reached, server is env-managed, or requested slug conflicts */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
             /** @description Jellyfin server unreachable or returned an upstream error */
             502: {
                 headers: {
@@ -7723,6 +7958,195 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    cancelJellyfinQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Quick Connect session cancelled */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid Quick Connect attempt identifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    probeJellyfinQuickConnectLibraries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated Quick Connect LIBRARIES_READY payload with discovered libraries */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellyfinQuickConnectPollResponse"];
+                };
+            };
+            /** @description Invalid Quick Connect attempt identifier */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Quick Connect attempt not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Quick Connect session expired or not ready for library discovery */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
+        };
+    };
+    completeJellyfinQuickConnect: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                attemptId: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["JellyfinQuickConnectCompleteRequest"];
+            };
+        };
+        responses: {
+            /** @description Jellyfin server persisted and activated */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["JellyfinQuickConnectPollResponse"];
+                };
+            };
+            /** @description Invalid attempt identifier, invalid excluded section key, or missing MIRU_ENCRYPTION_KEY */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Quick Connect attempt not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Quick Connect session expired, not ready, env-managed, cap reached, or slug conflict */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
             503: components["responses"]["ServiceUnavailable"];
         };
     };
@@ -8080,6 +8504,87 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+        };
+    };
+    probeAdminServer: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ProbeMediaServerRequest"];
+            };
+        };
+        responses: {
+            /** @description Media server verified and libraries probed */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProbeMediaServerResponse"];
+                };
+            };
+            /** @description Invalid server type, URL, SSRF-blocked target, token, slug, name, or missing/invalid `MIRU_ENCRYPTION_KEY` */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Active server cap (MIRU_MAX_MEDIA_SERVERS) reached, server is env-managed, or requested slug is already in use */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
+            /** @description Rate limit exceeded for admin outbound server probes */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Upstream server rejected the credentials or is unreachable */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            503: components["responses"]["ServiceUnavailable"];
         };
     };
     connectAdminServer: {

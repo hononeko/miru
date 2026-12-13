@@ -121,6 +121,8 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await expect(alreadyConnectedBtn).toContainText('Already connected');
 
 		await dialog.getByLabel(/Custom Slug/i).fill('plex-second');
+		await dialog.getByRole('button', { name: 'Continue to Libraries' }).click();
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Media Server Saved')).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Done' }).click();
@@ -140,6 +142,8 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await dialog.getByRole('button', { name: 'Connect', exact: true }).click();
 		await expect(dialog.getByTestId('jellyfin-qc-code')).toBeVisible();
 		mockJf1.approveQuickConnect({ isAdministrator: true, userName: 'alice' });
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
+		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Studio Jellyfin Connected')).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();
@@ -154,7 +158,9 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJf2.baseUrl);
 		await dialog.getByLabel('Jellyfin API Key').fill(mockJf2.apiKey);
 		await dialog.getByLabel(/Custom Slug/i).fill('jf-backup');
-		await dialog.getByRole('button', { name: 'Connect Server' }).click();
+		await dialog.getByRole('button', { name: 'Continue to Libraries' }).click();
+		await expect(dialog.getByRole('button', { name: 'Save & Connect Server' })).toBeVisible({ timeout: 15_000 });
+		await dialog.getByRole('button', { name: 'Save & Connect Server' }).click();
 		await expect(dialog.getByText('Backup Jellyfin Connected')).toBeVisible({ timeout: 15_000 });
 		await dialog.getByRole('button', { name: 'Done' }).click();
 		await expect(dialog).not.toBeVisible();

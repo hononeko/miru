@@ -9,6 +9,7 @@ import kotlinx.serialization.Serializable
 @Serializable
 enum class JellyfinQuickConnectStatus {
     PENDING,
+    LIBRARIES_READY,
     AUTHORIZED,
     EXPIRED,
     NOT_ADMIN,
@@ -20,6 +21,12 @@ data class JellyfinQuickConnectStartRequest(
     val baseUrl: String,
     val externalUrl: String? = null,
     val slug: String? = null,
+    val deferSave: Boolean = false,
+)
+
+@Serializable
+data class JellyfinQuickConnectCompleteRequest(
+    val excludedSectionKeys: List<String>? = null,
 )
 
 @Serializable
@@ -49,11 +56,17 @@ data class JellyfinQuickConnectPollResponse(
     val baseUrl: String? = null,
     val hotReloaded: Boolean? = null,
     val credentialSource: CredentialSource? = null,
+    val excludedLibraryCount: Int? = null,
+    val supportsLibraries: Boolean? = null,
+    val librariesFetchUnavailable: Boolean? = null,
+    val libraries: List<DiscoveredServerLibraryDto>? = null,
+    val existingExcludedSectionKeys: List<String>? = null,
 )
 
 fun JellyfinQuickConnectState.toDto(): JellyfinQuickConnectStatus =
     when (this) {
         JellyfinQuickConnectState.PENDING -> JellyfinQuickConnectStatus.PENDING
+        JellyfinQuickConnectState.LIBRARIES_READY -> JellyfinQuickConnectStatus.LIBRARIES_READY
         JellyfinQuickConnectState.AUTHORIZED -> JellyfinQuickConnectStatus.AUTHORIZED
         JellyfinQuickConnectState.EXPIRED -> JellyfinQuickConnectStatus.EXPIRED
         JellyfinQuickConnectState.NOT_ADMIN -> JellyfinQuickConnectStatus.NOT_ADMIN
@@ -83,4 +96,9 @@ fun JellyfinQuickConnectPollResult.toResponse(): JellyfinQuickConnectPollRespons
         baseUrl = baseUrl,
         hotReloaded = hotReloaded,
         credentialSource = credentialSource,
+        excludedLibraryCount = excludedLibraryCount,
+        supportsLibraries = supportsLibraries,
+        librariesFetchUnavailable = librariesFetchUnavailable,
+        libraries = libraries?.map { it.toDto() },
+        existingExcludedSectionKeys = existingExcludedSectionKeys,
     )

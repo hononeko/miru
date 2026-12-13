@@ -120,7 +120,7 @@ describe('AddServerModal', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Connect/i }));
 		expect(postSpy).toHaveBeenCalledWith(
 			'/api/v1/admin/jellyfin/quick-connect',
-			expect.objectContaining({ body: { baseUrl: 'http://192.168.1.50:8096' } })
+			expect.objectContaining({ body: { baseUrl: 'http://192.168.1.50:8096', deferSave: true } })
 		);
 
 		// Close modal while POST /quick-connect is still in flight
@@ -188,23 +188,45 @@ describe('AddServerModal', () => {
 		expect(within(methodGroup).getByRole('radio', { name: /Plex OAuth/i }).getAttribute('aria-checked')).toBe('true');
 	});
 
-	it('uses Silo terminology in manual connect submission notice and hot-reload confirmation', async () => {
+	it('uses Silo terminology through pre-save library scan, exclusion selection, and hot-reload confirmation', async () => {
 		const onConnected = vi.fn();
-		vi.spyOn(api, 'POST').mockResolvedValue({
-			data: {
-				serverId: 'srv-silo-1',
-				slug: 'silo-home',
-				serverName: 'Home Silo',
-				serverType: 'silo',
-				machineId: 'silo-1',
-				baseUrl: 'http://silo.local:8080',
-				externalUrl: null,
-				hotReloaded: true,
-				reachable: true
-			},
-			error: undefined,
-			response: new Response()
-		} as ReturnType<typeof api.POST>);
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						machineId: 'silo-1',
+						baseUrl: 'http://silo.local:8080',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [
+							{ sectionKey: 'lib-movies', title: 'Movies', sectionType: 'movie', itemCount: 90 },
+							{ sectionKey: 'lib-test', title: 'Test Imports', sectionType: 'other', itemCount: 0 }
+						],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-silo-1',
+					slug: 'silo-home',
+					serverName: 'Home Silo',
+					serverType: 'silo',
+					machineId: 'silo-1',
+					baseUrl: 'http://silo.local:8080',
+					externalUrl: null,
+					hotReloaded: true,
+					reachable: true,
+					excludedLibraryCount: 1
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
 
 		render(AddServerModal, {
 			props: {
@@ -225,13 +247,415 @@ describe('AddServerModal', () => {
 		await fireEvent.input(screen.getByLabelText(/Silo API Key/i), {
 			target: { value: 'sa_secret_key' }
 		});
-		await fireEvent.click(screen.getByRole('button', { name: /Connect Server/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /Continue to Libraries/i }));
 
 		await Promise.resolve();
 		await Promise.resolve();
 		await tick();
 
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/servers/probe',
+			expect.objectContaining({
+				body: expect.objectContaining({ serverType: 'silo', baseUrl: 'http://silo.local:8080' })
+			})
+		);
+		expect(screen.getByText('Test Imports')).toBeTruthy();
+
+		// Exclude empty library before saving
+		await fireEvent.click(screen.getByRole('button', { name: 'Exclude empty (1)' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/servers/connect',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					serverType: 'silo',
+					excludedSectionKeys: ['lib-test']
+				})
+			})
+		);
 		expect(onConnected).toHaveBeenCalledWith("Connected Silo server 'Home Silo' (silo-home).");
 		expect(screen.getByText('Miru hot-reloaded the live Silo pipeline without restarting.')).toBeTruthy();
+		expect(screen.getByText(/Monitoring 1 of 2 libraries · 1 excluded/i)).toBeTruthy();
+	});
+
+	it('probes Plex OAuth server libraries before saving and submits chosen exclusions to oauth/select', async () => {
+		const onConnected = vi.fn();
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/plex/oauth/start') {
+				return Promise.resolve({
+					data: { pinId: 42, authUrl: 'https://app.plex.tv/auth#?pin=42', expiresAtMs: Date.now() + 300_000 },
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			if (path === '/api/v1/admin/plex/oauth/libraries') {
+				return Promise.resolve({
+					data: {
+						pinId: 42,
+						machineId: 'plex-m1',
+						serverName: 'Home Plex',
+						baseUrl: 'http://192.168.1.10:32400',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [
+							{ sectionKey: '1', title: 'Movies', sectionType: 'movie', itemCount: 250 },
+							{ sectionKey: '2', title: 'Home Videos', sectionType: 'photo', itemCount: 15 }
+						],
+						existingExcludedSectionKeys: ['2']
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-plex-1',
+					slug: 'home-plex',
+					saved: true,
+					hotReloaded: true,
+					serverName: 'Home Plex',
+					machineId: 'plex-m1',
+					baseUrl: 'http://192.168.1.10:32400',
+					credentialSource: 'STORED_ENCRYPTED',
+					excludedLibraryCount: 1
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+		vi.spyOn(api, 'GET').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/plex/oauth/poll/{pinId}') {
+				return Promise.resolve({
+					data: { pinId: 42, status: 'AUTHORIZED', expiresAtMs: Date.now() + 300_000 },
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.GET>;
+			}
+			return Promise.resolve({
+				data: {
+					pinId: 42,
+					servers: [
+						{
+							name: 'Home Plex',
+							machineId: 'plex-m1',
+							productVersion: '1.41.0',
+							platform: 'Linux',
+							owned: true,
+							presence: true,
+							connections: [
+								{ uri: 'http://192.168.1.10:32400', protocol: 'http', local: true, relay: false, ipv6: false }
+							]
+						}
+					]
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.GET>;
+		});
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'plex', initialMethod: 'oauth' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected
+			}
+		});
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		// Trigger first poll -> authorizes & discovers server
+		vi.advanceTimersByTime(2000);
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		expect(screen.getByText('1. Select Plex Server')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		// Pre-populated existing exclusion ('2') should be unchecked by default
+		const homeVideosSwitch = screen.getByRole('switch', { name: 'Monitor Home Videos on Home Plex' });
+		expect(homeVideosSwitch.getAttribute('aria-checked')).toBe('false');
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/plex/oauth/select',
+			expect.objectContaining({
+				body: expect.objectContaining({
+					pinId: 42,
+					machineId: 'plex-m1',
+					excludedSectionKeys: ['2']
+				})
+			})
+		);
+		expect(onConnected).toHaveBeenCalledWith("Connected Plex server 'Home Plex' (home-plex).");
+	});
+
+	it('holds Jellyfin Quick Connect at LIBRARIES_READY, completes with exclusions, and cancels pending key on Change URL', async () => {
+		const onConnected = vi.fn();
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/jellyfin/quick-connect') {
+				return Promise.resolve({
+					data: {
+						attemptId: 'att-jf-1',
+						code: '654321',
+						serverName: 'Studio Jellyfin',
+						serverVersion: '10.10.3',
+						expiresAtMs: Date.now() + 300_000
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			if (path === '/api/v1/admin/jellyfin/quick-connect/{attemptId}/complete') {
+				return Promise.resolve({
+					data: {
+						attemptId: 'att-jf-1',
+						status: 'AUTHORIZED',
+						expiresAtMs: Date.now() + 300_000,
+						serverId: 'srv-jf-1',
+						slug: 'studio-jellyfin',
+						serverName: 'Studio Jellyfin',
+						serverVersion: '10.10.3',
+						machineId: 'jf-m1',
+						baseUrl: 'http://192.168.1.50:8096',
+						hotReloaded: true,
+						credentialSource: 'STORED_ENCRYPTED',
+						excludedLibraryCount: 1
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({ data: undefined, error: undefined, response: new Response() }) as ReturnType<
+				typeof api.POST
+			>;
+		});
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: {
+				attemptId: 'att-jf-1',
+				status: 'LIBRARIES_READY',
+				expiresAtMs: Date.now() + 300_000,
+				serverName: 'Studio Jellyfin',
+				serverVersion: '10.10.3',
+				machineId: 'jf-m1',
+				baseUrl: 'http://192.168.1.50:8096',
+				supportsLibraries: true,
+				librariesFetchUnavailable: false,
+				libraries: [
+					{ sectionKey: 'jf-1', title: 'Movies', sectionType: 'movie', itemCount: 100 },
+					{ sectionKey: 'jf-2', title: 'Private', sectionType: 'other', itemCount: 8 }
+				],
+				existingExcludedSectionKeys: []
+			},
+			error: undefined,
+			response: new Response()
+		} as ReturnType<typeof api.GET>);
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValue({
+			data: undefined,
+			error: undefined,
+			response: new Response(null, { status: 204 })
+		} as ReturnType<typeof api.DELETE>);
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'jellyfin', initialMethod: 'quick-connect' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected
+			}
+		});
+
+		await tick();
+		await fireEvent.input(screen.getByLabelText(/Jellyfin Server URL/i), {
+			target: { value: 'http://192.168.1.50:8096' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		vi.advanceTimersByTime(1500);
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		// LIBRARIES_READY renders Choose Libraries without calling onConnected yet
+		expect(onConnected).not.toHaveBeenCalled();
+		const privateSwitch = screen.getByRole('switch', { name: 'Monitor Private on Studio Jellyfin' });
+		await fireEvent.click(privateSwitch);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/jellyfin/quick-connect/{attemptId}/complete',
+			expect.objectContaining({
+				params: { path: { attemptId: 'att-jf-1' } },
+				body: { excludedSectionKeys: ['jf-2'] }
+			})
+		);
+		expect(deleteSpy).not.toHaveBeenCalled();
+		expect(onConnected).toHaveBeenCalledWith("Connected Jellyfin server 'Studio Jellyfin' (studio-jellyfin).");
+	});
+
+	it('cancels unconfirmed Jellyfin Quick Connect attempt via DELETE when user backs out from Choose Libraries', async () => {
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: {
+				attemptId: 'att-cancel-1',
+				code: '999999',
+				serverName: 'Studio Jellyfin',
+				expiresAtMs: Date.now() + 300_000
+			},
+			error: undefined,
+			response: new Response()
+		} as ReturnType<typeof api.POST>);
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: {
+				attemptId: 'att-cancel-1',
+				status: 'LIBRARIES_READY',
+				expiresAtMs: Date.now() + 300_000,
+				serverName: 'Studio Jellyfin',
+				baseUrl: 'http://192.168.1.50:8096',
+				supportsLibraries: true,
+				librariesFetchUnavailable: false,
+				libraries: [{ sectionKey: 'jf-1', title: 'Movies', sectionType: 'movie', itemCount: 10 }],
+				existingExcludedSectionKeys: []
+			},
+			error: undefined,
+			response: new Response()
+		} as ReturnType<typeof api.GET>);
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValue({
+			data: undefined,
+			error: undefined,
+			response: new Response(null, { status: 204 })
+		} as ReturnType<typeof api.DELETE>);
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'jellyfin', initialMethod: 'quick-connect' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await tick();
+		await fireEvent.input(screen.getByLabelText(/Jellyfin Server URL/i), {
+			target: { value: 'http://192.168.1.50:8096' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /^Connect$/i }));
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		vi.advanceTimersByTime(1500);
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Change URL/i }));
+		expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/jellyfin/quick-connect/{attemptId}', {
+			params: { path: { attemptId: 'att-cancel-1' } }
+		});
+	});
+
+	it('skips Choose Libraries when supportsLibraries is false and allows saving when scan is unavailable', async () => {
+		const onConnected = vi.fn();
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((path: string) => {
+			if (path === '/api/v1/admin/servers/probe') {
+				return Promise.resolve({
+					data: {
+						serverName: 'No-Lib Server',
+						serverType: 'jellyfin',
+						machineId: 'jf-nolib',
+						baseUrl: 'http://jf.local:8096',
+						supportsLibraries: false,
+						librariesFetchUnavailable: false,
+						libraries: [],
+						existingExcludedSectionKeys: []
+					},
+					error: undefined,
+					response: new Response()
+				}) as ReturnType<typeof api.POST>;
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-jf-nolib',
+					slug: 'no-lib',
+					serverName: 'No-Lib Server',
+					serverType: 'jellyfin',
+					machineId: 'jf-nolib',
+					baseUrl: 'http://jf.local:8096',
+					externalUrl: null,
+					hotReloaded: true,
+					reachable: true,
+					excludedLibraryCount: 0
+				},
+				error: undefined,
+				response: new Response()
+			}) as ReturnType<typeof api.POST>;
+		});
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'jellyfin', initialMethod: 'manual' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected
+			}
+		});
+
+		await tick();
+		await fireEvent.input(screen.getByLabelText(/Jellyfin Server URL/i), {
+			target: { value: 'http://jf.local:8096' }
+		});
+		await fireEvent.input(screen.getByLabelText(/Jellyfin API Key/i), {
+			target: { value: 'jf-api-key' }
+		});
+		await fireEvent.click(screen.getByRole('button', { name: /Continue to Libraries/i }));
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		expect(postSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/servers/connect',
+			expect.objectContaining({
+				body: expect.not.objectContaining({ excludedSectionKeys: expect.anything() })
+			})
+		);
+		expect(onConnected).toHaveBeenCalledWith("Connected Jellyfin server 'No-Lib Server' (no-lib).");
 	});
 });

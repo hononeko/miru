@@ -1377,6 +1377,7 @@ describe('Admin console Jellyfin Quick Connect wizard', () => {
 			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/jellyfin/quick-connect', {
 				body: {
 					baseUrl: 'http://jellyfin.internal:8096',
+					deferSave: true,
 					externalUrl: 'https://media.example.com/jellyfin/'
 				}
 			});
@@ -1824,6 +1825,21 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 					response: new Response(null, { status: 200 })
 				};
 			}
+			if (url === '/api/v1/admin/plex/oauth/libraries') {
+				return {
+					data: {
+						pinId: 101,
+						machineId: 'mach-plex-1',
+						serverName: 'Home Plex',
+						baseUrl: 'http://192.168.1.50:32400',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: '1', title: 'Movies', sectionType: 'movie', itemCount: 100 }],
+						existingExcludedSectionKeys: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/admin/plex/oauth/select') {
 				return {
 					data: {
@@ -1852,6 +1868,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 
 		const extInput = screen.getByLabelText(/External URL/i) as HTMLInputElement;
 		await fireEvent.input(extInput, { target: { value: 'https://plex.example.com' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Continue to Libraries' }));
+		await waitFor(() => expect(screen.getByText('Movies')).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Save & Connect Server' }));
 
 		await waitFor(() => {
@@ -1860,7 +1878,8 @@ describe('Admin console Server Disconnect & Remove flows', () => {
 					pinId: 101,
 					machineId: 'mach-plex-1',
 					connectionUri: 'http://192.168.1.50:32400',
-					externalUrl: 'https://plex.example.com'
+					externalUrl: 'https://plex.example.com',
+					excludedSectionKeys: []
 				}
 			});
 			expect(screen.getByText('Home Plex Saved')).toBeTruthy();

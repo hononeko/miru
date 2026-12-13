@@ -1,13 +1,17 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.adapter.CredentialSource
+import app.hononeko.miru.adapter.LibraryItemType
+import app.hononeko.miru.adapter.LibrarySectionInfo
+import app.hononeko.miru.adapter.LibrarySectionType
+import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.adapter.MediaServerProvider
-import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.adapter.MediaServerUrlSafety
 import app.hononeko.miru.adapter.ServerIdentity
 import app.hononeko.miru.adapter.ServerInstanceConnectionConfig
 import app.hononeko.miru.adapter.ServerRuntimeOptions
+import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.artwork.DnsResolver
 import app.hononeko.miru.artwork.SystemDnsResolver
 import app.hononeko.miru.auth.AdminProbeRateLimiter
@@ -18,6 +22,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.isUniqueConstraintError
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.MediaServerSlug
+import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import arrow.core.Either
 import arrow.core.raise.either
@@ -27,17 +32,26 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withTimeoutOrNull
 import org.slf4j.LoggerFactory
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 private const val MANUAL_CONNECT_SCOPE = "server-manual-connect"
+private const val MANUAL_PROBE_SCOPE = "server-manual-probe"
 private const val MAX_TOKEN_LENGTH = 4096
 private const val MAX_SERVER_NAME_LENGTH = 128
 private const val ASCII_SPACE = 0x20
 private const val ASCII_DEL = 0x7F
+private const val PROBE_COUNT_CONCURRENCY = 4
+private const val DEFAULT_PROBE_COUNTS_TIMEOUT_MS = 3_000L
 
 internal data class PersistServerCommand(
     val serverType: String,
@@ -49,23 +63,33 @@ internal data class PersistServerCommand(
     val explicitSlug: String? = null,
     val plaintextToken: String,
     val clientIdentifier: String? = null,
+    val excludedSectionKeys: Set<String>? = null,
 ) {
     override fun toString(): String =
         "PersistServerCommand(serverType=$serverType, machineId=$machineId, serverName=$serverName, " +
             "explicitName=$explicitName, baseUrl=$baseUrl, externalUrl=$externalUrl, explicitSlug=$explicitSlug, " +
-            "plaintextToken=***, clientIdentifier=$clientIdentifier)"
+            "plaintextToken=***, clientIdentifier=$clientIdentifier, excludedCount=${excludedSectionKeys?.size})"
 }
 
 internal data class ActivatedMediaServer(
     val record: MediaServerRecord,
     val hotReloaded: Boolean,
     val credentialSource: CredentialSource,
+    val excludedLibraryCount: Int = 0,
+)
+
+internal data class ProbedServerLibraries(
+    val supportsLibraries: Boolean,
+    val librariesFetchUnavailable: Boolean,
+    val libraries: List<DiscoveredServerLibrary>,
+    val existingExcludedSectionKeys: List<String>,
 )
 
 /**
- * Unified server-onboarding service coordinating manual token/API-key server connection
- * (`POST /api/v1/admin/servers/connect`) as well as shared URL/encryption validation, client
- * identifier resolution, encrypted credential persistence, and runtime hot-activation reused by
+ * Unified server-onboarding service coordinating manual token/API-key server probing and connection
+ * (`POST /api/v1/admin/servers/probe`, `POST /api/v1/admin/servers/connect`) as well as shared
+ * URL/encryption validation, client identifier resolution, pre-save library discovery, atomic
+ * exclusion persistence, encrypted credential storage, and runtime hot-activation reused by
  * [PlexOAuthService] and [JellyfinQuickConnectService].
  *
  * Raw tokens and API keys are encrypted immediately with [CredentialCrypto] before persistence and
@@ -76,10 +100,13 @@ class MediaServerOnboardingService(
     private val mediaServerRegistry: MediaServerRegistry,
     private val mediaServerRepository: MediaServerRepository,
     private val encryptionKey: String? = null,
+    private val libraryExclusionRepository: LibraryExclusionRepository? = null,
+    private val onExclusionsChanged: suspend (String) -> Unit = {},
     private val clock: () -> Long = System::currentTimeMillis,
     private val idGenerator: () -> String = { UUID.randomUUID().toString() },
     private val dnsResolver: DnsResolver = SystemDnsResolver,
     private val probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
+    private val probeCountsTimeoutMs: Long = DEFAULT_PROBE_COUNTS_TIMEOUT_MS,
 ) {
     private val logger = LoggerFactory.getLogger(MediaServerOnboardingService::class.java)
     private val persistMutex = Mutex()
@@ -91,11 +118,19 @@ class MediaServerOnboardingService(
         val externalUrl: String?,
         val slug: String?,
         val nameOverride: String?,
+        val excludedSectionKeys: Set<String>?,
     ) {
         override fun toString(): String =
             "ValidatedConnectInput(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
-                "externalUrl=$externalUrl, slug=$slug, nameOverride=$nameOverride)"
+                "externalUrl=$externalUrl, slug=$slug, nameOverride=$nameOverride, " +
+                "excludedCount=${excludedSectionKeys?.size})"
     }
+
+    private data class ExclusionUpdateOutcome(
+        val excludedCount: Int,
+        val reEnabledSectionKeys: Set<String>,
+        val changed: Boolean,
+    )
 
     fun validateEncryptionKey(): Either<MiruError, String> = CredentialCrypto.validateKey(encryptionKey)
 
@@ -119,48 +154,114 @@ class MediaServerOnboardingService(
             fromDb ?: "miru-${idGenerator()}"
         }
 
+    internal suspend fun checkOnboardingConstraints(
+        serverType: String,
+        machineId: String,
+        serverName: String,
+        baseUrl: String,
+        explicitSlug: String?,
+    ): Either<MiruError, MediaServerRecord?> =
+        either {
+            val allServers = mediaServerRepository.findAll().bind()
+            val existing = allServers.firstOrNull { it.machineId == machineId }
+            val envKey =
+                existing?.let { mediaServerRegistry.envKeyForRecord(it) }
+                    ?: mediaServerRegistry.envKeyForMachineId(
+                        machineId = machineId,
+                        serverType = serverType,
+                        baseUrl = baseUrl,
+                    )
+            ensure(envKey == null) {
+                val varHint = if (envKey == "ENV") "" else " (MEDIA_SERVER_${envKey}_*)"
+                MiruError.Conflict(
+                    "Server '${existing?.name ?: serverName}' is managed via environment variables$varHint " +
+                        "and cannot be overwritten from the Admin UI.",
+                )
+            }
+
+            val activeCountExcludingTarget =
+                mediaServerRegistry.activeServerCount(
+                    dbServers = allServers,
+                    excludingMachineId = machineId,
+                )
+            val maxServers = mediaServerRegistry.maxServers
+            ensure(activeCountExcludingTarget < maxServers) {
+                MiruError.Conflict(
+                    "Maximum number of monitored media servers ($maxServers) reached. " +
+                        "Disconnect a server or increase MIRU_MAX_MEDIA_SERVERS.",
+                )
+            }
+
+            if (explicitSlug != null) {
+                val conflicting = allServers.firstOrNull { it.slug == explicitSlug }
+                ensure(conflicting == null || conflicting.id == existing?.id) {
+                    MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
+                }
+            }
+
+            existing
+        }
+
+    internal suspend fun probeLibrariesForServer(
+        serverType: String,
+        machineId: String,
+        serverName: String,
+        baseUrl: String,
+        token: String,
+        clientIdentifier: String,
+        explicitSlug: String? = null,
+    ): Either<MiruError, ProbedServerLibraries> =
+        either {
+            val existing =
+                checkOnboardingConstraints(
+                    serverType = serverType,
+                    machineId = machineId,
+                    serverName = serverName,
+                    baseUrl = baseUrl,
+                    explicitSlug = explicitSlug,
+                ).bind()
+            val existingExcluded = loadExistingExclusions(existing?.id).bind()
+            val provider =
+                mediaServerRegistry.providerForType(serverType)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Unsupported media server type '$serverType'",
+                            fieldErrors = mapOf("serverType" to "unsupported media server type"),
+                        ),
+                    )
+            if (!provider.capabilities.supportsLibraries) {
+                return@either ProbedServerLibraries(
+                    supportsLibraries = false,
+                    librariesFetchUnavailable = false,
+                    libraries = emptyList(),
+                    existingExcludedSectionKeys = existingExcluded,
+                )
+            }
+            val (libraries, fetchUnavailable) =
+                withTemporaryConnection(provider, baseUrl, token, clientIdentifier) { adapter ->
+                    probeLibrariesWithAdapter(adapter, token)
+                }
+            ProbedServerLibraries(
+                supportsLibraries = true,
+                librariesFetchUnavailable = fetchUnavailable,
+                libraries = libraries,
+                existingExcludedSectionKeys = existingExcluded,
+            )
+        }
+
     internal suspend fun persistAndActivate(command: PersistServerCommand): Either<MiruError, ActivatedMediaServer> =
         persistMutex.withLock {
             either {
                 val validEncryptionKey = validateEncryptionKey().bind()
-
-                val allServers = mediaServerRepository.findAll().bind()
-                val existing = allServers.firstOrNull { it.machineId == command.machineId }
-                val envKey =
-                    existing?.let { mediaServerRegistry.envKeyForRecord(it) }
-                        ?: mediaServerRegistry.envKeyForMachineId(
-                            machineId = command.machineId,
-                            serverType = command.serverType,
-                            baseUrl = command.baseUrl,
-                        )
-                ensure(envKey == null) {
-                    val varHint = if (envKey == "ENV") "" else " (MEDIA_SERVER_${envKey}_*)"
-                    MiruError.Conflict(
-                        "Server '${existing?.name ?: command.serverName}' is managed via environment variables$varHint " +
-                            "and cannot be overwritten from the Admin UI.",
-                    )
-                }
-
-                val activeCountExcludingTarget =
-                    mediaServerRegistry.activeServerCount(
-                        dbServers = allServers,
-                        excludingMachineId = command.machineId,
-                    )
-                val maxServers = mediaServerRegistry.maxServers
-                ensure(activeCountExcludingTarget < maxServers) {
-                    MiruError.Conflict(
-                        "Maximum number of monitored media servers ($maxServers) reached. " +
-                            "Disconnect a server or increase MIRU_MAX_MEDIA_SERVERS.",
-                    )
-                }
-
-                val explicitSlug = command.explicitSlug
-                if (explicitSlug != null) {
-                    val conflicting = allServers.firstOrNull { it.slug == explicitSlug }
-                    ensure(conflicting == null || conflicting.id == existing?.id) {
-                        MiruError.Conflict("Slug '$explicitSlug' is already in use by another media server")
-                    }
-                }
+                val normalizedExcluded = command.excludedSectionKeys?.let { validateExcludedSectionKeys(it).bind() }
+                val existing =
+                    checkOnboardingConstraints(
+                        serverType = command.serverType,
+                        machineId = command.machineId,
+                        serverName = command.serverName,
+                        baseUrl = command.baseUrl,
+                        explicitSlug = command.explicitSlug,
+                    ).bind()
 
                 val encryptedToken =
                     CredentialCrypto
@@ -179,6 +280,7 @@ class MediaServerOnboardingService(
                         ?: command.serverName
 
                 val nowMs = clock()
+                val explicitSlug = command.explicitSlug
                 val savedRecord =
                     mediaServerRepository
                         .upsert(
@@ -220,15 +322,142 @@ class MediaServerOnboardingService(
                         savedRecord
                     }
 
+                // Persist library exclusions before activating the runtime so excluded sections
+                // are never fast-synced, deep-synced, or tracked on initial connect.
+                val exclusionOutcome =
+                    applyPreActivationExclusions(
+                        serverId = finalRecord.id,
+                        isReconnect = existing != null,
+                        normalizedExcluded = normalizedExcluded,
+                        nowMs = nowMs,
+                    ).bind()
+
                 val hotReloaded = mediaServerRegistry.activateStoredServer(finalRecord).bind()
+                if (existing != null && exclusionOutcome.reEnabledSectionKeys.isNotEmpty()) {
+                    mediaServerRegistry.triggerSectionsCatchUpSyncAsync(
+                        finalRecord.id,
+                        exclusionOutcome.reEnabledSectionKeys,
+                    )
+                }
+                if (exclusionOutcome.changed) {
+                    onExclusionsChanged(finalRecord.id)
+                }
                 mediaServerRegistry.notifyServerStatusChanged()
 
                 ActivatedMediaServer(
                     record = finalRecord,
                     hotReloaded = hotReloaded,
                     credentialSource = CredentialSource.STORED_ENCRYPTED,
+                    excludedLibraryCount = exclusionOutcome.excludedCount,
                 )
             }
+        }
+
+    suspend fun probeServer(
+        principal: MiruPrincipal,
+        request: ProbeMediaServerCommand,
+    ): Either<MiruError, ProbeMediaServerResult> =
+        either {
+            probeRateLimiter.checkAndRecord(MANUAL_PROBE_SCOPE, principal.accountId).bind()
+            val validated =
+                validateConnectRequest(
+                    ConnectMediaServerCommand(
+                        serverType = request.serverType,
+                        baseUrl = request.baseUrl,
+                        token = request.token,
+                        externalUrl = request.externalUrl,
+                        slug = request.slug,
+                        name = request.name,
+                    ),
+                ).bind()
+            validateEncryptionKey().bind()
+
+            val validatedBaseUrl =
+                MediaServerUrlSafety
+                    .validateAndResolveBaseUrl(
+                        rawUrl = validated.baseUrl,
+                        fieldName = "baseUrl",
+                        provider = validated.serverType,
+                        dnsResolver = dnsResolver,
+                    ).bind()
+
+            val provider =
+                mediaServerRegistry.providerForType(validated.serverType)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Unsupported media server type '${validated.serverType}'",
+                            fieldErrors = mapOf("serverType" to "unsupported media server type"),
+                        ),
+                    )
+
+            val defaultClientId = mediaServerRegistry.runtimeForServerType(validated.serverType)?.defaultClientIdentifier()
+            val clientIdentifier = resolveClientIdentifier(validated.serverType, defaultClientId).bind()
+
+            val probeOutcome =
+                withTemporaryConnection(provider, validatedBaseUrl, validated.token, clientIdentifier) { adapter ->
+                    val identity =
+                        adapter.checkHealth().mapLeft { err -> redactTokenFromError(err, validated.token) }.fold(
+                            ifLeft = { return@withTemporaryConnection Either.Left(it) },
+                            ifRight = { it },
+                        )
+                    val machineId = identity.machineIdentifier.trim()
+                    if (machineId.isEmpty() || machineId.equals("unknown", ignoreCase = true)) {
+                        return@withTemporaryConnection Either.Left(
+                            MiruError.UpstreamUnavailable(
+                                provider = validated.serverType,
+                                message = "Upstream ${validated.serverType} server did not return a valid machine identifier",
+                            ),
+                        )
+                    }
+                    val upstreamServerName =
+                        identity.friendlyName.trim().takeIf { it.isNotEmpty() }
+                            ?: provider.displayName
+                    val existing =
+                        checkOnboardingConstraints(
+                            serverType = validated.serverType,
+                            machineId = machineId,
+                            serverName = upstreamServerName,
+                            baseUrl = validatedBaseUrl,
+                            explicitSlug = validated.slug,
+                        ).fold(
+                            ifLeft = { return@withTemporaryConnection Either.Left(it) },
+                            ifRight = { it },
+                        )
+                    val existingExcluded =
+                        loadExistingExclusions(existing?.id).fold(
+                            ifLeft = { return@withTemporaryConnection Either.Left(it) },
+                            ifRight = { it },
+                        )
+                    val resolvedName =
+                        validated.nameOverride
+                            ?.trim()
+                            ?.takeIf { it.isNotEmpty() }
+                            ?: existing?.name?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: upstreamServerName
+
+                    val supportsLibraries = provider.capabilities.supportsLibraries
+                    val (libraries, fetchUnavailable) =
+                        if (supportsLibraries) {
+                            probeLibrariesWithAdapter(adapter, validated.token)
+                        } else {
+                            emptyList<DiscoveredServerLibrary>() to false
+                        }
+
+                    Either.Right(
+                        ProbeMediaServerResult(
+                            serverName = resolvedName,
+                            serverType = validated.serverType,
+                            machineId = machineId,
+                            baseUrl = validatedBaseUrl,
+                            supportsLibraries = supportsLibraries,
+                            librariesFetchUnavailable = fetchUnavailable,
+                            libraries = libraries,
+                            existingExcludedSectionKeys = existingExcluded,
+                        ),
+                    )
+                }
+
+            probeOutcome.bind()
         }
 
     suspend fun connectServer(
@@ -292,12 +521,13 @@ class MediaServerOnboardingService(
                         explicitSlug = validated.slug,
                         plaintextToken = validated.token,
                         clientIdentifier = clientIdentifier,
+                        excludedSectionKeys = validated.excludedSectionKeys,
                     ),
                 ).bind()
 
             logger.info(
                 "Admin action=connect_manual admin={} serverId={} slug={} serverName={} serverType={} " +
-                    "machineId={} baseUrl={} hotReloaded={}",
+                    "machineId={} baseUrl={} hotReloaded={} excludedLibraries={}",
                 principal.username,
                 activated.record.id,
                 activated.record.slug,
@@ -306,6 +536,7 @@ class MediaServerOnboardingService(
                 activated.record.machineId,
                 activated.record.baseUrl,
                 activated.hotReloaded,
+                activated.excludedLibraryCount,
             )
 
             ConnectMediaServerResult(
@@ -318,7 +549,136 @@ class MediaServerOnboardingService(
                 externalUrl = activated.record.externalUrl,
                 hotReloaded = activated.hotReloaded,
                 reachable = true,
+                excludedLibraryCount = activated.excludedLibraryCount,
             )
+        }
+
+    private suspend fun applyPreActivationExclusions(
+        serverId: String,
+        isReconnect: Boolean,
+        normalizedExcluded: Set<String>?,
+        nowMs: Long,
+    ): Either<MiruError, ExclusionUpdateOutcome> =
+        either {
+            val repo = libraryExclusionRepository
+            if (repo == null) {
+                return@either ExclusionUpdateOutcome(
+                    excludedCount = normalizedExcluded?.size ?: 0,
+                    reEnabledSectionKeys = emptySet(),
+                    changed = false,
+                )
+            }
+            if (normalizedExcluded == null) {
+                val existingCount = repo.findByServer(serverId).bind().size
+                return@either ExclusionUpdateOutcome(
+                    excludedCount = existingCount,
+                    reEnabledSectionKeys = emptySet(),
+                    changed = false,
+                )
+            }
+            val previousExcluded = if (isReconnect) repo.findByServer(serverId).bind() else emptySet()
+            val persisted = repo.replaceForServer(serverId, normalizedExcluded, nowMs).bind()
+            val newlyExcluded = persisted - previousExcluded
+            val reEnabled = previousExcluded - persisted
+            if (isReconnect && newlyExcluded.isNotEmpty()) {
+                mediaServerRegistry.discardExcludedSessions(serverId, newlyExcluded).onLeft { err ->
+                    logger.warn(
+                        "Failed to discard active sessions for newly excluded sections on reconnect for server '{}': {}",
+                        serverId,
+                        err.message,
+                    )
+                }
+            }
+            ExclusionUpdateOutcome(
+                excludedCount = persisted.size,
+                reEnabledSectionKeys = reEnabled,
+                changed = persisted != previousExcluded,
+            )
+        }
+
+    private suspend fun loadExistingExclusions(serverId: String?): Either<MiruError.PersistenceError, List<String>> =
+        if (serverId == null || libraryExclusionRepository == null) {
+            Either.Right(emptyList())
+        } else {
+            libraryExclusionRepository.findByServer(serverId).map { it.sorted() }
+        }
+
+    private suspend fun probeLibrariesWithAdapter(
+        adapter: MediaServerAdapter,
+        token: String,
+    ): Pair<List<DiscoveredServerLibrary>, Boolean> {
+        val sections =
+            adapter.fetchLibrarySections().fold(
+                ifLeft = { err ->
+                    val redacted = redactTokenFromError(err, token)
+                    logger.debug(
+                        "Pre-save library section probe unavailable for {}: {}",
+                        adapter.serverType,
+                        redacted.message,
+                    )
+                    return emptyList<DiscoveredServerLibrary>() to true
+                },
+                ifRight = { it },
+            )
+        if (sections.isEmpty()) {
+            return emptyList<DiscoveredServerLibrary>() to false
+        }
+
+        val resolvedCounts = fetchFastSectionCounts(adapter, sections)
+        val entries =
+            sections
+                .map { section ->
+                    DiscoveredServerLibrary(
+                        sectionKey = section.sectionKey,
+                        title = section.title.ifBlank { section.sectionKey },
+                        sectionType = section.type.name.lowercase(Locale.ROOT),
+                        itemCount = resolvedCounts[section.sectionKey],
+                    )
+                }.sortedWith(
+                    compareBy<DiscoveredServerLibrary>({ it.title.lowercase(Locale.ROOT) }, { it.sectionKey }),
+                )
+        return entries to false
+    }
+
+    private suspend fun fetchFastSectionCounts(
+        adapter: MediaServerAdapter,
+        sections: List<LibrarySectionInfo>,
+    ): Map<String, Int> {
+        val resolvedCounts = ConcurrentHashMap<String, Int>()
+        val semaphore = Semaphore(PROBE_COUNT_CONCURRENCY)
+        withTimeoutOrNull(probeCountsTimeoutMs) {
+            coroutineScope {
+                for (section in sections) {
+                    val inlineCount = section.count
+                    if (inlineCount != null) {
+                        resolvedCounts[section.sectionKey] = inlineCount.coerceAtLeast(0)
+                    } else {
+                        launch {
+                            semaphore.withPermit {
+                                adapter
+                                    .fetchLibraryCount(
+                                        sectionKey = section.sectionKey,
+                                        itemType = primaryCountItemType(section.type),
+                                    ).onRight { count ->
+                                        resolvedCounts[section.sectionKey] = count.coerceAtLeast(0)
+                                    }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return resolvedCounts
+    }
+
+    private fun primaryCountItemType(sectionType: LibrarySectionType): LibraryItemType? =
+        when (sectionType) {
+            LibrarySectionType.SHOW -> LibraryItemType.SHOW
+            LibrarySectionType.ARTIST -> LibraryItemType.ARTIST
+            LibrarySectionType.MOVIE,
+            LibrarySectionType.PHOTO,
+            LibrarySectionType.OTHER,
+            -> null
         }
 
     private fun validateConnectRequest(request: ConnectMediaServerCommand): Either<MiruError.ValidationError, ValidatedConnectInput> =
@@ -371,6 +731,17 @@ class MediaServerOnboardingService(
 
             val normalizedName = validateOptionalName(request.name, errors)
 
+            val normalizedExcluded =
+                request.excludedSectionKeys?.let { keys ->
+                    validateExcludedSectionKeys(keys).fold(
+                        ifLeft = { err ->
+                            errors.putAll(err.fieldErrors)
+                            null
+                        },
+                        ifRight = { it },
+                    )
+                }
+
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
                     message = "Invalid media server connection parameters",
@@ -385,6 +756,7 @@ class MediaServerOnboardingService(
                 externalUrl = normalizedExternalUrl,
                 slug = normalizedSlug,
                 nameOverride = normalizedName,
+                excludedSectionKeys = normalizedExcluded,
             )
         }
 
@@ -407,7 +779,18 @@ class MediaServerOnboardingService(
         baseUrl: String,
         token: String,
         clientIdentifier: String,
-    ): Either<MiruError, ServerIdentity> {
+    ): Either<MiruError, ServerIdentity> =
+        withTemporaryConnection(provider, baseUrl, token, clientIdentifier) { adapter ->
+            adapter.checkHealth().mapLeft { err -> redactTokenFromError(err, token) }
+        }
+
+    private suspend fun <T> withTemporaryConnection(
+        provider: MediaServerProvider,
+        baseUrl: String,
+        token: String,
+        clientIdentifier: String,
+        block: suspend (MediaServerAdapter) -> T,
+    ): T {
         val probeScope = CoroutineScope(SupervisorJob() + Dispatchers.IO + CoroutineName("server-connect-probe-${provider.serverType}"))
         val connection =
             provider.openConnection(
@@ -422,7 +805,7 @@ class MediaServerOnboardingService(
                 pipelineScope = probeScope,
             )
         return try {
-            connection.adapter.checkHealth().mapLeft { err -> redactTokenFromError(err, token) }
+            block(connection.adapter)
         } finally {
             Either.catch { connection.onClose() }.onLeft { err ->
                 logger.debug("Failed to close temporary probe connection for {}: {}", provider.serverType, err.message)

@@ -9,8 +9,11 @@ import app.hononeko.miru.service.AdminServersListResult
 import app.hononeko.miru.service.ConnectMediaServerCommand
 import app.hononeko.miru.service.ConnectMediaServerResult
 import app.hononeko.miru.service.DisconnectServerResult
+import app.hononeko.miru.service.DiscoveredServerLibrary
 import app.hononeko.miru.service.MediaServerSummary
 import app.hononeko.miru.service.MediaServersListResult
+import app.hononeko.miru.service.ProbeMediaServerCommand
+import app.hononeko.miru.service.ProbeMediaServerResult
 import app.hononeko.miru.service.RemoveServerResult
 import app.hononeko.miru.service.ServerDataSummary
 import app.hononeko.miru.service.UpdateExcludedLibrariesResult
@@ -96,7 +99,15 @@ data class UpdateMediaServerRequest(
 )
 
 @Serializable
-data class ConnectMediaServerRequest(
+data class DiscoveredServerLibraryDto(
+    val sectionKey: String,
+    val title: String,
+    val sectionType: String,
+    val itemCount: Int? = null,
+)
+
+@Serializable
+data class ProbeMediaServerRequest(
     val serverType: String,
     val baseUrl: String,
     val token: String,
@@ -105,8 +116,35 @@ data class ConnectMediaServerRequest(
     val name: String? = null,
 ) {
     override fun toString(): String =
-        "ConnectMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+        "ProbeMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
             "externalUrl=$externalUrl, slug=$slug, name=$name)"
+}
+
+@Serializable
+data class ProbeMediaServerResponse(
+    val serverName: String,
+    val serverType: String,
+    val machineId: String,
+    val baseUrl: String,
+    val supportsLibraries: Boolean,
+    val librariesFetchUnavailable: Boolean,
+    val libraries: List<DiscoveredServerLibraryDto>,
+    val existingExcludedSectionKeys: List<String> = emptyList(),
+)
+
+@Serializable
+data class ConnectMediaServerRequest(
+    val serverType: String,
+    val baseUrl: String,
+    val token: String,
+    val externalUrl: String? = null,
+    val slug: String? = null,
+    val name: String? = null,
+    val excludedSectionKeys: List<String>? = null,
+) {
+    override fun toString(): String =
+        "ConnectMediaServerRequest(serverType=$serverType, baseUrl=$baseUrl, token=***, " +
+            "externalUrl=$externalUrl, slug=$slug, name=$name, excludedCount=${excludedSectionKeys?.size})"
 }
 
 @Serializable
@@ -120,6 +158,7 @@ data class ConnectMediaServerResponse(
     val externalUrl: String? = null,
     val hotReloaded: Boolean,
     val reachable: Boolean,
+    val excludedLibraryCount: Int = 0,
 )
 
 @Serializable
@@ -257,6 +296,36 @@ fun AdminServersListResult.toResponse(): AdminServersResponse =
         encryptionKeyConfigured = encryptionKeyConfigured,
     )
 
+fun DiscoveredServerLibrary.toDto(): DiscoveredServerLibraryDto =
+    DiscoveredServerLibraryDto(
+        sectionKey = sectionKey,
+        title = title,
+        sectionType = sectionType,
+        itemCount = itemCount,
+    )
+
+fun ProbeMediaServerRequest.toCommand(): ProbeMediaServerCommand =
+    ProbeMediaServerCommand(
+        serverType = serverType,
+        baseUrl = baseUrl,
+        token = token,
+        externalUrl = externalUrl,
+        slug = slug,
+        name = name,
+    )
+
+fun ProbeMediaServerResult.toResponse(): ProbeMediaServerResponse =
+    ProbeMediaServerResponse(
+        serverName = serverName,
+        serverType = serverType,
+        machineId = machineId,
+        baseUrl = baseUrl,
+        supportsLibraries = supportsLibraries,
+        librariesFetchUnavailable = librariesFetchUnavailable,
+        libraries = libraries.map { it.toDto() },
+        existingExcludedSectionKeys = existingExcludedSectionKeys,
+    )
+
 fun ConnectMediaServerRequest.toCommand(): ConnectMediaServerCommand =
     ConnectMediaServerCommand(
         serverType = serverType,
@@ -265,6 +334,7 @@ fun ConnectMediaServerRequest.toCommand(): ConnectMediaServerCommand =
         externalUrl = externalUrl,
         slug = slug,
         name = name,
+        excludedSectionKeys = excludedSectionKeys,
     )
 
 fun ConnectMediaServerResult.toResponse(): ConnectMediaServerResponse =
@@ -278,6 +348,7 @@ fun ConnectMediaServerResult.toResponse(): ConnectMediaServerResponse =
         externalUrl = externalUrl,
         hotReloaded = hotReloaded,
         reachable = reachable,
+        excludedLibraryCount = excludedLibraryCount,
     )
 
 fun DisconnectServerResult.toResponse(): DisconnectServerResponse =

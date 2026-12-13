@@ -1,26 +1,17 @@
 <script lang="ts">
-	import { Switch } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import Disc3 from '@lucide/svelte/icons/disc-3';
-	import Film from '@lucide/svelte/icons/film';
-	import Folder from '@lucide/svelte/icons/folder';
-	import Image from '@lucide/svelte/icons/image';
 	import Layers from '@lucide/svelte/icons/layers';
-	import Radio from '@lucide/svelte/icons/radio';
-	import Tv from '@lucide/svelte/icons/tv';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AdminServerLibrariesResponse,
-		AdminServerLibraryDto,
 		AdminServerStatusDto,
 		UpdateExcludedLibrariesResponse
 	} from '$api/types';
+	import LibrarySelectionList from '$components/miru/LibrarySelectionList.svelte';
 	import Button from '$components/ui/Button.svelte';
-	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import Tag from '$components/ui/Tag.svelte';
-	import { cn, formatBytes, formatCount, pluralize } from '$lib/utils';
+	import { formatCount, pluralize } from '$lib/utils';
 
 	type Props = {
 		open: boolean;
@@ -82,42 +73,6 @@
 		return [...countsByBundle.values()].filter((entry) => entry.remaining < 2);
 	});
 
-	const monitoredZeroSizeKeys = $derived(
-		libraries
-			.filter((lib) => !excludedKeys.has(lib.sectionKey) && lib.synced && lib.totalSizeBytes <= 0)
-			.map((lib) => lib.sectionKey)
-	);
-
-	function sectionIcon(sectionType: string) {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return Film;
-			case 'show':
-				return Tv;
-			case 'artist':
-				return Disc3;
-			case 'photo':
-				return Image;
-			default:
-				return Folder;
-		}
-	}
-
-	function sectionUnit(sectionType: string, count: number): string {
-		switch (sectionType.toLowerCase()) {
-			case 'movie':
-				return pluralize(count, 'movie', 'movies');
-			case 'show':
-				return pluralize(count, 'show', 'shows');
-			case 'artist':
-				return pluralize(count, 'artist', 'artists');
-			case 'photo':
-				return pluralize(count, 'photo', 'photos');
-			default:
-				return pluralize(count, 'item', 'items');
-		}
-	}
-
 	async function loadLibraries(serverId: string) {
 		const seq = ++requestSeq;
 		loading = true;
@@ -159,32 +114,8 @@
 		}
 	});
 
-	function setMonitored(sectionKey: string, monitored: boolean) {
-		const next = new Set(excludedKeys);
-		if (monitored) {
-			next.delete(sectionKey);
-		} else {
-			next.add(sectionKey);
-		}
+	function handleExcludedKeysChange(next: Set<string>) {
 		excludedKeys = next;
-		confirmDiscard = false;
-		saveError = null;
-	}
-
-	function excludeZeroSizeLibraries() {
-		if (monitoredZeroSizeKeys.length === 0) return;
-		const next = new Set(excludedKeys);
-		for (const key of monitoredZeroSizeKeys) {
-			next.add(key);
-		}
-		excludedKeys = next;
-		confirmDiscard = false;
-		saveError = null;
-	}
-
-	function monitorAllLibraries() {
-		if (excludedKeys.size === 0) return;
-		excludedKeys = new Set();
 		confirmDiscard = false;
 		saveError = null;
 	}
@@ -237,21 +168,6 @@
 		} finally {
 			submitting = false;
 		}
-	}
-
-	function libraryMetaSummary(lib: AdminServerLibraryDto): string {
-		const parts: string[] = [];
-		if (lib.itemCount > 0 || lib.synced) {
-			parts.push(`${lib.itemCount.toLocaleString()} ${sectionUnit(lib.sectionType, lib.itemCount)}`);
-		}
-		if (lib.totalSizeBytes > 0) {
-			parts.push(formatBytes(lib.totalSizeBytes));
-		} else if (!lib.synced) {
-			parts.push('Not synced yet');
-		} else {
-			parts.push('0 B');
-		}
-		return parts.join(' · ');
 	}
 </script>
 
@@ -359,110 +275,16 @@
 				</div>
 			{/if}
 		</div>
-	{:else if libraries.length === 0}
-		<EmptyState
-			compact
-			title="No libraries found"
-			description={liveFetchUnavailable
-				? 'This server is unreachable and has no synced libraries cached yet.'
-				: 'No library sections were returned by this server.'}
-		/>
 	{:else}
-		<div class="flex flex-col gap-3">
-			{#if monitoredZeroSizeKeys.length > 0 || excludedCount > 0}
-				<div class="flex flex-wrap items-center justify-end gap-2">
-					{#if monitoredZeroSizeKeys.length > 0}
-						<Button variant="outline" size="sm" onclick={excludeZeroSizeLibraries}>
-							Exclude 0 B ({monitoredZeroSizeKeys.length})
-						</Button>
-					{/if}
-					{#if excludedCount > 0}
-						<Button variant="ghost" size="sm" onclick={monitorAllLibraries}>
-							Monitor all
-						</Button>
-					{/if}
-				</div>
-			{/if}
-
-			<div class="divide-y divide-border border-y border-border">
-				{#each libraries as lib (lib.sectionKey)}
-					{@const Icon = sectionIcon(lib.sectionType)}
-					{@const monitored = !excludedKeys.has(lib.sectionKey)}
-					{@const switchId = `monitor-library-${lib.sectionKey}`}
-					<div
-						data-testid="excluded-library-row"
-						data-section-key={lib.sectionKey}
-						class={cn(
-							'flex items-center justify-between gap-3 py-3 transition-opacity duration-150',
-							!monitored && 'opacity-75'
-						)}
-					>
-						<div class="flex min-w-0 flex-1 items-center gap-2.5">
-							<div
-								class={cn(
-									'flex h-8 w-8 shrink-0 items-center justify-center rounded-lg',
-									monitored ? 'bg-elevated text-fg-secondary' : 'bg-subtle text-fg-muted'
-								)}
-								aria-hidden="true"
-							>
-								<Icon class="h-4 w-4" />
-							</div>
-							<div class="min-w-0 flex-1">
-								<div class="flex flex-wrap items-center gap-1.5">
-									<label
-										for={switchId}
-										class="cursor-pointer truncate font-heading text-sm font-semibold text-fg-primary"
-									>
-										{lib.title}
-									</label>
-									{#if !monitored}
-										<Tag tone="neutral">Excluded</Tag>
-									{/if}
-									{#if lib.bundleName}
-										<Tag tone="cyan">
-											<span class="inline-flex items-center gap-1">
-												<Layers class="h-3 w-3" aria-hidden="true" />
-												{lib.bundleName}
-											</span>
-										</Tag>
-									{/if}
-									{#if lib.activeStreamCount > 0}
-										<Tag tone="warning" mono>
-											<span class="inline-flex items-center gap-1">
-												<Radio class="h-3 w-3" aria-hidden="true" />
-												{formatCount(lib.activeStreamCount, 'live stream', 'live streams')}
-											</span>
-										</Tag>
-									{/if}
-								</div>
-								<p class="mt-0.5 truncate font-mono text-xs text-fg-muted tabular-nums">
-									{libraryMetaSummary(lib)}
-								</p>
-							</div>
-						</div>
-
-						<Switch.Root
-							id={switchId}
-							checked={monitored}
-							onCheckedChange={(checked) => setMonitored(lib.sectionKey, checked)}
-							aria-label={`Monitor ${lib.title} on ${server?.name ?? 'server'}`}
-							disabled={submitting}
-							class={cn(
-								'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
-								monitored ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
-							)}
-						>
-							<Switch.Thumb
-								class={cn(
-									'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									monitored ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
-								)}
-							/>
-						</Switch.Root>
-					</div>
-				{/each}
-			</div>
-		</div>
+		<LibrarySelectionList
+			{libraries}
+			{excludedKeys}
+			serverName={server?.name ?? null}
+			mode="manage"
+			disabled={submitting}
+			{liveFetchUnavailable}
+			onChangeExcludedKeys={handleExcludedKeysChange}
+		/>
 	{/if}
 
 	{#snippet footer()}

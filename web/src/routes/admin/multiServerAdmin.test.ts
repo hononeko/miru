@@ -163,6 +163,21 @@ describe('Admin multi-server management (MRU-62)', () => {
 					response: new Response(null, { status: 200 })
 				};
 			}
+			if (url === '/api/v1/admin/plex/oauth/libraries') {
+				return {
+					data: {
+						pinId: 505,
+						machineId: 'mach-plex-2',
+						serverName: 'Cinema 4K Plex',
+						baseUrl: 'http://192.168.1.99:32400',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: '1', title: '4K Movies', sectionType: 'movie', itemCount: 40 }],
+						existingExcludedSectionKeys: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/admin/plex/oauth/select') {
 				const plex2 = makeServer({
 					id: 'srv-plex-2',
@@ -246,6 +261,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 		const slugInput = within(dialog).getByLabelText(/Custom Slug/i) as HTMLInputElement;
 		await fireEvent.input(slugInput, { target: { value: 'plex-4k' } });
 
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to Libraries' }));
+		await waitFor(() => expect(within(dialog).getByText('4K Movies')).toBeTruthy());
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Connect Server' }));
 		await waitFor(() => expect(within(dialog).getByText('Cinema 4K Plex Saved')).toBeTruthy());
 		expect(serversStore.servers).toHaveLength(2);
@@ -261,7 +278,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 
 		let failWith409 = true;
 		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { body?: Record<string, unknown> }) => {
-			if (url === '/api/v1/admin/servers/connect') {
+			if (url === '/api/v1/admin/servers/probe') {
 				if (failWith409) {
 					failWith409 = false;
 					return {
@@ -274,6 +291,21 @@ describe('Admin multi-server management (MRU-62)', () => {
 						response: new Response(null, { status: 409 })
 					};
 				}
+				return {
+					data: {
+						serverName: String(opts?.body?.name ?? 'Studio Jellyfin'),
+						serverType: 'jellyfin',
+						machineId: 'mach-jf-manual',
+						baseUrl: String(opts?.body?.baseUrl),
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: 'jf-1', title: 'Movies', sectionType: 'movie', itemCount: 55 }],
+						existingExcludedSectionKeys: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/admin/servers/connect') {
 				const jf = makeServer({
 					id: 'srv-jf-manual',
 					slug: String(opts?.body?.slug ?? 'jellyfin-4k'),
@@ -329,14 +361,16 @@ describe('Admin multi-server management (MRU-62)', () => {
 			target: { value: 'https://jf4k.example.com' }
 		});
 
-		// First attempt hits 409 limit error -> surfaced inline in modal alert banner
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		// First attempt hits 409 limit error during probe -> surfaced inline in modal alert banner
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to Libraries' }));
 		await waitFor(() => {
 			expect(within(dialog).getByRole('alert').textContent).toContain('Maximum number of monitored media servers');
 		});
 
-		// Second attempt succeeds
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		// Second attempt probes libraries and saves
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to Libraries' }));
+		await waitFor(() => expect(within(dialog).getByText('Movies')).toBeTruthy());
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Connect Server' }));
 		await waitFor(() => expect(within(dialog).getByText('Studio 4K Connected')).toBeTruthy());
 
 		expect(postSpy).toHaveBeenLastCalledWith('/api/v1/admin/servers/connect', {
@@ -346,7 +380,8 @@ describe('Admin multi-server management (MRU-62)', () => {
 				token: 'jf-secret-key-999',
 				slug: 'jellyfin-4k',
 				name: 'Studio 4K',
-				externalUrl: 'https://jf4k.example.com'
+				externalUrl: 'https://jf4k.example.com',
+				excludedSectionKeys: []
 			}
 		});
 		expect(serversStore.servers.some((s) => s.id === 'srv-jf-manual')).toBe(true);
@@ -663,6 +698,21 @@ describe('Admin multi-server management (MRU-62)', () => {
 		const harness = setupAdminHarness({ servers: [] });
 		let connectBody: Record<string, unknown> | null = null;
 		vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { body?: Record<string, unknown> }) => {
+			if (url === '/api/v1/admin/servers/probe') {
+				return {
+					data: {
+						serverName: 'Home Silo',
+						serverType: 'silo',
+						machineId: 'silo-uuid-1',
+						baseUrl: 'http://silo.local:8080',
+						supportsLibraries: true,
+						librariesFetchUnavailable: false,
+						libraries: [{ sectionKey: 'lib-1', title: 'Movies', sectionType: 'movie', itemCount: 25 }],
+						existingExcludedSectionKeys: []
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
 			if (url === '/api/v1/admin/servers/connect') {
 				connectBody = opts?.body ?? null;
 				const created = makeServer({
@@ -704,7 +754,9 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await fireEvent.input(urlInput, { target: { value: 'http://silo.local:8080' } });
 		await fireEvent.input(keyInput, { target: { value: 'sa_test_silo_key' } });
 
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Connect Server' }));
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue to Libraries' }));
+		await waitFor(() => expect(within(dialog).getByText('Movies')).toBeTruthy());
+		await fireEvent.click(within(dialog).getByRole('button', { name: 'Save & Connect Server' }));
 		await waitFor(() => expect(connectBody).not.toBeNull());
 		expect(connectBody).toMatchObject({
 			serverType: 'silo',

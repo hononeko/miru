@@ -33,6 +33,7 @@ import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.JellyfinQuickConnectService
@@ -55,6 +56,7 @@ import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
 import io.ktor.client.engine.mock.MockEngine
 import io.ktor.client.engine.mock.respond
+import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.post
@@ -112,6 +114,7 @@ private class MockJellyfinQuickConnectState(
     val createdKeys = mutableListOf<String>()
     val createKeyCalls = AtomicInteger(0)
     var failListKeys: Boolean = false
+    var failLibraries: Boolean = false
 
     /** Another client creates a "Miru" key at the same moment as Miru's own */
     var concurrentMiruKey: String? = null
@@ -122,6 +125,7 @@ private class QuickConnectTestHarness(
     val dbPath: String,
     val dbHandle: DatabaseHandle,
     val serverRepo: ExposedMediaServerRepository,
+    val exclusionRepo: ExposedLibraryExclusionRepository,
     val authService: AuthService,
     val registry: MediaServerRegistry,
     val statusService: MediaServerStatusService,
@@ -171,6 +175,9 @@ private fun createMockJellyfinEngine(state: MockJellyfinQuickConnectState): Mock
 
             req.url.encodedPath == "/Sessions" ->
                 respond("[]", HttpStatusCode.OK, jsonHeaders)
+
+            req.url.encodedPath == "/Library/VirtualFolders" || req.url.encodedPath == "/Items" ->
+                handleMockLibraryRequest(req, state, jsonHeaders)
 
             req.url.encodedPath == "/QuickConnect/Enabled" ->
                 respond(state.quickConnectEnabled.toString(), HttpStatusCode.OK, jsonHeaders)
@@ -247,6 +254,39 @@ private fun createMockJellyfinEngine(state: MockJellyfinQuickConnectState): Mock
     }
 }
 
+private fun io.ktor.client.engine.mock.MockRequestHandleScope.handleMockLibraryRequest(
+    req: io.ktor.client.request.HttpRequestData,
+    state: MockJellyfinQuickConnectState,
+    jsonHeaders: io.ktor.http.Headers,
+) = when (req.url.encodedPath) {
+    "/Library/VirtualFolders" ->
+        if (state.failLibraries) {
+            respond("Upstream error", HttpStatusCode.InternalServerError)
+        } else {
+            respond(
+                """
+                [
+                  {"Name":"Movies","ItemId":"jf-sec-1","CollectionType":"movies"},
+                  {"Name":"Shows","ItemId":"jf-sec-2","CollectionType":"tvshows"},
+                  {"Name":"Empty","ItemId":"jf-sec-3","CollectionType":"homevideos"}
+                ]
+                """.trimIndent(),
+                HttpStatusCode.OK,
+                jsonHeaders,
+            )
+        }
+
+    else -> {
+        val total =
+            when (req.url.parameters["ParentId"]) {
+                "jf-sec-1" -> 80
+                "jf-sec-2" -> 15
+                else -> 0
+            }
+        respond("""{"Items":[],"TotalRecordCount":$total,"StartIndex":0}""", HttpStatusCode.OK, jsonHeaders)
+    }
+}
+
 private fun io.ktor.client.engine.mock.MockRequestHandleScope.handleMockAuthKeysRequest(
     req: io.ktor.client.request.HttpRequestData,
     state: MockJellyfinQuickConnectState,
@@ -301,6 +341,7 @@ private fun createQuickConnectHarness(
     val dbPath = dir.resolve("miru-qc.db").toString()
     val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
     val serverRepo = ExposedMediaServerRepository(handle)
+    val exclusionRepo = ExposedLibraryExclusionRepository(handle)
     val userRepo = ExposedUserRepository(handle)
     val authConfig = AuthConfig(mode = AuthMode.LOCAL, sessionSecret = JF_TEST_SESSION_SECRET)
     val authService =
@@ -349,6 +390,7 @@ private fun createQuickConnectHarness(
             mediaServerRegistry = registry,
             mediaServerRepository = serverRepo,
             encryptionKey = encryptionKey,
+            libraryExclusionRepository = exclusionRepo,
             clock = { state.nowMs.get() },
             dnsResolver = DnsResolver { listOf(InetAddress.getByName("192.168.1.75")) },
         )
@@ -380,6 +422,7 @@ private fun createQuickConnectHarness(
         dbPath = dbPath,
         dbHandle = handle,
         serverRepo = serverRepo,
+        exclusionRepo = exclusionRepo,
         authService = authService,
         registry = registry,
         statusService = statusService,
@@ -1250,5 +1293,127 @@ class JellyfinQuickConnectRoutesTest :
             limiter.checkAndRecord("jellyfin-quick-connect", "admin-2").shouldBeRight()
             nowMs.addAndGet(60_001L)
             limiter.checkAndRecord("jellyfin-quick-connect", "admin-1").shouldBeRight()
+        }
+
+        test("supports two-phase deferSave Quick Connect with probing, exclusions, and cancel cleanup") {
+            val state = MockJellyfinQuickConnectState(authenticated = true).apply { failLibraries = true }
+            createQuickConnectHarness(state = state).use { harness ->
+                val (adminKey, userKey) = seedAdminAndUserKeys(harness)
+                testApplication {
+                    setupQcApp(harness)
+
+                    // 1. Start with deferSave=true -> poll enters LIBRARIES_READY with graceful unavailable fallback
+                    val startRes =
+                        client.post("/api/v1/admin/jellyfin/quick-connect") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"$MOCK_JF_URL","deferSave":true}""")
+                        }
+                    startRes.status shouldBe HttpStatusCode.OK
+                    val started = MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(startRes.bodyAsText())
+
+                    val pollRes =
+                        client.get("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    pollRes.status shouldBe HttpStatusCode.OK
+                    val readyBody = pollRes.bodyAsText()
+                    readyBody shouldNotContain RAW_NEW_API_KEY
+                    readyBody shouldNotContain RAW_QC_SECRET
+                    val ready = MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(readyBody)
+                    ready.status shouldBe JellyfinQuickConnectStatus.LIBRARIES_READY
+                    ready.librariesFetchUnavailable shouldBe true
+                    ready.libraries shouldBe emptyList()
+                    // Server is not yet persisted in DB while awaiting library confirmation
+                    harness.serverRepo.findAll().shouldBeRight() shouldHaveSize 0
+
+                    // 2. Rescan succeeds after upstream recovers
+                    state.failLibraries = false
+                    val rescanRes =
+                        client.post("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}/libraries") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    rescanRes.status shouldBe HttpStatusCode.OK
+                    val rescanned = MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(rescanRes.bodyAsText())
+                    rescanned.status shouldBe JellyfinQuickConnectStatus.LIBRARIES_READY
+                    rescanned.librariesFetchUnavailable shouldBe false
+                    rescanned.libraries
+                        .shouldNotBeNull()
+                        .map { Triple(it.sectionKey, it.title, it.itemCount) } shouldContainExactlyInAnyOrder
+                        listOf(
+                            Triple("jf-sec-1", "Movies", 80),
+                            Triple("jf-sec-2", "Shows", 15),
+                            Triple("jf-sec-3", "Empty", 0),
+                        )
+
+                    // Viewer forbidden from completing or cancelling
+                    client
+                        .post("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}/complete") {
+                            header("X-Api-Key", userKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["jf-sec-3"]}""")
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // 3. Complete persists exclusions before activating runtime
+                    val completeRes =
+                        client.post("/api/v1/admin/jellyfin/quick-connect/${started.attemptId}/complete") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"excludedSectionKeys":["jf-sec-3"]}""")
+                        }
+                    completeRes.status shouldBe HttpStatusCode.OK
+                    val completed = MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(completeRes.bodyAsText())
+                    completed.status shouldBe JellyfinQuickConnectStatus.AUTHORIZED
+                    completed.excludedLibraryCount shouldBe 1
+                    val savedId = completed.serverId.shouldNotBeNull()
+                    harness.exclusionRepo.findByServer(savedId).shouldBeRight() shouldBe setOf("jf-sec-3")
+
+                    // 4. Start a second deferSave attempt (reconnect) -> pre-populates existing exclusions, then cancel revokes pending key
+                    state.issuedApiKey = "raw-jellyfin-cancelled-key"
+                    val cancelStart =
+                        MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(
+                            client
+                                .post("/api/v1/admin/jellyfin/quick-connect") {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody("""{"baseUrl":"$MOCK_JF_URL","deferSave":true}""")
+                                }.bodyAsText(),
+                        )
+                    val reconnectReady =
+                        MiruJson.decodeFromString<JellyfinQuickConnectPollResponse>(
+                            client
+                                .get("/api/v1/admin/jellyfin/quick-connect/${cancelStart.attemptId}") {
+                                    header("X-Api-Key", adminKey)
+                                }.bodyAsText(),
+                        )
+                    reconnectReady.status shouldBe JellyfinQuickConnectStatus.LIBRARIES_READY
+                    reconnectReady.existingExcludedSectionKeys shouldBe listOf("jf-sec-3")
+
+                    val cancelRes =
+                        client.delete("/api/v1/admin/jellyfin/quick-connect/${cancelStart.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    cancelRes.status shouldBe HttpStatusCode.NoContent
+                    state.deletedKeys shouldContain "raw-jellyfin-cancelled-key"
+
+                    // 5. Shutdown cleanupPendingAttempts revokes any remaining unconfirmed key
+                    state.issuedApiKey = "raw-jellyfin-shutdown-key"
+                    val shutdownStart =
+                        MiruJson.decodeFromString<JellyfinQuickConnectStartResponse>(
+                            client
+                                .post("/api/v1/admin/jellyfin/quick-connect") {
+                                    header("X-Api-Key", adminKey)
+                                    contentType(ContentType.Application.Json)
+                                    setBody("""{"baseUrl":"$MOCK_JF_URL","deferSave":true}""")
+                                }.bodyAsText(),
+                        )
+                    client
+                        .get("/api/v1/admin/jellyfin/quick-connect/${shutdownStart.attemptId}") {
+                            header("X-Api-Key", adminKey)
+                        }.status shouldBe HttpStatusCode.OK
+                    harness.quickConnectService.cleanupPendingAttempts()
+                    state.deletedKeys shouldContain "raw-jellyfin-shutdown-key"
+                }
+            }
         }
     })

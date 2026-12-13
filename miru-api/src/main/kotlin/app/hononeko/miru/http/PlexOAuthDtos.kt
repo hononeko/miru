@@ -2,6 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.adapter.CredentialSource
 import app.hononeko.miru.service.PlexConnectionOption
+import app.hononeko.miru.service.PlexDiscoveredLibrariesResult
 import app.hononeko.miru.service.PlexDiscoveredServerItem
 import app.hononeko.miru.service.PlexDiscoveredServersResult
 import app.hononeko.miru.service.PlexOAuthPinState
@@ -58,12 +59,34 @@ data class PlexDiscoveredServersResponse(
 )
 
 @Serializable
+data class PlexProbeLibrariesRequest(
+    val pinId: Long? = null,
+    val machineId: String,
+    val connectionUri: String,
+    val externalUrl: String? = null,
+    val slug: String? = null,
+)
+
+@Serializable
+data class PlexDiscoveredLibrariesResponse(
+    val pinId: Long,
+    val machineId: String,
+    val serverName: String,
+    val baseUrl: String,
+    val supportsLibraries: Boolean,
+    val librariesFetchUnavailable: Boolean,
+    val libraries: List<DiscoveredServerLibraryDto>,
+    val existingExcludedSectionKeys: List<String> = emptyList(),
+)
+
+@Serializable
 data class PlexSelectServerRequest(
     val pinId: Long? = null,
     val machineId: String,
     val connectionUri: String,
     val externalUrl: String? = null,
     val slug: String? = null,
+    val excludedSectionKeys: List<String>? = null,
 )
 
 @Serializable
@@ -76,6 +99,7 @@ data class PlexSelectServerResponse(
     val machineId: String,
     val baseUrl: String,
     val credentialSource: CredentialSource,
+    val excludedLibraryCount: Int = 0,
 )
 
 fun PlexOAuthPinState.toDto(): PlexOAuthPinStatus =
@@ -125,6 +149,18 @@ fun PlexDiscoveredServersResult.toResponse(): PlexDiscoveredServersResponse =
         servers = servers.map { it.toDto() },
     )
 
+fun PlexDiscoveredLibrariesResult.toResponse(): PlexDiscoveredLibrariesResponse =
+    PlexDiscoveredLibrariesResponse(
+        pinId = pinId,
+        machineId = machineId,
+        serverName = serverName,
+        baseUrl = baseUrl,
+        supportsLibraries = supportsLibraries,
+        librariesFetchUnavailable = librariesFetchUnavailable,
+        libraries = libraries.map { it.toDto() },
+        existingExcludedSectionKeys = existingExcludedSectionKeys,
+    )
+
 fun PlexSelectServerResult.toResponse(): PlexSelectServerResponse =
     PlexSelectServerResponse(
         serverId = serverId,
@@ -135,4 +171,5 @@ fun PlexSelectServerResult.toResponse(): PlexSelectServerResponse =
         machineId = machineId,
         baseUrl = baseUrl,
         credentialSource = credentialSource,
+        excludedLibraryCount = excludedLibraryCount,
     )

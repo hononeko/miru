@@ -496,6 +496,8 @@ internal fun buildMainServer(
             mediaServerStatusService = coreRuntime.mediaServerStatusService,
             mediaServerManagementService = coreRuntime.mediaServerManagementService,
             mediaServerOnboardingService = coreRuntime.mediaServerOnboardingService,
+            libraryExclusionService = coreRuntime.libraryExclusionService,
+            libraryBundleService = coreRuntime.libraryBundleService,
             syncServerUsers = { serverId -> coreRuntime.mediaServerRegistry.syncUsersOf(serverId) },
             leadershipState = leadershipState,
             webhookEmitter = coreRuntime.webhookBundle.rail,

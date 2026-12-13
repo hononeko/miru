@@ -459,17 +459,21 @@ private fun Route.oidcRoutes(
             }
         }
 
-        publicApi {
-            get("/logout") {
+        publicApi(AuthCapability.OIDC) {
+            post("/logout") {
                 val signedToken = call.request.cookies[SESSION_COOKIE_NAME]
                 val idTokenHint = call.request.cookies[OIDC_HINT_COOKIE_NAME]
-                val secure = call.shouldUseSecureCookies(cookieSecureMode)
-                authService.logout(signedToken)
-                call.clearSessionCookie(secure = secure)
-                call.clearOidcHintCookie(secure = secure)
-                call.response.header("Clear-Site-Data", "\"cache\"")
-                val endSessionUrl = oidcAuthService?.buildEndSessionUrl(idTokenHint)
-                call.respondRedirect(endSessionUrl ?: "/login", permanent = false)
+                authService.logout(signedToken).fold(
+                    ifLeft = { call.respondError(it) },
+                    ifRight = {
+                        val secure = call.shouldUseSecureCookies(cookieSecureMode)
+                        call.clearSessionCookie(secure = secure)
+                        call.clearOidcHintCookie(secure = secure)
+                        call.response.header("Clear-Site-Data", "\"cache\"")
+                        val endSessionUrl = oidcAuthService?.buildEndSessionUrl(idTokenHint)
+                        call.respond(HttpStatusCode.OK, OidcLogoutResponse(endSessionUrl = endSessionUrl))
+                    },
+                )
             }
         }
     }

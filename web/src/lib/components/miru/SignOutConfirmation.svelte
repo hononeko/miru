@@ -16,13 +16,13 @@
 	async function signOut() {
 		// A second press can land before this is taken off the page
 		if (authStore.loggingOut || !authStore.authenticated) return;
-		const redirectsToOidc = authStore.oidcEnabled && Boolean(authStore.oidcLogoutUrl);
+		let redirectedToIdp = false;
 		try {
-			await authStore.logout();
+			redirectedToIdp = await authStore.logout();
 		} finally {
 			onsignedout?.();
 		}
-		if (!redirectsToOidc) {
+		if (!redirectedToIdp) {
 			await goto('/login');
 		}
 	}

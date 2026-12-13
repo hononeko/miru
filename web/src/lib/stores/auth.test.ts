@@ -219,12 +219,34 @@ describe('AuthStore provider initialization and logout', () => {
 		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 
-		// OIDC logout clears state before redirecting away
+		// Hybrid mode: LOCAL user with OIDC enabled MUST call /api/v1/auth/logout and NOT touch OIDC logout
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({ response: jsonResponse(204) } as never);
 		const assignSpy = vi.fn();
 		vi.stubGlobal('location', { ...window.location, assign: assignSpy });
 		try {
 			store.oidcEnabled = true;
 			store.oidcLogoutUrl = '/api/v1/auth/oidc/logout';
+			store.principal = {
+				accountId: 'acc-local',
+				username: 'local-admin',
+				email: null,
+				role: 'ADMIN',
+				linkedMediaUserIds: [],
+				authSource: 'SESSION_COOKIE',
+				authProvider: 'LOCAL',
+				avatarUrl: null
+			};
+
+			const localRedirected = await store.logout();
+			expect(localRedirected).toBe(false);
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/auth/logout');
+			expect(assignSpy).not.toHaveBeenCalled();
+
+			// OIDC session calls POST /api/v1/auth/oidc/logout, clears state, and navigates to returned endSessionUrl
+			postSpy.mockResolvedValueOnce({
+				data: { endSessionUrl: 'https://idp.miru.test/end-session' },
+				response: jsonResponse(200)
+			} as never);
 			store.principal = {
 				accountId: 'acc-oidc',
 				username: 'sso-user',
@@ -241,15 +263,17 @@ describe('AuthStore provider initialization and logout', () => {
 			localStorage.setItem('miru-user-preferences', JSON.stringify(preferencesStore.prefs));
 			localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-12:festive');
 
-			await store.logout();
+			const oidcRedirected = await store.logout();
 
+			expect(oidcRedirected).toBe(true);
+			expect(postSpy).toHaveBeenLastCalledWith('/api/v1/auth/oidc/logout');
 			expect(store.principal).toBeNull();
 			expect(mediaDetailsModal.isOpen).toBe(false);
 			expect(mediaDetailsModal.ratingKey).toBeNull();
 			expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
 			expect(localStorage.getItem('miru-user-preferences')).toBeNull();
 			expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
-			expect(assignSpy).toHaveBeenCalledWith('/api/v1/auth/oidc/logout');
+			expect(assignSpy).toHaveBeenCalledWith('https://idp.miru.test/end-session');
 		} finally {
 			vi.unstubAllGlobals();
 		}

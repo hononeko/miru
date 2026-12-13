@@ -258,7 +258,6 @@ class RouteAuthPolicyTest :
                     byKey["GET /api/v1/openapi.yaml"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
                     byKey["GET /api/v1/auth/providers"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
                     byKey["POST /api/v1/auth/logout"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
-                    byKey["GET /api/v1/auth/oidc/logout"]?.policy shouldBe RouteAuthPolicy(AuthAccess.PUBLIC)
 
                     // Capability-gated public routes
                     byKey["POST /api/v1/auth/setup"]?.policy shouldBe
@@ -268,6 +267,8 @@ class RouteAuthPolicyTest :
                     byKey["GET /api/v1/auth/oidc/login"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
                     byKey["GET /api/v1/auth/oidc/callback"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
+                    byKey["POST /api/v1/auth/oidc/logout"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
 
                     // Authenticated routes (including SSE and LOCAL_LOGIN-gated password route)

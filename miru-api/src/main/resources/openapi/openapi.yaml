@@ -223,18 +223,34 @@ paths:
                 $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/auth/oidc/logout:
-    get:
+    post:
       tags: [Auth]
       operationId: oidcLogout
-      summary: Invalidate Miru session and redirect to OIDC RP-Initiated Logout endpoint if configured
+      summary: Invalidate Miru session and return OIDC RP-Initiated Logout URL if configured
       responses:
-        '302':
-          description: Redirect to OIDC end_session_endpoint or /login with private browser cache cleared
+        '200':
+          description: Session revoked, cookies cleared, and optional IdP end_session_endpoint URL returned
           headers:
             Clear-Site-Data:
               description: Emits `"cache"` so private artwork cached by the browser is cleared on sign-out
               schema:
                 type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OidcLogoutResponse'
+        '403':
+          description: Blocked by CSRF protection
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: OIDC authentication is not enabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
 
   /api/v1/auth/setup:
     post:
@@ -6439,6 +6455,14 @@ components:
           type: string
           nullable: true
           description: Running Miru server version string, when available.
+
+    OidcLogoutResponse:
+      type: object
+      properties:
+        endSessionUrl:
+          type: string
+          nullable: true
+          description: Optional OIDC provider end_session_endpoint URL for RP-initiated logout.
 
     SetupAdminRequest:
       type: object

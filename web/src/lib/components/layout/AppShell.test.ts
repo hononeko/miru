@@ -597,11 +597,18 @@ describe('AppShell sign out', () => {
 		expect(confirmation()).toBeNull();
 	});
 
-	it('leaves the redirect to the identity provider to the server when confirmed', async () => {
+	it('POSTs OIDC logout and navigates to the returned endSessionUrl when an OIDC user signs out', async () => {
 		authStore.oidcEnabled = true;
 		authStore.oidcLogoutUrl = '/api/v1/auth/oidc/logout';
+		authStore.principal = {
+			...authStore.principal!,
+			authProvider: 'OIDC'
+		};
 		const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
-		const post = vi.spyOn(api, 'POST');
+		const post = vi.spyOn(api, 'POST').mockResolvedValue({
+			data: { endSessionUrl: 'https://idp.miru.test/end-session' },
+			response: new Response(null, { status: 200 })
+		} as never);
 		render(AppShell);
 
 		await openConfirmation();
@@ -610,10 +617,32 @@ describe('AppShell sign out', () => {
 		// Twice before the page has a chance to update
 		confirm.click();
 		confirm.click();
-		await waitFor(() => expect(assign).toHaveBeenCalledWith('/api/v1/auth/oidc/logout'));
+		await waitFor(() => expect(assign).toHaveBeenCalledWith('https://idp.miru.test/end-session'));
 		expect(assign).toHaveBeenCalledTimes(1);
-		expect(post).not.toHaveBeenCalled();
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(post).toHaveBeenCalledWith('/api/v1/auth/oidc/logout');
 		expect(goto).not.toHaveBeenCalled();
+	});
+
+	it('uses local POST logout and navigates to /login in hybrid mode when signed in as a LOCAL account', async () => {
+		authStore.oidcEnabled = true;
+		authStore.oidcLogoutUrl = '/api/v1/auth/oidc/logout';
+		authStore.principal = {
+			...authStore.principal!,
+			authProvider: 'LOCAL'
+		};
+		const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => {});
+		const post = vi.spyOn(api, 'POST').mockResolvedValue({
+			response: new Response(null, { status: 204 })
+		} as never);
+		render(AppShell);
+
+		await openConfirmation();
+		await fireEvent.click(inConfirmation('Sign Out'));
+		await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'));
+		expect(post).toHaveBeenCalledTimes(1);
+		expect(post).toHaveBeenCalledWith('/api/v1/auth/logout');
+		expect(assign).not.toHaveBeenCalled();
 	});
 });
 

@@ -1,6 +1,7 @@
 import { api, MiruApiError, unwrap } from '$api/client';
 import type { AuthProvidersResponse, PrincipalResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
+import { safeHttpUrl } from '$lib/utils';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 import { preferencesStore } from './preferences.svelte';
 
@@ -117,24 +118,32 @@ export class AuthStore {
 		return null;
 	}
 
-	async logout(): Promise<void> {
-		if (this.loggingOut) return;
-		if (this.oidcEnabled && this.oidcLogoutUrl) {
-			this.principal = null;
-			this.resetClientSessionState();
-			if (typeof window !== 'undefined') {
-				window.location.assign(this.oidcLogoutUrl);
-			}
-			return;
-		}
+	get isOidcSession(): boolean {
+		return this.oidcEnabled && this.principal?.authProvider?.toUpperCase() === 'OIDC';
+	}
+
+	async logout(): Promise<boolean> {
+		if (this.loggingOut) return false;
+		const useOidcLogout = this.isOidcSession;
 		this.loggingOut = true;
+		let endSessionUrl: string | null = null;
 		try {
-			await api.POST('/api/v1/auth/logout');
+			if (useOidcLogout) {
+				const res = await api.POST('/api/v1/auth/oidc/logout');
+				endSessionUrl = safeHttpUrl(res.data?.endSessionUrl ?? null);
+			} else {
+				await api.POST('/api/v1/auth/logout');
+			}
 		} finally {
 			this.loggingOut = false;
 			this.principal = null;
 			this.resetClientSessionState();
 		}
+		if (endSessionUrl && typeof window !== 'undefined') {
+			window.location.assign(endSessionUrl);
+			return true;
+		}
+		return false;
 	}
 }
 

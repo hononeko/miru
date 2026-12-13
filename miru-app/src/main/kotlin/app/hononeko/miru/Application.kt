@@ -54,6 +54,7 @@ import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
 import app.hononeko.miru.analytics.service.AnalyticsServices
 import arrow.core.Either
+import app.hononeko.miru.http.installCsrfGuard
 import app.hononeko.miru.http.installRequestBodyLimit
 import app.hononeko.miru.http.installRequestLogging
 import app.hononeko.miru.http.installSecurityHeaders
@@ -1669,6 +1670,10 @@ fun Application.miruModule(
 
     installSecurityHeaders(resolveWebContentSecurityPolicy(config.server.staticWebDir))
     installConfiguredCors(config.server.corsAllowedOrigins)
+    installCsrfGuard(
+        corsAllowedOrigins = config.server.corsAllowedOrigins,
+        trustProxyHeaders = config.server.trustProxyHeaders,
+    )
     installRequestBodyLimit(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
     installDefaultStatusPages(jsonMaxBodyBytes = jsonMaxBodyBytes, tautulliMaxUploadBytes = tautulliMaxUploadBytes)
 

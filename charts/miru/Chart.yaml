@@ -1,6 +1,6 @@
 apiVersion: v2
 name: miru
-description: Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex and Jellyfin.
+description: Lightweight, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for Plex, Jellyfin, and Silo.
 type: application
 # Placeholders for installs from a checkout: `edge` is the image main.yml publishes for main. Each release
 # (cd.yml) packages the chart with both version and appVersion set to the release version and pushes it to
@@ -9,16 +9,34 @@ version: 0.0.0
 appVersion: "edge"
 kubeVersion: ">=1.26.0-0"
 icon: https://raw.githubusercontent.com/hononeko/miru/main/web/static/icon-512.png
-home: https://github.com/hononeko/miru
+home: https://miru.hononeko.app/
 sources:
   - https://github.com/hononeko/miru
 keywords:
   - miru
   - plex
   - jellyfin
+  - silo
   - media
   - telemetry
   - monitoring
+  - analytics
+  - self-hosted
+  - tautulli-alternative
 maintainers:
   - name: hononeko
     url: https://github.com/hononeko
+annotations:
+  artifacthub.io/category: monitoring-logging
+  artifacthub.io/license: Apache-2.0
+  artifacthub.io/links: |
+    - name: Website
+      url: https://miru.hononeko.app/
+    - name: Setup Guide
+      url: https://miru.hononeko.app/guide/
+    - name: Migration Guide
+      url: https://miru.hononeko.app/migrate/
+    - name: API Reference
+      url: https://miru.hononeko.app/api/
+    - name: support
+      url: https://github.com/hononeko/miru/issues

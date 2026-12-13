@@ -25,14 +25,11 @@ import io.ktor.http.Parameters
 import io.ktor.http.encodeURLParameter
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.response.header
+import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondRedirect
-import io.ktor.server.response.respondText
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
 import kotlinx.coroutines.CancellationException
-import kotlinx.serialization.json.JsonElement
-import kotlinx.serialization.json.JsonObject
-import kotlinx.serialization.json.JsonPrimitive
 import org.slf4j.LoggerFactory
 import java.time.LocalDate
 import java.time.format.DateTimeParseException
@@ -70,7 +67,7 @@ private val COMMANDS =
 /** Media types that Tautulli expands to their items by asking Plex, which Miru cannot do. */
 private val ITEM_CONTAINER_TYPES = setOf("collection", "playlist")
 
-private val EMPTY_DATA = JsonObject(emptyMap())
+private val WRITE_EMPTY_DATA: StreamingJsonWriter.() -> Unit = { obj { } }
 
 /** Parameters that Tautulli knows and that would narrow or change the answer: ignoring them would answer something else. */
 private val UNSUPPORTED_PARAMETERS =
@@ -113,7 +110,7 @@ private val HISTORY_SORT_FIELDS =
     )
 
 private data class TautulliAnswer(
-    val data: JsonElement,
+    val writeData: StreamingJsonWriter.() -> Unit,
     val message: String? = null,
 )
 
@@ -145,35 +142,40 @@ fun Route.tautulliCompatRoutes(
                         val command = requireCommand(params)
                         rejectUnsupported(command, params)
                         when (command) {
-                            "get_tautulli_info" -> TautulliAnswer(tautulliInfoJson(appVersion))
-                            "get_server_info" -> TautulliAnswer(tautulliCompatService.serverInfo(serverRef).bind().toTautulliServerInfo())
+                            "get_tautulli_info" -> TautulliAnswer({ writeTautulliInfo(appVersion) })
+                            "get_server_info" -> {
+                                val info = tautulliCompatService.serverInfo(serverRef).bind()
+                                TautulliAnswer({ writeTautulliServerInfo(info) })
+                            }
                             "get_activity" -> activity(serverRef, params, tautulliCompatService)
-                            "get_libraries" -> TautulliAnswer(tautulliCompatService.libraries(serverRef).bind().toTautulliLibraries())
-                            "get_library_names" ->
-                                TautulliAnswer(tautulliCompatService.libraries(serverRef).bind().toTautulliLibraryNames())
+                            "get_libraries" -> {
+                                val libs = tautulliCompatService.libraries(serverRef).bind()
+                                TautulliAnswer({ writeTautulliLibraries(libs) })
+                            }
+                            "get_library_names" -> {
+                                val libs = tautulliCompatService.libraries(serverRef).bind()
+                                TautulliAnswer({ writeTautulliLibraryNames(libs) })
+                            }
                             "get_libraries_table" -> librariesTable(serverRef, params, tautulliCompatService)
-                            "get_metadata" ->
-                                TautulliAnswer(
-                                    tautulliCompatService
-                                        .metadata(serverRef, requiredId(params, "rating_key"))
-                                        .bind()
-                                        .toTautulliMetadata(),
-                                )
-                            "get_children_metadata" ->
-                                TautulliAnswer(
-                                    tautulliCompatService
-                                        .children(serverRef, requiredId(params, "rating_key"))
-                                        .bind()
-                                        .toTautulliChildren(),
-                                )
-                            "get_users" -> TautulliAnswer(tautulliCompatService.users(serverRef).bind().toTautulliUsers())
+                            "get_metadata" -> {
+                                val meta = tautulliCompatService.metadata(serverRef, requiredId(params, "rating_key")).bind()
+                                TautulliAnswer({ writeTautulliMetadata(meta) })
+                            }
+                            "get_children_metadata" -> {
+                                val children = tautulliCompatService.children(serverRef, requiredId(params, "rating_key")).bind()
+                                TautulliAnswer({ writeTautulliChildren(children) })
+                            }
+                            "get_users" -> {
+                                val users = tautulliCompatService.users(serverRef).bind()
+                                TautulliAnswer({ writeTautulliUsers(users) })
+                            }
                             "get_home_stats" -> homeStats(serverRef, params, tautulliCompatService)
                             "get_history" -> history(serverRef, params, tautulliCompatService, watchedThresholdPercent)
                             "get_item_watch_time_stats" -> itemWatchTimeStats(serverRef, params, tautulliCompatService)
                             "get_item_user_stats" -> itemUserStats(serverRef, params, tautulliCompatService)
                             "get_user_watch_time_stats" -> userWatchTimeStats(serverRef, params, tautulliCompatService)
-                            "status" -> TautulliAnswer(EMPTY_DATA, message = "Ok")
-                            else -> TautulliAnswer(JsonPrimitive("Get to the chopper!"))
+                            "status" -> TautulliAnswer(WRITE_EMPTY_DATA, message = "Ok")
+                            else -> TautulliAnswer({ value("Get to the chopper!") })
                         }
                     }
                 } catch (e: CancellationException) {
@@ -184,7 +186,7 @@ fun Route.tautulliCompatRoutes(
 
             outcome.fold(
                 ifLeft = { error -> call.respondTautulliError(error) },
-                ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.data) },
+                ifRight = { answer -> call.respondTautulli(HttpStatusCode.OK, "success", answer.message, answer.writeData) },
             )
         }
     }
@@ -237,16 +239,16 @@ private suspend fun Raise<MiruError>.activity(
     serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
-): TautulliAnswer =
-    TautulliAnswer(
+): TautulliAnswer {
+    val result =
         service
             .activity(
                 serverRef = serverRef,
                 sessionKey = params.text("session_key"),
                 sessionId = params.text("session_id"),
             ).bind()
-            .toTautulliActivity(),
-    )
+    return TautulliAnswer({ writeTautulliActivity(result) })
+}
 
 private suspend fun Raise<MiruError>.librariesTable(
     serverRef: String,
@@ -272,7 +274,8 @@ private suspend fun Raise<MiruError>.librariesTable(
             length = int(params, "length", default = DEFAULT_HISTORY_LENGTH, range = 1..MAX_HISTORY_LENGTH),
         )
     val draw = int(params, "draw", default = 1, range = 0..Int.MAX_VALUE)
-    return TautulliAnswer(service.librariesTable(serverRef, query).bind().toTautulliLibrariesTable(draw))
+    val table = service.librariesTable(serverRef, query).bind()
+    return TautulliAnswer({ writeTautulliLibrariesTable(table, draw) })
 }
 
 private suspend fun Raise<MiruError>.homeStats(
@@ -307,7 +310,8 @@ private suspend fun Raise<MiruError>.homeStats(
             sectionId = params.text("section_id"),
             userIds = boundedList(params, "user_id"),
         )
-    return TautulliAnswer(service.homeStats(serverRef, query).bind().toTautulliJson(byDuration))
+    val homeStatsResult = service.homeStats(serverRef, query).bind()
+    return TautulliAnswer({ writeTautulliHomeStats(homeStatsResult, byDuration) })
 }
 
 private suspend fun Raise<MiruError>.history(
@@ -345,7 +349,8 @@ private suspend fun Raise<MiruError>.history(
             length = int(params, "length", default = DEFAULT_HISTORY_LENGTH, range = 1..MAX_HISTORY_LENGTH),
         )
     val draw = int(params, "draw", default = 1, range = 0..Int.MAX_VALUE)
-    return TautulliAnswer(service.history(serverRef, query).bind().toTautulliJson(draw, watchedThresholdPercent))
+    val historyResult = service.history(serverRef, query).bind()
+    return TautulliAnswer({ writeTautulliHistory(historyResult, draw, watchedThresholdPercent) })
 }
 
 private suspend fun Raise<MiruError>.itemWatchTimeStats(
@@ -355,14 +360,18 @@ private suspend fun Raise<MiruError>.itemWatchTimeStats(
 ): TautulliAnswer {
     val ratingKey = itemRatingKey(params)
     val queryDays = queryDays(params)
-    return TautulliAnswer(service.itemWatchTimeStats(serverRef, ratingKey, queryDays).bind().toWatchTimeJson())
+    val windows = service.itemWatchTimeStats(serverRef, ratingKey, queryDays).bind()
+    return TautulliAnswer({ writeWatchTimeStats(windows) })
 }
 
 private suspend fun Raise<MiruError>.itemUserStats(
     serverRef: String,
     params: Parameters,
     service: TautulliCompatService,
-): TautulliAnswer = TautulliAnswer(service.itemUserStats(serverRef, itemRatingKey(params)).bind().toUserStatsJson())
+): TautulliAnswer {
+    val stats = service.itemUserStats(serverRef, itemRatingKey(params)).bind()
+    return TautulliAnswer({ writeItemUserStats(stats) })
+}
 
 private suspend fun Raise<MiruError>.userWatchTimeStats(
     serverRef: String,
@@ -371,7 +380,8 @@ private suspend fun Raise<MiruError>.userWatchTimeStats(
 ): TautulliAnswer {
     val userId = requiredId(params, "user_id")
     val queryDays = queryDays(params)
-    return TautulliAnswer(service.userWatchTimeStats(serverRef, userId, queryDays).bind().toWatchTimeJson())
+    val windows = service.userWatchTimeStats(serverRef, userId, queryDays).bind()
+    return TautulliAnswer({ writeWatchTimeStats(windows) })
 }
 
 /** The rating key of the item that a command is about. Collections and playlists would need Plex to list their items. */
@@ -488,15 +498,19 @@ private suspend fun ApplicationCall.respondTautulliError(error: MiruError) {
                 error.toProblemDetails().detail
             }
         }
-    respondTautulli(error.toHttpStatus(), "error", message, EMPTY_DATA)
+    respondTautulli(error.toHttpStatus(), "error", message, WRITE_EMPTY_DATA)
 }
 
 private suspend fun ApplicationCall.respondTautulli(
     status: HttpStatusCode,
     result: String,
     message: String?,
-    data: JsonElement,
+    writeData: StreamingJsonWriter.() -> Unit,
 ) {
     response.header(HttpHeaders.CacheControl, "no-store")
-    respondText(tautulliEnvelope(result, message, data).toString(), ContentType.Application.Json, status)
+    respondOutputStream(ContentType.Application.Json, status) {
+        StreamingJsonWriter.writeTo(this) {
+            writeTautulliEnvelope(result, message, writeData)
+        }
+    }
 }

@@ -10,6 +10,7 @@ import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.http.respondCachedStats
 import app.hononeko.miru.http.respondEither
+import app.hononeko.miru.http.respondEitherStreaming
 import arrow.core.raise.either
 import io.ktor.server.routing.Route
 import io.ktor.server.routing.get
@@ -60,7 +61,7 @@ private fun Route.registerHistoryRoutes(historyQueryService: HistoryQueryService
                     ).bind()
                     .toResponse()
             }
-        call.respondEither(result)
+        call.respondEitherStreaming(result)
     }
 
     get("/history/filter-options") {
@@ -104,7 +105,7 @@ private fun Route.registerStatsRoutes(
                         granularityRaw = qp["granularity"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/stats/heatmap") {
@@ -122,7 +123,7 @@ private fun Route.registerStatsRoutes(
                         tzRaw = qp["tz"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/stats/clients") {
@@ -139,7 +140,7 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/stats/transcode-causes") {
@@ -157,7 +158,7 @@ private fun Route.registerStatsRoutes(
                         serverId = qp["serverId"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/stats/highlights/current") {
@@ -171,7 +172,7 @@ private fun Route.registerStatsRoutes(
                     ).bind()
                     .toResponse()
             }
-        call.respondEither(result)
+        call.respondEitherStreaming(result)
     }
 
     get("/stats/wrapped/{year}") {
@@ -190,7 +191,7 @@ private fun Route.registerStatsRoutes(
                         tzRaw = qp["tz"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/users/{id}/stats") {
@@ -210,6 +211,6 @@ private fun Route.registerStatsRoutes(
                         granularityRaw = qp["granularity"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 }

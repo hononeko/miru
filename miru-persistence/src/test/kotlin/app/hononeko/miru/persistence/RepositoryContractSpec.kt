@@ -8692,7 +8692,7 @@ private data class StarSchemaReadSnapshot(
     val statsRows: List<app.hononeko.miru.persistence.model.PlaybackHistoryStatsRow>,
     val overviewRows: List<app.hononeko.miru.persistence.model.OverviewStatsRow>,
     val clientRows: Set<app.hononeko.miru.persistence.model.ClientStatsRow>,
-    val dailyMediaRows: List<app.hononeko.miru.persistence.model.DailyMediaPlayRow>,
+    val dailyMediaRows: Set<app.hononeko.miru.persistence.model.DailyMediaPlayRow>,
     val dailyPlayback: app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup,
     val dailyDimensions: app.hononeko.miru.persistence.model.DailyDimensionStatsRollup,
     val topMedia: app.hononeko.miru.persistence.model.TopMediaStatsRollup,
@@ -8746,7 +8746,7 @@ private suspend fun captureStarSchemaReadSnapshot(
         statsRows = stats,
         overviewRows = overview,
         clientRows = clients.toSet(),
-        dailyMediaRows = dailyMedia,
+        dailyMediaRows = dailyMedia.toSet(),
         dailyPlayback = history.aggregateDailyPlaybackStats("srv-1", fromMs = fromMs, toMs = toMs).shouldBeRight(),
         dailyDimensions =
             history

@@ -23,6 +23,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.ClientStatsRow
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
+import app.hononeko.miru.persistence.model.DailyMediaBucketRow
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
@@ -655,6 +656,38 @@ interface AnalyticsQueryRepository {
                     watchedDurationSec = row.watchedDurationSec,
                     stoppedAtMs = row.stoppedAtMs,
                     serverId = row.serverId,
+                ),
+            )
+        }
+
+    /**
+     * Streams plays pre-aggregated into `(timeBucket, serverId, userId, mediaDimId)` buckets of width
+     * [bucketWidthMs] (`86_400_000L` for UTC daily or `3_600_000L` for whole-hour local timezones),
+     * preserving exact `(maxStoppedAtMs, maxId)` tie-breaking.
+     */
+    @Suppress("LongParameterList")
+    suspend fun forEachDailyMediaBucket(
+        bucketWidthMs: Long,
+        serverId: String? = null,
+        userIds: Set<String>? = null,
+        fromMs: Long? = null,
+        toMs: Long? = null,
+        onBucket: (DailyMediaBucketRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        forEachDailyMediaPlay(serverId = serverId, userIds = userIds, fromMs = fromMs, toMs = toMs) { row ->
+            onBucket(
+                DailyMediaBucketRow(
+                    userId = row.userId,
+                    mediaType = row.mediaType,
+                    ratingKey = row.ratingKey,
+                    title = row.title,
+                    grandparentTitle = row.grandparentTitle,
+                    thumbPath = row.thumbPath,
+                    playCount = 1L,
+                    watchDurationSec = row.watchedDurationSec.toLong(),
+                    maxStoppedAtMs = row.stoppedAtMs,
+                    serverId = row.serverId,
+                    maxId = row.id,
                 ),
             )
         }

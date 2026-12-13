@@ -218,6 +218,24 @@ data class DailyMediaPlayRow(
     val id: String = "",
 )
 
+/**
+ * SQL-aggregated bucket of plays sharing `(timeBucket, serverId, userId, mediaDimId)` for short-range
+ * (`7d`/`30d`/`90d`) per-day media tooltips, preserving exact `(maxStoppedAtMs, maxId)` tie-breaking.
+ */
+data class DailyMediaBucketRow(
+    val userId: String,
+    val mediaType: String,
+    val ratingKey: String,
+    val title: String,
+    val grandparentTitle: String?,
+    val thumbPath: String?,
+    val playCount: Long,
+    val watchDurationSec: Long,
+    val maxStoppedAtMs: Long,
+    val serverId: String? = null,
+    val maxId: String = "",
+)
+
 /** Projection of a single personal movie play joined with optional library arrival metadata for Wrapped highlights. */
 data class PersonalMoviePlayRow(
     val serverId: String,

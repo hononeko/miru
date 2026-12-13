@@ -2,6 +2,8 @@
 
 package app.hononeko.miru.persistence.rollup
 
+import app.hononeko.miru.analytics.persistence.getNullableInt
+import app.hononeko.miru.analytics.persistence.getNullableLong
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_DAY
 import app.hononeko.miru.analytics.rollup.MILLIS_PER_UTC_HOUR
 import app.hononeko.miru.analytics.rollup.MONTHS_PER_YEAR
@@ -22,11 +24,7 @@ import app.hononeko.miru.domain.normalizeMovieKey
 import app.hononeko.miru.domain.normalizeShowKey
 import app.hononeko.miru.domain.normalizeTrackKey
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
-import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
 import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
-import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
-import app.hononeko.miru.persistence.table.HistoryMediaDimTable
-import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.HourlyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.MonthlyDimensionRollupsTable
@@ -58,6 +56,8 @@ import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
+import java.sql.Connection
+import java.sql.ResultSet
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
 import java.time.LocalDate
@@ -1760,74 +1760,38 @@ fun reconcileStatsRollupsInTransaction(
     var rebuiltSumCompletionBp = 0L
     var hasFlushed = false
 
-    val query =
-        playbackHistoryWithDimensions()
-            .select(
-                PlaybackHistoryTable.serverId,
-                PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.deviceDimId,
-                PlaybackHistoryTable.streamProfileDimId,
-                PlaybackHistoryTable.watchedDurationSec,
-                PlaybackHistoryTable.completionPercent,
-                PlaybackHistoryTable.isWatched,
-                PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.mediaType,
-                HistoryMediaDimTable.title,
-                HistoryMediaDimTable.grandparentTitle,
-                HistoryMediaDimTable.year,
-                HistoryMediaDimTable.librarySectionKey,
-                HistoryMediaDimTable.durationMs,
-                HistoryMediaDimTable.mediaEntityId,
-                HistoryStreamProfileDimTable.streamDecision,
-                HistoryStreamProfileDimTable.videoDecision,
-                HistoryStreamProfileDimTable.audioDecision,
-                HistoryStreamProfileDimTable.hwTranscode,
-                HistoryDeviceDimTable.playerPlatform,
-                HistoryDeviceDimTable.playerProduct,
-                HistoryDeviceDimTable.playerName,
-            ).fetchSize(REBUILD_STREAM_FETCH_SIZE)
+    val jdbc = TransactionManager.current().connection.connection as Connection
+    val sql =
+        """
+        SELECT $ROLLUP_REBUILD_SELECT_COLUMNS
+        FROM playback_history ph
+        JOIN history_device_dim d ON d.id = ph.device_dim_id
+        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+        JOIN history_media_dim m ON m.id = ph.media_dim_id
+        """.trimIndent()
 
-    for (row in query) {
-        val watchedSec = row[PlaybackHistoryTable.watchedDurationSec]
-        val completionPercent = row[PlaybackHistoryTable.completionPercent]
-        val stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
-        batch.addRow(
-            serverId = row[PlaybackHistoryTable.serverId],
-            userId = row[PlaybackHistoryTable.userId],
-            mediaType = row[HistoryMediaDimTable.mediaType],
-            title = row[HistoryMediaDimTable.title],
-            grandparentTitle = row[HistoryMediaDimTable.grandparentTitle],
-            year = row[HistoryMediaDimTable.year],
-            librarySectionKey = row[HistoryMediaDimTable.librarySectionKey],
-            durationMs = row[HistoryMediaDimTable.durationMs],
-            watchedDurationSec = watchedSec,
-            completionPercent = completionPercent,
-            isWatched = row[PlaybackHistoryTable.isWatched],
-            streamDecision = row[HistoryStreamProfileDimTable.streamDecision],
-            hwTranscode = row[HistoryStreamProfileDimTable.hwTranscode],
-            playerPlatform = row[HistoryDeviceDimTable.playerPlatform],
-            playerProduct = row[HistoryDeviceDimTable.playerProduct],
-            playerName = row[HistoryDeviceDimTable.playerName],
-            stoppedAtMs = stoppedAtMs,
-            sign = 1,
-            videoDecision = row[HistoryStreamProfileDimTable.videoDecision],
-            audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
-            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
-            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
-            mediaEntityId = row[HistoryMediaDimTable.mediaEntityId],
-        )
-        rebuiltCount++
-        val currentMax = rebuiltMaxStopped
-        if (currentMax == null || stoppedAtMs > currentMax) {
-            rebuiltMaxStopped = stoppedAtMs
-        }
-        rebuiltSumWatched += watchedSec.toLong()
-        rebuiltSumCompletionBp += completionPercentToBp(completionPercent)
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.fetchSize = REBUILD_STREAM_FETCH_SIZE
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val watchedSec = rs.getInt(5)
+                val completionPercent = rs.getDouble(6)
+                val stoppedAtMs = rs.getLong(8)
+                addRollupRebuildRow(batch = batch, rs = rs, colOffset = 0)
+                rebuiltCount++
+                val currentMax = rebuiltMaxStopped
+                if (currentMax == null || stoppedAtMs > currentMax) {
+                    rebuiltMaxStopped = stoppedAtMs
+                }
+                rebuiltSumWatched += watchedSec.toLong()
+                rebuiltSumCompletionBp += completionPercentToBp(completionPercent)
 
-        if (batch.entryCount >= flushThreshold) {
-            batch.applyToDatabase(insertOnly = !hasFlushed)
-            hasFlushed = true
-            batch.clear()
+                if (batch.entryCount >= flushThreshold) {
+                    batch.applyToDatabase(insertOnly = !hasFlushed)
+                    hasFlushed = true
+                    batch.clear()
+                }
+            }
         }
     }
 
@@ -1854,4 +1818,44 @@ fun reconcileStatsRollupsInTransaction(
         it[enrichmentVersion] = CURRENT_ENRICHMENT_VERSION
     }
     return true
+}
+
+internal const val ROLLUP_REBUILD_SELECT_COLUMNS: String =
+    "ph.server_id, ph.user_id, ph.device_dim_id, ph.stream_profile_dim_id, " +
+        "ph.watched_duration_sec, ph.completion_percent, ph.is_watched, ph.stopped_at_ms, " +
+        "m.media_type, m.title, m.grandparent_title, m.year, m.library_section_key, " +
+        "m.duration_ms, m.media_entity_id, " +
+        "s.stream_decision, s.video_decision, s.audio_decision, s.hw_transcode, " +
+        "d.player_platform, d.player_product, d.player_name"
+
+internal fun addRollupRebuildRow(
+    batch: StatsRollupDeltaBatch,
+    rs: ResultSet,
+    colOffset: Int,
+) {
+    batch.addRow(
+        serverId = rs.getString(colOffset + 1),
+        userId = rs.getString(colOffset + 2),
+        deviceDimId = rs.getInt(colOffset + 3),
+        streamProfileDimId = rs.getInt(colOffset + 4),
+        watchedDurationSec = rs.getInt(colOffset + 5),
+        completionPercent = rs.getDouble(colOffset + 6),
+        isWatched = rs.getBoolean(colOffset + 7),
+        stoppedAtMs = rs.getLong(colOffset + 8),
+        mediaType = rs.getString(colOffset + 9),
+        title = rs.getString(colOffset + 10),
+        grandparentTitle = rs.getString(colOffset + 11),
+        year = rs.getNullableInt(colOffset + 12),
+        librarySectionKey = rs.getString(colOffset + 13),
+        durationMs = rs.getLong(colOffset + 14),
+        mediaEntityId = rs.getNullableLong(colOffset + 15),
+        streamDecision = rs.getString(colOffset + 16),
+        videoDecision = rs.getString(colOffset + 17),
+        audioDecision = rs.getString(colOffset + 18),
+        hwTranscode = rs.getBoolean(colOffset + 19),
+        playerPlatform = rs.getString(colOffset + 20),
+        playerProduct = rs.getString(colOffset + 21),
+        playerName = rs.getString(colOffset + 22),
+        sign = 1,
+    )
 }

@@ -161,13 +161,14 @@ sealed interface DatabaseConfig {
         val readMaxPoolSize: Int = DEFAULT_READ_POOL_SIZE,
         val statementTimeoutMs: Int = DEFAULT_STATEMENT_TIMEOUT_MS,
         val readStatementTimeoutMs: Int = DEFAULT_READ_STATEMENT_TIMEOUT_MS,
+        val brinIndexEnabled: Boolean = false,
         override val slowQueryMs: Long = DEFAULT_SLOW_QUERY_MS,
     ) : DatabaseConfig {
         override fun toString(): String =
             "Postgres(url=$url, readUrl=$readUrl, user=$user, password=***, " +
                 "maxPoolSize=$maxPoolSize, readMaxPoolSize=$readMaxPoolSize, " +
                 "statementTimeoutMs=$statementTimeoutMs, readStatementTimeoutMs=$readStatementTimeoutMs, " +
-                "slowQueryMs=$slowQueryMs)"
+                "brinIndexEnabled=$brinIndexEnabled, slowQueryMs=$slowQueryMs)"
 
         companion object {
             const val DEFAULT_MAX_POOL_SIZE = 10
@@ -807,6 +808,11 @@ object AppConfigLoader {
                         get = get,
                         errors = errors,
                     )
+                val brinRaw = get("DATABASE_PG_BRIN_ENABLED", "miru.database.postgres.brinIndexEnabled", null) ?: "false"
+                val brinIndexEnabled = brinRaw.toBooleanStrictOrNull()
+                if (brinIndexEnabled == null) {
+                    errors["DATABASE_PG_BRIN_ENABLED"] = "must be 'true' or 'false'"
+                }
 
                 if (url.isBlank() || !url.startsWith("jdbc:postgresql://")) {
                     errors["DATABASE_URL"] = "must be a valid jdbc:postgresql:// URL when DB_ENGINE=postgres"
@@ -836,6 +842,7 @@ object AppConfigLoader {
                     readMaxPoolSize = readMaxPool ?: DatabaseConfig.Postgres.DEFAULT_READ_POOL_SIZE,
                     statementTimeoutMs = statementTimeoutMs,
                     readStatementTimeoutMs = readStatementTimeoutMs,
+                    brinIndexEnabled = brinIndexEnabled ?: false,
                     slowQueryMs = slowQueryMs,
                 )
             }

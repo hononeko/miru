@@ -1021,6 +1021,7 @@ class AppConfigLoaderTest :
                                     "DATABASE_READ_MAX_POOL_SIZE" to "12",
                                     "DATABASE_STATEMENT_TIMEOUT_MS" to "15000",
                                     "DATABASE_READ_STATEMENT_TIMEOUT_MS" to "45000",
+                                    "DATABASE_PG_BRIN_ENABLED" to "true",
                                     "ANALYTICS_MAX_CONCURRENT_READS" to "6",
                                     "ANALYTICS_READ_ACQUIRE_TIMEOUT_MS" to "2500",
                                 ),
@@ -1033,6 +1034,7 @@ class AppConfigLoaderTest :
             pg.readMaxPoolSize shouldBe 12
             pg.statementTimeoutMs shouldBe 15_000
             pg.readStatementTimeoutMs shouldBe 45_000
+            pg.brinIndexEnabled shouldBe true
             pg.toString() shouldNotContain "secret-pg-pw"
             loaded.analytics.maxConcurrentReads shouldBe 6
             loaded.analytics.readAcquireTimeoutMs shouldBe 2_500L
@@ -1046,12 +1048,14 @@ class AppConfigLoaderTest :
                                     "DB_ENGINE" to "postgres",
                                     "DATABASE_URL" to "jdbc:postgresql://primary:5432/miru",
                                     "DATABASE_READ_URL" to "http://not-postgres:5432/miru",
+                                    "DATABASE_PG_BRIN_ENABLED" to "maybe",
                                     "DATABASE_USER" to "miru",
                                     "DATABASE_PASSWORD" to "secret-pg-pw",
                                 ),
                             ),
                     ).shouldBeLeft()
             badReadUrl.fieldErrors shouldContainKey "DATABASE_READ_URL"
+            badReadUrl.fieldErrors shouldContainKey "DATABASE_PG_BRIN_ENABLED"
         }
 
         test("loads TautulliImportConfig from env and HOCON with defaults") {

@@ -25,7 +25,18 @@ internal data class MediaEntitySpec(
     val year: Int? = null,
     val parentEntityId: Long? = null,
     val thumbPath: String? = null,
+    val externalGuids: List<String> = emptyList(),
 ) {
+    val allGuids: List<String> =
+        MediaProviderGuid.normalizeAll(
+            buildList(externalGuids.size + 1) {
+                if (providerGuid != null) add(providerGuid)
+                addAll(externalGuids)
+            },
+        )
+
+    val primaryGuid: String? = MediaProviderGuid.selectPrimary(allGuids)
+
     val fallbackCanonicalKey: String =
         buildFallbackCanonicalKey(
             mediaType = mediaType,
@@ -35,8 +46,8 @@ internal data class MediaEntitySpec(
         )
 
     val preferredCanonicalKey: String =
-        if (providerGuid != null) {
-            "guid:$mediaType:$providerGuid"
+        if (primaryGuid != null) {
+            "guid:$mediaType:$primaryGuid"
         } else {
             fallbackCanonicalKey
         }
@@ -402,37 +413,101 @@ object MediaGraphStore {
         val uniqueSpecs = specs.distinct()
         val resolved = HashMap<MediaEntitySpec, Long>(uniqueSpecs.size)
         val unresolved = LinkedHashSet(uniqueSpecs)
+        val hasGuidsTable = hasEntityGuidsTable(conn)
+        val guidsToPersist = ArrayList<Triple<String, String, Long>>()
+        val claimedPrimaryGuids = HashSet<Pair<String, String>>()
 
-        resolveByProviderGuid(conn, unresolved, resolved, updateDisplayTitle, nowMs)
+        resolveByAnyProviderGuid(
+            conn = conn,
+            isPostgres = isPostgres,
+            hasGuidsTable = hasGuidsTable,
+            unresolved = unresolved,
+            resolved = resolved,
+            guidsToPersist = guidsToPersist,
+            updateDisplayTitle = updateDisplayTitle,
+            nowMs = nowMs,
+        )
         if (unresolved.isNotEmpty()) {
-            resolveByFallbackCanonicalKey(conn, unresolved, resolved, nowMs)
+            resolveByFallbackCanonicalKey(
+                conn = conn,
+                hasGuidsTable = hasGuidsTable,
+                unresolved = unresolved,
+                resolved = resolved,
+                guidsToPersist = guidsToPersist,
+                claimedPrimaryGuids = claimedPrimaryGuids,
+                nowMs = nowMs,
+            )
         }
         if (unresolved.isNotEmpty()) {
-            resolveGuidlessByNormalizedTuple(conn, unresolved, resolved, nowMs)
+            resolveByNormalizedTuple(
+                conn = conn,
+                hasGuidsTable = hasGuidsTable,
+                unresolved = unresolved,
+                resolved = resolved,
+                guidsToPersist = guidsToPersist,
+                claimedPrimaryGuids = claimedPrimaryGuids,
+                nowMs = nowMs,
+            )
         }
         if (unresolved.isNotEmpty()) {
-            insertAndFetchRemainingEntities(conn, isPostgres, unresolved.toList(), resolved, nowMs)
+            collapseAndInsertRemainingEntities(
+                conn = conn,
+                isPostgres = isPostgres,
+                hasGuidsTable = hasGuidsTable,
+                toInsert = unresolved.toList(),
+                resolved = resolved,
+                guidsToPersist = guidsToPersist,
+                nowMs = nowMs,
+            )
+        }
+        if (hasGuidsTable && guidsToPersist.isNotEmpty()) {
+            insertEntityGuids(conn, isPostgres, guidsToPersist)
         }
         return resolved
     }
 
-    private fun resolveByProviderGuid(
+    @Suppress("LongParameterList")
+    private fun resolveByAnyProviderGuid(
         conn: Connection,
+        isPostgres: Boolean,
+        hasGuidsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
         updateDisplayTitle: Boolean,
         nowMs: Long,
     ) {
-        val guidSpecs = unresolved.filter { it.providerGuid != null }
+        val guidSpecs = unresolved.filter { it.allGuids.isNotEmpty() }
         if (guidSpecs.isEmpty()) return
-        val foundByGuid = fetchEntityIdsByTypeAndGuid(conn, guidSpecs)
-        val updates = ArrayList<Pair<Long, MediaEntitySpec>>()
+        val foundByGuid = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, guidSpecs)
+        if (foundByGuid.isEmpty()) return
+
+        val uf = EntityUnionFind()
+        val matched = ArrayList<Pair<MediaEntitySpec, Long>>()
         for (spec in guidSpecs) {
-            val guid = spec.providerGuid ?: continue
-            val id = foundByGuid[spec.mediaType to guid] ?: continue
+            val matchedIds =
+                spec.allGuids
+                    .mapNotNullTo(LinkedHashSet(spec.allGuids.size)) { foundByGuid[spec.mediaType to it] }
+            if (matchedIds.isEmpty()) continue
+            val canonical = matchedIds.reduce { acc, next -> uf.union(acc, next) }
+            matched += spec to canonical
+        }
+        if (matched.isEmpty()) return
+
+        val mergeMap = uf.toMergeMap()
+        if (mergeMap.isNotEmpty()) {
+            mergeDuplicateEntities(conn, isPostgres, hasGuidsTable, mergeMap, nowMs)
+        }
+
+        val updates = ArrayList<Pair<Long, MediaEntitySpec>>(matched.size)
+        for ((spec, rawId) in matched) {
+            val id = uf.find(rawId)
             resolved[spec] = id
             unresolved.remove(spec)
             updates += id to spec
+            for (g in spec.allGuids) {
+                guidsToPersist += Triple(spec.mediaType, g, id)
+            }
         }
         enrichExistingEntities(
             conn = conn,
@@ -443,63 +518,211 @@ object MediaGraphStore {
         )
     }
 
+    @Suppress("LongParameterList")
     private fun resolveByFallbackCanonicalKey(
         conn: Connection,
+        hasGuidsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
+        claimedPrimaryGuids: MutableSet<Pair<String, String>>,
         nowMs: Long,
     ) {
         val foundByFb = fetchEntityInfoByCanonicalKeys(conn, unresolved.map { it.fallbackCanonicalKey })
+        if (foundByFb.isEmpty()) return
+        val existingGuidsByEntity =
+            fetchEntityGuidsByEntityIds(conn, hasGuidsTable, foundByFb.values.map { it.first }).toMutableMap()
         val enrichments = ArrayList<Pair<Long, MediaEntitySpec>>()
         val assignedGuidToId = HashMap<Pair<String, String>, Long>()
         val iter = unresolved.iterator()
         while (iter.hasNext()) {
             val spec = iter.next()
-            val guidKey = spec.providerGuid?.let { spec.mediaType to it }
-            val alreadyAssigned = guidKey?.let { assignedGuidToId[it] }
+            val alreadyAssigned =
+                spec.allGuids.firstNotNullOfOrNull { g -> assignedGuidToId[spec.mediaType to g] }
             if (alreadyAssigned != null) {
                 resolved[spec] = alreadyAssigned
                 iter.remove()
+                for (g in spec.allGuids) {
+                    assignedGuidToId[spec.mediaType to g] = alreadyAssigned
+                    guidsToPersist += Triple(spec.mediaType, g, alreadyAssigned)
+                }
                 continue
             }
             val existing = foundByFb[spec.fallbackCanonicalKey] ?: continue
-            val existingGuid = existing.second
-            if (spec.providerGuid == null || existingGuid == null || existingGuid == spec.providerGuid) {
-                resolved[spec] = existing.first
+            val entityId = existing.first
+            val knownGuids = existingGuidsByEntity.getOrPut(entityId) { LinkedHashSet() }
+            existing.second?.let { MediaProviderGuid.normalize(it)?.let { norm -> knownGuids += norm } }
+            if (!guidsConflict(knownGuids, spec.allGuids)) {
+                resolved[spec] = entityId
                 iter.remove()
-                if (guidKey != null) assignedGuidToId[guidKey] = existing.first
-                enrichments += existing.first to spec
+                knownGuids.addAll(spec.allGuids)
+                for (g in spec.allGuids) {
+                    assignedGuidToId[spec.mediaType to g] = entityId
+                    guidsToPersist += Triple(spec.mediaType, g, entityId)
+                }
+                val primaryToSet =
+                    if (
+                        existing.second == null &&
+                        spec.primaryGuid != null &&
+                        claimedPrimaryGuids.add(spec.mediaType to spec.primaryGuid)
+                    ) {
+                        spec.primaryGuid
+                    } else {
+                        null
+                    }
+                enrichments += entityId to spec.copy(providerGuid = primaryToSet)
             }
         }
         enrichExistingEntities(conn, enrichments, setProviderGuid = true, nowMs = nowMs)
     }
 
-    private fun resolveGuidlessByNormalizedTuple(
+    @Suppress("LongParameterList")
+    private fun resolveByNormalizedTuple(
         conn: Connection,
+        hasGuidsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
+        claimedPrimaryGuids: MutableSet<Pair<String, String>>,
         nowMs: Long,
     ) {
-        val guidlessUnresolved = unresolved.filter { it.providerGuid == null }
-        if (guidlessUnresolved.isEmpty()) return
-        val byTuple = fetchUniqueEntityIdsByNormalizedTuple(conn, guidlessUnresolved)
+        val candidates = fetchNormalizedTupleCandidates(conn, unresolved.toList())
+        if (candidates.allEntityIds.isEmpty()) return
+        val knownGuidsByEntity =
+            fetchEntityGuidsByEntityIds(conn, hasGuidsTable, candidates.allEntityIds).toMutableMap()
         val enrichments = ArrayList<Pair<Long, MediaEntitySpec>>()
-        for (spec in guidlessUnresolved) {
-            val id = byTuple[spec.fallbackCanonicalKey] ?: continue
-            resolved[spec] = id
-            unresolved.remove(spec)
-            enrichments += id to spec
+        val iter = unresolved.iterator()
+        while (iter.hasNext()) {
+            val spec = iter.next()
+            val candidateIds = LinkedHashSet<Long>()
+            candidates.byFallbackKey[spec.fallbackCanonicalKey]?.let { candidateIds.addAll(it) }
+            if (spec.mediaType == "episode" && spec.parentEntityId != null) {
+                candidates.byEpisodeParent[spec.parentEntityId to spec.normTitle]?.let { candidateIds.addAll(it) }
+            }
+            if (candidateIds.isEmpty()) continue
+
+            val nonConflicting =
+                candidateIds.filter { cid ->
+                    val known = knownGuidsByEntity[cid].orEmpty()
+                    !guidsConflict(known, spec.allGuids)
+                }
+            if (nonConflicting.size != 1) continue
+
+            val matchedId = nonConflicting[0]
+            resolved[spec] = matchedId
+            iter.remove()
+            val known = knownGuidsByEntity.getOrPut(matchedId) { LinkedHashSet() }
+            known.addAll(spec.allGuids)
+            for (g in spec.allGuids) {
+                guidsToPersist += Triple(spec.mediaType, g, matchedId)
+            }
+            val hadPrimary = candidates.hasPrimaryGuid[matchedId] == true
+            val primaryToSet =
+                if (
+                    !hadPrimary &&
+                    spec.primaryGuid != null &&
+                    claimedPrimaryGuids.add(spec.mediaType to spec.primaryGuid)
+                ) {
+                    spec.primaryGuid
+                } else {
+                    null
+                }
+            enrichments += matchedId to spec.copy(providerGuid = primaryToSet)
         }
-        enrichExistingEntities(conn, enrichments, setProviderGuid = false, nowMs = nowMs)
+        enrichExistingEntities(conn, enrichments, setProviderGuid = true, nowMs = nowMs)
     }
 
-    private fun insertAndFetchRemainingEntities(
+    private class PendingEntityCluster(
+        val specs: MutableList<MediaEntitySpec>,
+        val guids: MutableSet<String>,
+    ) {
+        fun buildRepresentative(): MediaEntitySpec {
+            val primary = MediaProviderGuid.selectPrimary(guids)
+            val best =
+                if (primary != null) {
+                    specs.firstOrNull { primary in it.allGuids } ?: specs.first()
+                } else {
+                    specs.first()
+                }
+            val thumb = best.thumbPath ?: specs.firstNotNullOfOrNull { it.thumbPath }
+            val parentId = best.parentEntityId ?: specs.firstNotNullOfOrNull { it.parentEntityId }
+            val year = best.year ?: specs.firstNotNullOfOrNull { it.year }
+            return best.copy(
+                providerGuid = primary,
+                externalGuids = guids.toList(),
+                parentEntityId = parentId,
+                thumbPath = thumb,
+                year = year,
+            )
+        }
+    }
+
+    private fun collapseBatchSpecs(toInsert: List<MediaEntitySpec>): List<PendingEntityCluster> {
+        val clusters = ArrayList<PendingEntityCluster>(toInsert.size)
+        val byGuid = HashMap<Pair<String, String>, PendingEntityCluster>()
+        val byFbKey = HashMap<String, MutableList<PendingEntityCluster>>()
+        val byEpParent = HashMap<Pair<Long, String>, MutableList<PendingEntityCluster>>()
+
+        for (spec in toInsert) {
+            val target = findTargetCluster(spec, byGuid, byFbKey, byEpParent)
+            val cluster =
+                if (target != null) {
+                    target.specs += spec
+                    target.guids.addAll(spec.allGuids)
+                    target
+                } else {
+                    PendingEntityCluster(mutableListOf(spec), LinkedHashSet(spec.allGuids)).also { clusters += it }
+                }
+            registerCluster(spec, cluster, byGuid, byFbKey, byEpParent)
+        }
+        return clusters
+    }
+
+    private fun findTargetCluster(
+        spec: MediaEntitySpec,
+        byGuid: Map<Pair<String, String>, PendingEntityCluster>,
+        byFbKey: Map<String, List<PendingEntityCluster>>,
+        byEpParent: Map<Pair<Long, String>, List<PendingEntityCluster>>,
+    ): PendingEntityCluster? {
+        val guidMatch = spec.allGuids.firstNotNullOfOrNull { byGuid[spec.mediaType to it] }
+        if (guidMatch != null) return guidMatch
+        val candidates = LinkedHashSet<PendingEntityCluster>()
+        byFbKey[spec.fallbackCanonicalKey]?.let { candidates.addAll(it) }
+        if (spec.mediaType == "episode" && spec.parentEntityId != null) {
+            byEpParent[spec.parentEntityId to spec.normTitle]?.let { candidates.addAll(it) }
+        }
+        return candidates.firstOrNull { !guidsConflict(it.guids, spec.allGuids) }
+    }
+
+    private fun registerCluster(
+        spec: MediaEntitySpec,
+        cluster: PendingEntityCluster,
+        byGuid: MutableMap<Pair<String, String>, PendingEntityCluster>,
+        byFbKey: MutableMap<String, MutableList<PendingEntityCluster>>,
+        byEpParent: MutableMap<Pair<Long, String>, MutableList<PendingEntityCluster>>,
+    ) {
+        for (g in spec.allGuids) byGuid[spec.mediaType to g] = cluster
+        val fbList = byFbKey.getOrPut(spec.fallbackCanonicalKey) { ArrayList(1) }
+        if (cluster !in fbList) fbList += cluster
+        if (spec.mediaType == "episode" && spec.parentEntityId != null) {
+            val epList = byEpParent.getOrPut(spec.parentEntityId to spec.normTitle) { ArrayList(1) }
+            if (cluster !in epList) epList += cluster
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private fun collapseAndInsertRemainingEntities(
         conn: Connection,
         isPostgres: Boolean,
+        hasGuidsTable: Boolean,
         toInsert: List<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
         nowMs: Long,
     ) {
+        val clusters = collapseBatchSpecs(toInsert)
+        val reps = clusters.map { it.buildRepresentative() }
+
         val insertSql =
             if (isPostgres) {
                 "INSERT INTO media_entities " +
@@ -513,39 +736,54 @@ object MediaGraphStore {
                     "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?)"
             }
         conn.prepareStatement(insertSql).use { stmt ->
-            for (spec in toInsert) {
-                stmt.setString(1, spec.mediaType)
-                stmt.setNullableString(2, spec.providerGuid)
-                stmt.setString(3, spec.preferredCanonicalKey)
-                stmt.setString(4, spec.title)
-                stmt.setString(5, spec.normTitle)
-                stmt.setNullableString(6, spec.parentTitle)
-                stmt.setNullableString(7, spec.normParentTitle)
-                stmt.setNullableInt(8, spec.year)
-                stmt.setNullableLong(9, spec.parentEntityId)
-                stmt.setNullableString(10, spec.thumbPath)
+            for (rep in reps) {
+                stmt.setString(1, rep.mediaType)
+                stmt.setNullableString(2, rep.primaryGuid)
+                stmt.setString(3, rep.preferredCanonicalKey)
+                stmt.setString(4, rep.title)
+                stmt.setString(5, rep.normTitle)
+                stmt.setNullableString(6, rep.parentTitle)
+                stmt.setNullableString(7, rep.normParentTitle)
+                stmt.setNullableInt(8, rep.year)
+                stmt.setNullableLong(9, rep.parentEntityId)
+                stmt.setNullableString(10, rep.thumbPath)
                 stmt.setLong(11, nowMs)
                 stmt.addBatch()
             }
             stmt.executeBatch()
         }
 
-        val fetchedByKey = fetchEntityInfoByCanonicalKeys(conn, toInsert.map { it.preferredCanonicalKey })
-        val stillMissingGuid = ArrayList<MediaEntitySpec>()
-        for (spec in toInsert) {
-            val found = fetchedByKey[spec.preferredCanonicalKey]
+        val fetchedByKey = fetchEntityInfoByCanonicalKeys(conn, reps.map { it.preferredCanonicalKey })
+        val stillMissing = ArrayList<Pair<PendingEntityCluster, MediaEntitySpec>>()
+        for ((cluster, rep) in clusters.zip(reps)) {
+            val found = fetchedByKey[rep.preferredCanonicalKey]
             if (found != null) {
-                resolved[spec] = found.first
-            } else if (spec.providerGuid != null) {
-                stillMissingGuid += spec
+                assignClusterResolution(cluster, rep, found.first, resolved, guidsToPersist)
+            } else if (rep.allGuids.isNotEmpty()) {
+                stillMissing += cluster to rep
             }
         }
-        if (stillMissingGuid.isNotEmpty()) {
-            val foundByGuid = fetchEntityIdsByTypeAndGuid(conn, stillMissingGuid)
-            for (spec in stillMissingGuid) {
-                val guid = spec.providerGuid ?: continue
-                foundByGuid[spec.mediaType to guid]?.let { resolved[spec] = it }
+        if (stillMissing.isNotEmpty()) {
+            val foundByGuid = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, stillMissing.map { it.second })
+            for ((cluster, rep) in stillMissing) {
+                val id = rep.allGuids.firstNotNullOfOrNull { foundByGuid[rep.mediaType to it] } ?: continue
+                assignClusterResolution(cluster, rep, id, resolved, guidsToPersist)
             }
+        }
+    }
+
+    private fun assignClusterResolution(
+        cluster: PendingEntityCluster,
+        rep: MediaEntitySpec,
+        entityId: Long,
+        resolved: MutableMap<MediaEntitySpec, Long>,
+        guidsToPersist: MutableList<Triple<String, String, Long>>,
+    ) {
+        for (spec in cluster.specs) {
+            resolved[spec] = entityId
+        }
+        for (g in rep.allGuids) {
+            guidsToPersist += Triple(rep.mediaType, g, entityId)
         }
     }
 
@@ -558,12 +796,14 @@ object MediaGraphStore {
         val normTitle = foldTitleForGraph(rawTitle)
         if (normTitle.isEmpty()) return null
         val guid = MediaProviderGuid.normalize(item.providerGuid)
+        val extGuids = MediaProviderGuid.normalizeAll(item.externalGuids)
         val thumb = item.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
         return when (type) {
             "movie" ->
                 MediaEntitySpec(
                     mediaType = "movie",
                     providerGuid = guid,
+                    externalGuids = extGuids,
                     title = rawTitle,
                     normTitle = normTitle,
                     year = item.year?.takeIf { it > 0 },
@@ -573,6 +813,7 @@ object MediaGraphStore {
                 MediaEntitySpec(
                     mediaType = "show",
                     providerGuid = guid,
+                    externalGuids = extGuids,
                     title = rawTitle,
                     normTitle = normTitle,
                     thumbPath = thumb,
@@ -582,6 +823,7 @@ object MediaGraphStore {
                 MediaEntitySpec(
                     mediaType = "episode",
                     providerGuid = guid,
+                    externalGuids = extGuids,
                     title = rawTitle,
                     normTitle = normTitle,
                     parentTitle = gpTitle,
@@ -595,6 +837,7 @@ object MediaGraphStore {
                 MediaEntitySpec(
                     mediaType = "track",
                     providerGuid = guid,
+                    externalGuids = extGuids,
                     title = rawTitle,
                     normTitle = normTitle,
                     parentTitle = artist,
@@ -607,6 +850,7 @@ object MediaGraphStore {
                 MediaEntitySpec(
                     mediaType = type,
                     providerGuid = guid,
+                    externalGuids = extGuids,
                     title = rawTitle,
                     normTitle = normTitle,
                     parentTitle = item.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() },
@@ -679,18 +923,20 @@ object MediaGraphStore {
         }
     }
 
-    private fun fetchEntityIdsByTypeAndGuid(
+    private fun fetchEntityIdsByTypeAndAllGuids(
         conn: Connection,
+        hasGuidsTable: Boolean,
         specs: List<MediaEntitySpec>,
     ): Map<Pair<String, String>, Long> {
-        val result = HashMap<Pair<String, String>, Long>(specs.size)
-        val byType =
-            specs
-                .mapNotNull { spec -> spec.providerGuid?.let { spec.mediaType to it } }
-                .groupBy({ it.first }, { it.second })
+        val result = HashMap<Pair<String, String>, Long>(specs.size * 2)
+        val byType = HashMap<String, MutableSet<String>>()
+        for (spec in specs) {
+            if (spec.allGuids.isEmpty()) continue
+            byType.getOrPut(spec.mediaType) { LinkedHashSet() }.addAll(spec.allGuids)
+        }
         for ((type, guids) in byType) {
-            for (chunk in guids.distinct().chunked(GRAPH_CHUNK_SIZE)) {
-                fetchEntityIdsByTypeAndGuidChunk(conn, type, chunk, result)
+            for (chunk in guids.chunked(GRAPH_CHUNK_SIZE)) {
+                fetchEntityIdsByTypeAndGuidChunk(conn, hasGuidsTable, type, chunk, result)
             }
         }
         return result
@@ -698,11 +944,26 @@ object MediaGraphStore {
 
     private fun fetchEntityIdsByTypeAndGuidChunk(
         conn: Connection,
+        hasGuidsTable: Boolean,
         type: String,
         chunk: List<String>,
         result: MutableMap<Pair<String, String>, Long>,
     ) {
         val placeholders = chunk.joinToString(",") { "?" }
+        if (hasGuidsTable) {
+            val guidSql =
+                "SELECT provider_guid, entity_id FROM media_entity_guids " +
+                    "WHERE media_type = ? AND provider_guid IN ($placeholders)"
+            conn.prepareStatement(guidSql).use { stmt ->
+                stmt.setString(1, type)
+                chunk.forEachIndexed { idx, g -> stmt.setString(idx + 2, g) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        result[type to rs.getString(1)] = rs.getLong(2)
+                    }
+                }
+            }
+        }
         val sql =
             "SELECT provider_guid, id FROM media_entities " +
                 "WHERE media_type = ? AND provider_guid IN ($placeholders)"
@@ -711,7 +972,7 @@ object MediaGraphStore {
             chunk.forEachIndexed { idx, g -> stmt.setString(idx + 2, g) }
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
-                    result[type to rs.getString(1)] = rs.getLong(2)
+                    result.putIfAbsent(type to rs.getString(1), rs.getLong(2))
                 }
             }
         }
@@ -737,36 +998,44 @@ object MediaGraphStore {
         return result
     }
 
-    private fun fetchUniqueEntityIdsByNormalizedTuple(
+    private class NormalizedTupleCandidates(
+        val byFallbackKey: Map<String, List<Long>>,
+        val byEpisodeParent: Map<Pair<Long, String>, List<Long>>,
+        val hasPrimaryGuid: Map<Long, Boolean>,
+        val allEntityIds: Set<Long>,
+    )
+
+    private fun fetchNormalizedTupleCandidates(
         conn: Connection,
         specs: List<MediaEntitySpec>,
-    ): Map<String, Long> {
-        val matchesByFbKey = HashMap<String, MutableList<Long>>()
+    ): NormalizedTupleCandidates {
+        val byFbKey = HashMap<String, MutableList<Long>>()
+        val byEpParent = HashMap<Pair<Long, String>, MutableList<Long>>()
+        val hasPrimaryGuid = HashMap<Long, Boolean>()
+        val allEntityIds = LinkedHashSet<Long>()
         val byType = specs.groupBy { it.mediaType }
         for ((type, group) in byType) {
             val normTitles = group.mapTo(LinkedHashSet()) { it.normTitle }
             for (chunk in normTitles.chunked(GRAPH_CHUNK_SIZE)) {
-                fetchNormalizedTupleChunk(conn, type, chunk, matchesByFbKey)
+                fetchNormalizedTupleChunk(conn, type, chunk, byFbKey, byEpParent, hasPrimaryGuid, allEntityIds)
             }
         }
-        val unique = HashMap<String, Long>(matchesByFbKey.size)
-        for ((fbKey, ids) in matchesByFbKey) {
-            if (ids.size == 1) {
-                unique[fbKey] = ids[0]
-            }
-        }
-        return unique
+        return NormalizedTupleCandidates(byFbKey, byEpParent, hasPrimaryGuid, allEntityIds)
     }
 
+    @Suppress("LongParameterList")
     private fun fetchNormalizedTupleChunk(
         conn: Connection,
         type: String,
         chunk: List<String>,
-        matchesByFbKey: MutableMap<String, MutableList<Long>>,
+        byFbKey: MutableMap<String, MutableList<Long>>,
+        byEpParent: MutableMap<Pair<Long, String>, MutableList<Long>>,
+        hasPrimaryGuid: MutableMap<Long, Boolean>,
+        allEntityIds: MutableSet<Long>,
     ) {
         val placeholders = chunk.joinToString(",") { "?" }
         val sql =
-            "SELECT id, norm_title, norm_parent_title, year FROM media_entities " +
+            "SELECT id, norm_title, norm_parent_title, year, parent_entity_id, provider_guid FROM media_entities " +
                 "WHERE media_type = ? AND norm_title IN ($placeholders)"
         conn.prepareStatement(sql).use { stmt ->
             stmt.setString(1, type)
@@ -777,8 +1046,15 @@ object MediaGraphStore {
                     val nt = rs.getString(2)
                     val npt = rs.getString(3)
                     val yr = (rs.getObject(4) as? Number)?.toInt()
+                    val parentId = (rs.getObject(5) as? Number)?.toLong()
+                    val primaryGuid = rs.getString(6)
                     val fbKey = buildFallbackCanonicalKey(type, nt, npt, yr)
-                    matchesByFbKey.getOrPut(fbKey) { ArrayList(2) } += id
+                    byFbKey.getOrPut(fbKey) { ArrayList(2) } += id
+                    if (type == "episode" && parentId != null) {
+                        byEpParent.getOrPut(parentId to nt) { ArrayList(2) } += id
+                    }
+                    hasPrimaryGuid[id] = !primaryGuid.isNullOrBlank()
+                    allEntityIds += id
                 }
             }
         }

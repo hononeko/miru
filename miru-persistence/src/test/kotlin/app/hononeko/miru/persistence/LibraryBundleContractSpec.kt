@@ -410,4 +410,415 @@ internal fun libraryBundleContractSpec(handleProvider: () -> DatabaseHandle): Te
 
             listOf(srvPlex, srvJf, srvSilo).forEach { servers.delete(it).shouldBeRight() }
         }
+
+        test("deduplicates 3-server TV shows and movies across secondary GUIDs, cross-scheme GUIDs, guidless items, and live merges") {
+            val db = handleProvider()
+            val servers = ExposedMediaServerRepository(db)
+            val users = ExposedUserRepository(db)
+            val library = ExposedLibraryRepository(db)
+            val history = ExposedPlaybackHistoryRepository(db)
+
+            val srvPlex = "srv-bun-mg-plex"
+            val srvJf = "srv-bun-mg-jf"
+            val srvSilo = "srv-bun-mg-silo"
+            listOf(
+                Triple(srvPlex, "bmg-plex", "PLEX"),
+                Triple(srvJf, "bmg-jf", "JELLYFIN"),
+                Triple(srvSilo, "bmg-silo", "SILO"),
+            ).forEach { (id, slug, type) ->
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = id,
+                            slug = slug,
+                            name = slug,
+                            serverType = type,
+                            machineId = "mach-$slug",
+                            baseUrl = "http://$slug.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                users
+                    .upsert(
+                        UserRecord(
+                            id = "u-$slug",
+                            serverId = id,
+                            externalUserId = "ext-$slug",
+                            username = "alice",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                library
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = id,
+                            sectionKey = "sec-tv",
+                            title = "TV Shows",
+                            sectionType = "show",
+                            itemCount = 2,
+                            childCount = 2,
+                            leafCount = 2,
+                            totalSizeBytes = 10_000_000_000L,
+                            lastSyncedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                        ),
+                    ).shouldBeRight()
+                library
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = id,
+                            sectionKey = "sec-mov",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 3,
+                            leafCount = 3,
+                            totalSizeBytes = 30_000_000_000L,
+                            lastSyncedAtMs = 5_000L,
+                            updatedAtMs = 5_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+
+            // 1. TV Episodes synced server-by-server (realistic sync order):
+            //    - Plex has [tmdb://62085, tvdb://349232, imdb://tt0959621] (primary: tmdb)
+            //    - Jellyfin has [tvdb://349232, imdb://tt0959621] (NO tmdb -> primary: tvdb)
+            //    - Silo has NO episode GUIDs (providerGuid = null)
+            //    Also test show title variant ("The Office (US)" vs "The Office") sharing grandparentProviderGuid = tmdb://2316
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-bb-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "p-show-bb",
+                            grandparentProviderGuid = "tmdb://1396",
+                            durationMs = 3_400_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://62085",
+                            externalGuids = listOf("tmdb://62085", "tvdb://349232", "imdb://tt0959621"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-off-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Diversity Day",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "The Office (US)",
+                            grandparentRatingKey = "p-show-off",
+                            grandparentProviderGuid = "tmdb://2316",
+                            durationMs = 1_320_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 4_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 10_500L,
+                            updatedAtMs = 10_500L,
+                            providerGuid = "tmdb://170335",
+                            externalGuids = listOf("tmdb://170335"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-bb-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "j-show-bb",
+                            grandparentProviderGuid = "tvdb://81189",
+                            durationMs = 3_400_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 11_000L,
+                            updatedAtMs = 11_000L,
+                            providerGuid = "tvdb://349232",
+                            externalGuids = listOf("tvdb://349232", "imdb://tt0959621"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-off-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Diversity Day",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "The Office",
+                            grandparentRatingKey = "j-show-off",
+                            grandparentProviderGuid = "tmdb://2316",
+                            durationMs = 1_320_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 4_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 11_500L,
+                            updatedAtMs = 11_500L,
+                            providerGuid = "tvdb://110414",
+                            externalGuids = listOf("tvdb://110414"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-bb-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "s-show-bb",
+                            durationMs = 3_400_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 12_000L,
+                            updatedAtMs = 12_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-off-1",
+                            sectionKey = "sec-tv",
+                            mediaType = "episode",
+                            title = "Diversity Day",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "The Office",
+                            grandparentRatingKey = "s-show-off",
+                            grandparentProviderGuid = "tmdb://2316",
+                            durationMs = 1_320_000L,
+                            tech = MediaItemTechRecord(fileSizeBytes = 4_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 12_500L,
+                            updatedAtMs = 12_500L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val tvMembers = setOf(srvPlex to "sec-tv", srvJf to "sec-tv", srvSilo to "sec-tv")
+            val tvCatalog =
+                library.summarizeBundledCatalog(listOf(Triple("b-tv", "show", tvMembers))).shouldBeRight()["b-tv"]!!
+            // 2 shows, 2 seasons, 2 episodes, 10 GB total (NOT 20 GB or 30 GB!)
+            tvCatalog.itemCount shouldBe 2
+            tvCatalog.childCount shouldBe 2
+            tvCatalog.leafCount shouldBe 2
+            tvCatalog.totalSizeBytes shouldBe 10_000_000_000L
+
+            // Overlap suggestions detect 100% overlap across all 3 TV server pairs
+            val tvOverlap =
+                library
+                    .findBundleOverlapPairs(
+                        listOf(
+                            Triple(srvPlex, "sec-tv", "show"),
+                            Triple(srvJf, "sec-tv", "show"),
+                            Triple(srvSilo, "sec-tv", "show"),
+                        ),
+                    ).shouldBeRight()
+            tvOverlap shouldHaveSize 3
+            tvOverlap.forEach { it.sharedEntityCount shouldBe 2 }
+
+            // 2. Movies covering:
+            //    (a) Disjoint schemes ("Interstellar" 2014: Plex tmdb://157336,
+            //        Jellyfin imdb://tt0816692, Silo guidless) -> 1 entity (15 GB)
+            //    (b) Same-scheme conflict ("Crash" 2004: tmdb://1640 vs tmdb://884)
+            //        -> MUST stay 2 separate entities (5 GB + 4 GB = 9 GB)
+            //    (c) Live self-healing merge ("Spirited Away" / "Sen to Chihiro"
+            //        initially disjoint title & scheme -> bridged by 3rd server) -> 1 entity (8 GB)
+            //    (d) Within-batch collapse (single upsert with GUID-bearing + guidless "Arrival" 2016) -> 1 entity (6 GB)
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-interstellar",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Interstellar",
+                            year = 2014,
+                            tech = MediaItemTechRecord(fileSizeBytes = 15_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://157336",
+                            externalGuids = listOf("tmdb://157336"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-crash-1",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Crash",
+                            year = 2004,
+                            tech = MediaItemTechRecord(fileSizeBytes = 5_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://1640",
+                            externalGuids = listOf("tmdb://1640"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-spirited",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Spirited Away",
+                            year = 2001,
+                            tech = MediaItemTechRecord(fileSizeBytes = 8_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://129",
+                            externalGuids = listOf("tmdb://129"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-interstellar",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Interstellar",
+                            year = 2014,
+                            tech = MediaItemTechRecord(fileSizeBytes = 15_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 11_000L,
+                            updatedAtMs = 11_000L,
+                            providerGuid = "imdb://tt0816692",
+                            externalGuids = listOf("imdb://tt0816692"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-crash-2",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Crash",
+                            year = 2004,
+                            tech = MediaItemTechRecord(fileSizeBytes = 4_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 11_000L,
+                            updatedAtMs = 11_000L,
+                            providerGuid = "tmdb://884",
+                            externalGuids = listOf("tmdb://884"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvJf,
+                            ratingKey = "j-spirited",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Sen to Chihiro no Kamikakushi",
+                            year = 2001,
+                            tech = MediaItemTechRecord(fileSizeBytes = 8_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 11_000L,
+                            updatedAtMs = 11_000L,
+                            providerGuid = "imdb://tt0245429",
+                            externalGuids = listOf("imdb://tt0245429"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Record a play on Jellyfin's Spirited Away before the bridging 3rd server triggers a live merge
+            history
+                .insert(
+                    PlaybackHistoryRecord(
+                        id = "h-bmg-jf-spirited",
+                        serverId = srvJf,
+                        userId = "u-bmg-jf",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "j-spirited",
+                                mediaType = "movie",
+                                title = "Sen to Chihiro no Kamikakushi",
+                                year = 2001,
+                                librarySectionKey = "sec-mov",
+                                durationMs = 7_500_000L,
+                                providerGuid = "imdb://tt0245429",
+                            ),
+                        viewOffsetMs = 3_600_000L,
+                        watchedDurationSec = 3_600,
+                        completionPercent = 48.0,
+                        isWatched = false,
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Web"),
+                        startedAtMs = 90_000L,
+                        stoppedAtMs = 93_600L,
+                    ),
+                ).shouldBeRight()
+
+            // Silo syncs: guidless Interstellar, bridging Spirited Away ([tmdb://129, imdb://tt0245429]),
+            // plus within-batch GUID + guidless Arrival in the same call.
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-interstellar",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Interstellar",
+                            year = 2014,
+                            tech = MediaItemTechRecord(fileSizeBytes = 15_000_000_000L, videoResolution = "4k"),
+                            addedAtMs = 12_000L,
+                            updatedAtMs = 12_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-spirited",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Spirited Away",
+                            year = 2001,
+                            tech = MediaItemTechRecord(fileSizeBytes = 8_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 12_000L,
+                            updatedAtMs = 12_000L,
+                            providerGuid = "tmdb://129",
+                            externalGuids = listOf("tmdb://129", "imdb://tt0245429"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvPlex,
+                            ratingKey = "p-arrival",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 13_000L,
+                            updatedAtMs = 13_000L,
+                            providerGuid = "tmdb://329865",
+                            externalGuids = listOf("tmdb://329865"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvSilo,
+                            ratingKey = "s-arrival",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6_000_000_000L, videoResolution = "1080"),
+                            addedAtMs = 13_500L,
+                            updatedAtMs = 13_500L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val movMembers = setOf(srvPlex to "sec-mov", srvJf to "sec-mov", srvSilo to "sec-mov")
+            val movCatalog =
+                library.summarizeBundledCatalog(listOf(Triple("b-mov", "movie", movMembers))).shouldBeRight()["b-mov"]!!
+            // 5 distinct movies: Interstellar (15 GB) + Crash #1 (5 GB) + Crash #2 (4 GB) + Spirited Away (8 GB) + Arrival (6 GB) = 38 GB
+            movCatalog.itemCount shouldBe 5
+            movCatalog.leafCount shouldBe 5
+            movCatalog.totalSizeBytes shouldBe 38_000_000_000L
+
+            // Storage ROI sees Spirited Away active (8 GB) with 1 play after the live merge
+            val movRoi = library.summarizeBundleStorageRoi(movMembers, fromMs = 50_000L).shouldBeRight()
+            movRoi.buckets.sumOf { it.totalSizeBytes } shouldBe 38_000_000_000L
+            movRoi.buckets.sumOf { it.activeSizeBytes } shouldBe 8_000_000_000L
+            movRoi.buckets.sumOf { it.playCount } shouldBe 1L
+
+            listOf(srvPlex, srvJf, srvSilo).forEach { servers.delete(it).shouldBeRight() }
+        }
     }

@@ -1240,6 +1240,7 @@ private data class ShowEnrichedMetadata(
     val directors: List<String>,
     val cast: List<String>,
     val studio: String?,
+    val providerGuid: String? = null,
 )
 
 private fun LibraryItemInfo.hasEnrichedFields(): Boolean =
@@ -1252,6 +1253,7 @@ private fun LibraryItemInfo.mergeShowMetadata(showMeta: ShowEnrichedMetadata?): 
         directors = directors.ifEmpty { showMeta.directors },
         cast = cast.ifEmpty { showMeta.cast },
         studio = studio?.trim()?.takeIf { it.isNotEmpty() } ?: showMeta.studio,
+        grandparentProviderGuid = grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() } ?: showMeta.providerGuid,
     )
 }
 
@@ -1323,13 +1325,15 @@ private suspend fun fetchSectionShowMetadata(
         if (items.isEmpty()) break
         for (item in items) {
             val key = item.ratingKey.trim()
-            if (key.isEmpty() || !item.hasEnrichedFields()) continue
+            val showGuid = item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
+            if (key.isEmpty() || (!item.hasEnrichedFields() && showGuid == null)) continue
             result[key] =
                 ShowEnrichedMetadata(
                     genres = item.genres,
                     directors = item.directors,
                     cast = item.cast,
                     studio = item.studio?.trim()?.takeIf { it.isNotEmpty() },
+                    providerGuid = showGuid,
                 )
         }
         val nextStart = start + items.size

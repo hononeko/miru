@@ -1,2 +1,5 @@
 # Artifact Hub repository metadata (pushed to oci://ghcr.io/hononeko/charts/miru:artifacthub.io).
 repositoryID: 65a74f7f-e624-4834-ac0b-5d254f31de44
+ignore:
+  - name: miru
+    version: -rc\.[0-9]+$

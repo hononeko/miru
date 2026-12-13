@@ -60,6 +60,7 @@
 	import Modal from '$components/ui/Modal.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
@@ -1265,10 +1266,7 @@
 								{activeServerCount}/{maxServers} active
 							</Tag>
 						{:else if adminServersLoading}
-							<span
-								aria-hidden="true"
-								class="inline-block h-5 w-20 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"
-							></span>
+							<Skeleton inline rounded="md" class="h-5 w-20" />
 						{/if}
 					</div>
 					<Button
@@ -1619,17 +1617,17 @@
 								>
 									<div class="min-w-0 flex-1 space-y-2">
 										<div class="flex flex-wrap items-center gap-1.5">
-											<div class={cn('h-4 animate-pulse rounded bg-subtle motion-reduce:animate-none', nameWidthClass)}></div>
-											<div class={cn('h-5 animate-pulse rounded-md bg-elevated motion-reduce:animate-none', slugWidthClass)}></div>
-											<div class="h-5 w-14 animate-pulse rounded-md bg-elevated motion-reduce:animate-none"></div>
-											<div class="h-5 w-20 animate-pulse rounded-full bg-subtle/80 motion-reduce:animate-none"></div>
-											<div class="h-5 w-24 animate-pulse rounded-full bg-subtle/80 motion-reduce:animate-none"></div>
+											<Skeleton class={cn('h-4', nameWidthClass)} />
+											<Skeleton tone="muted" rounded="md" class={cn('h-5', slugWidthClass)} />
+											<Skeleton tone="muted" rounded="md" class="h-5 w-14" />
+											<Skeleton rounded="full" class="h-5 w-20 opacity-80" />
+											<Skeleton rounded="full" class="h-5 w-24 opacity-80" />
 										</div>
-										<div class={cn('h-3.5 max-w-full animate-pulse rounded bg-elevated/90 motion-reduce:animate-none', urlWidthClass)}></div>
+										<Skeleton tone="muted" class={cn('h-3.5 max-w-full', urlWidthClass)} />
 									</div>
 									<div class="flex shrink-0 items-center gap-1.5">
-										<div class="h-8 w-28 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
-										<div class="h-8 w-8 animate-pulse rounded-lg bg-elevated motion-reduce:animate-none"></div>
+										<Skeleton tone="muted" rounded="lg" class="h-8 w-28" />
+										<Skeleton tone="muted" rounded="lg" class="h-8 w-8" />
 									</div>
 								</div>
 							{/each}
@@ -1760,7 +1758,22 @@
 				{/if}
 
 				{#if loading && !hasLoaded}
-					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading API keys…</p>
+					<div role="status" aria-busy="true" class="divide-y divide-border">
+						<span class="sr-only">Loading API keys…</span>
+						{#each [0, 1, 2] as idx (idx)}
+							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+								<div class="flex min-w-0 flex-1 flex-col gap-2">
+									<div class="flex flex-wrap items-center gap-2">
+										<Skeleton class="h-4 w-32" />
+										<Skeleton rounded="full" class="h-5 w-16" />
+										<Skeleton tone="muted" rounded="md" class="h-5 w-20" />
+									</div>
+									<Skeleton tone="muted" class="h-3.5 w-52 max-w-full" />
+								</div>
+								<Skeleton tone="muted" rounded="lg" class="h-8 w-20 shrink-0" />
+							</div>
+						{/each}
+					</div>
 				{:else if apiKeys.length === 0}
 					<div class="p-4">
 						<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
@@ -2042,7 +2055,25 @@
 						{/each}
 					</div>
 				{:else if loading}
-					<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading guardrail rules…</p>
+					<div role="status" aria-busy="true" class="divide-y divide-border">
+						<span class="sr-only">Loading guardrail rules…</span>
+						{#each [0, 1, 2] as idx (idx)}
+							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+								<div class="flex min-w-0 flex-1 flex-col gap-2">
+									<div class="flex flex-wrap items-center gap-2">
+										<Skeleton class="h-4 w-40" />
+										<Skeleton rounded="full" class="h-5 w-16" />
+										<Skeleton tone="muted" rounded="md" class="h-5 w-20" />
+									</div>
+									<Skeleton tone="muted" class="h-3.5 w-64 max-w-full" />
+								</div>
+								<div class="flex items-center gap-2">
+									<Skeleton tone="muted" rounded="lg" class="h-8 w-16" />
+									<Skeleton tone="muted" rounded="lg" class="h-8 w-8" />
+								</div>
+							</div>
+						{/each}
+					</div>
 				{/if}
 			</section>
 

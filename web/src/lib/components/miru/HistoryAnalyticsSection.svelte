@@ -11,6 +11,7 @@
 		TranscodeCausesStatsResponse
 	} from '$api/types';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { resolveEffectiveTimeZone } from '$lib/wrappedHighlights';
@@ -241,38 +242,46 @@
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						Direct Play ({range})
 					</span>
-					<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
-						{overview?.decisionBreakdown
-							? overview.decisionBreakdown.total > 0
-								? formatStatPercent(overview.decisionBreakdown.directPlayPercent)
-								: '—'
-							: '—'}
-					</span>
-				</div>
-				{#if overview?.decisionBreakdown && overview.totalPlays > 0}
-					<div
-						data-testid="decision-breakdown-bar"
-						class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
-					>
-						{#each decisionSegments as segment (segment.key)}
-							<div
-								data-decision-segment={segment.key}
-								class={cn(
-									'h-full min-w-0.5 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									segment.colorClass
-								)}
-								style:width={statBarWidth(segment.percent)}
-							></div>
-						{/each}
-					</div>
-				{/if}
-				<p class="text-xs text-pretty text-fg-muted">
-					{#if decisionSummaryText !== null}
-						{decisionSummaryText}
+					{#if loadingStats && !overview}
+						<Skeleton inline class="h-6 w-16" />
 					{:else}
-						{loadingStats ? 'Loading…' : 'Unavailable'}
+						<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
+							{overview?.decisionBreakdown
+								? overview.decisionBreakdown.total > 0
+									? formatStatPercent(overview.decisionBreakdown.directPlayPercent)
+									: '—'
+								: '—'}
+						</span>
 					{/if}
-				</p>
+				</div>
+				{#if loadingStats && !overview}
+					<div role="status" aria-busy="true" class="flex flex-col gap-2">
+						<span class="sr-only">Loading…</span>
+						<Skeleton rounded="full" class="h-1.5 w-full" />
+						<Skeleton tone="muted" class="h-3.5 w-48 max-w-full" />
+					</div>
+				{:else}
+					{#if overview?.decisionBreakdown && overview.totalPlays > 0}
+						<div
+							data-testid="decision-breakdown-bar"
+							class="animate-panel-in flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
+						>
+							{#each decisionSegments as segment (segment.key)}
+								<div
+									data-decision-segment={segment.key}
+									class={cn(
+										'h-full min-w-0.5 rounded-full transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+										segment.colorClass
+									)}
+									style:width={statBarWidth(segment.percent)}
+								></div>
+							{/each}
+						</div>
+					{/if}
+					<p class="text-xs text-pretty text-fg-muted">
+						{decisionSummaryText !== null ? decisionSummaryText : 'Unavailable'}
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex flex-col justify-between gap-2 px-4 py-3">
@@ -280,19 +289,30 @@
 					<span class="font-heading text-xs font-semibold text-fg-secondary">
 						Watch Time ({range})
 					</span>
-					<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
-						{overview ? (overview.totalPlays > 0 ? formatDurationSec(overview.totalWatchDurationSec) : '—') : '—'}
-					</span>
-				</div>
-				<p class="text-xs text-pretty text-fg-muted">
-					{#if overview}
-						{overview.totalPlays > 0
-							? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
-							: 'No plays yet'}
+					{#if loadingStats && !overview}
+						<Skeleton inline class="h-6 w-20" />
 					{:else}
-						{loadingStats ? 'Loading…' : 'Unavailable'}
+						<span class="font-mono text-lg font-bold tracking-tight text-fg-primary tabular-nums sm:text-xl">
+							{overview ? (overview.totalPlays > 0 ? formatDurationSec(overview.totalWatchDurationSec) : '—') : '—'}
+						</span>
 					{/if}
-				</p>
+				</div>
+				{#if loadingStats && !overview}
+					<div role="status" aria-busy="true">
+						<span class="sr-only">Loading…</span>
+						<Skeleton tone="muted" class="h-3.5 w-40 max-w-full" />
+					</div>
+				{:else}
+					<p class="text-xs text-pretty text-fg-muted">
+						{#if overview}
+							{overview.totalPlays > 0
+								? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
+								: 'No plays yet'}
+						{:else}
+							Unavailable
+						{/if}
+					</p>
+				{/if}
 			</div>
 		</section>
 

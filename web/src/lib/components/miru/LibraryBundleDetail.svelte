@@ -24,6 +24,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -378,7 +379,10 @@
 						{roiQuery.error}
 					</div>
 				{:else if roiQuery.loading && !roi}
-					<div class="h-14 animate-pulse rounded-lg bg-subtle"></div>
+					<div role="status" aria-busy="true">
+						<span class="sr-only">Loading watch contribution…</span>
+						<Skeleton rounded="lg" class="h-14 w-full" />
+					</div>
 				{:else if roi}
 					{#if watchContributionSegments.length > 0}
 						<SegmentedBar segments={watchContributionSegments} />
@@ -529,9 +533,14 @@
 					{roiQuery.error}
 				</div>
 			{:else if roiQuery.loading && !roi}
-				<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+					<span class="sr-only">Loading storage ROI…</span>
 					{#each [0, 1, 2] as idx (idx)}
-						<div class="h-24 animate-pulse rounded-xl bg-subtle"></div>
+						<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
+							<Skeleton class="h-3.5 w-24" />
+							<Skeleton class="h-7 w-28" />
+							<Skeleton class="h-3.5 w-36" />
+						</div>
 					{/each}
 				</div>
 			{:else if roi}
@@ -616,7 +625,12 @@
 					{staleQuery.error}
 				</div>
 			{:else if staleQuery.loading && !staleReport}
-				<div class="h-24 animate-pulse rounded-lg bg-subtle"></div>
+				<div role="status" aria-busy="true" class="flex flex-col gap-2.5">
+					<span class="sr-only">Analyzing bundle hygiene…</span>
+					{#each [0, 1, 2] as idx (idx)}
+						<Skeleton rounded="lg" class="h-12 w-full" />
+					{/each}
+				</div>
 			{:else if staleReport}
 				<div class="flex flex-wrap items-center justify-between gap-3 border-y border-border py-2.5 text-xs">
 					<div class="flex flex-wrap items-center gap-3 font-mono tabular-nums">

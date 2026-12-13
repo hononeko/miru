@@ -382,4 +382,19 @@ describe('BarChart', () => {
 		await rerender({ points: makeSeries(7) });
 		expect(screen.queryByTestId('bar-chart-scroll-cue')).toBeNull();
 	});
+
+	it('renders an accessible bar skeleton while loading with no data', () => {
+		const { container } = render(BarChart, {
+			props: {
+				points: [],
+				loading: true,
+				loadingMessage: 'Loading stats…'
+			}
+		});
+
+		const status = screen.getByRole('status');
+		expect(status.getAttribute('aria-busy')).toBe('true');
+		expect(status.textContent).toContain('Loading stats…');
+		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+	});
 });

@@ -322,4 +322,93 @@ describe('ProxiedImage', () => {
 		await fireEvent.error(remounted);
 		expect(screen.queryByRole('img')).toBeNull();
 	});
+
+	it('shows a skeleton placeholder with media silhouette while a poster is loading and crossfades on load', async () => {
+		const { container } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/99/thumb',
+				alt: 'Princess Mononoke',
+				fallbackLabel: 'Princess Mononoke',
+				variant: 'poster',
+				width: 160,
+				class: 'h-36 w-24'
+			}
+		});
+
+		const img = screen.getByRole('img', { name: 'Princess Mononoke' }) as HTMLImageElement;
+		const placeholder = container.querySelector('[data-poster-placeholder]') as HTMLElement;
+		expect(placeholder).not.toBeNull();
+		expect(placeholder.getAttribute('aria-hidden')).toBe('true');
+		expect(placeholder.querySelector('svg')).not.toBeNull();
+		expect(img.className).toContain('opacity-0');
+		expect(img.className).toContain('transition-opacity');
+
+		await fireEvent.load(img);
+
+		expect(img.className).toContain('opacity-100');
+		expect(img.className).toContain('transition-opacity');
+		expect(container.querySelector('[data-poster-placeholder]')).toBeNull();
+	});
+
+	it('omits silhouette icon inside compact poster thumbnails (< 44px)', () => {
+		const { container } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/101/thumb',
+				alt: 'Tiny Poster',
+				variant: 'poster',
+				width: 36,
+				height: 54
+			}
+		});
+
+		const placeholder = container.querySelector('[data-poster-placeholder]') as HTMLElement;
+		expect(placeholder).not.toBeNull();
+		expect(placeholder.querySelector('svg')).toBeNull();
+	});
+
+	it('falls back to poster card when a poster returns a 1x1 transparent placeholder', async () => {
+		const { container } = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/102/thumb',
+				alt: 'Empty Poster',
+				fallbackLabel: 'Empty Poster',
+				variant: 'poster'
+			}
+		});
+
+		const img = screen.getByRole('img', { name: 'Empty Poster' }) as HTMLImageElement;
+		Object.defineProperty(img, 'naturalWidth', { value: 1, configurable: true });
+		Object.defineProperty(img, 'naturalHeight', { value: 1, configurable: true });
+		await fireEvent.load(img);
+
+		expect(screen.queryByRole('img')).toBeNull();
+		expect(container.querySelector('[data-poster-placeholder]')).toBeNull();
+		expect(container.textContent).toContain('Empty Poster');
+	});
+
+	it('paints previously loaded poster URLs immediately without placeholder or fade on remount', async () => {
+		const first = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/200/thumb',
+				alt: 'Cached Poster',
+				fallbackLabel: 'Cached Poster',
+				variant: 'poster'
+			}
+		});
+		await fireEvent.load(screen.getByRole('img', { name: 'Cached Poster' }));
+		first.unmount();
+
+		const second = render(ProxiedImage, {
+			props: {
+				src: '/api/v1/media/200/thumb',
+				alt: 'Cached Poster',
+				fallbackLabel: 'Cached Poster',
+				variant: 'poster'
+			}
+		});
+		const remounted = screen.getByRole('img', { name: 'Cached Poster' }) as HTMLImageElement;
+		expect(remounted.className).toContain('opacity-100');
+		expect(remounted.className).not.toContain('transition-opacity');
+		expect(second.container.querySelector('[data-poster-placeholder]')).toBeNull();
+	});
 });

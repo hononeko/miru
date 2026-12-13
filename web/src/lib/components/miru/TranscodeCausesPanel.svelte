@@ -10,6 +10,7 @@
 	} from '$api/types';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import SegmentedBar, { type ShareSegment } from './SegmentedBar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -230,7 +231,22 @@
 			{error}
 		</div>
 	{:else if loading && !stats}
-		<p class="py-8 text-center text-xs text-fg-muted">Loading transcode root causes…</p>
+		<div role="status" aria-busy="true" class="flex flex-col gap-3 py-1">
+			<span class="sr-only">Loading transcode root causes…</span>
+			<Skeleton rounded="full" class="h-2.5 w-full" />
+			<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+				{#each [72, 48, 34, 22] as barPct, idx (idx)}
+					<div class="flex flex-col gap-2 rounded-lg bg-elevated p-3">
+						<div class="flex items-center justify-between gap-2">
+							<Skeleton class="h-3.5 w-32" />
+							<Skeleton class="h-3.5 w-14" />
+						</div>
+						<Skeleton rounded="full" class="h-1.5" style={`width: ${barPct}%`} />
+						<Skeleton class="h-3 w-44 max-w-full" />
+					</div>
+				{/each}
+			</div>
+		</div>
 	{:else if !stats || analyzedPlays === 0}
 		{#if stats && scope === 'video_transcode' && (stats.lightweightConversionPlays ?? 0) > 0}
 			<EmptyState

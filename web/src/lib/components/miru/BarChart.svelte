@@ -1,6 +1,7 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
 	import { Popover } from 'bits-ui';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { prefersReducedMotion } from '$lib/motion';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
 	import { cn } from '$lib/utils';
@@ -29,6 +30,8 @@
 		heightClass?: string;
 		barClass?: string;
 		emptyMessage?: string;
+		loading?: boolean;
+		loadingMessage?: string;
 		highlightPeak?: boolean;
 		/** Optional Y-axis tick formatter (positive-only series); renders reference ticks and subtle gridlines. */
 		formatTick?: (value: number) => string;
@@ -44,6 +47,8 @@
 		heightClass = 'h-32',
 		barClass = '',
 		emptyMessage = 'No plays in this range',
+		loading = false,
+		loadingMessage = 'Loading chart…',
 		highlightPeak = true,
 		formatTick,
 		highlightSegment = null,
@@ -278,7 +283,34 @@
 	});
 </script>
 
-{#if points.length === 0 || (maxValue === 0 && maxNegative === 0)}
+{#if loading && (points.length === 0 || (maxValue === 0 && maxNegative === 0))}
+	<div class="flex w-full flex-1 p-1">
+		<div
+			role="status"
+			aria-busy="true"
+			class={cn(
+				'flex w-full flex-1 flex-col justify-end gap-2 rounded-lg bg-elevated/40 px-3 pt-4 pb-2.5',
+				heightClass,
+				className
+			)}
+		>
+			<span class="sr-only">{loadingMessage}</span>
+			<div class="flex flex-1 items-end justify-between gap-1.5 sm:gap-2">
+				{#each [34, 58, 44, 82, 52, 68, 92, 60, 46, 74, 56, 40, 78, 64, 48, 36] as pct, idx (idx)}
+					<div
+						class={cn(
+							'flex h-full flex-1 flex-col items-center justify-end gap-1.5',
+							idx >= 10 && 'hidden sm:flex'
+						)}
+					>
+						<Skeleton rounded="sm" class="w-full max-w-10" style={`height: ${pct}%`} />
+						<Skeleton tone="muted" class="h-2.5 w-3/4 max-w-6" />
+					</div>
+				{/each}
+			</div>
+		</div>
+	</div>
+{:else if points.length === 0 || (maxValue === 0 && maxNegative === 0)}
 	<div class="flex w-full flex-1 p-1">
 		<div
 			class={cn(

@@ -23,6 +23,7 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -580,7 +581,9 @@
 				heightClass="h-32"
 				barClass="max-w-12"
 				highlightPeak={false}
-				emptyMessage={loadingSection ? 'Loading growth history…' : 'No additions or removals recorded yet'}
+				loading={loadingSection}
+				loadingMessage="Loading growth history…"
+				emptyMessage="No additions or removals recorded yet"
 			>
 				{#snippet detail(_point, idx)}
 					{@const day = stats.growth[idx]}
@@ -732,12 +735,13 @@
 					{sectionRoiError}
 				</div>
 			{:else if loadingSectionRoi && !sectionRoi}
-				<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+					<span class="sr-only">Loading storage ROI…</span>
 					{#each [0, 1, 2] as idx (idx)}
 						<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
-							<div class="h-3.5 w-24 animate-pulse rounded bg-subtle"></div>
-							<div class="h-7 w-28 animate-pulse rounded bg-subtle"></div>
-							<div class="h-3.5 w-36 animate-pulse rounded bg-subtle"></div>
+							<Skeleton class="h-3.5 w-24" />
+							<Skeleton class="h-7 w-28" />
+							<Skeleton class="h-3.5 w-36" />
 						</div>
 					{/each}
 				</div>
@@ -872,8 +876,33 @@
 					{staleError}
 				</div>
 			{:else if loadingStale && !staleReport}
-				<div class="rounded-xl border border-border bg-surface py-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
-					Analyzing library hygiene…
+				<div role="status" aria-busy="true" class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
+					<span class="sr-only">Analyzing library hygiene…</span>
+					{#if staleView === 'cards'}
+						<div class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
+							{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+								<div class="flex items-start gap-3 rounded-lg border border-border bg-elevated/40 p-3">
+									<Skeleton rounded="lg" class={cn('shrink-0', isMusicSection ? 'h-16 w-16' : 'h-20 w-14')} />
+									<div class="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5">
+										<Skeleton class="h-4 w-3/4" />
+										<Skeleton tone="muted" class="h-3 w-1/2" />
+										<Skeleton tone="muted" class="h-3 w-20" />
+									</div>
+								</div>
+							{/each}
+						</div>
+					{:else}
+						<div class="divide-y divide-border">
+							{#each [0, 1, 2, 3, 4] as idx (idx)}
+								<div class="flex items-center gap-4 px-4 py-3">
+									<Skeleton class="h-4 flex-1 max-w-64" />
+									<Skeleton tone="muted" class="h-3.5 w-20 shrink-0" />
+									<Skeleton tone="muted" class="h-3.5 w-24 shrink-0" />
+									<Skeleton class="h-3.5 w-16 shrink-0" />
+								</div>
+							{/each}
+						</div>
+					{/if}
 				</div>
 			{:else if !staleReport || staleReport.items.length === 0}
 				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loadingStale && 'opacity-65')}>

@@ -29,6 +29,7 @@
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -512,7 +513,25 @@
 		{/if}
 
 		{#if loadingTargets && !hasLoadedTargets}
-			<p class="px-4 py-6 text-center text-xs text-fg-muted">Loading outbound webhooks…</p>
+			<div role="status" aria-busy="true" class="divide-y divide-border">
+				<span class="sr-only">Loading outbound webhooks…</span>
+				{#each [0, 1, 2] as idx (idx)}
+					<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+						<div class="flex min-w-0 flex-1 flex-col gap-2">
+							<div class="flex flex-wrap items-center gap-2">
+								<Skeleton class="h-4 w-36" />
+								<Skeleton rounded="full" class="h-5 w-16" />
+								<Skeleton tone="muted" rounded="md" class="h-5 w-24" />
+							</div>
+							<Skeleton tone="muted" class="h-3.5 w-60 max-w-full" />
+						</div>
+						<div class="flex items-center gap-1.5">
+							<Skeleton tone="muted" rounded="lg" class="h-8 w-20" />
+							<Skeleton tone="muted" rounded="lg" class="h-8 w-8" />
+						</div>
+					</div>
+				{/each}
+			</div>
 		{:else if targets.length === 0}
 			<div class="p-4">
 				<EmptyState

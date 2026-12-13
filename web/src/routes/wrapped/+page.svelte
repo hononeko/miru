@@ -14,6 +14,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -391,8 +392,40 @@
 			{error}
 		</div>
 	{:else if loading && !wrapped}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
-			Loading {selectedYear} Year in Review…
+		<div role="status" aria-busy="true" class="flex flex-col gap-5">
+			<span class="sr-only">Loading {selectedYear} Year in Review…</span>
+			<div class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-4">
+				{#each [0, 1, 2, 3] as idx (idx)}
+					<div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4">
+						<Skeleton tone="muted" class="h-3.5 w-24" />
+						<Skeleton class="h-7 w-28" />
+						<Skeleton tone="muted" class="h-3.5 w-36 max-w-full" />
+					</div>
+				{/each}
+			</div>
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-3">
+				{#each [0, 1, 2] as idx (idx)}
+					<div class="flex items-start gap-3 rounded-xl border border-border bg-surface p-4">
+						<Skeleton rounded="md" class="h-[54px] w-9 shrink-0" />
+						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
+							<Skeleton tone="muted" class="h-3 w-20" />
+							<Skeleton class="h-4 w-3/4" />
+							<Skeleton tone="muted" class="h-3 w-1/2" />
+						</div>
+					</div>
+				{/each}
+			</div>
+			<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+				<Skeleton class="h-4 w-40" />
+				<div class="flex h-44 items-end gap-2 rounded-lg bg-elevated/40 px-3 pt-4 pb-2.5">
+					{#each [42, 58, 66, 48, 76, 84, 70, 56, 64, 88, 74, 62] as pct, idx (idx)}
+						<div class="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+							<Skeleton rounded="sm" class="w-full max-w-10" style={`height: ${pct}%`} />
+							<Skeleton tone="muted" class="h-2.5 w-3/4 max-w-6" />
+						</div>
+					{/each}
+				</div>
+			</div>
 		</div>
 	{:else if wrapped && wrapped.totalPlays === 0}
 		<div class={cn('transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>

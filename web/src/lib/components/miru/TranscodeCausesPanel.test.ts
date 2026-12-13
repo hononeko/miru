@@ -233,4 +233,20 @@ describe('TranscodeCausesPanel', () => {
 			fromMs: 1_700_000_000_000
 		});
 	});
+
+	it('renders cause skeletons with status semantics while loading', () => {
+		const { container } = render(TranscodeCausesPanel, {
+			props: {
+				stats: null,
+				scope: 'video_transcode',
+				loading: true,
+				onchangeScope: vi.fn()
+			}
+		});
+
+		const status = screen.getByRole('status');
+		expect(status.getAttribute('aria-busy')).toBe('true');
+		expect(status.textContent).toContain('Loading transcode root causes…');
+		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+	});
 });

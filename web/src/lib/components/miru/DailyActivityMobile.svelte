@@ -1,6 +1,7 @@
 <script lang="ts">
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
 	import { authStore } from '$stores/auth.svelte';
@@ -319,9 +320,25 @@
 		</div>
 	{/if}
 
-	{#if dailyDays.length === 0 || maxValue === 0}
+	{#if loading && (dailyDays.length === 0 || maxValue === 0)}
+		<div
+			role="status"
+			aria-busy="true"
+			class="flex h-36 flex-col justify-end gap-2 rounded-lg bg-elevated/40 px-3 pt-4 pb-2.5"
+		>
+			<span class="sr-only">Loading stats…</span>
+			<div class="flex flex-1 items-end gap-2">
+				{#each [42, 70, 52, 88, 60, 76, 48] as pct, idx (idx)}
+					<div class="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+						<Skeleton rounded="sm" class="w-full" style={`height: ${pct}%`} />
+						<Skeleton tone="muted" class="h-2.5 w-5" />
+					</div>
+				{/each}
+			</div>
+		</div>
+	{:else if dailyDays.length === 0 || maxValue === 0}
 		<div class="flex h-36 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
-			{loading ? 'Loading stats…' : 'No plays in this range'}
+			No plays in this range
 		</div>
 	{:else}
 		{#if hasMultipleWindows}

@@ -346,7 +346,9 @@
 				highlightPeak={!showStackedUsers}
 				formatTick={formatAxisTick}
 				highlightSegment={showStackedUsers ? highlightedViewer : null}
-				emptyMessage={loading ? 'Loading stats…' : 'No plays in this range'}
+				{loading}
+				loadingMessage="Loading stats…"
+				emptyMessage="No plays in this range"
 				ariaLabel={chartAriaLabel}
 			>
 			{#snippet detail(_point, idx, close)}

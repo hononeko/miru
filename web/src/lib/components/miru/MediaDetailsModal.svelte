@@ -17,6 +17,7 @@
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import X from '@lucide/svelte/icons/x';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
@@ -522,46 +523,46 @@
 				</button>
 				<h2 id={titleId} class="sr-only">{modalHeading}</h2>
 				<div class="relative flex flex-row items-start gap-3.5 p-4 pt-7 sm:items-end sm:gap-5 sm:p-6 sm:pt-7 md:pt-6">
-					<div class="h-[114px] w-[76px] shrink-0 animate-pulse rounded-lg bg-subtle motion-reduce:animate-none sm:h-[152px] sm:w-[102px]"></div>
+					<Skeleton rounded="lg" class="h-[114px] w-[76px] shrink-0 sm:h-[152px] sm:w-[102px]" />
 					<div class="flex min-w-0 flex-1 flex-col gap-2.5 pr-9">
-						<div class="h-7 w-2/3 max-w-xs animate-pulse rounded-lg bg-subtle motion-reduce:animate-none"></div>
-						<div class="h-4 w-1/2 max-w-[14rem] animate-pulse rounded-md bg-subtle/80 motion-reduce:animate-none"></div>
+						<Skeleton rounded="lg" class="h-7 w-2/3 max-w-xs" />
+						<Skeleton rounded="md" class="h-4 w-1/2 max-w-[14rem] opacity-80" />
 						<div class="flex flex-wrap gap-1.5 pt-0.5">
-							<div class="h-6 w-16 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
-							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
-							<div class="h-6 w-14 animate-pulse rounded-md bg-subtle motion-reduce:animate-none"></div>
+							<Skeleton rounded="md" class="h-6 w-16" />
+							<Skeleton rounded="md" class="h-6 w-24" />
+							<Skeleton rounded="md" class="h-6 w-14" />
 						</div>
-						<div class="h-3.5 w-44 animate-pulse rounded bg-subtle/75 motion-reduce:animate-none"></div>
+						<Skeleton class="h-3.5 w-44 opacity-75" />
 					</div>
 				</div>
 			</div>
 
 			<div class="flex min-h-0 flex-1 flex-col gap-4 overflow-hidden p-4 sm:p-6">
 				<div class="flex flex-col gap-2">
-					<div class="h-3.5 w-16 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
-					<div class="h-3.5 w-full max-w-[68ch] animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
-					<div class="h-3.5 w-5/6 max-w-[56ch] animate-pulse rounded bg-subtle/80 motion-reduce:animate-none"></div>
+					<Skeleton class="h-3.5 w-16" />
+					<Skeleton class="h-3.5 w-full max-w-[68ch] opacity-80" />
+					<Skeleton class="h-3.5 w-5/6 max-w-[56ch] opacity-80" />
 				</div>
 				<div class="grid grid-cols-1 gap-3.5 md:grid-cols-2">
 					<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-						<div class="h-4 w-28 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+						<Skeleton class="h-4 w-28" />
 						<div class="grid grid-cols-2 gap-3 pt-1">
-							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
-							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
-							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
-							<div class="h-10 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<Skeleton rounded="md" class="h-10 opacity-70" />
+							<Skeleton rounded="md" class="h-10 opacity-70" />
+							<Skeleton rounded="md" class="h-10 opacity-70" />
+							<Skeleton rounded="md" class="h-10 opacity-70" />
 						</div>
 					</div>
 					<div class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-						<div class="h-4 w-32 animate-pulse rounded bg-subtle motion-reduce:animate-none"></div>
+						<Skeleton class="h-4 w-32" />
 						<div class="grid grid-cols-3 gap-2 pt-1">
-							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
-							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
-							<div class="h-12 animate-pulse rounded-md bg-subtle/70 motion-reduce:animate-none"></div>
+							<Skeleton rounded="md" class="h-12 opacity-70" />
+							<Skeleton rounded="md" class="h-12 opacity-70" />
+							<Skeleton rounded="md" class="h-12 opacity-70" />
 						</div>
 						<div class="flex gap-1.5 pt-1">
-							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle/75 motion-reduce:animate-none"></div>
-							<div class="h-6 w-24 animate-pulse rounded-md bg-subtle/75 motion-reduce:animate-none"></div>
+							<Skeleton rounded="md" class="h-6 w-24 opacity-75" />
+							<Skeleton rounded="md" class="h-6 w-24 opacity-75" />
 						</div>
 					</div>
 				</div>

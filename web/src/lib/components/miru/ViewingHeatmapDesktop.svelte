@@ -9,6 +9,7 @@
 		HistoryItemDto
 	} from '$api/types';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { createPointerAxisAnchor, type PopoverAnchorTarget } from '$lib/popoverAnchor';
@@ -312,9 +313,41 @@
 		/>
 	</div>
 
-	{#if days.length === 0}
+	{#if loading && days.length === 0}
+		<div role="status" aria-busy="true" class="flex flex-col gap-1.5 py-1">
+			<span class="sr-only">Loading heatmap…</span>
+			<div class="flex items-center gap-2">
+				<Skeleton tone="muted" class="h-3 w-18 shrink-0" />
+				<div class="grid flex-1 grid-cols-4 gap-2">
+					{#each [0, 1, 2, 3] as q (q)}
+						<Skeleton tone="muted" class="h-3 w-10" />
+					{/each}
+				</div>
+				<Skeleton tone="muted" class="h-3 w-10 shrink-0" />
+			</div>
+			{#each [0, 1, 2, 3, 4, 5, 6] as rowIdx (rowIdx)}
+				<div class="flex items-center gap-2">
+					<Skeleton class="h-4 w-18 shrink-0" />
+					<div class="grid flex-1 grid-cols-4 gap-2">
+						{#each [0, 1, 2, 3] as q (q)}
+							<div class="grid grid-cols-6 gap-[3px]">
+								{#each [0, 1, 2, 3, 4, 5] as cellIdx (cellIdx)}
+									<Skeleton
+										tone={(rowIdx + q + cellIdx) % 3 === 0 ? 'default' : 'muted'}
+										rounded="sm"
+										class="h-4 w-full"
+									/>
+								{/each}
+							</div>
+						{/each}
+					</div>
+					<Skeleton tone="muted" class="h-3.5 w-10 shrink-0" />
+				</div>
+			{/each}
+		</div>
+	{:else if days.length === 0}
 		<div class="flex h-40 items-center justify-center rounded-lg bg-elevated/50 text-xs text-fg-muted">
-			{loading ? 'Loading heatmap…' : 'No plays in this range'}
+			No plays in this range
 		</div>
 	{:else}
 		<div
@@ -469,7 +502,15 @@
 								</p>
 							{/if}
 						{:else}
-							<p class="text-xs text-fg-muted">Loading plays…</p>
+							<div role="status" aria-busy="true" class="flex flex-col gap-2 py-1">
+								<span class="sr-only">Loading plays…</span>
+								{#each [0, 1, 2] as idx (idx)}
+									<div class="flex items-center justify-between gap-2">
+										<Skeleton class="h-3.5 w-36" />
+										<Skeleton tone="muted" class="h-3.5 w-12" />
+									</div>
+								{/each}
+							</div>
 						{/if}
 
 						{#if cell.playCount > 0}

@@ -20,6 +20,7 @@
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
@@ -478,8 +479,35 @@
 			</div>
 		</div>
 	{:else if loading && !detail}
-		<div class="rounded-xl border border-border bg-surface p-10 text-center text-xs text-fg-muted shadow-xs dark:shadow-none">
-			Loading user profile…
+		<div role="status" aria-busy="true" class="flex flex-col gap-5">
+			<span class="sr-only">Loading user profile…</span>
+			<div class="flex items-center gap-3.5">
+				<Skeleton rounded="full" class="h-12 w-12 shrink-0 sm:h-14 sm:w-14" />
+				<div class="flex min-w-0 flex-1 flex-col gap-2">
+					<Skeleton class="h-6 w-44 max-w-full" />
+					<Skeleton tone="muted" class="h-3.5 w-60 max-w-full" />
+				</div>
+			</div>
+			<div class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+				{#each [0, 1, 2, 3] as idx (idx)}
+					<div class="flex flex-col gap-2 rounded-xl border border-border bg-surface p-4">
+						<Skeleton tone="muted" class="h-3.5 w-20" />
+						<Skeleton class="h-7 w-24" />
+						<Skeleton tone="muted" class="h-3 w-28" />
+					</div>
+				{/each}
+			</div>
+			<div class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4">
+				<Skeleton class="h-4 w-32" />
+				<div class="flex h-44 items-end gap-2 rounded-lg bg-elevated/40 px-3 pt-4 pb-2.5">
+					{#each [38, 64, 48, 82, 54, 72, 90, 60, 44, 74, 52, 40] as pct, idx (idx)}
+						<div class="flex h-full flex-1 flex-col items-center justify-end gap-1.5">
+							<Skeleton rounded="sm" class="w-full max-w-10" style={`height: ${pct}%`} />
+							<Skeleton tone="muted" class="h-2.5 w-3/4 max-w-6" />
+						</div>
+					{/each}
+				</div>
+			</div>
 		</div>
 	{:else if detail && stats}
 		<PageHeader back={{ href: '/users', label: 'Users' }}>

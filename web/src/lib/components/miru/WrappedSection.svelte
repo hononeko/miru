@@ -12,6 +12,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -301,9 +302,16 @@
 			{error}
 		</div>
 	{:else if loading && !wrapped}
-		<p class="py-6 text-center text-xs text-fg-muted">
-			Loading {year} {sectionTitle}…
-		</p>
+		<div role="status" aria-busy="true" class="grid grid-cols-2 gap-3 sm:grid-cols-4">
+			<span class="sr-only">Loading {year} {sectionTitle}…</span>
+			{#each [0, 1, 2, 3] as idx (idx)}
+				<div class="flex flex-col gap-2 rounded-lg bg-elevated px-3 py-2.5">
+					<Skeleton class="h-3.5 w-24" />
+					<Skeleton class="h-5 w-20" />
+					<Skeleton class="h-3 w-28 max-w-full" />
+				</div>
+			{/each}
+		</div>
 	{:else if wrapped && wrapped.totalPlays === 0}
 		<EmptyState
 			compact
@@ -426,9 +434,24 @@
 	description="Annual playback summary, monthly cadence, top media, and most-rewatched favorites"
 >
 	{#if !wrapped}
-		<p class="py-8 text-center text-xs text-fg-muted">
-			{loading ? `Loading ${sectionTitle}…` : `No ${sectionTitle} data available`}
-		</p>
+		{#if loading}
+			<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
+				<span class="sr-only">Loading {sectionTitle}…</span>
+				<div class="grid grid-cols-2 gap-2.5">
+					{#each [0, 1, 2, 3] as idx (idx)}
+						<div class="flex flex-col gap-2 rounded-lg bg-elevated p-3">
+							<Skeleton class="h-3 w-24" />
+							<Skeleton class="h-6 w-20" />
+						</div>
+					{/each}
+				</div>
+				<Skeleton tone="muted" rounded="lg" class="h-36 w-full" />
+			</div>
+		{:else}
+			<p class="py-8 text-center text-xs text-fg-muted">
+				No {sectionTitle} data available
+			</p>
+		{/if}
 	{:else}
 		<div class="flex flex-col gap-4">
 			<div class="grid grid-cols-2 gap-2.5">

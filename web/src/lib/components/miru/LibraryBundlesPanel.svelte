@@ -19,6 +19,7 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
 	import { formatCount, pluralize } from '$lib/utils';
@@ -259,12 +260,12 @@
 	{/if}
 
 	{#if loading}
-		<div role="status" class="mt-4 flex flex-col divide-y divide-border">
+		<div role="status" aria-busy="true" class="mt-4 flex flex-col divide-y divide-border">
 			<span class="sr-only">Loading library bundles…</span>
 			{#each [0, 1] as idx (idx)}
 				<div class="flex items-center justify-between py-3">
-					<div class="h-4 w-40 animate-pulse rounded bg-subtle"></div>
-					<div class="h-7 w-20 animate-pulse rounded bg-subtle"></div>
+					<Skeleton class="h-4 w-40" />
+					<Skeleton rounded="md" class="h-7 w-20" />
 				</div>
 			{/each}
 		</div>

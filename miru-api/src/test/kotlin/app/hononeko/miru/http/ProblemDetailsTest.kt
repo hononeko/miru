@@ -1,5 +1,11 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.analytics.cache.StatsCacheEndpoint
+import app.hononeko.miru.analytics.cache.StatsCacheKey
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.service.AnalyticsMetric
+import app.hononeko.miru.analytics.service.ClientStats
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
@@ -192,6 +198,83 @@ class ProblemDetailsTest :
                 clampedUnavailableResp.status shouldBe HttpStatusCode.ServiceUnavailable
                 clampedUnavailableResp.headers[HttpHeaders.RetryAfter] shouldBe "1"
                 clampedUnavailableResp.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+            }
+        }
+
+        test("respondEitherStreaming and respondCachedStats stream JSON for Direct and PreEncoded responses") {
+            testApplication {
+                application {
+                    install(ContentNegotiation) { json(MiruJson) }
+                    routing {
+                        get("/test/stream/ok") {
+                            call.respondEitherStreaming(ProblemTestPayload("streamed").right(), HttpStatusCode.Accepted)
+                        }
+                        get("/test/stream/err") {
+                            val err: Either<MiruError, ProblemTestPayload> = MiruError.ValidationError("bad stream").left()
+                            call.respondEitherStreaming(err)
+                        }
+                        get("/test/cached/direct") {
+                            val direct: Either<MiruError, StatsHttpResponse<ProblemTestPayload>> =
+                                StatsHttpResponse.Direct(ProblemTestPayload("direct-stream")).right()
+                            call.respondCachedStats(direct)
+                        }
+                        get("/test/cached/preencoded") {
+                            val cache = StatsResultCache()
+                            val key =
+                                StatsCacheKey(
+                                    generation = cache.currentGeneration(),
+                                    endpoint = StatsCacheEndpoint.Clients,
+                                    serverId = null,
+                                    scopedUserIds = null,
+                                    viewerId = null,
+                                    period = "30d",
+                                    metric = AnalyticsMetric.PLAYS,
+                                    utcDay = 20_000L,
+                                )
+                            val pre =
+                                cache.getOrComputeEncoded(key, nowMs = 10_000L) {
+                                    ClientStats(
+                                        range = "30d",
+                                        fromMs = 1_000L,
+                                        totalPlays = 5L,
+                                        totalWatchDurationSec = 600L,
+                                        transcodeOrRemuxPlays = 1L,
+                                        players = emptyList(),
+                                        platforms = emptyList(),
+                                        videoCodecs = emptyList(),
+                                        audioCodecs = emptyList(),
+                                        transcodeReasons = emptyList(),
+                                    ).right()
+                                }
+                            call.respondCachedStats(pre)
+                        }
+                        get("/test/cached/err") {
+                            val err: Either<MiruError, StatsHttpResponse<ProblemTestPayload>> =
+                                MiruError.NotFound("Stats", "x").left()
+                            call.respondCachedStats(err)
+                        }
+                    }
+                }
+
+                val streamOk = client.get("/test/stream/ok")
+                streamOk.status shouldBe HttpStatusCode.Accepted
+                streamOk.contentType()?.withoutParameters() shouldBe ContentType.Application.Json
+                MiruJson.decodeFromString<ProblemTestPayload>(streamOk.bodyAsText()) shouldBe ProblemTestPayload("streamed")
+
+                val streamErr = client.get("/test/stream/err")
+                streamErr.status shouldBe HttpStatusCode.BadRequest
+
+                val cachedDirect = client.get("/test/cached/direct")
+                cachedDirect.status shouldBe HttpStatusCode.OK
+                cachedDirect.contentType()?.withoutParameters() shouldBe ContentType.Application.Json
+                MiruJson.decodeFromString<ProblemTestPayload>(cachedDirect.bodyAsText()) shouldBe ProblemTestPayload("direct-stream")
+
+                val cachedPre = client.get("/test/cached/preencoded")
+                cachedPre.status shouldBe HttpStatusCode.OK
+                MiruJson.decodeFromString<ClientStats>(cachedPre.bodyAsText()).totalPlays shouldBe 5L
+
+                val cachedErr = client.get("/test/cached/err")
+                cachedErr.status shouldBe HttpStatusCode.NotFound
             }
         }
     })

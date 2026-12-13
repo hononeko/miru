@@ -2,6 +2,7 @@ package app.hononeko.miru.analytics.service
 
 import app.hononeko.miru.domain.normalizeShowTitle
 import app.hononeko.miru.domain.normalizeTrackKey
+import app.hononeko.miru.persistence.model.DailyMediaBucketRow
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyUserRollupBucket
 import app.hononeko.miru.persistence.model.MovieTargetLookup
@@ -32,41 +33,86 @@ class DailyMediaAccumulator(
     private val totalsByDayUser = HashMap<Pair<Long, String>, CountDuration>()
 
     fun record(row: DailyMediaPlayRow) {
-        val epochDay = localEpochDay(row.stoppedAtMs, zone)
-        val duration = row.watchedDurationSec.toLong()
-        totalsByDayUser.getOrPut(epochDay to row.userId) { CountDuration() }.add(duration)
+        recordEntry(
+            userId = row.userId,
+            mediaType = row.mediaType,
+            ratingKey = row.ratingKey,
+            title = row.title,
+            grandparentTitle = row.grandparentTitle,
+            thumbPath = row.thumbPath,
+            playCount = 1L,
+            watchDurationSec = row.watchedDurationSec.toLong(),
+            stoppedAtMs = row.stoppedAtMs,
+            serverId = row.serverId,
+            id = row.id,
+        )
+    }
+
+    fun recordBucket(bucket: DailyMediaBucketRow) {
+        if (bucket.playCount <= 0L) return
+        recordEntry(
+            userId = bucket.userId,
+            mediaType = bucket.mediaType,
+            ratingKey = bucket.ratingKey,
+            title = bucket.title,
+            grandparentTitle = bucket.grandparentTitle,
+            thumbPath = bucket.thumbPath,
+            playCount = bucket.playCount,
+            watchDurationSec = bucket.watchDurationSec,
+            stoppedAtMs = bucket.maxStoppedAtMs,
+            serverId = bucket.serverId,
+            id = bucket.maxId,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun recordEntry(
+        userId: String,
+        mediaType: String,
+        ratingKey: String,
+        title: String,
+        grandparentTitle: String?,
+        thumbPath: String?,
+        playCount: Long,
+        watchDurationSec: Long,
+        stoppedAtMs: Long,
+        serverId: String?,
+        id: String,
+    ) {
+        val epochDay = localEpochDay(stoppedAtMs, zone)
+        totalsByDayUser.getOrPut(epochDay to userId) { CountDuration() }.add(playCount, watchDurationSec)
         val mediaMap = mediaByDay.getOrPut(epochDay) { HashMap() }
-        val isEpisode = row.mediaType.equals("episode", ignoreCase = true)
-        val isTrack = row.mediaType.equals("track", ignoreCase = true)
-        val artist = if (isTrack) row.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } else null
-        val displayTitle = if (isEpisode) normalizeShowTitle(row.grandparentTitle, row.title) else row.title
+        val isEpisode = mediaType.equals("episode", ignoreCase = true)
+        val isTrack = mediaType.equals("track", ignoreCase = true)
+        val artist = if (isTrack) grandparentTitle?.trim()?.takeIf { it.isNotEmpty() } else null
+        val displayTitle = if (isEpisode) normalizeShowTitle(grandparentTitle, title) else title
         val mediaKey =
             when {
                 isEpisode -> "show:${displayTitle.lowercase()}"
-                isTrack -> "track:${normalizeTrackKey(artist, row.title)}"
-                else -> "${row.mediaType.lowercase()}:${row.serverId}:${row.ratingKey}"
+                isTrack -> "track:${normalizeTrackKey(artist, title)}"
+                else -> "${mediaType.lowercase()}:$serverId:$ratingKey"
             }
 
         val mediaBucket =
             mediaMap.getOrPut(mediaKey) {
                 DailyMediaBucket(
                     isEpisode = isEpisode,
-                    mediaType = if (isEpisode) "show" else row.mediaType.lowercase(),
-                    lastRatingKey = row.ratingKey,
-                    lastServerId = row.serverId,
+                    mediaType = if (isEpisode) "show" else mediaType.lowercase(),
+                    lastRatingKey = ratingKey,
+                    lastServerId = serverId,
                     lastTitle = displayTitle,
                     lastGrandparentTitle = artist,
-                    lastStoppedAtMs = row.stoppedAtMs,
-                    lastId = row.id,
+                    lastStoppedAtMs = stoppedAtMs,
+                    lastId = id,
                 )
             }
-        mediaBucket.playCount++
-        mediaBucket.watchDurationSec += duration
-        if (isLaterOrEqualPlay(row.stoppedAtMs, row.id, mediaBucket.lastStoppedAtMs, mediaBucket.lastId)) {
-            mediaBucket.lastStoppedAtMs = row.stoppedAtMs
-            mediaBucket.lastId = row.id
-            mediaBucket.lastRatingKey = row.ratingKey
-            mediaBucket.lastServerId = row.serverId
+        mediaBucket.playCount += playCount
+        mediaBucket.watchDurationSec += watchDurationSec
+        if (isLaterOrEqualPlay(stoppedAtMs, id, mediaBucket.lastStoppedAtMs, mediaBucket.lastId)) {
+            mediaBucket.lastStoppedAtMs = stoppedAtMs
+            mediaBucket.lastId = id
+            mediaBucket.lastRatingKey = ratingKey
+            mediaBucket.lastServerId = serverId
             mediaBucket.lastTitle = displayTitle
             if (artist != null) {
                 mediaBucket.lastGrandparentTitle = artist
@@ -75,16 +121,16 @@ class DailyMediaAccumulator(
             mediaBucket.lastGrandparentTitle = artist
         }
         if (
-            !row.thumbPath.isNullOrBlank() &&
-            isLaterOrEqualPlay(row.stoppedAtMs, row.id, mediaBucket.latestThumbStoppedAtMs, mediaBucket.latestThumbId)
+            !thumbPath.isNullOrBlank() &&
+            isLaterOrEqualPlay(stoppedAtMs, id, mediaBucket.latestThumbStoppedAtMs, mediaBucket.latestThumbId)
         ) {
-            mediaBucket.latestThumbStoppedAtMs = row.stoppedAtMs
-            mediaBucket.latestThumbId = row.id
-            mediaBucket.latestThumbRatingKey = row.ratingKey
-            mediaBucket.latestThumbServerId = row.serverId
+            mediaBucket.latestThumbStoppedAtMs = stoppedAtMs
+            mediaBucket.latestThumbId = id
+            mediaBucket.latestThumbRatingKey = ratingKey
+            mediaBucket.latestThumbServerId = serverId
         }
-        val viewerId = canonicalUserIdFor(row.userId)
-        mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(duration)
+        val viewerId = canonicalUserIdFor(userId)
+        mediaBucket.userStats.getOrPut(viewerId) { CountDuration() }.add(playCount, watchDurationSec)
     }
 
     private fun isLaterOrEqualPlay(

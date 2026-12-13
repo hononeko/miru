@@ -34,6 +34,8 @@ import java.time.ZoneOffset
 import java.time.temporal.ChronoUnit
 
 private const val HOURS_IN_DAY = 24
+private const val DAILY_MEDIA_HOUR_BUCKET_MS = 3_600_000L
+private const val DAILY_MEDIA_DAY_BUCKET_MS = 86_400_000L
 private val DAY_NAMES = listOf("Mon", "Tue", "Wed", "Thu", "Fri", "Sat", "Sun")
 
 private data class UserStatsQueryResults(
@@ -492,15 +494,14 @@ class StatsOverviewService(
                             ).bind()
                     val dailyMedia =
                         if (includeDailyMedia) {
-                            val acc = DailyMediaAccumulator(canonicalUserIdFor, effectiveZone)
-                            analyticsQueryRepository
-                                .forEachDailyMediaPlay(
-                                    serverId = normalizedServerId,
-                                    userIds = scopedUserIds,
-                                    fromMs = range.fromMs,
-                                ) { row -> acc.record(row) }
-                                .bind()
-                            acc
+                            loadDailyMediaAccumulator(
+                                serverId = normalizedServerId,
+                                userIds = scopedUserIds,
+                                fromMs = range.fromMs,
+                                nowMs = nowMs,
+                                zone = effectiveZone,
+                                canonicalUserIdFor = canonicalUserIdFor,
+                            ).bind()
                         } else {
                             null
                         }
@@ -1030,14 +1031,14 @@ class StatsOverviewService(
                 )
             val dailyMedia =
                 if (includeDailyMedia) {
-                    val acc = DailyMediaAccumulator({ canonicalId }, zone)
-                    analyticsQueryRepository
-                        .forEachDailyMediaPlay(
-                            serverId = serverId,
-                            userIds = targetMediaUserIds,
-                            fromMs = range.fromMs,
-                        ) { row -> acc.record(row) }
-                        .map { acc }
+                    loadDailyMediaAccumulator(
+                        serverId = serverId,
+                        userIds = targetMediaUserIds,
+                        fromMs = range.fromMs,
+                        nowMs = nowMs,
+                        zone = zone,
+                        canonicalUserIdFor = { canonicalId },
+                    )
                 } else {
                     null
                 }
@@ -1066,6 +1067,41 @@ class StatsOverviewService(
                 sectionTitleResolver = sectionTitleResolver,
             )
         }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun loadDailyMediaAccumulator(
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        nowMs: Long,
+        zone: ZoneId,
+        canonicalUserIdFor: (String) -> String,
+    ): Either<MiruError.PersistenceError, DailyMediaAccumulator> {
+        val acc = DailyMediaAccumulator(canonicalUserIdFor, zone)
+        val bucketWidthMs: Long? =
+            when {
+                fromMs == null || fromMs < 0L -> null
+                isUtcZone(zone) -> DAILY_MEDIA_DAY_BUCKET_MS
+                isWholeHourZoneForQuery(zone, fromMs, toMs = null, nowMs = nowMs) -> DAILY_MEDIA_HOUR_BUCKET_MS
+                else -> null
+            }
+        val queryResult =
+            if (bucketWidthMs != null) {
+                analyticsQueryRepository.forEachDailyMediaBucket(
+                    bucketWidthMs = bucketWidthMs,
+                    serverId = serverId,
+                    userIds = userIds,
+                    fromMs = fromMs,
+                ) { bucket -> acc.recordBucket(bucket) }
+            } else {
+                analyticsQueryRepository.forEachDailyMediaPlay(
+                    serverId = serverId,
+                    userIds = userIds,
+                    fromMs = fromMs,
+                ) { row -> acc.record(row) }
+            }
+        return queryResult.map { acc }
     }
 
     private fun isHigherHeatmapPeak(

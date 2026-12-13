@@ -2,7 +2,7 @@
 
 package app.hononeko.miru.persistence.repository
 
-import app.hononeko.miru.analytics.persistence.buildStatsCondition
+import app.hononeko.miru.analytics.persistence.getNullableInt
 import app.hononeko.miru.domain.EffectiveStreamDecision
 import app.hononeko.miru.domain.TranscodeCause
 import app.hononeko.miru.domain.TranscodeCauseClassifier
@@ -10,7 +10,6 @@ import app.hononeko.miru.domain.classifyStreamDecision
 import app.hononeko.miru.domain.normalizePlatformKey
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseHandle
-import app.hononeko.miru.persistence.SqlCountAll
 import app.hononeko.miru.persistence.escapeLikePattern
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.HistoryCursor
@@ -29,8 +28,8 @@ import app.hononeko.miru.persistence.model.UserPlaybackSummary
 import app.hononeko.miru.persistence.model.classify
 import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_STATE_ID
 import app.hononeko.miru.persistence.rollup.STATS_ROLLUP_VERSION
+import app.hononeko.miru.persistence.rollup.bindParams
 import app.hononeko.miru.persistence.table.AuthAccountMediaUsersTable
-import app.hononeko.miru.persistence.table.DailyPlaybackRollupsTable
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
@@ -47,13 +46,11 @@ import org.jetbrains.exposed.v1.core.ExpressionWithColumnType
 import org.jetbrains.exposed.v1.core.IColumnType
 import org.jetbrains.exposed.v1.core.JoinType
 import org.jetbrains.exposed.v1.core.LikePattern
-import org.jetbrains.exposed.v1.core.LongColumnType
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.QueryBuilder
 import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.TextColumnType
 import org.jetbrains.exposed.v1.core.and
-import org.jetbrains.exposed.v1.core.castTo
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.greater
@@ -76,6 +73,8 @@ import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.Query
 import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
+import java.sql.Connection
+import java.sql.ResultSet
 import kotlin.math.roundToLong
 
 private const val WATCH_TIME_KEY_CHUNK_SIZE = 500
@@ -537,9 +536,43 @@ class ExposedHistoryReadRepository(
         }
 
         return readDatabase.exposedReadQuery("playback_history_stream_media_plays") {
-            val condition =
-                buildStatsCondition(serverId, userIds, fromMs, null) and (HistoryMediaDimTable.mediaType inList mediaTypes)
-            streamMediaPlays(condition, onRow)
+            val jdbc = connection.connection as Connection
+            val clauses = mutableListOf("ph.server_id = ?", "ph.stopped_at_ms >= ?")
+            val params = mutableListOf<Any>(serverId, fromMs)
+            appendInClause(clauses, params, "ph.user_id", userIds)
+            appendInClause(clauses, params, "m.media_type", mediaTypes)
+            val sql =
+                """
+                SELECT ph.user_id,
+                       m.media_type,
+                       m.rating_key,
+                       m.title,
+                       m.grandparent_title,
+                       m.year,
+                       m.thumb_path,
+                       m.library_section_key,
+                       mic.section_key,
+                       mic.grandparent_rating_key,
+                       ph.watched_duration_sec,
+                       ph.started_at_ms,
+                       ph.stopped_at_ms
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                LEFT JOIN media_items_cache mic
+                       ON mic.server_id = ph.server_id
+                      AND mic.rating_key = ph.rating_key
+                WHERE ${clauses.joinToString(" AND ")}
+                ORDER BY ph.started_at_ms ASC, ph.id ASC
+                """.trimIndent()
+            jdbc.prepareStatement(sql).use { stmt ->
+                stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+                bindParams(stmt, params, startIndex = 1)
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        onRow(rs.toJoinedMediaPlayRow(colOffset = 0))
+                    }
+                }
+            }
         }
     }
 
@@ -555,13 +588,18 @@ class ExposedHistoryReadRepository(
             return Either.Right(Unit)
         }
         return readDatabase.exposedReadQuery("playback_history_stream_watch_time_plays") {
-            var baseCondition: Op<Boolean> = PlaybackHistoryTable.serverId eq serverId
-            userId?.let { baseCondition = baseCondition and (PlaybackHistoryTable.userId eq it) }
-            mediaTypes?.let { baseCondition = baseCondition and (HistoryMediaDimTable.mediaType inList it) }
+            val jdbc = connection.connection as Connection
+            val baseClauses = mutableListOf("ph.server_id = ?")
+            val baseParams = mutableListOf<Any>(serverId)
+            userId?.let {
+                baseClauses += "ph.user_id = ?"
+                baseParams += it
+            }
+            appendInClause(baseClauses, baseParams, "m.media_type", mediaTypes)
 
             if (itemRatingKey == null) {
                 // User/server watch-time stats need neither the library cache join nor sorting.
-                streamPlainMediaPlays(baseCondition, onRow)
+                streamPlainMediaPlaysJdbc(jdbc, baseClauses, baseParams, onRow)
             } else {
                 val childRatingKeys =
                     MediaItemsCacheTable
@@ -576,8 +614,10 @@ class ExposedHistoryReadRepository(
 
                 val seenIds = if (grandparentTitle != null) HashSet<String>() else null
                 for (chunk in targetRatingKeys.chunked(WATCH_TIME_KEY_CHUNK_SIZE)) {
-                    val keyCondition = baseCondition and (PlaybackHistoryTable.ratingKey inList chunk)
-                    streamUnorderedJoinedMediaPlays(keyCondition, seenIds, onRow)
+                    val clauses = baseClauses.toMutableList()
+                    val params = baseParams.toMutableList()
+                    appendInClause(clauses, params, "ph.rating_key", chunk)
+                    streamUnorderedJoinedMediaPlaysJdbc(jdbc, clauses, params, seenIds, onRow)
                 }
                 if (grandparentTitle != null) {
                     val mediaIds =
@@ -586,15 +626,16 @@ class ExposedHistoryReadRepository(
                             grandparentTitle = grandparentTitle,
                             limitPlusOne = MAX_DIM_IN_LIST_SIZE + 1,
                         )
-                    val titleCondition: Op<Boolean>? =
-                        when {
-                            mediaIds.isEmpty() -> null
-                            mediaIds.size <= MAX_DIM_IN_LIST_SIZE ->
-                                baseCondition and (PlaybackHistoryTable.mediaDimId inList mediaIds)
-                            else -> baseCondition and (HistoryMediaDimTable.grandparentTitle eq grandparentTitle)
+                    if (mediaIds.isNotEmpty()) {
+                        val clauses = baseClauses.toMutableList()
+                        val params = baseParams.toMutableList()
+                        if (mediaIds.size <= MAX_DIM_IN_LIST_SIZE) {
+                            appendLongInClause(clauses, params, "ph.media_dim_id", mediaIds)
+                        } else {
+                            clauses += "m.grandparent_title = ?"
+                            params += grandparentTitle
                         }
-                    if (titleCondition != null) {
-                        streamUnorderedJoinedMediaPlays(titleCondition, seenIds, onRow)
+                        streamUnorderedJoinedMediaPlaysJdbc(jdbc, clauses, params, seenIds, onRow)
                     }
                 }
             }
@@ -602,102 +643,98 @@ class ExposedHistoryReadRepository(
     }
 
     /** Plays from `playback_history` joined with `history_media_dim`, without `media_items_cache` or sorting. */
-    private fun streamPlainMediaPlays(
-        condition: Op<Boolean>,
+    private fun streamPlainMediaPlaysJdbc(
+        jdbc: Connection,
+        clauses: List<String>,
+        params: List<Any>,
         onRow: (MediaPlayRow) -> Unit,
     ) {
-        PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-            .select(
-                PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.watchedDurationSec,
-                PlaybackHistoryTable.startedAtMs,
-                PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.mediaType,
-                HistoryMediaDimTable.ratingKey,
-                HistoryMediaDimTable.title,
-                HistoryMediaDimTable.grandparentTitle,
-                HistoryMediaDimTable.year,
-                HistoryMediaDimTable.thumbPath,
-                HistoryMediaDimTable.librarySectionKey,
-            ).where { condition }
-            .fetchSize(STATS_STREAM_FETCH_SIZE)
-            .forEach { row -> onRow(row.toMediaPlayRow()) }
+        val sql =
+            """
+            SELECT ph.user_id,
+                   m.media_type,
+                   m.rating_key,
+                   m.title,
+                   m.grandparent_title,
+                   m.year,
+                   m.thumb_path,
+                   m.library_section_key,
+                   ph.watched_duration_sec,
+                   ph.started_at_ms,
+                   ph.stopped_at_ms
+            FROM playback_history ph
+            JOIN history_media_dim m ON m.id = ph.media_dim_id
+            WHERE ${clauses.joinToString(" AND ")}
+            """.trimIndent()
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+            bindParams(stmt, params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    onRow(
+                        MediaPlayRow(
+                            userId = rs.getString(1),
+                            mediaType = rs.getString(2),
+                            ratingKey = rs.getString(3),
+                            title = rs.getString(4),
+                            grandparentTitle = rs.getString(5),
+                            year = rs.getNullableInt(6),
+                            thumbPath = rs.getString(7),
+                            sectionKey = rs.getString(8)?.takeIf { it.isNotBlank() },
+                            grandparentRatingKey = null,
+                            watchedDurationSec = rs.getInt(9),
+                            startedAtMs = rs.getLong(10),
+                            stoppedAtMs = rs.getLong(11),
+                        ),
+                    )
+                }
+            }
+        }
     }
 
     /** Plays with their cached library item, without sorting, deduplicating by play id when [seenIds] is provided. */
-    private fun streamUnorderedJoinedMediaPlays(
-        condition: Op<Boolean>,
+    private fun streamUnorderedJoinedMediaPlaysJdbc(
+        jdbc: Connection,
+        clauses: List<String>,
+        params: List<Any>,
         seenIds: MutableSet<String>?,
         onRow: (MediaPlayRow) -> Unit,
     ) {
-        PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-            .join(
-                otherTable = MediaItemsCacheTable,
-                joinType = JoinType.LEFT,
-                additionalConstraint = {
-                    (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
-                        (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey)
-                },
-            ).select(
-                PlaybackHistoryTable.id,
-                PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.watchedDurationSec,
-                PlaybackHistoryTable.startedAtMs,
-                PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.mediaType,
-                HistoryMediaDimTable.ratingKey,
-                HistoryMediaDimTable.title,
-                HistoryMediaDimTable.grandparentTitle,
-                HistoryMediaDimTable.year,
-                HistoryMediaDimTable.thumbPath,
-                HistoryMediaDimTable.librarySectionKey,
-                MediaItemsCacheTable.sectionKey,
-                MediaItemsCacheTable.grandparentRatingKey,
-            ).where { condition }
-            .fetchSize(STATS_STREAM_FETCH_SIZE)
-            .forEach { row ->
-                if (seenIds == null || seenIds.add(row[PlaybackHistoryTable.id])) {
-                    onRow(row.toMediaPlayRow())
+        val sql =
+            """
+            SELECT ph.id,
+                   ph.user_id,
+                   m.media_type,
+                   m.rating_key,
+                   m.title,
+                   m.grandparent_title,
+                   m.year,
+                   m.thumb_path,
+                   m.library_section_key,
+                   mic.section_key,
+                   mic.grandparent_rating_key,
+                   ph.watched_duration_sec,
+                   ph.started_at_ms,
+                   ph.stopped_at_ms
+            FROM playback_history ph
+            JOIN history_media_dim m ON m.id = ph.media_dim_id
+            LEFT JOIN media_items_cache mic
+                   ON mic.server_id = ph.server_id
+                  AND mic.rating_key = ph.rating_key
+            WHERE ${clauses.joinToString(" AND ")}
+            """.trimIndent()
+        jdbc.prepareStatement(sql).use { stmt ->
+            stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+            bindParams(stmt, params, startIndex = 1)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    if (seenIds == null || seenIds.add(rs.getString(1))) {
+                        onRow(rs.toJoinedMediaPlayRow(colOffset = 1))
+                    }
                 }
             }
+        }
     }
-
-    /** Plays with their cached library item, oldest first. */
-    private fun streamMediaPlays(
-        condition: Op<Boolean>,
-        onRow: (MediaPlayRow) -> Unit,
-    ) {
-        PlaybackHistoryTable
-            .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-            .join(
-                otherTable = MediaItemsCacheTable,
-                joinType = JoinType.LEFT,
-                additionalConstraint = {
-                    (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
-                        (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey)
-                },
-            ).select(
-                PlaybackHistoryTable.userId,
-                PlaybackHistoryTable.watchedDurationSec,
-                PlaybackHistoryTable.startedAtMs,
-                PlaybackHistoryTable.stoppedAtMs,
-                HistoryMediaDimTable.mediaType,
-                HistoryMediaDimTable.ratingKey,
-                HistoryMediaDimTable.title,
-                HistoryMediaDimTable.grandparentTitle,
-                HistoryMediaDimTable.year,
-                HistoryMediaDimTable.thumbPath,
-                HistoryMediaDimTable.librarySectionKey,
-                MediaItemsCacheTable.sectionKey,
-                MediaItemsCacheTable.grandparentRatingKey,
-            ).where { condition }
-            .orderBy(PlaybackHistoryTable.startedAtMs to SortOrder.ASC, PlaybackHistoryTable.id to SortOrder.ASC)
-            .fetchSize(STATS_STREAM_FETCH_SIZE)
-            .forEach { row -> onRow(row.toMediaPlayRow()) }
-    }
-
 
     /** Titles as the UI lists them: episodes under their show, in season and episode order. */
     private fun displayTitleSortExpressions(): List<Expression<*>> {
@@ -721,40 +758,46 @@ class ExposedHistoryReadRepository(
             return Either.Right(emptyMap())
         }
         return readDatabase.exposedReadQuery("playback_history_summarize_by_user") {
-            val playCountExpr = DailyPlaybackRollupsTable.playCount.sum()
-            val watchDurationExpr = DailyPlaybackRollupsTable.watchDurationSec.sum()
+            val jdbc = connection.connection as Connection
+            val cast = if (jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) "::bigint" else ""
             val summaries = linkedMapOf<String, UserPlaybackSummary>()
 
             fun accumulate(chunk: Collection<String>?) {
-                val condition =
-                    listOfNotNull(
-                        chunk?.let { DailyPlaybackRollupsTable.userId inList it },
-                        serverId?.let { DailyPlaybackRollupsTable.serverId eq it },
-                    ).reduceOrNull { acc, next -> acc and next }
-                val query =
-                    DailyPlaybackRollupsTable
-                        .select(DailyPlaybackRollupsTable.userId, playCountExpr, watchDurationExpr)
-                        .let { base -> if (condition != null) base.where { condition } else base }
-                        .groupBy(DailyPlaybackRollupsTable.userId)
-                for (row in query) {
-                    val uid = row[DailyPlaybackRollupsTable.userId]
-                    val plays = row[playCountExpr] ?: 0L
-                    val watched = row[watchDurationExpr] ?: 0L
-                    if (plays > 0L || watched > 0L) {
-                        val existing = summaries[uid]
-                        summaries[uid] =
-                            if (existing == null) {
-                                UserPlaybackSummary(
-                                    userId = uid,
-                                    totalPlays = plays,
-                                    totalWatchDurationSec = watched,
-                                )
-                            } else {
-                                existing.copy(
-                                    totalPlays = existing.totalPlays + plays,
-                                    totalWatchDurationSec = existing.totalWatchDurationSec + watched,
-                                )
+                val clauses = mutableListOf<String>()
+                val params = mutableListOf<Any>()
+                appendInClause(clauses, params, "user_id", chunk)
+                serverId?.let {
+                    clauses += "server_id = ?"
+                    params += it
+                }
+                val whereSql = if (clauses.isEmpty()) "" else "WHERE ${clauses.joinToString(" AND ")}"
+                val sql =
+                    "SELECT user_id, COALESCE(SUM(play_count)$cast, 0), COALESCE(SUM(watch_duration_sec)$cast, 0) " +
+                        "FROM daily_playback_rollups $whereSql GROUP BY user_id"
+                jdbc.prepareStatement(sql).use { stmt ->
+                    bindParams(stmt, params, startIndex = 1)
+                    stmt.executeQuery().use { rs ->
+                        while (rs.next()) {
+                            val uid = rs.getString(1)
+                            val plays = rs.getLong(2)
+                            val watched = rs.getLong(3)
+                            if (plays > 0L || watched > 0L) {
+                                val existing = summaries[uid]
+                                summaries[uid] =
+                                    if (existing == null) {
+                                        UserPlaybackSummary(
+                                            userId = uid,
+                                            totalPlays = plays,
+                                            totalWatchDurationSec = watched,
+                                        )
+                                    } else {
+                                        existing.copy(
+                                            totalPlays = existing.totalPlays + plays,
+                                            totalWatchDurationSec = existing.totalWatchDurationSec + watched,
+                                        )
+                                    }
                             }
+                        }
                     }
                 }
             }
@@ -895,28 +938,14 @@ class ExposedHistoryReadRepository(
         }
         val safeRecentLimit = recentLimit.coerceAtLeast(0)
         return readDatabase.exposedReadQuery(operation) {
-            var joinMediaDim = false
-            var condition =
+            val resolvedMediaIds =
                 if (mediaDimIdsResolver != null) {
                     val mediaIds = mediaDimIdsResolver()
-                    when {
-                        mediaIds.isNullOrEmpty() -> return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
-                        mediaIds.size <= MAX_DIM_IN_LIST_SIZE -> PlaybackHistoryTable.mediaDimId inList mediaIds
-                        else -> {
-                            joinMediaDim = true
-                            predicate()
-                        }
-                    }
+                    if (mediaIds.isNullOrEmpty()) return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
+                    mediaIds.takeIf { it.size <= MAX_DIM_IN_LIST_SIZE }
                 } else {
-                    joinMediaDim = true
-                    predicate()
+                    null
                 }
-            if (serverId != null) {
-                condition = condition and (PlaybackHistoryTable.serverId eq serverId)
-            }
-            if (allowedUserIds != null) {
-                condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
-            }
 
             val uniqueUsers = hashSetOf<String>()
             val recentIds = ArrayList<String>(safeRecentLimit)
@@ -929,57 +958,84 @@ class ExposedHistoryReadRepository(
             var lastUserId: String? = null
             var lastWatchedAtMs: Long? = null
 
-            val baseSource =
-                PlaybackHistoryTable.join(
-                    HistoryStreamProfileDimTable,
-                    JoinType.INNER,
-                    PlaybackHistoryTable.streamProfileDimId,
-                    HistoryStreamProfileDimTable.id,
+            fun recordSummaryRow(
+                id: String,
+                uid: String,
+                watchedSec: Int,
+                completionPct: Double,
+                stoppedMs: Long,
+                decision: EffectiveStreamDecision,
+            ) {
+                if (totalPlays == 0L) {
+                    lastUserId = uid
+                    lastWatchedAtMs = stoppedMs
+                }
+                if (recentIds.size < safeRecentLimit) {
+                    recentIds += id
+                }
+                totalPlays++
+                uniqueUsers += uid
+                totalWatchDurationSec += watchedSec.toLong()
+                completionSum += completionPct
+                when (decision) {
+                    EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
+                    EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
+                    EffectiveStreamDecision.AUDIO_TRANSCODE,
+                    EffectiveStreamDecision.HW_TRANSCODE,
+                    EffectiveStreamDecision.SW_TRANSCODE,
+                    -> transcodeCount++
+                    EffectiveStreamDecision.UNKNOWN -> Unit
+                }
+            }
+
+            if (resolvedMediaIds != null) {
+                scanSummaryByMediaDimIdsJdbc(
+                    jdbc = connection.connection as Connection,
+                    mediaDimIds = resolvedMediaIds,
+                    serverId = serverId,
+                    allowedUserIds = allowedUserIds,
+                    onRow = ::recordSummaryRow,
                 )
-            val source =
-                if (joinMediaDim) {
-                    baseSource.join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-                } else {
-                    baseSource
+            } else {
+                var condition = predicate()
+                if (serverId != null) {
+                    condition = condition and (PlaybackHistoryTable.serverId eq serverId)
                 }
-            source
-                .select(
-                    PlaybackHistoryTable.id,
-                    PlaybackHistoryTable.userId,
-                    PlaybackHistoryTable.watchedDurationSec,
-                    PlaybackHistoryTable.completionPercent,
-                    PlaybackHistoryTable.stoppedAtMs,
-                    HistoryStreamProfileDimTable.mediaType,
-                    HistoryStreamProfileDimTable.streamDecision,
-                    HistoryStreamProfileDimTable.videoDecision,
-                    HistoryStreamProfileDimTable.audioDecision,
-                    HistoryStreamProfileDimTable.hwTranscode,
-                ).where { condition }
-                .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
-                .fetchSize(STATS_STREAM_FETCH_SIZE)
-                .forEach { row ->
-                    val uid = row[PlaybackHistoryTable.userId]
-                    if (totalPlays == 0L) {
-                        lastUserId = uid
-                        lastWatchedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
-                    }
-                    if (recentIds.size < safeRecentLimit) {
-                        recentIds += row[PlaybackHistoryTable.id]
-                    }
-                    totalPlays++
-                    uniqueUsers += uid
-                    totalWatchDurationSec += row[PlaybackHistoryTable.watchedDurationSec].toLong()
-                    completionSum += row[PlaybackHistoryTable.completionPercent]
-                    when (classifySummaryRowDecision(row)) {
-                        EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
-                        EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
-                        EffectiveStreamDecision.AUDIO_TRANSCODE,
-                        EffectiveStreamDecision.HW_TRANSCODE,
-                        EffectiveStreamDecision.SW_TRANSCODE,
-                        -> transcodeCount++
-                        EffectiveStreamDecision.UNKNOWN -> Unit
-                    }
+                if (allowedUserIds != null) {
+                    condition = condition and (PlaybackHistoryTable.userId inList allowedUserIds)
                 }
+                PlaybackHistoryTable
+                    .join(
+                        HistoryStreamProfileDimTable,
+                        JoinType.INNER,
+                        PlaybackHistoryTable.streamProfileDimId,
+                        HistoryStreamProfileDimTable.id,
+                    ).join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
+                    .select(
+                        PlaybackHistoryTable.id,
+                        PlaybackHistoryTable.userId,
+                        PlaybackHistoryTable.watchedDurationSec,
+                        PlaybackHistoryTable.completionPercent,
+                        PlaybackHistoryTable.stoppedAtMs,
+                        HistoryStreamProfileDimTable.mediaType,
+                        HistoryStreamProfileDimTable.streamDecision,
+                        HistoryStreamProfileDimTable.videoDecision,
+                        HistoryStreamProfileDimTable.audioDecision,
+                        HistoryStreamProfileDimTable.hwTranscode,
+                    ).where { condition }
+                    .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
+                    .fetchSize(STATS_STREAM_FETCH_SIZE)
+                    .forEach { row ->
+                        recordSummaryRow(
+                            id = row[PlaybackHistoryTable.id],
+                            uid = row[PlaybackHistoryTable.userId],
+                            watchedSec = row[PlaybackHistoryTable.watchedDurationSec],
+                            completionPct = row[PlaybackHistoryTable.completionPercent],
+                            stoppedMs = row[PlaybackHistoryTable.stoppedAtMs],
+                            decision = classifySummaryRowDecision(row),
+                        )
+                    }
+            }
 
             if (totalPlays == 0L) {
                 return@exposedReadQuery MediaPlaySummaryWithRecent.EMPTY
@@ -1239,35 +1295,45 @@ class ExposedHistoryReadRepository(
     ): Either<MiruError.PersistenceError, List<UserPlaybackBreakdownRow>> {
         if (userIds.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("playback_history_summarize_user_breakdown") {
-            val condition = (PlaybackHistoryTable.userId inList userIds).onServer(serverId)
-            val playCountExpr = SqlCountAll
-            val watchDurationExpr = PlaybackHistoryTable.watchedDurationSec.castTo(LongColumnType()).sum()
-            val grouped =
-                PlaybackHistoryTable
-                    .join(HistoryMediaDimTable, JoinType.INNER, PlaybackHistoryTable.mediaDimId, HistoryMediaDimTable.id)
-                    .select(
-                        PlaybackHistoryTable.serverId,
-                        PlaybackHistoryTable.deviceDimId,
-                        PlaybackHistoryTable.streamProfileDimId,
-                        HistoryMediaDimTable.librarySectionKey,
-                        playCountExpr,
-                        watchDurationExpr,
-                    ).where { condition }
-                    .groupBy(
-                        PlaybackHistoryTable.serverId,
-                        PlaybackHistoryTable.deviceDimId,
-                        PlaybackHistoryTable.streamProfileDimId,
-                        HistoryMediaDimTable.librarySectionKey,
-                    ).map { row ->
-                        UserBreakdownDimAggregate(
-                            serverId = row[PlaybackHistoryTable.serverId],
-                            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
-                            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
-                            librarySectionKey = row[HistoryMediaDimTable.librarySectionKey],
-                            playCount = row[playCountExpr],
-                            watchDurationSec = row[watchDurationExpr] ?: 0L,
-                        )
+            val jdbc = connection.connection as Connection
+            val cast = if (jdbc.metaData.databaseProductName.equals("PostgreSQL", ignoreCase = true)) "::bigint" else ""
+            val clauses = mutableListOf<String>()
+            val params = mutableListOf<Any>()
+            appendInClause(clauses, params, "ph.user_id", userIds)
+            serverId?.let {
+                clauses += "ph.server_id = ?"
+                params += it
+            }
+            val sql =
+                """
+                SELECT ph.server_id,
+                       ph.device_dim_id,
+                       ph.stream_profile_dim_id,
+                       m.library_section_key,
+                       COUNT(*)$cast,
+                       COALESCE(SUM(ph.watched_duration_sec)$cast, 0)
+                FROM playback_history ph
+                JOIN history_media_dim m ON m.id = ph.media_dim_id
+                WHERE ${clauses.joinToString(" AND ")}
+                GROUP BY ph.server_id, ph.device_dim_id, ph.stream_profile_dim_id, m.library_section_key
+                """.trimIndent()
+            val grouped = ArrayList<UserBreakdownDimAggregate>()
+            jdbc.prepareStatement(sql).use { stmt ->
+                bindParams(stmt, params, startIndex = 1)
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        grouped +=
+                            UserBreakdownDimAggregate(
+                                serverId = rs.getString(1),
+                                deviceDimId = rs.getInt(2),
+                                streamProfileDimId = rs.getInt(3),
+                                librarySectionKey = rs.getString(4),
+                                playCount = rs.getLong(5),
+                                watchDurationSec = rs.getLong(6),
+                            )
                     }
+                }
+            }
             if (grouped.isEmpty()) return@exposedReadQuery emptyList()
             val devices = dimensionStore.loadDevicesByIds(grouped.mapTo(HashSet()) { it.deviceDimId })
             val profiles = dimensionStore.loadStreamProfilesByIds(grouped.mapTo(HashSet()) { it.streamProfileDimId })
@@ -1714,3 +1780,108 @@ private fun buildProfileTranscodeCauseSqlCondition(causes: Set<TranscodeCause>):
         (HistoryStreamProfileDimTable.streamDecision.lowerCase() neq "directplay") and
         causeMatch
 }
+
+private fun scanSummaryByMediaDimIdsJdbc(
+    jdbc: Connection,
+    mediaDimIds: List<Long>,
+    serverId: String?,
+    allowedUserIds: Set<String>?,
+    onRow: (String, String, Int, Double, Long, EffectiveStreamDecision) -> Unit,
+) {
+    val clauses = mutableListOf<String>()
+    val params = mutableListOf<Any>()
+    appendLongInClause(clauses, params, "ph.media_dim_id", mediaDimIds)
+    serverId?.let {
+        clauses += "ph.server_id = ?"
+        params += it
+    }
+    appendInClause(clauses, params, "ph.user_id", allowedUserIds)
+    val sql =
+        """
+        SELECT ph.id,
+               ph.user_id,
+               ph.watched_duration_sec,
+               ph.completion_percent,
+               ph.stopped_at_ms,
+               s.media_type,
+               s.stream_decision,
+               s.video_decision,
+               s.audio_decision,
+               s.hw_transcode
+        FROM playback_history ph
+        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+        WHERE ${clauses.joinToString(" AND ")}
+        ORDER BY ph.stopped_at_ms DESC, ph.id ASC
+        """.trimIndent()
+    jdbc.prepareStatement(sql).use { stmt ->
+        stmt.fetchSize = STATS_STREAM_FETCH_SIZE
+        bindParams(stmt, params, startIndex = 1)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                onRow(
+                    rs.getString(1),
+                    rs.getString(2),
+                    rs.getInt(3),
+                    rs.getDouble(4),
+                    rs.getLong(5),
+                    classifyStreamDecision(
+                        streamDecision = rs.getString(7),
+                        videoDecision = rs.getString(8),
+                        audioDecision = rs.getString(9),
+                        hwTranscode = rs.getBoolean(10),
+                        mediaType = rs.getString(6),
+                    ),
+                )
+            }
+        }
+    }
+}
+
+private fun appendInClause(
+    clauses: MutableList<String>,
+    params: MutableList<Any>,
+    column: String,
+    values: Collection<String>?,
+) {
+    if (values.isNullOrEmpty()) return
+    if (values.size == 1) {
+        clauses += "$column = ?"
+        params += values.first()
+    } else {
+        val sorted = values.sorted()
+        clauses += "$column IN (${sorted.joinToString(",") { "?" }})"
+        params.addAll(sorted)
+    }
+}
+
+private fun appendLongInClause(
+    clauses: MutableList<String>,
+    params: MutableList<Any>,
+    column: String,
+    values: Collection<Long>,
+) {
+    if (values.isEmpty()) return
+    if (values.size == 1) {
+        clauses += "$column = ?"
+        params += values.first()
+    } else {
+        clauses += "$column IN (${values.joinToString(",") { "?" }})"
+        params.addAll(values)
+    }
+}
+
+private fun ResultSet.toJoinedMediaPlayRow(colOffset: Int): MediaPlayRow =
+    MediaPlayRow(
+        userId = getString(colOffset + 1),
+        mediaType = getString(colOffset + 2),
+        ratingKey = getString(colOffset + 3),
+        title = getString(colOffset + 4),
+        grandparentTitle = getString(colOffset + 5),
+        year = getNullableInt(colOffset + 6),
+        thumbPath = getString(colOffset + 7),
+        sectionKey = getString(colOffset + 8)?.takeIf { it.isNotBlank() } ?: getString(colOffset + 9),
+        grandparentRatingKey = getString(colOffset + 10),
+        watchedDurationSec = getInt(colOffset + 11),
+        startedAtMs = getLong(colOffset + 12),
+        stoppedAtMs = getLong(colOffset + 13),
+    )

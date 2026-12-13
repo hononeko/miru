@@ -213,6 +213,42 @@ class PostgresRepositoryIntegrationTest :
             )
         }
 
+        test("creates PostgreSQL BRIN index on playback_history(stopped_at_ms) only when DATABASE_PG_BRIN_ENABLED is true") {
+            val baseConfig = SharedPostgresContainer.createDatabaseConfig("miru_pg_brin_opt_in", maxPoolSize = 2)
+            val defaultHandle = DatabaseFactory.createAndMigrate(baseConfig).shouldBeRight()
+            try {
+                indexColumns(defaultHandle, PostgresStorageTuning.BRIN_INDEX_NAME) shouldBe emptyList()
+            } finally {
+                defaultHandle.close()
+            }
+
+            val brinHandle = DatabaseFactory.createAndMigrate(baseConfig.copy(brinIndexEnabled = true)).shouldBeRight()
+            try {
+                brinHandle.dataSource.connection.use { conn ->
+                    conn.createStatement().use { stmt ->
+                        stmt
+                            .executeQuery(
+                                """
+                                SELECT am.amname, pg_get_indexdef(c.oid, 1, true)
+                                FROM pg_class c
+                                JOIN pg_index i ON i.indexrelid = c.oid
+                                JOIN pg_am am ON am.oid = c.relam
+                                WHERE c.relname = '${PostgresStorageTuning.BRIN_INDEX_NAME}'
+                                """.trimIndent(),
+                            ).use { rs ->
+                                rs.next() shouldBe true
+                                rs.getString(1) shouldBe "brin"
+                                rs.getString(2) shouldBe "stopped_at_ms"
+                            }
+                    }
+                }
+                // Idempotent on subsequent startups
+                PostgresStorageTuning.ensureBrinIndexIfEnabled(brinHandle.dataSource, enabled = true)
+            } finally {
+                brinHandle.close()
+            }
+        }
+
         test("cold overview, user, and wrapped stats complete within latency budget at 100k plays on PostgreSQL") {
             val benchHandle =
                 DatabaseFactory

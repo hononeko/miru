@@ -233,7 +233,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                 val serversById = libraryQueryService.loadServersById()
                 summary.toResponse(serversById)
             }
-        call.respondEither(result)
+        call.respondEitherStreaming(result)
     }
 
     get("/storage-roi") {
@@ -250,7 +250,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         bundled = bundled,
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     registerLibraryBundleAdminRoutes(libraryQueryService)
@@ -269,7 +269,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/{id}/stale") {
@@ -303,7 +303,7 @@ private fun Route.registerLibraryAdminRoutes(libraryQueryService: LibraryQuerySe
                 val serversById = libraryQueryService.loadServersById()
                 stale.toResponse(serversById[stale.section.serverId])
             }
-        call.respondEither(result)
+        call.respondEitherStreaming(result)
     }
 }
 
@@ -321,7 +321,7 @@ private fun Route.registerLibraryBundleAdminRoutes(libraryQueryService: LibraryQ
                         rangeRaw = query["range"],
                     ).bind()
             }
-        call.respondCachedStats(result) { it.toResponse() }
+        call.respondCachedStats(result)
     }
 
     get("/bundles/{id}/stale") {
@@ -353,7 +353,7 @@ private fun Route.registerLibraryBundleAdminRoutes(libraryQueryService: LibraryQ
                 val serversById = libraryQueryService.loadServersById()
                 stale.toResponse(serversById)
             }
-        call.respondEither(result)
+        call.respondEitherStreaming(result)
     }
 }
 

@@ -9,10 +9,6 @@ import app.hononeko.miru.persistence.SqliteWriteGateRegistry
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
-import app.hononeko.miru.persistence.repository.playbackHistoryWithDimensions
-import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
-import app.hononeko.miru.persistence.table.HistoryMediaDimTable
-import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
 import app.hononeko.miru.persistence.table.MonthlyDecisionRollupsTable
 import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.table.StatsRollupStateTable
@@ -20,20 +16,16 @@ import arrow.core.Either
 import arrow.core.raise.either
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.yield
-import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
-import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
-import org.jetbrains.exposed.v1.core.greater
-import org.jetbrains.exposed.v1.core.less
-import org.jetbrains.exposed.v1.core.lessEq
-import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.sum
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.select
+import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import org.jetbrains.exposed.v1.jdbc.update
 import org.jetbrains.exposed.v1.jdbc.upsert
+import java.sql.Connection
 
 const val CURRENT_ENRICHMENT_VERSION = PlaybackWriteEnricher.CURRENT_ENRICHMENT_VERSION
 internal const val DEFAULT_REBUILD_CHUNK_ROWS = DEFAULT_ROLLUP_REBUILD_CHUNK_ROWS
@@ -333,46 +325,26 @@ private fun accumulateRollupRebuildChunk(
     cursorId: String?,
     chunkSize: Int,
 ): RollupChunkMetrics {
-    val chunkCondition: Op<Boolean>? =
-        if (cursorStoppedAtMs != null && cursorId != null) {
-            (PlaybackHistoryTable.stoppedAtMs lessEq cursorStoppedAtMs) and
-                (
-                    (PlaybackHistoryTable.stoppedAtMs less cursorStoppedAtMs) or
-                        (PlaybackHistoryTable.id greater cursorId)
-                )
+    val jdbc = TransactionManager.current().connection.connection as Connection
+    val hasCursor = cursorStoppedAtMs != null && cursorId != null
+    val whereSql =
+        if (hasCursor) {
+            "WHERE ph.stopped_at_ms <= ? AND (ph.stopped_at_ms < ? OR ph.id > ?)"
         } else {
-            null
+            ""
         }
-    val baseQuery =
-        playbackHistoryWithDimensions().select(
-            PlaybackHistoryTable.id,
-            PlaybackHistoryTable.serverId,
-            PlaybackHistoryTable.userId,
-            PlaybackHistoryTable.deviceDimId,
-            PlaybackHistoryTable.streamProfileDimId,
-            PlaybackHistoryTable.watchedDurationSec,
-            PlaybackHistoryTable.completionPercent,
-            PlaybackHistoryTable.isWatched,
-            PlaybackHistoryTable.stoppedAtMs,
-            HistoryMediaDimTable.mediaType,
-            HistoryMediaDimTable.title,
-            HistoryMediaDimTable.grandparentTitle,
-            HistoryMediaDimTable.year,
-            HistoryMediaDimTable.librarySectionKey,
-            HistoryMediaDimTable.durationMs,
-            HistoryMediaDimTable.mediaEntityId,
-            HistoryStreamProfileDimTable.streamDecision,
-            HistoryStreamProfileDimTable.videoDecision,
-            HistoryStreamProfileDimTable.audioDecision,
-            HistoryStreamProfileDimTable.hwTranscode,
-            HistoryDeviceDimTable.playerPlatform,
-            HistoryDeviceDimTable.playerProduct,
-            HistoryDeviceDimTable.playerName,
-        )
-    val pagedQuery =
-        (if (chunkCondition != null) baseQuery.where { chunkCondition } else baseQuery)
-            .orderBy(PlaybackHistoryTable.stoppedAtMs to SortOrder.DESC, PlaybackHistoryTable.id to SortOrder.ASC)
-            .limit(chunkSize)
+    val sql =
+        """
+        SELECT ph.id,
+               $ROLLUP_REBUILD_SELECT_COLUMNS
+        FROM playback_history ph
+        JOIN history_device_dim d ON d.id = ph.device_dim_id
+        JOIN history_stream_profile_dim s ON s.id = ph.stream_profile_dim_id
+        JOIN history_media_dim m ON m.id = ph.media_dim_id
+        $whereSql
+        ORDER BY ph.stopped_at_ms DESC, ph.id ASC
+        LIMIT ?
+        """.trimIndent()
 
     var chunkRows = 0L
     var chunkMaxStopped: Long? = null
@@ -380,41 +352,29 @@ private fun accumulateRollupRebuildChunk(
     var chunkSumCompletionBp = 0L
     var lastStoppedAtMs: Long? = null
     var lastId: String? = null
-    for (row in pagedQuery) {
-        val watchedSec = row[PlaybackHistoryTable.watchedDurationSec]
-        val completionPercent = row[PlaybackHistoryTable.completionPercent]
-        val stoppedAtMs = row[PlaybackHistoryTable.stoppedAtMs]
-        batch.addRow(
-            serverId = row[PlaybackHistoryTable.serverId],
-            userId = row[PlaybackHistoryTable.userId],
-            mediaType = row[HistoryMediaDimTable.mediaType],
-            title = row[HistoryMediaDimTable.title],
-            grandparentTitle = row[HistoryMediaDimTable.grandparentTitle],
-            year = row[HistoryMediaDimTable.year],
-            librarySectionKey = row[HistoryMediaDimTable.librarySectionKey],
-            durationMs = row[HistoryMediaDimTable.durationMs],
-            watchedDurationSec = watchedSec,
-            completionPercent = completionPercent,
-            isWatched = row[PlaybackHistoryTable.isWatched],
-            streamDecision = row[HistoryStreamProfileDimTable.streamDecision],
-            hwTranscode = row[HistoryStreamProfileDimTable.hwTranscode],
-            playerPlatform = row[HistoryDeviceDimTable.playerPlatform],
-            playerProduct = row[HistoryDeviceDimTable.playerProduct],
-            playerName = row[HistoryDeviceDimTable.playerName],
-            stoppedAtMs = stoppedAtMs,
-            sign = 1,
-            videoDecision = row[HistoryStreamProfileDimTable.videoDecision],
-            audioDecision = row[HistoryStreamProfileDimTable.audioDecision],
-            deviceDimId = row[PlaybackHistoryTable.deviceDimId],
-            streamProfileDimId = row[PlaybackHistoryTable.streamProfileDimId],
-            mediaEntityId = row[HistoryMediaDimTable.mediaEntityId],
-        )
-        chunkRows++
-        chunkMaxStopped = maxNullableLong(chunkMaxStopped, stoppedAtMs)
-        chunkSumWatched += watchedSec.toLong()
-        chunkSumCompletionBp += completionPercentToBp(completionPercent)
-        lastStoppedAtMs = stoppedAtMs
-        lastId = row[PlaybackHistoryTable.id]
+    jdbc.prepareStatement(sql).use { stmt ->
+        var idx = 1
+        if (hasCursor) {
+            stmt.setLong(idx++, cursorStoppedAtMs)
+            stmt.setLong(idx++, cursorStoppedAtMs)
+            stmt.setString(idx++, cursorId)
+        }
+        stmt.setInt(idx, chunkSize)
+        stmt.executeQuery().use { rs ->
+            while (rs.next()) {
+                val id = rs.getString(1)
+                val watchedSec = rs.getInt(6)
+                val completionPercent = rs.getDouble(7)
+                val stoppedAtMs = rs.getLong(9)
+                addRollupRebuildRow(batch = batch, rs = rs, colOffset = 1)
+                chunkRows++
+                chunkMaxStopped = maxNullableLong(chunkMaxStopped, stoppedAtMs)
+                chunkSumWatched += watchedSec.toLong()
+                chunkSumCompletionBp += completionPercentToBp(completionPercent)
+                lastStoppedAtMs = stoppedAtMs
+                lastId = id
+            }
+        }
     }
     return RollupChunkMetrics(
         rowCount = chunkRows,

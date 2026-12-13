@@ -2,6 +2,7 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.analytics.cache.EncodedStatsPayload
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
+import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import arrow.core.Either
 import io.ktor.http.ContentType
@@ -14,9 +15,16 @@ import io.ktor.server.response.respond
 import io.ktor.server.response.respondBytes
 import io.ktor.server.response.respondOutputStream
 import io.ktor.server.response.respondText
+import kotlinx.serialization.ExperimentalSerializationApi
+import kotlinx.serialization.KSerializer
 import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.encodeToStream
+import kotlinx.serialization.serializer
 import org.slf4j.LoggerFactory
+import java.io.BufferedOutputStream
+
+private const val JSON_STREAM_BUFFER_BYTES = 8_192
 
 private val errorLogger = LoggerFactory.getLogger("app.hononeko.miru.http.ErrorMapper")
 
@@ -231,20 +239,51 @@ suspend inline fun <reified T : Any> ApplicationCall.respondEither(
 }
 
 /**
+ * Streams a JSON response directly into the HTTP [OutputStream] via [MiruJson.encodeToStream],
+ * avoiding intermediate full-payload `String` and `ByteArray` allocations on high-volume endpoints.
+ */
+@OptIn(ExperimentalSerializationApi::class)
+@PublishedApi
+internal suspend fun <T : Any> ApplicationCall.respondJsonStream(
+    serializer: KSerializer<T>,
+    value: T,
+    successStatus: HttpStatusCode = HttpStatusCode.OK,
+) {
+    respondOutputStream(contentType = ContentType.Application.Json, status = successStatus) {
+        val buffered = BufferedOutputStream(this, JSON_STREAM_BUFFER_BYTES)
+        MiruJson.encodeToStream(serializer, value, buffered)
+        buffered.flush()
+    }
+}
+
+/**
+ * Responds with either an RFC 7807 error or a streamed UTF-8 JSON payload for high-volume analytics/history endpoints.
+ */
+suspend inline fun <reified T : Any> ApplicationCall.respondEitherStreaming(
+    result: Either<MiruError, T>,
+    successStatus: HttpStatusCode = HttpStatusCode.OK,
+) {
+    result.fold(
+        ifLeft = { error -> respondError(error) },
+        ifRight = { value -> respondJsonStream(serializer<T>(), value, successStatus) },
+    )
+}
+
+/**
  * Responds with either an RFC 7807 error or a [StatsHttpResponse]: serves pre-gzipped JSON directly when
  * the client accepts gzip (skipping re-serialization and Ktor re-compression), streams gunzipped JSON when
- * the client does not accept gzip, or delegates to normal Ktor serialization for [StatsHttpResponse.Direct].
+ * the client does not accept gzip, or streams [StatsHttpResponse.Direct] directly via [MiruJson.encodeToStream]
+ * without cloning the domain object graph into an intermediate DTO tree or full JSON `String`.
  */
-suspend inline fun <T : Any, reified D : Any> ApplicationCall.respondCachedStats(
+suspend inline fun <reified T : Any> ApplicationCall.respondCachedStats(
     result: Either<MiruError, StatsHttpResponse<T>>,
     successStatus: HttpStatusCode = HttpStatusCode.OK,
-    crossinline mapDirect: (T) -> D,
 ) {
     result.fold(
         ifLeft = { error -> respondError(error) },
         ifRight = { stats ->
             when (stats) {
-                is StatsHttpResponse.Direct -> respond(successStatus, mapDirect(stats.value))
+                is StatsHttpResponse.Direct -> respondJsonStream(serializer<T>(), stats.value, successStatus)
                 is StatsHttpResponse.PreEncoded -> respondEncodedJson(stats.payload, successStatus)
             }
         },

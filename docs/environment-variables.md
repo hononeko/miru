@@ -35,6 +35,7 @@ For examples, see [`docker-compose.yml`](docker-compose.yml), the [Helm chart](.
 | `DATABASE_READ_MAX_POOL_SIZE` | `10` | Maximum number of pooled read-only PostgreSQL connections (`default_transaction_read_only = on`), at least 1. |
 | `DATABASE_STATEMENT_TIMEOUT_MS` | `30000` | Per-statement timeout, in milliseconds, enforced on PostgreSQL write-pool connections (`0` to `600000`; `0` disables). |
 | `DATABASE_READ_STATEMENT_TIMEOUT_MS` | `60000` | Per-statement timeout, in milliseconds, enforced on PostgreSQL read-pool connections (`0` to `600000`; `0` disables). |
+| `DATABASE_PG_BRIN_ENABLED` | `false` | Opt-in PostgreSQL `BRIN` index (`idx_playback_history_stopped_at_brin`, `pages_per_range = 32, autosummarize = on`) on `playback_history(stopped_at_ms)` created online via `CREATE INDEX CONCURRENTLY`. Recommended only for large (`>= 1M` plays) chronologically correlated PostgreSQL tables (`\|correlation\| >= 0.5`); see `docs/architecture/adr-002-postgres-brin-and-partitioning.md`. |
 | `DB_SLOW_QUERY_MS` | `500` | Threshold, in milliseconds, above which database write transactions and analytics reads emit structured JSON `WARN` slow-query logs without SQL literals or PII (`0` to `60000`; `0` disables). |
 
 Miru applies its database migrations on startup for both engines.

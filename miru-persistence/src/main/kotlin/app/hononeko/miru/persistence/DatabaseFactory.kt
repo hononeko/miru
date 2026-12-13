@@ -197,6 +197,7 @@ object DatabaseFactory {
                 }
 
                 is DatabaseConfig.Postgres -> {
+                    PostgresStorageTuning.ensureBrinIndexIfEnabled(dataSource, config.brinIndexEnabled)
                     val reader = HikariDataSource(buildPostgresReadHikariConfig(config))
                     readDataSource = reader
                     resolvedReadDataSource = reader

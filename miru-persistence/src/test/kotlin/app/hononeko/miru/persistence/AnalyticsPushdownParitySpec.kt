@@ -7,6 +7,7 @@ import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.DailyDimensionStatsRollup
+import app.hononeko.miru.persistence.model.DailyMediaBucketRow
 import app.hononeko.miru.persistence.model.DailyMediaPlayRow
 import app.hononeko.miru.persistence.model.DailyPlaybackStatsRollup
 import app.hononeko.miru.persistence.model.HistoryFilter
@@ -387,6 +388,16 @@ private class RawRowReference(
         onRow: (DailyMediaPlayRow) -> Unit,
     ): Either<MiruError.PersistenceError, Unit> =
         super<PlaybackHistoryRepository>.forEachDailyMediaPlay(serverId, userIds, fromMs, toMs, onRow)
+
+    override suspend fun forEachDailyMediaBucket(
+        bucketWidthMs: Long,
+        serverId: String?,
+        userIds: Set<String>?,
+        fromMs: Long?,
+        toMs: Long?,
+        onBucket: (DailyMediaBucketRow) -> Unit,
+    ): Either<MiruError.PersistenceError, Unit> =
+        super<PlaybackHistoryRepository>.forEachDailyMediaBucket(bucketWidthMs, serverId, userIds, fromMs, toMs, onBucket)
 }
 
 /** Proves on SQLite and PostgreSQL that SQL/rollup aggregations answer identically to folding raw rows in Kotlin. */

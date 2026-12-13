@@ -49,6 +49,8 @@ class SqliteReadPoolTest :
                     handle.readDatabase shouldNotBeSameInstanceAs handle.database
                     handle.dataSource.maximumPoolSize shouldBe 1
                     handle.readDataSource.maximumPoolSize shouldBe 3
+                    handle.dataSource.dataSourceProperties.getProperty("transaction_mode") shouldBe "IMMEDIATE"
+                    handle.readDataSource.dataSourceProperties.getProperty("transaction_mode") shouldBe null
 
                     DatabaseReadinessCheck(handle).check().shouldBeRight()
                     handle.checkpointWalPassive().shouldBeRight()

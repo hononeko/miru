@@ -249,15 +249,30 @@ class SqliteWritePriorityGateTest :
             writerCfg.poolName shouldBe "miru-postgres"
             writerCfg.jdbcUrl shouldBe "jdbc:postgresql://pg-primary:5432/miru"
             writerCfg.maximumPoolSize shouldBe 6
+            writerCfg.minimumIdle shouldBe 2
+            writerCfg.keepaliveTime shouldBe 300_000L
             writerCfg.isReadOnly.shouldBeFalse()
             writerCfg.connectionInitSql shouldBe "SET statement_timeout = 20000"
+            writerCfg.dataSourceProperties.getProperty("ApplicationName") shouldBe "miru-postgres"
+            writerCfg.dataSourceProperties.getProperty("tcpKeepAlive") shouldBe "true"
+            writerCfg.dataSourceProperties.getProperty("connectTimeout") shouldBe "10"
 
             readerCfg.poolName shouldBe "miru-postgres-reader"
             readerCfg.jdbcUrl shouldBe "jdbc:postgresql://pg-replica:5432/miru"
             readerCfg.maximumPoolSize shouldBe 14
+            readerCfg.minimumIdle shouldBe 2
+            readerCfg.keepaliveTime shouldBe 300_000L
             readerCfg.isReadOnly.shouldBeTrue()
             readerCfg.connectionInitSql shouldContain "SET default_transaction_read_only = on"
             readerCfg.connectionInitSql shouldContain "SET statement_timeout = 45000"
+            readerCfg.dataSourceProperties.getProperty("ApplicationName") shouldBe "miru-postgres-reader"
+            readerCfg.dataSourceProperties.getProperty("tcpKeepAlive") shouldBe "true"
+            readerCfg.dataSourceProperties.getProperty("connectTimeout") shouldBe "10"
+
+            // minimumIdle clamps to maxPoolSize when a pool is sized to 1
+            val singleConn = pgConfig.copy(maxPoolSize = 1, readMaxPoolSize = 1)
+            DatabaseFactory.buildHikariConfig(singleConn).minimumIdle shouldBe 1
+            DatabaseFactory.buildPostgresReadHikariConfig(singleConn).minimumIdle shouldBe 1
 
             // Fallback to primary URL when readUrl is blank and omit statement_timeout when 0
             val noTimeout =

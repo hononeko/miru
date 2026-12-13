@@ -102,6 +102,26 @@ class PostgresRepositoryIntegrationTest :
                     }.shouldBeRight()
             readerReadOnly shouldBe "on"
 
+            val writeAppName =
+                db.database
+                    .exposedQuery("check_pg_writer_app_name") {
+                        exec("SHOW application_name") { rs ->
+                            rs.next()
+                            rs.getString(1)
+                        }
+                    }.shouldBeRight()
+            writeAppName shouldBe "miru-postgres"
+
+            val readerAppName =
+                db.readDatabase
+                    .exposedReadQuery("check_pg_reader_app_name") {
+                        exec("SHOW application_name") { rs ->
+                            rs.next()
+                            rs.getString(1)
+                        }
+                    }.shouldBeRight()
+            readerAppName shouldBe "miru-postgres-reader"
+
             // Accidental writes on readDatabase must fail loudly on PostgreSQL too
             val readOnlyWriteErr =
                 db.readDatabase

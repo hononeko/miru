@@ -4,6 +4,7 @@
 	let cachedScheduledTasksPanel:
 		| typeof import('$components/miru/ScheduledTasksPanel.svelte').default
 		| null = null;
+	let cachedBackupsPanel: typeof import('$components/miru/BackupsPanel.svelte').default | null = null;
 </script>
 
 <script lang="ts">
@@ -15,6 +16,7 @@
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
 	import Copy from '@lucide/svelte/icons/copy';
+	import DatabaseBackup from '@lucide/svelte/icons/database-backup';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import FolderCog from '@lucide/svelte/icons/folder-cog';
 	import KeyRound from '@lucide/svelte/icons/key-round';
@@ -103,7 +105,14 @@
 		type ApiKeyExpiryPreset
 	} from '$lib/utils';
 
-	type AdminSectionId = 'servers' | 'api-keys' | 'guardrails' | 'webhooks' | 'tasks' | 'import';
+	type AdminSectionId =
+		| 'servers'
+		| 'api-keys'
+		| 'guardrails'
+		| 'webhooks'
+		| 'tasks'
+		| 'backups'
+		| 'import';
 
 	const ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
 		{ value: 'servers', label: 'Servers', icon: Server },
@@ -111,6 +120,7 @@
 		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
 		{ value: 'webhooks', label: 'Webhooks', icon: Webhook },
 		{ value: 'tasks', label: 'Tasks', icon: CalendarClock },
+		{ value: 'backups', label: 'Backups', icon: DatabaseBackup },
 		{ value: 'import', label: 'Import', icon: Upload }
 	];
 
@@ -146,9 +156,11 @@
 	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
 	let tasksMounted = $state(initialSection === 'tasks');
+	let backupsMounted = $state(initialSection === 'backups');
 	let AddServerModalComponent = $state.raw(cachedAddServerModal);
 	let WebhooksPanelComponent = $state.raw(cachedWebhooksPanel);
 	let ScheduledTasksPanelComponent = $state.raw(cachedScheduledTasksPanel);
+	let BackupsPanelComponent = $state.raw(cachedBackupsPanel);
 
 	$effect(() => {
 		if (activeSection === 'guardrails') {
@@ -157,6 +169,8 @@
 			webhooksMounted = true;
 		} else if (activeSection === 'tasks') {
 			tasksMounted = true;
+		} else if (activeSection === 'backups') {
+			backupsMounted = true;
 		}
 	});
 
@@ -187,6 +201,15 @@
 		}
 	});
 
+	$effect(() => {
+		if (backupsMounted && !BackupsPanelComponent) {
+			void import('$components/miru/BackupsPanel.svelte').then((mod) => {
+				cachedBackupsPanel = mod.default;
+				BackupsPanelComponent = mod.default;
+			});
+		}
+	});
+
 	function selectSection(section: AdminSectionId) {
 		if (section !== activeSection) {
 			animateTabPanel = true;
@@ -198,6 +221,8 @@
 			webhooksMounted = true;
 		} else if (section === 'tasks') {
 			tasksMounted = true;
+		} else if (section === 'backups') {
+			backupsMounted = true;
 		}
 		if (typeof window === 'undefined') return;
 		const nextUrl = `${window.location.pathname}#${section}`;
@@ -1244,7 +1269,7 @@
 		/>
 	</div>
 
-	{#if activeSection !== 'webhooks' && activeSection !== 'tasks'}
+	{#if activeSection !== 'webhooks' && activeSection !== 'tasks' && activeSection !== 'backups'}
 	{#key activeSection}
 	<div
 		role="tabpanel"
@@ -2278,6 +2303,23 @@
 		>
 			<!-- Scheduled Tasks -->
 			<ScheduledTasksPanelComponent />
+		</div>
+	{/if}
+
+	{#if backupsMounted && BackupsPanelComponent}
+		<div
+			role="tabpanel"
+			id="admin-panel-backups"
+			aria-labelledby="admin-tab-backups"
+			hidden={activeSection !== 'backups'}
+			class={activeSection === 'backups'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			<!-- Database Backups -->
+			<BackupsPanelComponent />
 		</div>
 	{/if}
 </div>

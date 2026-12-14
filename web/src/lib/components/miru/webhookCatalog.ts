@@ -158,6 +158,16 @@ export const WEBHOOK_EVENT_GROUPS: ReadonlyArray<EventGroup> = [
 				key: 'import.failed',
 				label: 'Import Failed',
 				description: 'An async Tautulli SQLite import job fails'
+			},
+			{
+				key: 'backup.completed',
+				label: 'Backup Completed',
+				description: 'A manual or scheduled SQLite backup finishes and passes verification'
+			},
+			{
+				key: 'backup.failed',
+				label: 'Backup Failed',
+				description: 'A manual or scheduled SQLite backup fails'
 			}
 		]
 	},

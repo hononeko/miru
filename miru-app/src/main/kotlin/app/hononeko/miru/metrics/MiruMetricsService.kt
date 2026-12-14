@@ -13,6 +13,8 @@ import app.hononeko.miru.analytics.cache.StatsCacheInvalidationScope
 import app.hononeko.miru.artwork.ArtworkCacheLookupResult
 import app.hononeko.miru.artwork.ArtworkCacheTier
 import app.hononeko.miru.artwork.ArtworkCacheTierStats
+import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.MetricsScraper
 import app.hononeko.miru.library.LibrarySyncSummary
@@ -38,6 +40,7 @@ import java.time.Duration
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
 import kotlinx.coroutines.CoroutineScope
@@ -115,6 +118,10 @@ class MiruMetricsService(
     private val trackedWebsocketStates = linkedMapOf<String, ServerWebsocketStateEvent>()
     private val statsCacheGaugesRegistered = AtomicBoolean(false)
     private val rollupDriftPending = AtomicInteger(0)
+    private val backupLastSuccessTimestampSeconds = AtomicLong(0L)
+    private val backupLastSizeBytes = AtomicLong(0L)
+    private val backupStoredCount = AtomicInteger(0)
+    private val backupStoredBytes = AtomicLong(0L)
     private val busyRetriesCounter: Counter =
         Counter
             .builder(METRIC_DB_BUSY_RETRIES_TOTAL)
@@ -174,6 +181,22 @@ class MiruMetricsService(
             .builder(METRIC_ROLLUP_DRIFT_PENDING) { rollupDriftPending.get().toDouble() }
             .description("Whether playback stats rollup reconciliation drift is pending (1=pending, 0=in sync)")
             .register(registry)
+        Gauge
+            .builder(METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS) { backupLastSuccessTimestampSeconds.get().toDouble() }
+            .description("Unix epoch timestamp in seconds of the most recent successful database backup")
+            .register(registry)
+        Gauge
+            .builder(METRIC_BACKUP_LAST_SIZE_BYTES) { backupLastSizeBytes.get().toDouble() }
+            .description("Compressed size in bytes of the most recent successful database backup")
+            .register(registry)
+        Gauge
+            .builder(METRIC_BACKUP_STORED_COUNT) { backupStoredCount.get().toDouble() }
+            .description("Number of database backup archives currently stored on disk")
+            .register(registry)
+        Gauge
+            .builder(METRIC_BACKUP_STORED_BYTES) { backupStoredBytes.get().toDouble() }
+            .description("Total compressed size in bytes of database backups currently stored on disk")
+            .register(registry)
         if (statsCacheBytesProvider != null && statsCacheEntriesProvider != null) {
             registerStatsCacheGauges(statsCacheBytesProvider, statsCacheEntriesProvider)
         }
@@ -232,6 +255,43 @@ class MiruMetricsService(
                 durationNanos: Long,
             ) {
                 recordSessionReconcileDuration(trigger, durationNanos)
+            }
+        }
+
+    /** Returns a [BackupMetricsListener] wired directly to this registry's backup metrics. */
+    fun backupMetricsListener(): BackupMetricsListener =
+        object : BackupMetricsListener {
+            override fun onBackupCompleted(
+                trigger: BackupTrigger,
+                durationNanos: Long,
+                compressedSizeBytes: Long,
+                completedAtEpochSeconds: Long,
+            ) {
+                recordBackupRun(
+                    trigger = trigger.wireValue,
+                    success = true,
+                    durationNanos = durationNanos,
+                    compressedSizeBytes = compressedSizeBytes,
+                    completedAtEpochSeconds = completedAtEpochSeconds,
+                )
+            }
+
+            override fun onBackupFailed(
+                trigger: BackupTrigger,
+                durationNanos: Long,
+            ) {
+                recordBackupRun(
+                    trigger = trigger.wireValue,
+                    success = false,
+                    durationNanos = durationNanos,
+                )
+            }
+
+            override fun onStoredInventoryUpdated(
+                storedCount: Int,
+                storedBytes: Long,
+            ) {
+                updateBackupStoredInventory(storedCount = storedCount, storedBytes = storedBytes)
             }
         }
 
@@ -635,6 +695,45 @@ class MiruMetricsService(
             .record(durationNanos, TimeUnit.NANOSECONDS)
     }
 
+    /** Records a database backup run outcome and duration by bounded [trigger] (`manual`, `scheduled`). */
+    fun recordBackupRun(
+        trigger: String,
+        success: Boolean,
+        durationNanos: Long,
+        compressedSizeBytes: Long? = null,
+        completedAtEpochSeconds: Long? = null,
+    ) {
+        val normalizedTrigger = normalizeBackupTrigger(trigger)
+        val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
+        Counter
+            .builder(METRIC_BACKUPS_TOTAL)
+            .description("Total database backup attempts by trigger and outcome status")
+            .tags(TAG_TRIGGER, normalizedTrigger, TAG_STATUS, status)
+            .register(registry)
+            .increment()
+        if (durationNanos >= 0L) {
+            latencyTimerBuilder(
+                METRIC_BACKUP_DURATION_SECONDS,
+                "Database backup execution duration in seconds by trigger",
+            ).tag(TAG_TRIGGER, normalizedTrigger)
+                .register(registry)
+                .record(durationNanos, TimeUnit.NANOSECONDS)
+        }
+        if (success) {
+            compressedSizeBytes?.let { backupLastSizeBytes.set(it.coerceAtLeast(0L)) }
+            completedAtEpochSeconds?.let { backupLastSuccessTimestampSeconds.set(it.coerceAtLeast(0L)) }
+        }
+    }
+
+    /** Updates stored database backup count and total compressed byte footprint gauges. */
+    fun updateBackupStoredInventory(
+        storedCount: Int,
+        storedBytes: Long,
+    ) {
+        backupStoredCount.set(storedCount.coerceAtLeast(0))
+        backupStoredBytes.set(storedBytes.coerceAtLeast(0L))
+    }
+
     /** Updates the rollup drift pending gauge (`true` -> 1, `false` -> 0). */
     fun setRollupDriftPending(pending: Boolean) {
         rollupDriftPending.set(if (pending) 1 else 0)
@@ -925,6 +1024,12 @@ class MiruMetricsService(
         const val METRIC_ARTWORK_CACHE_REQUESTS_TOTAL = "miru_artwork_cache_requests_total"
         const val METRIC_ARTWORK_CACHE_BYTES = "miru_artwork_cache_bytes"
         const val METRIC_ARTWORK_CACHE_ENTRIES = "miru_artwork_cache_entries"
+        const val METRIC_BACKUPS_TOTAL = "miru_backups_total"
+        const val METRIC_BACKUP_DURATION_SECONDS = "miru_backup_duration_seconds"
+        const val METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS = "miru_backup_last_success_timestamp_seconds"
+        const val METRIC_BACKUP_LAST_SIZE_BYTES = "miru_backup_last_size_bytes"
+        const val METRIC_BACKUP_STORED_COUNT = "miru_backup_stored_count"
+        const val METRIC_BACKUP_STORED_BYTES = "miru_backup_stored_bytes"
 
         const val TAG_SERVER = "server"
         const val TAG_DECISION = "decision"
@@ -942,6 +1047,7 @@ class MiruMetricsService(
         const val TAG_REBUILT = "rebuilt"
         const val TAG_TIER = "tier"
         const val TAG_RESULT = "result"
+        const val TAG_STATUS = "status"
 
         private val LATENCY_SLOS: Array<Duration> =
             arrayOf(
@@ -962,6 +1068,9 @@ class MiruMetricsService(
         private val VALID_CORE_WRITE_OPERATIONS = CoreWriteOperation.entries.map { it.label }.toSet()
         private val VALID_WRITE_PRIORITIES = WritePriority.entries.map { it.name.lowercase() }.toSet()
         private val VALID_RECONCILE_TRIGGERS = ReconcileTrigger.entries.map { it.name.lowercase() }.toSet()
+        private val VALID_BACKUP_TRIGGERS = BackupTrigger.entries.map { it.wireValue }.toSet()
+        private const val BACKUP_STATUS_SUCCESS = "success"
+        private const val BACKUP_STATUS_FAILURE = "failure"
         private val VALID_STATS_ENDPOINTS =
             setOf(
                 "overview",
@@ -987,6 +1096,11 @@ class MiruMetricsService(
         internal fun normalizeReconcileTrigger(raw: String?): String {
             val candidate = raw?.trim()?.lowercase().orEmpty()
             return if (candidate in VALID_RECONCILE_TRIGGERS) candidate else OTHER_VALUE
+        }
+
+        internal fun normalizeBackupTrigger(raw: String?): String {
+            val candidate = raw?.trim()?.lowercase().orEmpty()
+            return if (candidate in VALID_BACKUP_TRIGGERS) candidate else BackupTrigger.MANUAL.wireValue
         }
 
         internal fun normalizeStatsEndpoint(raw: String?): String {

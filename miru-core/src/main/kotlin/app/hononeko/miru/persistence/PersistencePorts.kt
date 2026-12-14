@@ -8,6 +8,11 @@ import kotlin.coroutines.AbstractCoroutineContextElement
 import kotlin.coroutines.CoroutineContext
 import kotlin.coroutines.coroutineContext
 
+enum class DatabaseDialect {
+    SQLITE,
+    POSTGRES,
+}
+
 /**
  * Lightweight coroutine-scoped transaction boundary.
  *

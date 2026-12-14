@@ -16,11 +16,6 @@ import java.nio.file.Path
 
 private const val SQLITE_ANALYSIS_LIMIT = 1000
 
-enum class DatabaseDialect {
-    SQLITE,
-    POSTGRES,
-}
-
 class DatabaseHandle(
     val dataSource: HikariDataSource,
     val database: Database,

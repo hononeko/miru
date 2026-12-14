@@ -1065,6 +1065,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** List SQLite database backups and storage status (admin only) */
+        get: operations["listDatabaseBackups"];
+        put?: never;
+        /** Create and verify a manual SQLite database backup (admin only, leader only) */
+        post: operations["createDatabaseBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Download a gzip-compressed SQLite backup archive (admin only) */
+        get: operations["downloadDatabaseBackup"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/{id}/verify": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Re-verify backup archive SHA-256 checksum, gzip integrity, and SQLite PRAGMA quick_check (admin only, leader only) */
+        post: operations["verifyDatabaseBackup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Delete a stored SQLite backup archive and its metadata sidecar (admin only, leader only) */
+        delete: operations["deleteDatabaseBackup"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/servers": {
         parameters: {
             query?: never;
@@ -4599,7 +4668,7 @@ export interface components {
             offset: number;
         };
         /** @enum {string} */
-        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed";
+        WebhookEventType: "transcode.started" | "stream.decision_changed" | "stream.concurrent_limit" | "stream.buffering_spike" | "bandwidth.threshold" | "stream.terminated" | "stream.terminate_failed" | "guardrail.warned" | "server.unreachable" | "server.recovered" | "server.realtime_degraded" | "server.realtime_restored" | "playback.started" | "playback.stopped" | "playback.paused" | "playback.resumed" | "playback.watched" | "library.item_added" | "library.sync_completed" | "library.sync_failed" | "library.stale_media_detected" | "user.new_device" | "user.added" | "user.access_revoked" | "auth.unlinked_user_login" | "auth.rate_limited" | "import.completed" | "import.failed" | "backup.completed" | "backup.failed";
         /** @enum {string} */
         WebhookDeliveryStatus: "DELIVERED" | "RETRYING" | "FAILED";
         /**
@@ -4921,6 +4990,60 @@ export interface components {
             totalCount: number;
             hasMore: boolean;
             items: components["schemas"]["TopStatsItemDto"][];
+        };
+        CreateBackupRequest: {
+            /** @description Optional operator note attached to the backup sidecar metadata. */
+            note?: string | null;
+        };
+        BackupRecordDto: {
+            id: string;
+            filename: string;
+            /** @enum {string} */
+            trigger: "manual" | "scheduled";
+            /** Format: int64 */
+            createdAtMs: number;
+            /** Format: int64 */
+            compressedSizeBytes: number;
+            /** Format: int64 */
+            uncompressedSizeBytes?: number | null;
+            sha256?: string | null;
+            uncompressedSha256?: string | null;
+            schemaVersion?: string | null;
+            appVersion?: string | null;
+            verified: boolean;
+            /** Format: int64 */
+            verifiedAtMs?: number | null;
+            note?: string | null;
+        };
+        BackupOverviewResponse: {
+            supported: boolean;
+            /** @enum {string} */
+            dialect: "sqlite" | "postgres";
+            unsupportedReason?: string | null;
+            backupDir?: string | null;
+            /** Format: int64 */
+            usableSpaceBytes?: number | null;
+            /** Format: int64 */
+            databaseSizeBytes?: number | null;
+            /** Format: int64 */
+            totalBackupBytes: number;
+            backupInProgress: boolean;
+            backups: components["schemas"]["BackupRecordDto"][];
+        };
+        BackupVerificationResponse: {
+            id: string;
+            filename: string;
+            valid: boolean;
+            checksumMatched?: boolean | null;
+            computedSha256: string;
+            uncompressedSha256?: string | null;
+            quickCheckOk: boolean;
+            quickCheckMessage: string;
+            schemaVersion?: string | null;
+            /** Format: int64 */
+            verifiedAtMs: number;
+            /** Format: int64 */
+            durationMs: number;
         };
     };
     responses: {
@@ -8741,6 +8864,333 @@ export interface operations {
             };
             /** @description Scheduled job not found */
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    listDatabaseBackups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup support status, storage metrics, and stored backups ordered newest first */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupOverviewResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    createDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["CreateBackupRequest"];
+            };
+        };
+        responses: {
+            /** @description Verified compressed SQLite backup created */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRecordDto"];
+                };
+            };
+            /** @description Invalid backup request payload */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported on this database engine or a backup is already in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance or insufficient free disk space */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    downloadDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Gzip-compressed SQLite backup stream */
+            200: {
+                headers: {
+                    ETag?: string;
+                    "X-Miru-Backup-Sha256"?: string;
+                    "Content-Disposition"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/gzip": string;
+                };
+            };
+            /** @description Invalid backup ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backup not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported on this database engine */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    verifyDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Verification outcome for the backup archive */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupVerificationResponse"];
+                };
+            };
+            /** @description Invalid backup ID or corrupt gzip archive */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backup not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported on this database engine */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance or insufficient free disk space */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteDatabaseBackup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Backup deleted */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid backup ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backup not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported on this database engine */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -1,0 +1,838 @@
+package app.hononeko.miru.service
+
+import app.hononeko.miru.backup.BackupDownloadHandle
+import app.hononeko.miru.backup.BackupMetadataSidecar
+import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.backup.BackupRecord
+import app.hononeko.miru.backup.BackupSystemStatus
+import app.hononeko.miru.backup.BackupTrigger
+import app.hononeko.miru.backup.BackupVerificationResult
+import app.hononeko.miru.backup.DatabaseBackupSnapshotPort
+import app.hononeko.miru.domain.MiruJson
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.webhook.WebhookEmitter
+import app.hononeko.miru.webhook.WebhookEvent
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
+import java.io.BufferedInputStream
+import java.io.BufferedOutputStream
+import java.io.FilterInputStream
+import java.io.InputStream
+import java.nio.charset.StandardCharsets
+import java.nio.file.AtomicMoveNotSupportedException
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardCopyOption
+import java.nio.file.StandardOpenOption
+import java.nio.file.attribute.PosixFilePermissions
+import java.security.DigestInputStream
+import java.security.DigestOutputStream
+import java.security.MessageDigest
+import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
+import java.util.Locale
+import java.util.UUID
+import java.util.concurrent.atomic.AtomicReference
+import java.util.zip.GZIPInputStream
+import java.util.zip.GZIPOutputStream
+
+private const val STREAM_BUFFER_SIZE_BYTES = 64 * 1024
+private const val DISK_HEADROOM_BYTES = 32L * 1024L * 1024L
+private const val UNCOMPRESSED_ESTIMATE_MULTIPLIER = 5L
+private const val NANOS_PER_MILLI = 1_000_000L
+private const val MILLIS_PER_SECOND = 1_000L
+private const val SHORT_ID_LENGTH = 8
+private const val DISK_RETRY_AFTER_SECONDS = 60L
+private const val ARCHIVE_SUFFIX = ".db.gz"
+private const val SIDECAR_SUFFIX = ".meta.json"
+private const val TEMP_PREFIX = ".tmp-"
+
+private val BACKUP_ID_REGEX = Regex("^[a-zA-Z0-9._-]+$")
+private val UTC_COMPACT_FORMATTER: DateTimeFormatter =
+    DateTimeFormatter.ofPattern("yyyyMMdd'T'HHmmss'Z'").withZone(ZoneOffset.UTC)
+private val OWNER_ONLY_FILE_PERMS = PosixFilePermissions.fromString("rw-------")
+
+/**
+ * Manages hot SQLite database backups: single-flight creation (`VACUUM INTO` -> `PRAGMA quick_check`
+ * -> streaming gzip + SHA-256 -> atomic sidecar publish), filesystem inventory listing, on-demand
+ * verification, streaming download preparation, and safe deletion.
+ */
+@Suppress("LongParameterList", "TooManyFunctions")
+class DatabaseBackupService(
+    private val snapshotPort: DatabaseBackupSnapshotPort,
+    private val backupDir: Path?,
+    private val unsupportedReason: String? = snapshotPort.unsupportedReason,
+    private val appVersion: String = "dev",
+    private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
+    private val clock: () -> Long = System::currentTimeMillis,
+    private val nanoClock: () -> Long = System::nanoTime,
+    private val usableSpaceProvider: (Path) -> Long = { dir -> Files.getFileStore(dir).usableSpace },
+    private val idGenerator: () -> String = { UUID.randomUUID().toString().replace("-", "").take(SHORT_ID_LENGTH) },
+) {
+    private val logger = LoggerFactory.getLogger(DatabaseBackupService::class.java)
+    private val backupMutex = Mutex()
+    private val metricsListenerRef = AtomicReference(metricsListener)
+
+    val isSupported: Boolean
+        get() = snapshotPort.supported && backupDir != null
+
+    val effectiveUnsupportedReason: String
+        get() =
+            unsupportedReason
+                ?: snapshotPort.unsupportedReason
+                ?: "Built-in database backups are not available for this configuration."
+
+    fun attachMetricsListener(listener: BackupMetricsListener) {
+        metricsListenerRef.set(listener)
+        refreshStoredInventoryMetrics()
+    }
+
+    /**
+     * Removes orphaned `.tmp-*` artifacts left behind by an abrupt crash or restart and seeds
+     * stored backup gauges. Safe to invoke on startup regardless of dialect.
+     */
+    fun initializeOnStartup() {
+        val dir = backupDir ?: return
+        if (!snapshotPort.supported) return
+        cleanupOrphanTempFiles(dir)
+        refreshStoredInventoryMetrics()
+    }
+
+    suspend fun getOverview(): Either<MiruError, BackupSystemStatus> =
+        either {
+            val dir = backupDir
+            if (!isSupported || dir == null) {
+                return@either BackupSystemStatus(
+                    supported = false,
+                    dialect = snapshotPort.dialect,
+                    unsupportedReason = effectiveUnsupportedReason,
+                    backupDir = null,
+                    usableSpaceBytes = null,
+                    databaseSizeBytes = null,
+                    totalBackupBytes = 0L,
+                    backupInProgress = false,
+                    backups = emptyList(),
+                )
+            }
+            val backups = listBackupsInternal(dir).bind()
+            val dbSize = snapshotPort.measureDatabaseBytes().getOrNull()
+            val usableSpace = readUsableSpace(dir).getOrNull()
+            val totalBackupBytes = backups.sumOf { it.compressedSizeBytes }
+            metricsListenerRef.get().onStoredInventoryUpdated(backups.size, totalBackupBytes)
+
+            BackupSystemStatus(
+                supported = true,
+                dialect = snapshotPort.dialect,
+                unsupportedReason = null,
+                backupDir = dir.toAbsolutePath().normalize().toString(),
+                usableSpaceBytes = usableSpace,
+                databaseSizeBytes = dbSize,
+                totalBackupBytes = totalBackupBytes,
+                backupInProgress = backupMutex.isLocked,
+                backups = backups,
+            )
+        }
+
+    suspend fun createBackup(
+        trigger: BackupTrigger = BackupTrigger.MANUAL,
+        note: String? = null,
+    ): Either<MiruError, BackupRecord> =
+        either {
+            val normalizedNote = validateNote(note).bind()
+            val dir = requireSupportedDir().bind()
+            ensure(backupMutex.tryLock()) {
+                MiruError.Conflict("A database backup is already in progress")
+            }
+            val startNanos = nanoClock()
+            try {
+                cleanupOrphanTempFiles(dir)
+                val outcome =
+                    executeBackupPipeline(
+                        dir = dir,
+                        trigger = trigger,
+                        note = normalizedNote,
+                    )
+                val elapsedNanos = (nanoClock() - startNanos).coerceAtLeast(0L)
+                val elapsedMs = elapsedNanos / NANOS_PER_MILLI
+                outcome.fold(
+                    ifLeft = { error ->
+                        metricsListenerRef.get().onBackupFailed(trigger, elapsedNanos)
+                        emitBackupFailed(trigger, error.message, elapsedMs)
+                        raise(error)
+                    },
+                    ifRight = { record ->
+                        val completedAtSec = record.createdAtMs / MILLIS_PER_SECOND
+                        metricsListenerRef.get().onBackupCompleted(
+                            trigger = trigger,
+                            durationNanos = elapsedNanos,
+                            compressedSizeBytes = record.compressedSizeBytes,
+                            completedAtEpochSeconds = completedAtSec,
+                        )
+                        refreshStoredInventoryMetrics()
+                        emitBackupCompleted(record, elapsedMs, prunedCount = 0)
+                        record
+                    },
+                )
+            } finally {
+                backupMutex.unlock()
+            }
+        }
+
+    suspend fun verifyBackup(id: String): Either<MiruError, BackupVerificationResult> =
+        either {
+            val dir = requireSupportedDir().bind()
+            val archivePath = resolveArchivePath(dir, id).bind()
+            ensure(Files.isRegularFile(archivePath)) {
+                MiruError.NotFound(resource = "Backup", id = id)
+            }
+            val sidecarPath = resolveSidecarPath(dir, id).bind()
+            val existingSidecar = readSidecarOrNull(sidecarPath)
+            val compressedSize =
+                Either
+                    .catch { Files.size(archivePath) }
+                    .mapLeft { ex -> ioError("backup_stat", ex) }
+                    .bind()
+
+            val estimatedUncompressed =
+                existingSidecar?.uncompressedSizeBytes
+                    ?: (compressedSize.coerceAtLeast(1L) * UNCOMPRESSED_ESTIMATE_MULTIPLIER)
+            ensureDiskSpace(dir, estimatedUncompressed).bind()
+
+            val startNanos = nanoClock()
+            val tempDb = dir.resolve("${TEMP_PREFIX}verify-${idGenerator()}.db")
+            try {
+                val (computedSha256, uncompressedSha256) = gunzipToTempFile(archivePath, tempDb).bind()
+                val snapshotCheck = snapshotPort.verifySnapshot(tempDb).bind()
+                val checksumMatched = existingSidecar?.sha256?.let { it.equals(computedSha256, ignoreCase = true) }
+                val valid = (checksumMatched != false) && snapshotCheck.quickCheckOk
+                val verifiedAtMs = clock()
+                val durationMs = ((nanoClock() - startNanos).coerceAtLeast(0L)) / NANOS_PER_MILLI
+
+                val updatedSidecar =
+                    BackupMetadataSidecar(
+                        id = id,
+                        filename = "$id$ARCHIVE_SUFFIX",
+                        trigger = existingSidecar?.trigger ?: BackupTrigger.fromFilenameMarker("$id$ARCHIVE_SUFFIX"),
+                        createdAtMs = existingSidecar?.createdAtMs ?: readLastModifiedMs(archivePath, verifiedAtMs),
+                        compressedSizeBytes = compressedSize,
+                        uncompressedSizeBytes = snapshotCheck.uncompressedSizeBytes,
+                        sha256 = existingSidecar?.sha256 ?: computedSha256,
+                        uncompressedSha256 = existingSidecar?.uncompressedSha256 ?: uncompressedSha256,
+                        schemaVersion = snapshotCheck.schemaVersion ?: existingSidecar?.schemaVersion,
+                        appVersion = existingSidecar?.appVersion,
+                        verified = valid,
+                        verifiedAtMs = verifiedAtMs,
+                        note = existingSidecar?.note,
+                    )
+                writeSidecarAtomically(dir, id, updatedSidecar).bind()
+
+                BackupVerificationResult(
+                    id = id,
+                    filename = "$id$ARCHIVE_SUFFIX",
+                    valid = valid,
+                    checksumMatched = checksumMatched,
+                    computedSha256 = computedSha256,
+                    uncompressedSha256 = uncompressedSha256,
+                    quickCheckOk = snapshotCheck.quickCheckOk,
+                    quickCheckMessage = snapshotCheck.quickCheckMessage,
+                    schemaVersion = snapshotCheck.schemaVersion ?: existingSidecar?.schemaVersion,
+                    verifiedAtMs = verifiedAtMs,
+                    durationMs = durationMs,
+                )
+            } finally {
+                deleteQuietly(tempDb)
+            }
+        }
+
+    suspend fun prepareDownload(id: String): Either<MiruError, BackupDownloadHandle> =
+        withContext(Dispatchers.IO) {
+            either {
+                val dir = requireSupportedDir().bind()
+                val archivePath = resolveArchivePath(dir, id).bind()
+                ensure(Files.isRegularFile(archivePath)) {
+                    MiruError.NotFound(resource = "Backup", id = id)
+                }
+                val sidecarPath = resolveSidecarPath(dir, id).bind()
+                val sidecar = readSidecarOrNull(sidecarPath)
+                val sizeBytes =
+                    Either
+                        .catch { Files.size(archivePath) }
+                        .mapLeft { ex -> ioError("backup_download_stat", ex) }
+                        .bind()
+                BackupDownloadHandle(
+                    id = id,
+                    filename = "$id$ARCHIVE_SUFFIX",
+                    path = archivePath,
+                    sizeBytes = sizeBytes,
+                    sha256 = sidecar?.sha256,
+                )
+            }
+        }
+
+    suspend fun deleteBackup(id: String): Either<MiruError, Unit> =
+        either {
+            val dir = requireSupportedDir().bind()
+            val archivePath = resolveArchivePath(dir, id).bind()
+            ensure(Files.isRegularFile(archivePath)) {
+                MiruError.NotFound(resource = "Backup", id = id)
+            }
+            val sidecarPath = resolveSidecarPath(dir, id).bind()
+            withContext(Dispatchers.IO) {
+                Either
+                    .catch {
+                        Files.deleteIfExists(archivePath)
+                        if (!Files.isSymbolicLink(sidecarPath)) {
+                            Files.deleteIfExists(sidecarPath)
+                        }
+                        Unit
+                    }.mapLeft { ex -> ioError("backup_delete", ex) }
+            }.bind()
+            refreshStoredInventoryMetrics()
+        }
+
+    private suspend fun executeBackupPipeline(
+        dir: Path,
+        trigger: BackupTrigger,
+        note: String?,
+    ): Either<MiruError, BackupRecord> =
+        either {
+            val sourceBytes = snapshotPort.measureDatabaseBytes().bind()
+            val requiredBytes = requiredDiskBytesForBackup(sourceBytes)
+            ensureDiskSpace(dir, requiredBytes).bind()
+
+            val createdAtMs = clock()
+            val timestampPart = UTC_COMPACT_FORMATTER.format(Instant.ofEpochMilli(createdAtMs))
+            val backupId = "miru-backup-$timestampPart-${trigger.wireValue}-${idGenerator()}"
+            val filename = "$backupId$ARCHIVE_SUFFIX"
+
+            val tmpDb = dir.resolve("$TEMP_PREFIX$backupId.db")
+            val tmpGz = dir.resolve("$TEMP_PREFIX$backupId$ARCHIVE_SUFFIX")
+            val tmpMeta = dir.resolve("$TEMP_PREFIX$backupId$SIDECAR_SUFFIX")
+            val finalGz = dir.resolve(filename)
+            val finalMeta = dir.resolve("$backupId$SIDECAR_SUFFIX")
+
+            var published = false
+            try {
+                val snapshotMeta = snapshotPort.createSnapshot(tmpDb).bind()
+                val compressed = gzipSnapshotFile(tmpDb, tmpGz).bind()
+                val sidecar =
+                    BackupMetadataSidecar(
+                        id = backupId,
+                        filename = filename,
+                        trigger = trigger,
+                        createdAtMs = createdAtMs,
+                        compressedSizeBytes = compressed.compressedSizeBytes,
+                        uncompressedSizeBytes = snapshotMeta.uncompressedSizeBytes,
+                        sha256 = compressed.compressedSha256,
+                        uncompressedSha256 = compressed.uncompressedSha256,
+                        schemaVersion = snapshotMeta.schemaVersion,
+                        appVersion = appVersion,
+                        verified = snapshotMeta.quickCheckOk,
+                        verifiedAtMs = createdAtMs,
+                        note = note,
+                    )
+                writeTextOwnerOnly(tmpMeta, MiruJson.encodeToString(BackupMetadataSidecar.serializer(), sidecar)).bind()
+                atomicMove(tmpGz, finalGz).bind()
+                atomicMove(tmpMeta, finalMeta).bind()
+                published = true
+
+                sidecar.toRecord()
+            } finally {
+                deleteQuietly(tmpDb)
+                if (!published) {
+                    deleteQuietly(tmpGz)
+                    deleteQuietly(tmpMeta)
+                }
+            }
+        }
+
+    private suspend fun gzipSnapshotFile(
+        sourceDb: Path,
+        targetGz: Path,
+    ): Either<MiruError, CompressedArtifactStats> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    val uncompressedDigest = MessageDigest.getInstance("SHA-256")
+                    val compressedDigest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(STREAM_BUFFER_SIZE_BYTES)
+
+                    Files.newInputStream(sourceDb, StandardOpenOption.READ).use { rawIn ->
+                        DigestInputStream(BufferedInputStream(rawIn, STREAM_BUFFER_SIZE_BYTES), uncompressedDigest).use { digIn ->
+                            Files
+                                .newOutputStream(
+                                    targetGz,
+                                    StandardOpenOption.CREATE_NEW,
+                                    StandardOpenOption.WRITE,
+                                ).use { rawOut ->
+                                    DigestOutputStream(
+                                        BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE_BYTES),
+                                        compressedDigest,
+                                    ).use { digOut ->
+                                        GZIPOutputStream(digOut, STREAM_BUFFER_SIZE_BYTES).use { gzOut ->
+                                            while (true) {
+                                                currentCoroutineContext().ensureActive()
+                                                val read = digIn.read(buffer)
+                                                if (read < 0) break
+                                                gzOut.write(buffer, 0, read)
+                                            }
+                                            gzOut.finish()
+                                        }
+                                        digOut.flush()
+                                    }
+                                }
+                        }
+                    }
+                    applyOwnerOnlyPermissions(targetGz)
+                    CompressedArtifactStats(
+                        compressedSizeBytes = Files.size(targetGz),
+                        compressedSha256 = compressedDigest.digest().toHexString(),
+                        uncompressedSha256 = uncompressedDigest.digest().toHexString(),
+                    )
+                }.mapLeft { ex -> ioError("backup_compress", ex) }
+        }
+
+    private suspend fun gunzipToTempFile(
+        archivePath: Path,
+        targetDb: Path,
+    ): Either<MiruError, Pair<String, String>> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    val compressedDigest = MessageDigest.getInstance("SHA-256")
+                    val uncompressedDigest = MessageDigest.getInstance("SHA-256")
+                    val buffer = ByteArray(STREAM_BUFFER_SIZE_BYTES)
+
+                    Files.newInputStream(archivePath, StandardOpenOption.READ).use { rawIn ->
+                        DigestInputStream(BufferedInputStream(rawIn, STREAM_BUFFER_SIZE_BYTES), compressedDigest).use { compIn ->
+                            GZIPInputStream(NonClosingInputStream(compIn), STREAM_BUFFER_SIZE_BYTES).use { gzIn ->
+                                Files
+                                    .newOutputStream(
+                                        targetDb,
+                                        StandardOpenOption.CREATE_NEW,
+                                        StandardOpenOption.WRITE,
+                                    ).use { rawOut ->
+                                        DigestOutputStream(
+                                            BufferedOutputStream(rawOut, STREAM_BUFFER_SIZE_BYTES),
+                                            uncompressedDigest,
+                                        ).use { uncompOut ->
+                                            while (true) {
+                                                currentCoroutineContext().ensureActive()
+                                                val read = gzIn.read(buffer)
+                                                if (read < 0) break
+                                                uncompOut.write(buffer, 0, read)
+                                            }
+                                            uncompOut.flush()
+                                        }
+                                    }
+                            }
+                            // Drain any trailing bytes so compressedDigest covers the entire file.
+                            while (compIn.read(buffer) >= 0) {
+                                currentCoroutineContext().ensureActive()
+                            }
+                        }
+                    }
+                    applyOwnerOnlyPermissions(targetDb)
+                    compressedDigest.digest().toHexString() to uncompressedDigest.digest().toHexString()
+                }.mapLeft { ex ->
+                    MiruError.ValidationError(
+                        message = "Backup archive could not be decompressed: ${ex.message ?: ex.javaClass.simpleName}",
+                    )
+                }
+        }
+
+    private suspend fun listBackupsInternal(dir: Path): Either<MiruError, List<BackupRecord>> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    if (!Files.isDirectory(dir)) {
+                        return@catch emptyList()
+                    }
+                    val canonicalDir = dir.toRealPath()
+                    Files.list(dir).use { stream ->
+                        stream
+                            .filter { path ->
+                                val name = path.fileName?.toString().orEmpty()
+                                name.endsWith(ARCHIVE_SUFFIX) &&
+                                    !name.startsWith(TEMP_PREFIX) &&
+                                    !Files.isSymbolicLink(path) &&
+                                    Files.isRegularFile(path) &&
+                                    path.toRealPath().parent == canonicalDir
+                            }.map { archivePath ->
+                                hydrateBackupRecord(dir, archivePath)
+                            }.toList()
+                            .filterNotNull()
+                            .sortedWith(compareByDescending<BackupRecord> { it.createdAtMs }.thenByDescending { it.id })
+                    }
+                }.mapLeft { ex -> ioError("backup_list", ex) }
+        }
+
+    private fun hydrateBackupRecord(
+        dir: Path,
+        archivePath: Path,
+    ): BackupRecord? {
+        val filename = archivePath.fileName?.toString() ?: return null
+        val id = filename.removeSuffix(ARCHIVE_SUFFIX)
+        if (!isValidBackupId(id)) return null
+        val compressedSize = Either.catch { Files.size(archivePath) }.getOrNull() ?: return null
+        val fallbackCreatedMs = readLastModifiedMs(archivePath, clock())
+        val sidecarPath = dir.resolve("$id$SIDECAR_SUFFIX")
+        val sidecar = if (!Files.isSymbolicLink(sidecarPath)) readSidecarOrNull(sidecarPath) else null
+        return if (sidecar != null) {
+            sidecar.toRecord().copy(
+                id = id,
+                filename = filename,
+                compressedSizeBytes = compressedSize,
+            )
+        } else {
+            BackupRecord(
+                id = id,
+                filename = filename,
+                trigger = BackupTrigger.fromFilenameMarker(filename),
+                createdAtMs = fallbackCreatedMs,
+                compressedSizeBytes = compressedSize,
+                verified = false,
+            )
+        }
+    }
+
+    private fun readSidecarOrNull(sidecarPath: Path): BackupMetadataSidecar? {
+        if (!Files.isRegularFile(sidecarPath) || Files.isSymbolicLink(sidecarPath)) return null
+        return Either
+            .catch {
+                val raw = Files.readString(sidecarPath, StandardCharsets.UTF_8)
+                MiruJson.decodeFromString(BackupMetadataSidecar.serializer(), raw)
+            }.onLeft { ex ->
+                logger.warn("Ignoring malformed backup sidecar '{}': {}", sidecarPath.fileName, ex.message)
+            }.getOrNull()
+    }
+
+    private suspend fun writeSidecarAtomically(
+        dir: Path,
+        id: String,
+        sidecar: BackupMetadataSidecar,
+    ): Either<MiruError, Unit> =
+        either {
+            val tmpMeta = dir.resolve("${TEMP_PREFIX}meta-${idGenerator()}$SIDECAR_SUFFIX")
+            val finalMeta = dir.resolve("$id$SIDECAR_SUFFIX")
+            try {
+                writeTextOwnerOnly(tmpMeta, MiruJson.encodeToString(BackupMetadataSidecar.serializer(), sidecar)).bind()
+                atomicMove(tmpMeta, finalMeta).bind()
+            } finally {
+                deleteQuietly(tmpMeta)
+            }
+        }
+
+    private suspend fun writeTextOwnerOnly(
+        path: Path,
+        content: String,
+    ): Either<MiruError, Unit> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    Files.writeString(
+                        path,
+                        content,
+                        StandardCharsets.UTF_8,
+                        StandardOpenOption.CREATE,
+                        StandardOpenOption.TRUNCATE_EXISTING,
+                        StandardOpenOption.WRITE,
+                    )
+                    applyOwnerOnlyPermissions(path)
+                    Unit
+                }.mapLeft { ex -> ioError("backup_write_metadata", ex) }
+        }
+
+    private suspend fun atomicMove(
+        source: Path,
+        target: Path,
+    ): Either<MiruError, Unit> =
+        withContext(Dispatchers.IO) {
+            Either
+                .catch {
+                    try {
+                        Files.move(source, target, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
+                    } catch (_: AtomicMoveNotSupportedException) {
+                        Files.move(source, target, StandardCopyOption.REPLACE_EXISTING)
+                    }
+                    Unit
+                }.mapLeft { ex -> ioError("backup_publish", ex) }
+        }
+
+    private fun cleanupOrphanTempFiles(dir: Path) {
+        if (!Files.isDirectory(dir)) return
+        Either
+            .catch {
+                Files.list(dir).use { stream ->
+                    stream
+                        .filter { path ->
+                            val name = path.fileName?.toString().orEmpty()
+                            name.startsWith(TEMP_PREFIX) && !Files.isSymbolicLink(path) && Files.isRegularFile(path)
+                        }.forEach { orphan ->
+                            val deleted = Files.deleteIfExists(orphan)
+                            if (deleted) {
+                                logger.info("Removed orphaned backup temp file '{}'", orphan.fileName)
+                            }
+                        }
+                }
+            }.onLeft { ex ->
+                logger.warn("Failed to sweep orphan backup temp files in '{}': {}", dir, ex.message)
+            }
+    }
+
+    private fun refreshStoredInventoryMetrics() {
+        val dir = backupDir ?: return
+        if (!isSupported || !Files.isDirectory(dir)) return
+        Either.catch {
+            val canonicalDir = dir.toRealPath()
+            var count = 0
+            var totalBytes = 0L
+            Files.list(dir).use { stream ->
+                stream
+                    .filter { path ->
+                        val name = path.fileName?.toString().orEmpty()
+                        name.endsWith(ARCHIVE_SUFFIX) &&
+                            !name.startsWith(TEMP_PREFIX) &&
+                            !Files.isSymbolicLink(path) &&
+                            Files.isRegularFile(path) &&
+                            path.toRealPath().parent == canonicalDir
+                    }.forEach { path ->
+                        count += 1
+                        totalBytes += Files.size(path)
+                    }
+            }
+            metricsListenerRef.get().onStoredInventoryUpdated(count, totalBytes)
+        }
+    }
+
+    private fun requireSupportedDir(): Either<MiruError, Path> =
+        either {
+            val dir = backupDir
+            ensure(isSupported && dir != null) {
+                MiruError.Conflict(effectiveUnsupportedReason)
+            }
+            dir
+        }
+
+    private fun ensureDiskSpace(
+        dir: Path,
+        requiredBytes: Long,
+    ): Either<MiruError, Unit> =
+        either {
+            val usable = readUsableSpace(dir).bind()
+            ensure(usable >= requiredBytes) {
+                MiruError.ServiceUnavailable(
+                    message =
+                        "Insufficient disk space in backup directory: need at least ${formatBytes(requiredBytes)} free, " +
+                            "only ${formatBytes(usable)} available.",
+                    retryAfterSeconds = DISK_RETRY_AFTER_SECONDS,
+                )
+            }
+        }
+
+    private fun readUsableSpace(dir: Path): Either<MiruError, Long> =
+        Either
+            .catch { usableSpaceProvider(dir) }
+            .mapLeft { ex -> ioError("backup_disk_space", ex) }
+
+    private fun resolveArchivePath(
+        dir: Path,
+        id: String,
+    ): Either<MiruError, Path> = resolveContainedPath(dir, id, ARCHIVE_SUFFIX)
+
+    private fun resolveSidecarPath(
+        dir: Path,
+        id: String,
+    ): Either<MiruError, Path> = resolveContainedPath(dir, id, SIDECAR_SUFFIX)
+
+    private fun resolveContainedPath(
+        dir: Path,
+        id: String,
+        suffix: String,
+    ): Either<MiruError, Path> =
+        either {
+            ensure(isValidBackupId(id)) {
+                MiruError.ValidationError(
+                    message = "Invalid backup ID",
+                    fieldErrors = mapOf("id" to "must match ^[a-zA-Z0-9._-]+$ without leading dots or path traversal"),
+                )
+            }
+            val normalizedDir = dir.toAbsolutePath().normalize()
+            val candidate = normalizedDir.resolve("$id$suffix").normalize()
+            ensure(candidate.parent == normalizedDir) {
+                MiruError.ValidationError(
+                    message = "Invalid backup ID",
+                    fieldErrors = mapOf("id" to "resolves outside backup directory"),
+                )
+            }
+            ensure(!Files.isSymbolicLink(candidate)) {
+                MiruError.ValidationError(
+                    message = "Refusing to access symbolic link inside backup directory",
+                    fieldErrors = mapOf("id" to "symbolic links are not permitted"),
+                )
+            }
+            if (Files.exists(candidate)) {
+                val realDir =
+                    Either
+                        .catch { normalizedDir.toRealPath() }
+                        .mapLeft { ex -> ioError("backup_realpath_dir", ex) }
+                        .bind()
+                val realCandidate =
+                    Either
+                        .catch { candidate.toRealPath() }
+                        .mapLeft { ex -> ioError("backup_realpath", ex) }
+                        .bind()
+                ensure(realCandidate.parent == realDir) {
+                    MiruError.ValidationError(
+                        message = "Backup path resolves outside canonical backup directory",
+                        fieldErrors = mapOf("id" to "resolves outside backup directory"),
+                    )
+                }
+            }
+            candidate
+        }
+
+    private fun validateNote(rawNote: String?): Either<MiruError.ValidationError, String?> =
+        either {
+            val trimmed = rawNote?.trim()?.takeIf { it.isNotEmpty() } ?: return@either null
+            ensure(trimmed.length <= MAX_NOTE_LENGTH) {
+                MiruError.ValidationError(
+                    message = "Backup note is too long",
+                    fieldErrors = mapOf("note" to "must be at most $MAX_NOTE_LENGTH characters"),
+                )
+            }
+            ensure(trimmed.none { it.code < 0x20 || it.code == 0x7F }) {
+                MiruError.ValidationError(
+                    message = "Backup note contains invalid control characters",
+                    fieldErrors = mapOf("note" to "must not contain control characters"),
+                )
+            }
+            trimmed
+        }
+
+    private fun emitBackupCompleted(
+        record: BackupRecord,
+        durationMs: Long,
+        prunedCount: Int,
+    ) {
+        webhookEmitter.emit(
+            WebhookEvent.BackupCompleted(
+                backupId = record.id,
+                filename = record.filename,
+                trigger = record.trigger.wireValue,
+                compressedSizeBytes = record.compressedSizeBytes,
+                uncompressedSizeBytes = record.uncompressedSizeBytes ?: 0L,
+                sha256 = record.sha256.orEmpty(),
+                schemaVersion = record.schemaVersion,
+                durationMs = durationMs,
+                verified = record.verified,
+                prunedCount = prunedCount,
+                timestampMs = record.createdAtMs,
+            ),
+        )
+    }
+
+    private fun emitBackupFailed(
+        trigger: BackupTrigger,
+        error: String,
+        durationMs: Long,
+    ) {
+        webhookEmitter.emit(
+            WebhookEvent.BackupFailed(
+                trigger = trigger.wireValue,
+                error = error,
+                durationMs = durationMs,
+                timestampMs = clock(),
+            ),
+        )
+    }
+
+    private fun applyOwnerOnlyPermissions(path: Path) {
+        Either.catch {
+            Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
+        }
+    }
+
+    private fun deleteQuietly(path: Path) {
+        Either.catch {
+            Files.deleteIfExists(path)
+        }
+    }
+
+    private fun readLastModifiedMs(
+        path: Path,
+        fallbackMs: Long,
+    ): Long = Either.catch { Files.getLastModifiedTime(path).toMillis() }.getOrNull() ?: fallbackMs
+
+    private fun ioError(
+        operation: String,
+        ex: Throwable,
+    ): MiruError.PersistenceError =
+        MiruError.PersistenceError(
+            operation = operation,
+            message = "Backup filesystem operation failed: ${ex.message ?: ex.javaClass.simpleName}",
+            cause = ex,
+        )
+
+    private data class CompressedArtifactStats(
+        val compressedSizeBytes: Long,
+        val compressedSha256: String,
+        val uncompressedSha256: String,
+    )
+
+    companion object {
+        const val MAX_NOTE_LENGTH = 200
+
+        fun requiredDiskBytesForBackup(sourceBytes: Long): Long =
+            ((sourceBytes.coerceAtLeast(0L) * 3L) / 2L) + DISK_HEADROOM_BYTES
+
+        fun isValidBackupId(id: String): Boolean =
+            id.isNotEmpty() &&
+                !id.startsWith('.') &&
+                !id.contains("..") &&
+                BACKUP_ID_REGEX.matches(id)
+    }
+}
+
+private fun BackupMetadataSidecar.toRecord(): BackupRecord =
+    BackupRecord(
+        id = id,
+        filename = filename,
+        trigger = trigger,
+        createdAtMs = createdAtMs,
+        compressedSizeBytes = compressedSizeBytes,
+        uncompressedSizeBytes = uncompressedSizeBytes,
+        sha256 = sha256,
+        uncompressedSha256 = uncompressedSha256,
+        schemaVersion = schemaVersion,
+        appVersion = appVersion,
+        verified = verified,
+        verifiedAtMs = verifiedAtMs,
+        note = note,
+    )
+
+private class NonClosingInputStream(
+    delegate: InputStream,
+) : FilterInputStream(delegate) {
+    override fun close() = Unit
+}
+
+private fun ByteArray.toHexString(): String = joinToString(separator = "") { byte -> String.format(Locale.US, "%02x", byte) }
+
+private fun formatBytes(bytes: Long): String {
+    val mib = bytes.toDouble() / (1024.0 * 1024.0)
+    return if (mib >= 1024.0) {
+        String.format(Locale.US, "%.1f GiB", mib / 1024.0)
+    } else {
+        String.format(Locale.US, "%.1f MiB", mib)
+    }
+}

@@ -91,6 +91,12 @@ enum class WebhookEventType(
 
     @SerialName("import.failed")
     IMPORT_FAILED("import.failed"),
+
+    @SerialName("backup.completed")
+    BACKUP_COMPLETED("backup.completed"),
+
+    @SerialName("backup.failed")
+    BACKUP_FAILED("backup.failed"),
     ;
 
     companion object {

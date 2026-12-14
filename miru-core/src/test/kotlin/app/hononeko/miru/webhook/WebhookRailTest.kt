@@ -823,4 +823,27 @@ private fun emitSampleOperationalEvents(
     emitted.emit(WebhookEvent.AuthRateLimited("login", "account", "203.0.113.5", "alice", 60, 89_000L))
     emitted.emit(WebhookEvent.ImportCompleted("srv-1", "job-1", false, 10, 500, 3, 1, 4_200L, 90_000L))
     emitted.emit(WebhookEvent.ImportFailed("srv-1", "job-2", false, "corrupt sqlite", 300L, 91_000L))
+    emitted.emit(
+        WebhookEvent.BackupCompleted(
+            backupId = "miru-backup-20261214T120000Z-manual-abcd1234",
+            filename = "miru-backup-20261214T120000Z-manual-abcd1234.db.gz",
+            trigger = "manual",
+            compressedSizeBytes = 123_456L,
+            uncompressedSizeBytes = 654_321L,
+            sha256 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef",
+            schemaVersion = "64",
+            durationMs = 820L,
+            verified = true,
+            prunedCount = 0,
+            timestampMs = 92_000L,
+        ),
+    )
+    emitted.emit(
+        WebhookEvent.BackupFailed(
+            trigger = "manual",
+            error = "Insufficient disk space",
+            durationMs = 45L,
+            timestampMs = 93_000L,
+        ),
+    )
 }

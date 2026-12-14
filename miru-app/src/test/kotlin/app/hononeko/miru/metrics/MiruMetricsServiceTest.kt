@@ -688,6 +688,7 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_SESSION_RECONCILE_DURATION_SECONDS,
                     MiruMetricsService.METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
                     MiruMetricsService.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_BACKUP_DURATION_SECONDS,
                 )
             val histogramSeries =
                 histogramTimerBases.flatMap { base ->
@@ -715,6 +716,11 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_ARTWORK_CACHE_REQUESTS_TOTAL,
                     MiruMetricsService.METRIC_ARTWORK_CACHE_BYTES,
                     MiruMetricsService.METRIC_ARTWORK_CACHE_ENTRIES,
+                    MiruMetricsService.METRIC_BACKUPS_TOTAL,
+                    MiruMetricsService.METRIC_BACKUP_LAST_SUCCESS_TIMESTAMP_SECONDS,
+                    MiruMetricsService.METRIC_BACKUP_LAST_SIZE_BYTES,
+                    MiruMetricsService.METRIC_BACKUP_STORED_COUNT,
+                    MiruMetricsService.METRIC_BACKUP_STORED_BYTES,
                 ) + histogramSeries
 
             val referencedMiruMetrics =
@@ -744,6 +750,14 @@ class MiruMetricsServiceTest :
                 probe.recordStatsCacheInvalidation(StatsCacheInvalidationScope.PLAYBACK)
                 probe.setRollupDriftPending(false)
                 probe.recordRollupMaintenanceDuration(15_000_000L, rebuilt = false)
+                probe.recordBackupRun(
+                    trigger = "manual",
+                    success = true,
+                    durationNanos = 250_000_000L,
+                    compressedSizeBytes = 102_400L,
+                    completedAtEpochSeconds = 1_765_700_000L,
+                )
+                probe.updateBackupStoredInventory(storedCount = 2, storedBytes = 204_800L)
 
                 val scraped = probe.scrape()
                 for (expected in listOf(
@@ -759,6 +773,12 @@ class MiruMetricsServiceTest :
                     "miru_stats_cache_stale_hits_total",
                     "miru_stats_cache_evictions_total",
                     "miru_stats_cache_invalidations_total",
+                    "miru_backups_total",
+                    "miru_backup_duration_seconds_bucket",
+                    "miru_backup_last_success_timestamp_seconds",
+                    "miru_backup_last_size_bytes",
+                    "miru_backup_stored_count",
+                    "miru_backup_stored_bytes",
                 )) {
                     expected shouldBeIn referencedMiruMetrics
                     scraped shouldContain expected

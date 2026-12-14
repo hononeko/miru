@@ -15,6 +15,7 @@ import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
 import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -108,6 +109,9 @@ internal class CoreRuntime(
 
     val releaseCheckService: ReleaseCheckService
         get() = wiring.releaseCheckService
+
+    val databaseBackupService: DatabaseBackupService
+        get() = wiring.databaseBackupService
 
     val syncServices: SyncServices
         get() = wiring.syncServices
@@ -261,6 +265,7 @@ internal fun createCoreRuntime(
         analyticsRuntime.attachMetricsListener(metrics)
         persistenceRuntime.databaseHandle.attachTelemetryListener(metrics.databaseTelemetryListener())
         wiring.artworkCache.metricsListener = ArtworkCacheMetricsListener(metrics::recordArtworkCacheLookup)
+        wiring.databaseBackupService.attachMetricsListener(metrics.backupMetricsListener())
     }
     val mediaServerManagementService =
         createMediaServerManagementService(

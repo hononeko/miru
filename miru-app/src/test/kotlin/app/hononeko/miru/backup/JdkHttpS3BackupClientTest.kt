@@ -281,6 +281,29 @@ class JdkHttpS3BackupClientTest :
                 server.stop(0)
             }
         }
+
+        test("returns ValidationError instead of throwing when virtual-hosted-style is used with an IP endpoint") {
+            val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+            val ipVirtualHostTarget =
+                S3TargetSettings(
+                    enabled = true,
+                    envManaged = false,
+                    endpoint = "http://10.10.1.218:8333",
+                    region = "us-east-1",
+                    bucket = "miru-backup-test",
+                    prefix = "",
+                    accessKeyId = "AKIA1234",
+                    secretAccessKey = "secret-key",
+                    forcePathStyle = false,
+                )
+
+            val testRes = client.testConnection(ipVirtualHostTarget).shouldBeRight()
+            testRes.ok shouldBe false
+            testRes.message shouldContain "Path-style access is required"
+
+            val listErr = client.listBackups(ipVirtualHostTarget).shouldBeLeft()
+            listErr.message shouldContain "Path-style access is required"
+        }
     })
 
 private fun sendResponse(

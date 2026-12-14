@@ -54,4 +54,14 @@ class S3EndpointUrlSafetyTest :
             S3EndpointUrlSafety.normalizePrefix("").shouldBeRight() shouldBe ""
             S3EndpointUrlSafety.normalizePrefix("miru/../secret").shouldBeLeft()
         }
+
+        test("validateAddressingStyle requires forcePathStyle for IPv4 and IPv6 literal endpoints") {
+            val ipv4Err = S3EndpointUrlSafety.validateAddressingStyle("http://10.10.1.218:8333", false).shouldBeLeft()
+            ipv4Err.fieldErrors["forcePathStyle"] shouldBe "must be enabled for IP address endpoints"
+
+            S3EndpointUrlSafety.validateAddressingStyle("http://10.10.1.218:8333", true).shouldBeRight()
+            S3EndpointUrlSafety.validateAddressingStyle("http://[fd00::1]:8333", false).shouldBeLeft()
+            S3EndpointUrlSafety.validateAddressingStyle("http://[fd00::1]:8333", true).shouldBeRight()
+            S3EndpointUrlSafety.validateAddressingStyle("https://s3.us-east-1.amazonaws.com", false).shouldBeRight()
+        }
     })

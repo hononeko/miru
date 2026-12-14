@@ -201,6 +201,11 @@ internal object BackupS3Support {
                 fieldErrors["clientEncryption"] =
                     "requires BACKUP_S3_ENCRYPTION_KEY or MIRU_ENCRYPTION_KEY (at least ${CredentialCrypto.MIN_KEY_LENGTH} characters)"
             }
+            if (endpoint.isNotEmpty()) {
+                S3EndpointUrlSafety.validateAddressingStyle(endpoint, update.forcePathStyle).onLeft { err ->
+                    fieldErrors["forcePathStyle"] = err.fieldErrors["forcePathStyle"] ?: err.message
+                }
+            }
 
             val newAccessKey = update.accessKeyId?.trim()?.takeIf { it.isNotEmpty() }
             val newSecretKey = update.secretAccessKey?.trim()?.takeIf { it.isNotEmpty() }
@@ -330,6 +335,11 @@ internal object BackupS3Support {
                 )
             if (accessKeyId.isBlank()) fieldErrors["accessKeyId"] = "is required"
             if (secretAccessKey.isBlank()) fieldErrors["secretAccessKey"] = "is required"
+            if (endpoint.isNotEmpty()) {
+                S3EndpointUrlSafety.validateAddressingStyle(endpoint, forcePathStyle).onLeft { err ->
+                    fieldErrors["forcePathStyle"] = err.fieldErrors["forcePathStyle"] ?: err.message
+                }
+            }
 
             ensure(fieldErrors.isEmpty()) {
                 MiruError.ValidationError(

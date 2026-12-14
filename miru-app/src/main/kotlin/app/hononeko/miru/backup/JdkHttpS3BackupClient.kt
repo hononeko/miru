@@ -563,6 +563,14 @@ class JdkHttpS3BackupClient(
             val endpointHost =
                 endpointUri.host?.takeIf { it.isNotBlank() }
                     ?: raise(MiruError.ValidationError("S3 endpoint URL missing host"))
+            if (!target.forcePathStyle && S3EndpointUrlSafety.isIpLiteralHost(endpointHost)) {
+                raise(
+                    MiruError.ValidationError(
+                        message = "Path-style access is required when the S3 endpoint uses an IP address",
+                        fieldErrors = mapOf("forcePathStyle" to "must be enabled for IP address endpoints"),
+                    ),
+                )
+            }
             val port = endpointUri.port
             val isDefaultPort =
                 port == -1 ||
@@ -594,6 +602,9 @@ class JdkHttpS3BackupClient(
                     .catch { URI(fullUriStr) }
                     .mapLeft { ex -> MiruError.ValidationError("Failed to build S3 request URI: ${ex.message}") }
                     .bind()
+            if (requestUri.host.isNullOrBlank()) {
+                raise(MiruError.ValidationError("Failed to build S3 request URI: invalid host '$requestHost'"))
+            }
 
             val headersToSign = linkedMapOf("host" to hostHeader)
             if (!contentType.isNullOrBlank()) {
@@ -613,17 +624,21 @@ class JdkHttpS3BackupClient(
                     timestamp = clock(),
                 )
 
-            val builder =
-                HttpRequest
-                    .newBuilder(requestUri)
-                    .timeout(timeout)
-                    .header("Authorization", signed.authorization)
-                    .header("x-amz-date", signed.amzDate)
-                    .header("x-amz-content-sha256", signed.contentSha256)
-            if (!contentType.isNullOrBlank()) {
-                builder.header("Content-Type", contentType)
-            }
-            builder.method(method.uppercase(), bodyPublisher).build()
+            Either
+                .catch {
+                    val builder =
+                        HttpRequest
+                            .newBuilder(requestUri)
+                            .timeout(timeout)
+                            .header("Authorization", signed.authorization)
+                            .header("x-amz-date", signed.amzDate)
+                            .header("x-amz-content-sha256", signed.contentSha256)
+                    if (!contentType.isNullOrBlank()) {
+                        builder.header("Content-Type", contentType)
+                    }
+                    builder.method(method.uppercase(), bodyPublisher).build()
+                }.mapLeft { ex -> MiruError.ValidationError("Failed to build S3 HTTP request: ${ex.message}") }
+                .bind()
         }
 
     private fun validateEndpointBeforeRequest(target: S3TargetSettings): Either<MiruError, Unit> =
@@ -754,6 +769,9 @@ class JdkHttpS3BackupClient(
         val cause = (err as? MiruError.UpstreamUnavailable)?.cause
         val hint =
             when {
+                err is MiruError.ValidationError ->
+                    "Enable Force Path-Style for IP-based endpoints or verify the S3 endpoint URL and bucket settings."
+
                 cause is UnknownHostException && !target.forcePathStyle ->
                     "DNS lookup failed for '${target.bucket}.${URI(target.endpoint).host}'. " +
                         "If using MinIO, Garage, or Ceph RGW, enable Force Path-Style."

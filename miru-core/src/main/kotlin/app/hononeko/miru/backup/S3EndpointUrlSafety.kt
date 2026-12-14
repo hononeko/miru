@@ -139,4 +139,24 @@ object S3EndpointUrlSafety {
                 "$withoutLeading/"
             }
         }
+
+    fun isIpLiteralHost(host: String): Boolean {
+        val normalized = host.trim().removePrefix("[").removeSuffix("]")
+        return IPV4_LITERAL_REGEX.matches(normalized) || normalized.contains(':')
+    }
+
+    fun validateAddressingStyle(
+        endpoint: String,
+        forcePathStyle: Boolean,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            if (forcePathStyle || endpoint.isBlank()) return@either
+            val host = Either.catch { URI(endpoint).host }.getOrNull().orEmpty()
+            ensure(!isIpLiteralHost(host)) {
+                MiruError.ValidationError(
+                    message = "Path-style access is required when the S3 endpoint uses an IP address",
+                    fieldErrors = mapOf("forcePathStyle" to "must be enabled for IP address endpoints"),
+                )
+            }
+        }
 }

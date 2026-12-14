@@ -57,6 +57,8 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
+    env:
+      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -71,10 +73,10 @@ jobs:
       - name: Restore Gradle build cache
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.gradle/caches/build-cache-1
-          key: gradle-build-cache-v4-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
           restore-keys: |
-            gradle-build-cache-v4-${{ runner.os }}-
+            gradle-build-cache-v5-${{ runner.os }}-
 
       - name: Build backend fat JAR
         run: ./gradlew :miru-app:shadowJar --no-daemon

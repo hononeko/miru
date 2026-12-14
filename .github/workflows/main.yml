@@ -432,3 +432,111 @@ jobs:
             gh api -X POST "repos/$GITHUB_REPOSITORY/releases" --input - <<<"$payload" >/dev/null
             echo "Created draft release for \`$VERSION_TAG\` (\`${GITHUB_SHA:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
+
+  # Prunes superseded refs/heads/main Actions cache entries (Gradle build caches, setup-java
+  # dependency caches, Playwright browsers, and BuildKit warm markers) off the critical path so
+  # repository cache usage stays comfortably below GitHub's 10 GiB quota without granting
+  # actions: write to PR or reusable workflows.
+  prune-caches:
+    name: Prune Superseded Caches
+    needs: [plan, validate, e2e, image]
+    if: >-
+      ${{ !cancelled()
+      && (needs.plan.outputs.run_validate == 'true'
+        || needs.plan.outputs.run_e2e == 'true'
+        || needs.plan.outputs.build_rc == 'true') }}
+    runs-on: ubuntu-26.04
+    permissions:
+      actions: write
+    steps:
+      - name: Prune superseded main caches
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+
+          caches=$(
+            gh api --paginate "repos/$GITHUB_REPOSITORY/actions/caches?ref=refs/heads/main&per_page=100" \
+              --jq '.actions_caches[]' \
+              | jq -s '.'
+          )
+
+          # Prefix -> newest entries to keep on refs/heads/main (sorted by created_at).
+          # Older entries are never matched by restore-keys once superseded; BuildKit blobs
+          # and Bun caches are left to their own lifecycle.
+          rules=(
+            "gradle-build-cache-:2"
+            "gradle-detekt-detektMain-:2"
+            "gradle-detekt-detektTest-:2"
+            "gradle-integration-:2"
+            "setup-java-Linux-x64-gradle-:2"
+            "playwright-:2"
+            "buildkit-dockerfile-warm-v1-amd64-:1"
+            "buildkit-dockerfile-warm-v1-arm64-:1"
+          )
+
+          deleted_count=0
+          deleted_bytes=0
+
+          prune_entry() {
+            local id="$1" size="$2" key="$3"
+            if gh api -X DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null 2>&1; then
+              echo "Deleted superseded cache #$id ($((size / 1048576)) MiB): $key"
+              deleted_count=$((deleted_count + 1))
+              deleted_bytes=$((deleted_bytes + size))
+            else
+              echo "::warning::Could not delete cache #$id ($key); it may already have been evicted."
+            fi
+          }
+
+          for rule in "${rules[@]}"; do
+            prefix="${rule%:*}"
+            keep="${rule##*:}"
+            while IFS=$'\t' read -r id size key; do
+              [ -z "$id" ] && continue
+              prune_entry "$id" "$size" "$key"
+            done < <(
+              jq -r --arg prefix "$prefix" --argjson keep "$keep" '
+                [ .[] | select(.key | startswith($prefix)) ]
+                | sort_by(.created_at)
+                | reverse
+                | .[$keep:]
+                | .[]
+                | [.id, (.size_in_bytes // 0), .key]
+                | @tsv
+              ' <<<"$caches"
+            )
+          done
+
+          # CodeQL TRAP caches are keyed as codeql-trap-1-<cli-version>-<language>-<sha>.
+          # Keep the newest 2 entries per language independently so one language cannot evict another.
+          while IFS=$'\t' read -r id size key; do
+            [ -z "$id" ] && continue
+            prune_entry "$id" "$size" "$key"
+          done < <(
+            jq -r '
+              [ .[]
+                | (.key | capture("^codeql-trap-1-[^-]+-(?<lang>[^-]+)-")?) as $m
+                | select($m != null)
+                | . + {lang: $m.lang}
+              ]
+              | group_by(.lang)
+              | map(sort_by(.created_at) | reverse | .[2:])
+              | add // []
+              | .[]
+              | [.id, (.size_in_bytes // 0), .key]
+              | @tsv
+            ' <<<"$caches"
+          )
+
+          usage_json=$(gh api "repos/$GITHUB_REPOSITORY/actions/cache/usage")
+          active_count=$(jq -r '.active_caches_count // 0' <<<"$usage_json")
+          active_mib=$(jq -r '((.active_caches_size_in_bytes // 0) / 1048576 | round)' <<<"$usage_json")
+          freed_mib=$((deleted_bytes / 1048576))
+
+          {
+            echo "### Actions Cache Pruning"
+            echo ""
+            echo "- Pruned **${deleted_count}** superseded \`refs/heads/main\` cache entries (~**${freed_mib} MiB** freed)"
+            echo "- Remaining repository cache usage: **${active_mib} MiB** across **${active_count}** active entries"
+          } >> "$GITHUB_STEP_SUMMARY"

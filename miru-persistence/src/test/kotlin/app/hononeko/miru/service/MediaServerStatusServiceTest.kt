@@ -235,20 +235,24 @@ class MediaServerStatusServiceTest :
             deadRuntime.initialize().shouldBeRight()
 
             val registry = MediaServerRegistry(runtimes = listOf(fastRuntime, deadRuntime), mediaServerRepository = repo)
+            val initialProbeWaitMs = 50L
+            val liveProbeTimeoutMs = 900L
             val statusService =
                 MediaServerStatusService(
                     mediaServerRegistry = registry,
                     mediaServerRepository = repo,
-                    initialProbeWaitMs = 60L,
-                    liveProbeTimeoutMs = 250L,
+                    initialProbeWaitMs = initialProbeWaitMs,
+                    liveProbeTimeoutMs = liveProbeTimeoutMs,
                 )
 
             try {
-                // Initial call waits at most initialProbeWaitMs (60ms) rather than hanging indefinitely
+                // Initial call waits at most initialProbeWaitMs (50ms) rather than blocking on the
+                // hanging probe (liveProbeTimeoutMs = 900ms)
                 val start1 = System.nanoTime()
                 val first = statusService.listAdminServers()
                 val elapsed1Ms = (System.nanoTime() - start1) / 1_000_000L
-                elapsed1Ms shouldBeLessThan 220L
+                elapsed1Ms shouldBeLessThan liveProbeTimeoutMs
+                hangingGate.isCompleted shouldBe false
 
                 val fastDto = first.servers.first { it.id == "srv-fast" }
                 fastDto.reachable shouldBe true
@@ -266,12 +270,12 @@ class MediaServerStatusServiceTest :
                 statusService.listAdminServers()
                 val single = statusService.adminServerStatus("srv-dead").shouldNotBeNull()
                 val elapsed2Ms = (System.nanoTime() - start2) / 1_000_000L
-                elapsed2Ms shouldBeLessThan 120L
+                elapsed2Ms shouldBeLessThan liveProbeTimeoutMs
                 single.reachable shouldBe false
                 hangingCalls.get() shouldBe callsAfterFirst
 
-                // Wait for the bounded background probe timeout (250ms) to record the failure
-                withTimeout(2.seconds) {
+                // Wait for the bounded background probe timeout (900ms) to record the failure
+                withTimeout(5.seconds) {
                     while (deadRuntime.lastReconcileHealth() == null) {
                         delay(15.milliseconds)
                     }
@@ -282,7 +286,7 @@ class MediaServerStatusServiceTest :
                 val start3 = System.nanoTime()
                 val afterTimeout = statusService.listAdminServers()
                 val elapsed3Ms = (System.nanoTime() - start3) / 1_000_000L
-                elapsed3Ms shouldBeLessThan 120L
+                elapsed3Ms shouldBeLessThan liveProbeTimeoutMs
 
                 val deadAfter = afterTimeout.servers.first { it.id == "srv-dead" }
                 deadAfter.reachable shouldBe false

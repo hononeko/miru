@@ -90,7 +90,7 @@
 				onclick={ondismiss}
 				aria-label="Dismiss highlights"
 				title="Hide for this period (restore anytime in Profile)"
-				class="-mr-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mr-1.5 sm:h-9 sm:w-9 [-webkit-tap-highlight-color:transparent]"
+				class="-mr-1 inline-flex h-9 w-9 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mr-1.5 [-webkit-tap-highlight-color:transparent]"
 			>
 				<X class="h-4 w-4" aria-hidden="true" />
 			</button>

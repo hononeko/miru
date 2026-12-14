@@ -126,7 +126,7 @@
 	bind:open
 	{onOpenChange}
 	title="Terminate Active Stream"
-	description="Stop playback on the media server and display an optional message to the viewer"
+	description="Stop this stream on the media server and optionally show a message to the viewer."
 >
 	{#if stream && titles && decision}
 		<form onsubmit={handleSubmit} class="flex flex-col gap-4">
@@ -200,7 +200,7 @@
 			</div>
 
 			<div class="flex flex-col gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Quick-fill Presets</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Quick Presets</span>
 				<div class="flex flex-wrap gap-1.5">
 					{#each availablePresets as preset (preset.label)}
 						{@const activePreset = reason === preset.text}
@@ -233,7 +233,7 @@
 					maxlength={500}
 					bind:value={reason}
 					aria-describedby="terminate-default-hint"
-					placeholder="Optional message shown in the viewer's client (leave blank for default)"
+					placeholder="Optional message shown on the viewer's screen"
 					class="resize-y rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 				></textarea>
 				<span id="terminate-default-hint" class="text-xs text-pretty text-fg-muted">

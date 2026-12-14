@@ -39,6 +39,7 @@
 	import { TerminationTracker } from '$stores/terminations.svelte';
 	import {
 		cn,
+		formatCount,
 		formatRelativeTime,
 		streamKey
 	} from '$lib/utils';
@@ -314,6 +315,21 @@
 		};
 	});
 
+	const selectedServerName = $derived(
+		selectedServerId ? (serversStore.byId(selectedServerId)?.name ?? null) : null
+	);
+	const pageSubtitle = $derived.by(() => {
+		if (selectedServerName) return `Real-time playback on ${selectedServerName}`;
+		const configured = serversStore.configuredServers;
+		if (configured.length > 1) {
+			return `Real-time playback across ${formatCount(configured.length, 'server', 'servers')}`;
+		}
+		if (configured.length === 1) {
+			return `Real-time playback on ${configured[0].name}`;
+		}
+		return 'Real-time playback and recent streams';
+	});
+
 	const lastUpdateLabel = $derived(
 		connection.live || streamsStore.lastEventAtMs === null
 			? null
@@ -326,7 +342,7 @@
 </svelte:head>
 
 <div class="flex flex-col gap-4 sm:gap-5">
-	<PageHeader title="Live Activity">
+	<PageHeader title="Live Activity" subtitle={pageSubtitle}>
 		{#snippet actions()}
 			<span
 				class="hidden items-center gap-2 sm:inline-flex"
@@ -411,7 +427,7 @@
 							{#if visibleStreams.length > 0}
 								This shows what was playing {lastUpdateLabel}.
 							{:else}
-								Last heard from the server {lastUpdateLabel}.
+								Last update {lastUpdateLabel}.
 							{/if}
 							{streamsStore.status === 'offline'
 								? 'Live updates are offline.'
@@ -442,7 +458,7 @@
 							</p>
 							<p class="mt-0.5 text-xs text-fg-secondary">
 								{#if notice.overdue}
-									The media server accepted the termination, but the stream has not stopped. You can terminate it again.
+									The server accepted the request, but the stream is still active. You can send it again.
 								{:else}
 									Viewer message: &ldquo;{notice.reason}&rdquo; · Buffered content can keep playing for a few
 									seconds until the app checks in with the server.
@@ -470,23 +486,29 @@
 					>
 						{#if connection.live}
 							<EmptyState
+								compact
 								icon={Tv}
 								title="No active streams right now"
-								description="New playback sessions appear here as they start, without refreshing."
+								description="Streams appear here automatically as playback starts."
+								class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
 							/>
 						{:else if streamsStore.lastEventAtMs !== null}
 							<EmptyState
+								compact
 								icon={Tv}
 								title="Live updates paused"
 								description={streamsStore.status === 'offline'
-									? 'No streams were playing at the last update. Live updates are currently offline.'
-									: 'No streams were playing at the last update. Streams will update here once Miru reconnects.'}
+									? 'No streams were playing at the last update. Live updates are offline.'
+									: 'No streams were playing at the last update. Miru will update automatically once reconnected.'}
+								class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
 							/>
 						{:else}
 							<EmptyState
+								compact
 								icon={Tv}
-								title="No live updates yet"
-								description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once it hears from the server.`}
+								title="Waiting for live updates"
+								description={`Miru is ${connection.label.toLowerCase()}. Streams will appear here once connected.`}
+								class="rounded-xl border border-dashed border-border-strong bg-surface/50 py-7"
 							/>
 						{/if}
 					</div>

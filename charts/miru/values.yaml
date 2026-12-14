@@ -349,6 +349,14 @@ tautulliImport:
 backup:
   # -- Optional override directory for SQLite backup archives (defaults to <sqlite-dir>/backups, typically /data/backups).
   dir: ""
+  # -- Enable the built-in automatic database_backup scheduled job on file-backed SQLite.
+  autoEnabled: true
+  # -- Default 5-field UTC cron expression for automatic SQLite backups (default daily 03:00 UTC).
+  scheduleCron: "0 3 * * *"
+  # -- Default max count of scheduled backups to retain (0..365; 0 disables count cap; manual backups are never pruned).
+  retentionCount: 7
+  # -- Default max age in days for scheduled backups (0..3650; 0 disables age cap; newest scheduled backup always kept).
+  retentionDays: 30
 
 # -- Analytics read concurrency bulkhead (bounds concurrent uncached stats/wrapped/highlights/storage-roi scans).
 analytics:

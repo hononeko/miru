@@ -91,6 +91,18 @@ data:
   {{- if .dir }}
   BACKUP_DIR: {{ .dir | quote }}
   {{- end }}
+  {{- if not (kindIs "invalid" .autoEnabled) }}
+  BACKUP_AUTO_ENABLED: {{ .autoEnabled | quote }}
+  {{- end }}
+  {{- if .scheduleCron }}
+  BACKUP_SCHEDULE_CRON: {{ .scheduleCron | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .retentionCount) }}
+  BACKUP_RETENTION_COUNT: {{ .retentionCount | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .retentionDays) }}
+  BACKUP_RETENTION_DAYS: {{ .retentionDays | int | quote }}
+  {{- end }}
   {{- end }}
   {{- with .Values.analytics }}
   {{- if not (kindIs "invalid" .maxConcurrentReads) }}

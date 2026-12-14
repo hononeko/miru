@@ -251,6 +251,7 @@ internal fun createCoreRuntime(
             activeSessionRepositoryOverride = persistenceRuntime.activeSessionRepository,
             scheduledJobRepositoryOverride = persistenceRuntime.scheduledJobRepository,
             releaseCheckStateRepositoryOverride = persistenceRuntime.releaseCheckStateRepository,
+            backupSettingsRepositoryOverride = persistenceRuntime.backupSettingsRepository,
         )
     val metricsRuntime =
         createMetricsRuntime(

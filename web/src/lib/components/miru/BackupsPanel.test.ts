@@ -39,6 +39,28 @@ function makeOverview(overrides: Partial<BackupOverviewResponse> = {}): BackupOv
 		totalBackupBytes: 2_097_152,
 		backupInProgress: false,
 		backups: [makeBackup()],
+		schedule: {
+			enabled: true,
+			cronExpression: '0 3 * * *',
+			defaultCronExpression: '0 3 * * *',
+			runOnStartup: false,
+			defaultRunOnStartup: false,
+			isRunning: false,
+			nextRunAtMs: 1_765_767_600_000,
+			lastRunAtMs: 1_765_681_200_000,
+			lastStatus: 'SUCCEEDED',
+			lastDurationMs: 420,
+			lastSummary: 'Created miru-backup-20261214T030000Z-scheduled-aaaa1111.db.gz (2.0 MiB, verified)',
+			lastError: null
+		},
+		retention: {
+			retentionCount: 7,
+			defaultRetentionCount: 7,
+			retentionDays: 30,
+			defaultRetentionDays: 30,
+			countOverridden: false,
+			daysOverridden: false
+		},
 		...overrides
 	};
 }
@@ -54,12 +76,14 @@ function mockOk<T>(data: T) {
 describe('BackupsPanel', () => {
 	let getSpy: ReturnType<typeof vi.spyOn>;
 	let postSpy: ReturnType<typeof vi.spyOn>;
+	let patchSpy: ReturnType<typeof vi.spyOn>;
 	let deleteSpy: ReturnType<typeof vi.spyOn>;
 
 	beforeEach(() => {
 		clearRouteCache();
 		getSpy = vi.spyOn(api, 'GET');
 		postSpy = vi.spyOn(api, 'POST');
+		patchSpy = vi.spyOn(api, 'PATCH');
 		deleteSpy = vi.spyOn(api, 'DELETE');
 	});
 
@@ -148,7 +172,9 @@ describe('BackupsPanel', () => {
 					usableSpaceBytes: null,
 					databaseSizeBytes: null,
 					totalBackupBytes: 0,
-					backups: []
+					backups: [],
+					schedule: null,
+					retention: null
 				})
 			)
 		);
@@ -189,6 +215,74 @@ describe('BackupsPanel', () => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/backups/{id}', {
 				params: { path: { id: initial.backups[0].id } }
 			});
+		});
+	});
+
+	it('configures automatic backup schedule/retention policy and loads run history', async () => {
+		const initial = makeOverview();
+		const updated = makeOverview({
+			schedule: {
+				...initial.schedule!,
+				cronExpression: '0 */12 * * *'
+			},
+			retention: {
+				...initial.retention!,
+				retentionCount: 14,
+				countOverridden: true
+			}
+		});
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups') return mockOk(initial);
+			if (path === '/api/v1/admin/jobs/{id}/runs') {
+				return mockOk({
+					runs: [
+						{
+							id: 'run-1',
+							jobId: 'database_backup',
+							triggerType: 'CRON',
+							startedAtMs: 1_765_681_200_000,
+							finishedAtMs: 1_765_681_200_420,
+							durationMs: 420,
+							status: 'SUCCEEDED',
+							summary: 'Created miru-backup-test.db.gz (2.0 MiB, verified)',
+							errorDetail: null
+						}
+					]
+				});
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
+		patchSpy.mockReturnValue(mockOk(updated));
+
+		render(BackupsPanel);
+
+		await waitFor(() => {
+			expect(screen.getByText('Automatic Backups')).toBeTruthy();
+		});
+		expect(screen.getByText(/Daily at 03:00 UTC · Keep last 7 \/ 30 days/i)).toBeTruthy();
+
+		// Open Configure sheet, select Every 12 hours preset, change count to 14, and save
+		await fireEvent.click(screen.getByRole('button', { name: /Configure/i }));
+		await fireEvent.click(await screen.findByRole('button', { name: /Every 12 hours/i }));
+		const countInput = screen.getByLabelText(/Keep last N scheduled/i);
+		await fireEvent.input(countInput, { target: { value: '14' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Save Policy/i }));
+
+		await waitFor(() => {
+			expect(patchSpy).toHaveBeenCalledWith('/api/v1/admin/backups/policy', {
+				body: {
+					cronExpression: '0 */12 * * *',
+					runOnStartup: false,
+					retentionCount: 14,
+					retentionDays: 30
+				}
+			});
+		});
+
+		// Open Run History sheet
+		await fireEvent.click(screen.getByRole('button', { name: /Run History/i }));
+		await waitFor(() => {
+			expect(screen.getByText(/Created miru-backup-test\.db\.gz/i)).toBeTruthy();
 		});
 	});
 });

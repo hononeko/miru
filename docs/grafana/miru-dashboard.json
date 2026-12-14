@@ -1605,6 +1605,15 @@
           "expr": "sum by (trigger, status) (increase(miru_backups_total[24h]))",
           "legendFormat": "Backups 24h ({{trigger}} / {{status}})",
           "refId": "B"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "increase(miru_backup_pruned_total[24h])",
+          "legendFormat": "Pruned Backups (24h)",
+          "refId": "C"
         }
       ],
       "title": "Database Backup Duration & Outcomes",

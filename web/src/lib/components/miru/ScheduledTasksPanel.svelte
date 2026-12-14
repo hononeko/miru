@@ -203,6 +203,9 @@
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
+			if (updated.id === 'database_backup') {
+				void invalidateMiruQueries(queryKeys.adminBackups());
+			}
 			notice = `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`;
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : `Failed to update ${job.name}.`;
@@ -232,6 +235,9 @@
 			await jobsQuery.refetch();
 			if (job.id === 'release_update_check' && run.status === 'SUCCEEDED') {
 				void invalidateMiruQueries(queryKeys.adminSystemUpdate());
+			}
+			if (job.id === 'database_backup') {
+				void invalidateMiruQueries(queryKeys.adminBackups());
 			}
 			if (historyOpen && historyTarget?.id === job.id) {
 				await historyQuery.refetch();
@@ -272,6 +278,9 @@
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
+			if (updated.id === 'database_backup') {
+				void invalidateMiruQueries(queryKeys.adminBackups());
+			}
 			notice = `Updated schedule for ${updated.name}.`;
 			scheduleOpen = false;
 			scheduleTarget = null;
@@ -295,6 +304,9 @@
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
+			if (updated.id === 'database_backup') {
+				void invalidateMiruQueries(queryKeys.adminBackups());
+			}
 			notice = `Reset ${updated.name} schedule to default (${updated.defaultCronExpression}).`;
 			scheduleOpen = false;
 			scheduleTarget = null;

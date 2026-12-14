@@ -147,6 +147,10 @@ Built-in hot backups (`VACUUM INTO`, verified with `PRAGMA quick_check` and stor
 | Variable | Default | Description |
 | --- | --- | --- |
 | `BACKUP_DIR` | `<sqlite-dir>/backups` (typically `/data/backups`) | Optional persistent directory where SQLite backup archives (`.db.gz`) and metadata sidecars (`.meta.json`) are stored. Refuses `tmpfs` mounts to prevent container memory exhaustion. Ignored on PostgreSQL and in-memory SQLite. |
+| `BACKUP_AUTO_ENABLED` | `true` | Enables the built-in `database_backup` scheduled job on file-backed SQLite deployments. Ignored on PostgreSQL and in-memory SQLite. |
+| `BACKUP_SCHEDULE_CRON` | `0 3 * * *` | Default 5-field UTC cron schedule for automatic SQLite backups (daily at 03:00 UTC). Can be overridden at runtime in **Admin → Backups** or **Admin → Tasks**. |
+| `BACKUP_RETENTION_COUNT` | `7` | Default maximum number of automatic (`SCHEDULED`) backups to keep (`0` to `365`; `0` disables count pruning). Manual backups are never auto-pruned. At least one of `BACKUP_RETENTION_COUNT` or `BACKUP_RETENTION_DAYS` must be `>= 1` when `BACKUP_AUTO_ENABLED=true`. |
+| `BACKUP_RETENTION_DAYS` | `30` | Default maximum age in days for automatic (`SCHEDULED`) backups (`0` to `3650`; `0` disables age pruning). Always keeps at least the newest successful scheduled backup. |
 
 ## Prometheus metrics
 

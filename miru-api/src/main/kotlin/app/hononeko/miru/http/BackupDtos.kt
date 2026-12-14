@@ -1,13 +1,50 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.backup.BackupRecord
+import app.hononeko.miru.backup.BackupRetentionPolicy
 import app.hononeko.miru.backup.BackupSystemStatus
 import app.hononeko.miru.backup.BackupVerificationResult
+import app.hononeko.miru.scheduler.ScheduledJobView
 import kotlinx.serialization.Serializable
 
 @Serializable
 data class CreateBackupRequest(
     val note: String? = null,
+)
+
+@Serializable
+data class UpdateBackupPolicyRequest(
+    val enabled: Boolean? = null,
+    val cronExpression: String? = null,
+    val runOnStartup: Boolean? = null,
+    val retentionCount: Int? = null,
+    val retentionDays: Int? = null,
+)
+
+@Serializable
+data class BackupScheduleDto(
+    val enabled: Boolean,
+    val cronExpression: String,
+    val defaultCronExpression: String,
+    val runOnStartup: Boolean,
+    val defaultRunOnStartup: Boolean,
+    val isRunning: Boolean,
+    val nextRunAtMs: Long? = null,
+    val lastRunAtMs: Long? = null,
+    val lastStatus: String? = null,
+    val lastDurationMs: Long? = null,
+    val lastSummary: String? = null,
+    val lastError: String? = null,
+)
+
+@Serializable
+data class BackupRetentionDto(
+    val retentionCount: Int,
+    val defaultRetentionCount: Int,
+    val retentionDays: Int,
+    val defaultRetentionDays: Int,
+    val countOverridden: Boolean = false,
+    val daysOverridden: Boolean = false,
 )
 
 @Serializable
@@ -38,6 +75,8 @@ data class BackupOverviewResponse(
     val totalBackupBytes: Long,
     val backupInProgress: Boolean,
     val backups: List<BackupRecordDto>,
+    val schedule: BackupScheduleDto? = null,
+    val retention: BackupRetentionDto? = null,
 )
 
 @Serializable
@@ -72,6 +111,32 @@ fun BackupRecord.toDto(): BackupRecordDto =
         note = note,
     )
 
+fun ScheduledJobView.toBackupScheduleDto(): BackupScheduleDto =
+    BackupScheduleDto(
+        enabled = enabled,
+        cronExpression = cronExpression,
+        defaultCronExpression = defaultCronExpression,
+        runOnStartup = runOnStartup,
+        defaultRunOnStartup = defaultRunOnStartup,
+        isRunning = isRunning,
+        nextRunAtMs = nextRunAtMs,
+        lastRunAtMs = lastRunAtMs,
+        lastStatus = lastStatus?.name,
+        lastDurationMs = lastDurationMs,
+        lastSummary = lastSummary,
+        lastError = lastError,
+    )
+
+fun BackupRetentionPolicy.toDto(): BackupRetentionDto =
+    BackupRetentionDto(
+        retentionCount = retentionCount,
+        defaultRetentionCount = defaultRetentionCount,
+        retentionDays = retentionDays,
+        defaultRetentionDays = defaultRetentionDays,
+        countOverridden = countOverridden,
+        daysOverridden = daysOverridden,
+    )
+
 fun BackupSystemStatus.toDto(): BackupOverviewResponse =
     BackupOverviewResponse(
         supported = supported,
@@ -83,6 +148,8 @@ fun BackupSystemStatus.toDto(): BackupOverviewResponse =
         totalBackupBytes = totalBackupBytes,
         backupInProgress = backupInProgress,
         backups = backups.map { it.toDto() },
+        schedule = schedule?.toBackupScheduleDto(),
+        retention = retention?.toDto(),
     )
 
 fun BackupVerificationResult.toDto(): BackupVerificationResponse =

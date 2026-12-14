@@ -96,12 +96,14 @@ import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
@@ -667,6 +669,7 @@ internal fun createCoreServiceWiring(
     activeSessionRepositoryOverride: ExposedActiveSessionRepository? = null,
     scheduledJobRepositoryOverride: ScheduledJobRepository? = null,
     releaseCheckStateRepositoryOverride: ExposedReleaseCheckStateRepository? = null,
+    backupSettingsRepositoryOverride: BackupSettingsRepository? = null,
 ): CoreServiceWiring {
     val mediaServerHttpEngine = SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -833,6 +836,7 @@ internal fun createCoreServiceWiring(
             appConfig = appConfig,
             appVersion = appVersion,
             databaseHandle = databaseHandle,
+            settingsRepository = backupSettingsRepositoryOverride ?: ExposedBackupSettingsRepository(databaseHandle),
             webhookEmitter = webhookBundle.rail,
         )
     val syncServices =
@@ -858,6 +862,8 @@ internal fun createCoreServiceWiring(
                 )
             },
             releaseCheckService = releaseCheckService,
+            databaseBackupService = databaseBackupService,
+            backupConfig = appConfig.backup,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
             onDeepLibrarySynced = onDeepLibrarySynced,
             excludedSectionsProvider = excludedSectionsProvider,
@@ -902,6 +908,7 @@ internal fun createDatabaseBackupService(
     appConfig: AppConfig,
     appVersion: String,
     databaseHandle: DatabaseHandle,
+    settingsRepository: BackupSettingsRepository? = ExposedBackupSettingsRepository(databaseHandle),
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): DatabaseBackupService {
     val resolution = resolveBackupDir(appConfig)
@@ -942,6 +949,8 @@ internal fun createDatabaseBackupService(
         backupDir = backupDir,
         unsupportedReason = unsupportedReason,
         appVersion = appVersion,
+        backupConfig = appConfig.backup,
+        settingsRepository = settingsRepository,
         webhookEmitter = webhookEmitter,
     ).also { it.initializeOnStartup() }
 }
@@ -1410,6 +1419,8 @@ internal fun createSyncServices(
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    databaseBackupService: DatabaseBackupService? = null,
+    backupConfig: app.hononeko.miru.config.BackupConfig = app.hononeko.miru.config.BackupConfig(),
     onLibrarySynced: (suspend () -> Unit)? = null,
     onDeepLibrarySynced: (suspend () -> Unit)? = null,
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
@@ -1504,6 +1515,8 @@ internal fun createSyncServices(
                         refreshPersonalHighlights = refreshPersonalHighlights,
                         runRollupMaintenance = runRollupMaintenance,
                         releaseCheckService = releaseCheckService,
+                        databaseBackupService = databaseBackupService,
+                        backupConfig = backupConfig,
                         libraryRepository = libraryRepository,
                         webhookTargetRepository = webhookTargetRepository,
                         webhookEmitter = webhookEmitter,
@@ -1953,6 +1966,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     if (databaseBackupService != null) {
         backupRoutes(
             backupService = databaseBackupService,
+            scheduledJobService = scheduledJobService,
             leadershipState = leadershipState,
         )
     }

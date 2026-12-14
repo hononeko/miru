@@ -1,32 +1,40 @@
 <script lang="ts">
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Copy from '@lucide/svelte/icons/copy';
 	import Database from '@lucide/svelte/icons/database';
 	import Download from '@lucide/svelte/icons/download';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
+	import History from '@lucide/svelte/icons/history';
 	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
+	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		BackupOverviewResponse,
 		BackupRecordDto,
-		BackupVerificationResponse
+		BackupVerificationResponse,
+		ScheduledJobRunDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import type { BadgeTone } from '$components/ui/badgeTones';
 	import { copyToClipboard } from '$lib/clipboard';
 	import {
 		createMiruQuery,
@@ -37,6 +45,13 @@
 
 	const DISK_HEADROOM_BYTES = 32 * 1024 * 1024;
 	const MAX_NOTE_LENGTH = 200;
+	const DATABASE_BACKUP_JOB_ID = 'database_backup';
+
+	const SCHEDULE_PRESETS = [
+		{ id: 'daily-03', label: 'Daily at 03:00 UTC', cron: '0 3 * * *' },
+		{ id: 'every-12h', label: 'Every 12 hours', cron: '0 */12 * * *' },
+		{ id: 'weekly-sun', label: 'Weekly on Sunday at 03:00 UTC', cron: '0 3 * * 0' }
+	] as const;
 
 	const PG_DUMP_SNIPPET = `pg_dump --format=custom --no-owner --file=miru-$(date -u +%Y%m%dT%H%M%SZ).dump "$DATABASE_URL"`;
 	const CNPG_SNIPPET = `apiVersion: postgresql.cnpg.io/v1
@@ -65,10 +80,41 @@ docker compose start miru`;
 	let copiedKey = $state<string | null>(null);
 	let copiedTimer: ReturnType<typeof setTimeout> | null = null;
 
+	// Automatic backups schedule & retention state
+	let togglingAuto = $state(false);
+	let policySheetOpen = $state(false);
+	let policyCronInput = $state('0 3 * * *');
+	let policyRunOnStartup = $state(false);
+	let policyRetentionCountInput = $state('7');
+	let policyRetentionDaysInput = $state('30');
+	let policyCountResetPending = $state(false);
+	let policyDaysResetPending = $state(false);
+	let policySaving = $state(false);
+	let policyError = $state<string | null>(null);
+
+	// Run history sheet state
+	let historySheetOpen = $state(false);
+
 	const backupsQuery = createMiruQuery<BackupOverviewResponse>(() => ({
 		key: queryKeys.adminBackups(),
 		fallbackError: 'Failed to load database backups.',
 		fetcher: (signal) => api.GET('/api/v1/admin/backups', { signal }).then(unwrap)
+	}));
+
+	const historyQuery = createMiruQuery<ScheduledJobRunDto[]>(() => ({
+		key: historySheetOpen ? queryKeys.adminJobRuns(DATABASE_BACKUP_JOB_ID) : null,
+		enabled: historySheetOpen,
+		cache: false,
+		keepPreviousData: false,
+		fallbackError: 'Failed to load backup run history.',
+		fetcher: (signal) =>
+			api
+				.GET('/api/v1/admin/jobs/{id}/runs', {
+					params: { path: { id: DATABASE_BACKUP_JOB_ID }, query: { limit: 30 } },
+					signal
+				})
+				.then(unwrap)
+				.then((res) => res.runs)
 	}));
 
 	const overview = $derived(backupsQuery.data);
@@ -77,7 +123,12 @@ docker compose start miru`;
 	const error = $derived(actionError ?? backupsQuery.error);
 	const backups = $derived(overview?.backups ?? []);
 	const latestBackup = $derived(backups[0] ?? null);
-	const isBusy = $derived(creating || overview?.backupInProgress === true);
+	const schedule = $derived(overview?.schedule ?? null);
+	const retention = $derived(overview?.retention ?? null);
+	const isBusy = $derived(creating || overview?.backupInProgress === true || schedule?.isRunning === true);
+	const historyRuns = $derived(historyQuery.data ?? []);
+	const historyLoading = $derived(historyQuery.loading);
+	const historyError = $derived(historyQuery.error);
 
 	const lowDiskSpace = $derived.by(() => {
 		if (!overview?.supported || overview.usableSpaceBytes == null) return false;
@@ -193,6 +244,143 @@ docker compose start miru`;
 	function shortSha(sha: string | null | undefined): string {
 		if (!sha) return '—';
 		return sha.length > 12 ? `${sha.slice(0, 12)}…` : sha;
+	}
+
+	function describeBackupCron(cron: string): string {
+		const preset = SCHEDULE_PRESETS.find((p) => p.cron === cron.trim());
+		if (preset) return preset.label;
+		const parts = cron.trim().split(/\s+/);
+		if (parts.length !== 5) return `${cron} (UTC)`;
+		const [min, hour, dom, month, dow] = parts;
+		if (dom === '*' && month === '*' && dow === '*' && /^\d+$/.test(min) && /^\d+$/.test(hour)) {
+			return `Daily at ${String(Number(hour)).padStart(2, '0')}:${String(Number(min)).padStart(2, '0')} UTC`;
+		}
+		if (dom === '*' && month === '*' && dow === '*' && /^\d+$/.test(min) && hour.startsWith('*/')) {
+			const step = Number(hour.slice(2));
+			if (Number.isInteger(step) && step > 0) return `Every ${step} hours (UTC)`;
+		}
+		return `Cron ${cron} (UTC)`;
+	}
+
+	function formatRetentionSummary(): string {
+		if (!retention) return '';
+		const parts: string[] = [];
+		if (retention.retentionCount > 0) parts.push(`Keep last ${retention.retentionCount}`);
+		if (retention.retentionDays > 0) parts.push(`${retention.retentionDays} days`);
+		if (parts.length === 0) return 'No automatic pruning · Manual backups preserved';
+		return `${parts.join(' / ')} · Manual backups preserved`;
+	}
+
+	function scheduleStatusTone(status: string | null | undefined): BadgeTone {
+		switch (status) {
+			case 'SUCCEEDED':
+				return 'success';
+			case 'FAILED':
+				return 'danger';
+			case 'RUNNING':
+				return 'primary';
+			case 'CANCELLED':
+				return 'warning';
+			default:
+				return 'neutral';
+		}
+	}
+
+	function formatDurationMs(ms: number | null | undefined): string {
+		if (ms == null || ms < 0) return '—';
+		if (ms < 1000) return `${Math.round(ms)}ms`;
+		const sec = ms / 1000;
+		return sec < 60 ? `${sec.toFixed(1)}s` : `${Math.floor(sec / 60)}m ${Math.round(sec % 60)}s`;
+	}
+
+	async function handleToggleAutomatic(nextEnabled: boolean) {
+		if (!schedule || togglingAuto) return;
+		togglingAuto = true;
+		actionError = null;
+		notice = null;
+		try {
+			const updated = await api
+				.PATCH('/api/v1/admin/backups/policy', {
+					body: { enabled: nextEnabled }
+				})
+				.then(unwrap);
+			backupsQuery.setData(() => updated);
+			notice = `Automatic database backups ${nextEnabled ? 'enabled' : 'disabled'}.`;
+			void invalidateMiruQueries(queryKeys.adminJobs());
+		} catch (err) {
+			actionError =
+				err instanceof MiruApiError
+					? err.message
+					: 'Failed to update automatic backup schedule.';
+		} finally {
+			togglingAuto = false;
+		}
+	}
+
+	function openPolicySheet() {
+		if (!schedule || !retention) return;
+		policyCronInput = schedule.cronExpression;
+		policyRunOnStartup = schedule.runOnStartup;
+		policyRetentionCountInput = String(retention.retentionCount);
+		policyRetentionDaysInput = String(retention.retentionDays);
+		policyCountResetPending = false;
+		policyDaysResetPending = false;
+		policyError = null;
+		policySheetOpen = true;
+	}
+
+	async function handleSavePolicy(e: SubmitEvent) {
+		e.preventDefault();
+		if (!schedule || !retention || policySaving) return;
+
+		const trimmedCron = policyCronInput.trim();
+		if (!trimmedCron) {
+			policyError = 'Enter a 5-field UTC cron expression.';
+			return;
+		}
+		const parsedCount = Number.parseInt(String(policyRetentionCountInput ?? '').trim(), 10);
+		const parsedDays = Number.parseInt(String(policyRetentionDaysInput ?? '').trim(), 10);
+		if (!Number.isInteger(parsedCount) || parsedCount < 0 || parsedCount > 365) {
+			policyError = 'Keep last N scheduled backups must be between 0 and 365.';
+			return;
+		}
+		if (!Number.isInteger(parsedDays) || parsedDays < 0 || parsedDays > 3650) {
+			policyError = 'Delete after N days must be between 0 and 3650.';
+			return;
+		}
+		const effectiveCount = policyCountResetPending ? retention.defaultRetentionCount : parsedCount;
+		const effectiveDays = policyDaysResetPending ? retention.defaultRetentionDays : parsedDays;
+		if (schedule.enabled && effectiveCount === 0 && effectiveDays === 0) {
+			policyError =
+				'At least one retention limit (count or days) must be 1 or greater when automatic backups are enabled.';
+			return;
+		}
+
+		policySaving = true;
+		policyError = null;
+		actionError = null;
+		notice = null;
+		try {
+			const updated = await api
+				.PATCH('/api/v1/admin/backups/policy', {
+					body: {
+						cronExpression: trimmedCron === schedule.defaultCronExpression ? '' : trimmedCron,
+						runOnStartup: policyRunOnStartup,
+						retentionCount: policyCountResetPending ? null : parsedCount,
+						retentionDays: policyDaysResetPending ? null : parsedDays
+					}
+				})
+				.then(unwrap);
+			backupsQuery.setData(() => updated);
+			policySheetOpen = false;
+			notice = 'Updated automatic backup schedule and retention policy.';
+			void invalidateMiruQueries(queryKeys.adminJobs());
+		} catch (err) {
+			policyError =
+				err instanceof MiruApiError ? err.message : 'Failed to save backup policy.';
+		} finally {
+			policySaving = false;
+		}
 	}
 </script>
 
@@ -343,6 +531,79 @@ docker compose start miru`;
 			</div>
 		</div>
 	{:else if overview}
+		<!-- Automatic Backups schedule & retention card -->
+		{#if schedule && retention}
+			<div class="rounded-xl border border-border bg-surface p-4">
+				<div class="flex flex-wrap items-start justify-between gap-3">
+					<div class="min-w-0 flex-1">
+						<div class="flex flex-wrap items-center gap-2">
+							<CalendarClock class="h-4 w-4 text-accent" aria-hidden="true" />
+							<h3 class="text-sm font-semibold text-fg-primary">Automatic Backups</h3>
+							{#if schedule.isRunning}
+								<StatusBadge tone="primary" pulse>Running</StatusBadge>
+							{:else if schedule.enabled}
+								<StatusBadge tone="success">Scheduled</StatusBadge>
+							{:else}
+								<StatusBadge tone="neutral">Disabled</StatusBadge>
+							{/if}
+							{#if schedule.lastStatus && !schedule.isRunning}
+								<StatusBadge tone={scheduleStatusTone(schedule.lastStatus)}>
+									Last: {schedule.lastStatus.toLowerCase()}
+								</StatusBadge>
+							{/if}
+						</div>
+						<p class="mt-1.5 text-xs text-fg-secondary">
+							{describeBackupCron(schedule.cronExpression)} · {formatRetentionSummary()}
+						</p>
+						<div class="mt-1.5 flex flex-wrap items-center gap-x-4 gap-y-1 text-[11px] text-fg-tertiary">
+							{#if schedule.enabled && schedule.nextRunAtMs}
+								<span>
+									Next run: <Timestamp at={schedule.nextRunAtMs} />
+								</span>
+							{/if}
+							{#if schedule.lastRunAtMs}
+								<span>
+									Last run: <Timestamp at={schedule.lastRunAtMs} />
+									{#if schedule.lastDurationMs != null}
+										({formatDurationMs(schedule.lastDurationMs)})
+									{/if}
+								</span>
+							{/if}
+							{#if schedule.lastSummary}
+								<span class="truncate text-fg-secondary">{schedule.lastSummary}</span>
+							{:else if schedule.lastError}
+								<span class="truncate text-danger">{schedule.lastError}</span>
+							{/if}
+						</div>
+					</div>
+					<div class="flex shrink-0 flex-wrap items-center gap-2">
+						<label class="inline-flex cursor-pointer items-center gap-2 text-xs text-fg-secondary">
+							<span class="sr-only">Enable automatic backups</span>
+							<Switch.Root
+								checked={schedule.enabled}
+								disabled={togglingAuto}
+								onCheckedChange={handleToggleAutomatic}
+								aria-label="Enable automatic backups"
+								class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-elevated transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+							>
+								<Switch.Thumb
+									class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-fg-primary shadow-sm transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-canvas"
+								/>
+							</Switch.Root>
+						</label>
+						<Button variant="secondary" size="sm" onclick={openPolicySheet}>
+							<SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Configure</span>
+						</Button>
+						<Button variant="secondary" size="sm" onclick={() => (historySheetOpen = true)}>
+							<History class="h-3.5 w-3.5" aria-hidden="true" />
+							<span>Run History</span>
+						</Button>
+					</div>
+				</div>
+			</div>
+		{/if}
+
 		<!-- Storage & health summary bar -->
 		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 			<div class="rounded-xl border border-border bg-surface p-4">
@@ -783,3 +1044,247 @@ docker compose start miru`;
 		</div>
 	{/snippet}
 </Modal>
+
+<!-- Automatic Backup Schedule & Retention Policy Sheet -->
+<Sheet
+	bind:open={policySheetOpen}
+	onOpenChange={(next) => {
+		if (!policySaving) {
+			policySheetOpen = next;
+			if (!next) policyError = null;
+		}
+	}}
+	title="Automatic Backup Policy"
+	description="Configure UTC schedule and automatic retention pruning for scheduled SQLite backups."
+>
+	{#if schedule && retention}
+		<form class="flex flex-col gap-4" onsubmit={handleSavePolicy}>
+			{#if policyError}
+				<div
+					role="alert"
+					class="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+				>
+					<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					<span>{policyError}</span>
+				</div>
+			{/if}
+
+			<div class="flex flex-col gap-2">
+				<span class="text-xs font-medium text-fg-primary">Schedule presets (UTC)</span>
+				<div class="flex flex-wrap gap-1.5">
+					{#each SCHEDULE_PRESETS as preset (preset.id)}
+						<button
+							type="button"
+							onclick={() => (policyCronInput = preset.cron)}
+							class={cn(
+								'cursor-pointer rounded-lg border px-2.5 py-1.5 text-xs transition-colors',
+								policyCronInput.trim() === preset.cron
+									? 'border-accent bg-accent/15 font-medium text-fg-primary'
+									: 'border-border bg-canvas text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+							)}
+						>
+							{preset.label}
+						</button>
+					{/each}
+				</div>
+			</div>
+
+			<div class="flex flex-col gap-1.5">
+				<div class="flex items-center justify-between gap-2">
+					<label for="backup-cron-input" class="text-xs font-medium text-fg-primary">
+						Cron expression (5-field UTC)
+					</label>
+					{#if policyCronInput.trim() !== schedule.defaultCronExpression}
+						<button
+							type="button"
+							class="inline-flex cursor-pointer items-center gap-1 text-[11px] text-fg-secondary hover:text-fg-primary"
+							onclick={() => (policyCronInput = schedule.defaultCronExpression)}
+						>
+							<RotateCcw class="h-3 w-3" aria-hidden="true" />
+							<span>Default ({schedule.defaultCronExpression})</span>
+						</button>
+					{/if}
+				</div>
+				<input
+					id="backup-cron-input"
+					type="text"
+					bind:value={policyCronInput}
+					disabled={policySaving}
+					placeholder="0 3 * * *"
+					class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-sm text-fg-primary focus:border-accent focus:outline-none"
+				/>
+			</div>
+
+			<div class="flex items-center justify-between gap-3 rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
+				<div class="min-w-0">
+					<div class="text-xs font-medium text-fg-primary">Run on startup</div>
+					<div class="text-[11px] text-fg-tertiary">
+						Also trigger a scheduled backup shortly after Miru starts.
+					</div>
+				</div>
+				<Switch.Root
+					checked={policyRunOnStartup}
+					disabled={policySaving}
+					onCheckedChange={(v) => (policyRunOnStartup = v)}
+					aria-label="Run backup on startup"
+					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-elevated transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+				>
+					<Switch.Thumb
+						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-fg-primary shadow-sm transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-canvas"
+					/>
+				</Switch.Root>
+			</div>
+
+			<div class="grid gap-3 sm:grid-cols-2">
+				<div class="flex flex-col gap-1.5">
+					<div class="flex items-center justify-between gap-1">
+						<label for="backup-retention-count" class="text-xs font-medium text-fg-primary">
+							Keep last N scheduled
+						</label>
+						<button
+							type="button"
+							class="cursor-pointer text-[11px] text-fg-tertiary hover:text-fg-primary"
+							onclick={() => {
+								policyRetentionCountInput = String(retention.defaultRetentionCount);
+								policyCountResetPending = true;
+							}}
+						>
+							Default ({retention.defaultRetentionCount})
+						</button>
+					</div>
+					<input
+						id="backup-retention-count"
+						type="number"
+						min={0}
+						max={365}
+						bind:value={policyRetentionCountInput}
+						oninput={() => (policyCountResetPending = false)}
+						disabled={policySaving}
+						class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-sm text-fg-primary focus:border-accent focus:outline-none"
+					/>
+					<span class="text-[11px] text-fg-tertiary">0 = no count cap</span>
+				</div>
+
+				<div class="flex flex-col gap-1.5">
+					<div class="flex items-center justify-between gap-1">
+						<label for="backup-retention-days" class="text-xs font-medium text-fg-primary">
+							Delete after N days
+						</label>
+						<button
+							type="button"
+							class="cursor-pointer text-[11px] text-fg-tertiary hover:text-fg-primary"
+							onclick={() => {
+								policyRetentionDaysInput = String(retention.defaultRetentionDays);
+								policyDaysResetPending = true;
+							}}
+						>
+							Default ({retention.defaultRetentionDays})
+						</button>
+					</div>
+					<input
+						id="backup-retention-days"
+						type="number"
+						min={0}
+						max={3650}
+						bind:value={policyRetentionDaysInput}
+						oninput={() => (policyDaysResetPending = false)}
+						disabled={policySaving}
+						class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-sm text-fg-primary focus:border-accent focus:outline-none"
+					/>
+					<span class="text-[11px] text-fg-tertiary">0 = no age cap</span>
+				</div>
+			</div>
+
+			<p class="text-[11px] leading-relaxed text-fg-tertiary">
+				Pruning runs only after a verified scheduled backup succeeds, always keeps at least the
+				newest scheduled backup, and never deletes manual backups.
+			</p>
+
+			<div class="flex items-center justify-end gap-2 border-t border-border pt-3">
+				<Button
+					type="button"
+					variant="ghost"
+					size="sm"
+					disabled={policySaving}
+					onclick={() => (policySheetOpen = false)}
+				>
+					Cancel
+				</Button>
+				<Button type="submit" variant="primary" size="sm" disabled={policySaving}>
+					{#if policySaving}
+						<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+						<span>Saving…</span>
+					{:else}
+						<span>Save Policy</span>
+					{/if}
+				</Button>
+			</div>
+		</form>
+	{/if}
+</Sheet>
+
+<!-- Scheduled Backup Run History Sheet -->
+<Sheet
+	bind:open={historySheetOpen}
+	onOpenChange={(next) => (historySheetOpen = next)}
+	title="Automatic Backup Run History"
+	description="Recent scheduled and manual executions recorded for database_backup."
+>
+	<div class="flex flex-col gap-3">
+		<div class="flex items-center justify-between gap-2 text-xs">
+			<span class="text-fg-secondary">Managed via Scheduled Tasks</span>
+			<a href="/admin#tasks" class="font-medium text-accent hover:underline">
+				Open Admin → Tasks
+			</a>
+		</div>
+
+		{#if historyError}
+			<div
+				role="alert"
+				class="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+			>
+				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span>{historyError}</span>
+			</div>
+		{:else if historyLoading}
+			<div class="flex flex-col gap-2">
+				{#each [1, 2, 3] as row (row)}
+					<Skeleton class="h-14 w-full rounded-lg" />
+				{/each}
+			</div>
+		{:else if historyRuns.length === 0}
+			<EmptyState
+				compact
+				title="No automatic backup runs yet"
+				description="Runs will appear here after the next scheduled backup executes."
+			/>
+		{:else}
+			<div class="flex flex-col gap-2">
+				{#each historyRuns as run (run.id)}
+					<div class="rounded-lg border border-border bg-canvas/50 p-3 text-xs">
+						<div class="flex flex-wrap items-center justify-between gap-2">
+							<div class="flex items-center gap-2">
+								<StatusBadge tone={scheduleStatusTone(run.status)}>
+									{run.status.toLowerCase()}
+								</StatusBadge>
+								<Tag tone="neutral">{run.triggerType.toLowerCase()}</Tag>
+							</div>
+							<span class="font-mono text-[11px] text-fg-tertiary">
+								{formatDurationMs(run.durationMs)}
+							</span>
+						</div>
+						<div class="mt-1.5 text-[11px] text-fg-tertiary">
+							<Timestamp at={run.startedAtMs} />
+						</div>
+						{#if run.summary}
+							<p class="mt-1 text-fg-primary">{run.summary}</p>
+						{/if}
+						{#if run.errorDetail}
+							<p class="mt-1 text-danger">{run.errorDetail}</p>
+						{/if}
+					</div>
+				{/each}
+			</div>
+		{/if}
+	</div>
+</Sheet>

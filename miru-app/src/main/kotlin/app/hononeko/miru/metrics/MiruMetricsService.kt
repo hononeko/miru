@@ -127,6 +127,11 @@ class MiruMetricsService(
             .builder(METRIC_DB_BUSY_RETRIES_TOTAL)
             .description("Total SQLite busy/lock retry attempts on write transactions")
             .register(registry)
+    private val backupPrunedCounter: Counter =
+        Counter
+            .builder(METRIC_BACKUP_PRUNED_TOTAL)
+            .description("Total expired scheduled database backups deleted by retention pruning")
+            .register(registry)
     private var collectorJob: Job? = null
     private var lastWebsocketConnected: Boolean = websocketConnected.value
     private val useMultiServerWebsocket: Boolean =
@@ -292,6 +297,10 @@ class MiruMetricsService(
                 storedBytes: Long,
             ) {
                 updateBackupStoredInventory(storedCount = storedCount, storedBytes = storedBytes)
+            }
+
+            override fun onBackupsPruned(count: Int) {
+                recordBackupsPruned(count)
             }
         }
 
@@ -734,6 +743,13 @@ class MiruMetricsService(
         backupStoredBytes.set(storedBytes.coerceAtLeast(0L))
     }
 
+    /** Increments the pruned scheduled backups counter by [count]. */
+    fun recordBackupsPruned(count: Int) {
+        if (count > 0) {
+            backupPrunedCounter.increment(count.toDouble())
+        }
+    }
+
     /** Updates the rollup drift pending gauge (`true` -> 1, `false` -> 0). */
     fun setRollupDriftPending(pending: Boolean) {
         rollupDriftPending.set(if (pending) 1 else 0)
@@ -1030,6 +1046,7 @@ class MiruMetricsService(
         const val METRIC_BACKUP_LAST_SIZE_BYTES = "miru_backup_last_size_bytes"
         const val METRIC_BACKUP_STORED_COUNT = "miru_backup_stored_count"
         const val METRIC_BACKUP_STORED_BYTES = "miru_backup_stored_bytes"
+        const val METRIC_BACKUP_PRUNED_TOTAL = "miru_backup_pruned_total"
 
         const val TAG_SERVER = "server"
         const val TAG_DECISION = "decision"

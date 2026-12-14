@@ -721,6 +721,7 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_BACKUP_LAST_SIZE_BYTES,
                     MiruMetricsService.METRIC_BACKUP_STORED_COUNT,
                     MiruMetricsService.METRIC_BACKUP_STORED_BYTES,
+                    MiruMetricsService.METRIC_BACKUP_PRUNED_TOTAL,
                 ) + histogramSeries
 
             val referencedMiruMetrics =
@@ -758,6 +759,7 @@ class MiruMetricsServiceTest :
                     completedAtEpochSeconds = 1_765_700_000L,
                 )
                 probe.updateBackupStoredInventory(storedCount = 2, storedBytes = 204_800L)
+                probe.recordBackupsPruned(3)
 
                 val scraped = probe.scrape()
                 for (expected in listOf(
@@ -779,6 +781,7 @@ class MiruMetricsServiceTest :
                     "miru_backup_last_size_bytes",
                     "miru_backup_stored_count",
                     "miru_backup_stored_bytes",
+                    "miru_backup_pruned_total",
                 )) {
                     expected shouldBeIn referencedMiruMetrics
                     scraped shouldContain expected

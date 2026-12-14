@@ -22,7 +22,11 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
+import app.hononeko.miru.scheduler.BuiltInScheduledJobs
+import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.service.DatabaseBackupService
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
@@ -36,6 +40,7 @@ import io.ktor.client.request.cookie
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
+import io.ktor.client.request.patch
 import io.ktor.client.request.post
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
@@ -45,6 +50,10 @@ import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.http.contentType
 import io.ktor.server.testing.testApplication
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -57,8 +66,10 @@ import java.util.zip.GZIPInputStream
 private class BackupRoutesHarness(
     val tempDir: Path,
     val dbHandle: DatabaseHandle,
+    val scope: CoroutineScope,
     val authService: AuthService,
     val backupService: DatabaseBackupService,
+    val scheduledJobService: ScheduledJobService,
     val appConfig: AppConfig,
     val leadershipFlow: MutableStateFlow<Boolean>,
 ) : AutoCloseable {
@@ -70,6 +81,7 @@ private class BackupRoutesHarness(
         }
 
     override fun close() {
+        scope.cancel()
         dbHandle.close()
         tempDir.toFile().deleteRecursively()
     }
@@ -123,11 +135,26 @@ private fun createBackupRoutesHarness(
                 appVersion = "2.1.0-test",
             )
         }
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    val scheduledJobService =
+        ScheduledJobService(
+            repository = ExposedScheduledJobRepository(handle),
+            definitions =
+                createBuiltInScheduledJobDefinitions(
+                    sessionCleanupService = null,
+                    mediaServerRegistry = null,
+                    databaseBackupService = backupService,
+                    backupConfig = appConfig.backup,
+                ),
+            scope = scope,
+        )
     return BackupRoutesHarness(
         tempDir = dir,
         dbHandle = handle,
+        scope = scope,
         authService = authService,
         backupService = backupService,
+        scheduledJobService = scheduledJobService,
         appConfig = appConfig,
         leadershipFlow = MutableStateFlow(isLeader),
     )
@@ -148,6 +175,7 @@ class BackupRoutesTest :
                         miruModule(
                             config = harness.appConfig,
                             authService = harness.authService,
+                            scheduledJobService = harness.scheduledJobService,
                             databaseBackupService = harness.backupService,
                             leadershipState = harness.leadershipState,
                         )
@@ -260,6 +288,48 @@ class BackupRoutesTest :
                         )
                     afterDelete.backups shouldHaveSize 1
                     afterDelete.backups.single().id shouldBe second.id
+
+                    // Built-in database_backup job is registered and reflected in overview + PATCH /policy
+                    afterDelete.schedule.shouldNotBeNull().cronExpression shouldBe "0 3 * * *"
+                    afterDelete.retention.shouldNotBeNull().retentionCount shouldBe 7
+
+                    val patchResp =
+                        client.patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"enabled":true,"cronExpression":"0 */12 * * *","runOnStartup":true,""" +
+                                    """"retentionCount":14,"retentionDays":60}""",
+                            )
+                        }
+                    patchResp.status shouldBe HttpStatusCode.OK
+                    val patched = MiruJson.decodeFromString<BackupOverviewResponse>(patchResp.bodyAsText())
+                    patched.schedule.shouldNotBeNull().cronExpression shouldBe "0 */12 * * *"
+                    patched.schedule.shouldNotBeNull().runOnStartup shouldBe true
+                    patched.retention.shouldNotBeNull().retentionCount shouldBe 14
+                    patched.retention.shouldNotBeNull().countOverridden shouldBe true
+                    patched.retention.shouldNotBeNull().retentionDays shouldBe 60
+
+                    // Reset retentionCount back to default via explicit null
+                    val resetResp =
+                        client.patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"retentionCount":null}""")
+                        }
+                    resetResp.status shouldBe HttpStatusCode.OK
+                    val resetOverview = MiruJson.decodeFromString<BackupOverviewResponse>(resetResp.bodyAsText())
+                    resetOverview.retention.shouldNotBeNull().retentionCount shouldBe 7
+                    resetOverview.retention.shouldNotBeNull().countOverridden shouldBe false
+                    resetOverview.retention.shouldNotBeNull().retentionDays shouldBe 60
+
+                    // database_backup job is also visible in GET /api/v1/admin/jobs
+                    val jobsResp =
+                        client.get("/api/v1/admin/jobs") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    jobsResp.status shouldBe HttpStatusCode.OK
+                    jobsResp.bodyAsText() shouldContain BuiltInScheduledJobs.DATABASE_BACKUP
                 }
             }
         }
@@ -272,6 +342,7 @@ class BackupRoutesTest :
                         miruModule(
                             config = harness.appConfig,
                             authService = harness.authService,
+                            scheduledJobService = harness.scheduledJobService,
                             databaseBackupService = harness.backupService,
                             leadershipState = harness.leadershipState,
                         )
@@ -287,6 +358,15 @@ class BackupRoutesTest :
                     overview.supported shouldBe false
                     overview.dialect shouldBe "postgres"
                     overview.unsupportedReason.shouldNotBeNull() shouldContain "SQLite"
+                    overview.schedule.shouldBeNull()
+
+                    // database_backup job must NOT be registered on PostgreSQL
+                    val jobsOnPg =
+                        client.get("/api/v1/admin/jobs") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    jobsOnPg.status shouldBe HttpStatusCode.OK
+                    jobsOnPg.bodyAsText().contains(BuiltInScheduledJobs.DATABASE_BACKUP) shouldBe false
 
                     // Follower rejects mutations with 503 + Retry-After
                     val followerCreate =

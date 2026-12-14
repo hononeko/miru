@@ -1083,6 +1083,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups/policy": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Update automatic SQLite backup schedule and retention policy (admin only, leader only) */
+        patch: operations["updateDatabaseBackupPolicy"];
+        trace?: never;
+    };
     "/api/v1/admin/backups/{id}/download": {
         parameters: {
             query?: never;
@@ -4995,6 +5012,43 @@ export interface components {
             /** @description Optional operator note attached to the backup sidecar metadata. */
             note?: string | null;
         };
+        UpdateBackupPolicyRequest: {
+            /** @description Enable or disable the automatic database_backup scheduled job. */
+            enabled?: boolean | null;
+            /** @description 5-field UTC cron expression override; empty string resets to BACKUP_SCHEDULE_CRON default. */
+            cronExpression?: string | null;
+            /** @description Whether the automatic backup job should also run once on startup. */
+            runOnStartup?: boolean | null;
+            /** @description Max scheduled backups to retain (0 disables count cap; null resets to BACKUP_RETENTION_COUNT default). */
+            retentionCount?: number | null;
+            /** @description Max age in days for scheduled backups (0 disables age cap; null resets to BACKUP_RETENTION_DAYS default). */
+            retentionDays?: number | null;
+        };
+        BackupScheduleDto: {
+            enabled: boolean;
+            cronExpression: string;
+            defaultCronExpression: string;
+            runOnStartup: boolean;
+            defaultRunOnStartup: boolean;
+            isRunning: boolean;
+            /** Format: int64 */
+            nextRunAtMs?: number | null;
+            /** Format: int64 */
+            lastRunAtMs?: number | null;
+            lastStatus?: string | null;
+            /** Format: int64 */
+            lastDurationMs?: number | null;
+            lastSummary?: string | null;
+            lastError?: string | null;
+        };
+        BackupRetentionDto: {
+            retentionCount: number;
+            defaultRetentionCount: number;
+            retentionDays: number;
+            defaultRetentionDays: number;
+            countOverridden: boolean;
+            daysOverridden: boolean;
+        };
         BackupRecordDto: {
             id: string;
             filename: string;
@@ -5029,6 +5083,8 @@ export interface components {
             totalBackupBytes: number;
             backupInProgress: boolean;
             backups: components["schemas"]["BackupRecordDto"][];
+            schedule?: components["schemas"]["BackupScheduleDto"] | null;
+            retention?: components["schemas"]["BackupRetentionDto"] | null;
         };
         BackupVerificationResponse: {
             id: string;
@@ -8970,6 +9026,75 @@ export interface operations {
                 };
             };
             /** @description Standby follower instance or insufficient free disk space */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    updateDatabaseBackupPolicy: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateBackupPolicyRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated backup overview with effective schedule and retention policy */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupOverviewResponse"];
+                };
+            };
+            /** @description Invalid cron expression or retention bounds */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported on this database engine */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
             503: {
                 headers: {
                     [name: string]: unknown;

@@ -5,6 +5,7 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.GuardrailMode
+import app.hononeko.miru.scheduler.CronExpression
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -419,7 +420,21 @@ data class TautulliImportConfig(
 
 data class BackupConfig(
     val dir: String? = null,
-)
+    val autoEnabled: Boolean = true,
+    val scheduleCron: String = DEFAULT_SCHEDULE_CRON,
+    val retentionCount: Int = DEFAULT_RETENTION_COUNT,
+    val retentionDays: Int = DEFAULT_RETENTION_DAYS,
+) {
+    companion object {
+        const val DEFAULT_SCHEDULE_CRON = "0 3 * * *"
+        const val DEFAULT_RETENTION_COUNT = 7
+        const val MIN_RETENTION_COUNT = 0
+        const val MAX_RETENTION_COUNT = 365
+        const val DEFAULT_RETENTION_DAYS = 30
+        const val MIN_RETENTION_DAYS = 0
+        const val MAX_RETENTION_DAYS = 3_650
+    }
+}
 
 data class LeaderElectionConfig(
     val enabled: Boolean = false,
@@ -1527,11 +1542,66 @@ object AppConfigLoader {
         errors: MutableMap<String, String>,
     ): BackupConfig {
         val rawDir = get("BACKUP_DIR", "miru.backup.dir", null)
-        if (rawDir != null && containsControlChars(rawDir)) {
-            errors["BACKUP_DIR"] = "must not contain control characters"
-            return BackupConfig(dir = null)
+        val dir =
+            if (rawDir != null && containsControlChars(rawDir)) {
+                errors["BACKUP_DIR"] = "must not contain control characters"
+                null
+            } else {
+                rawDir?.trim()?.takeIf { it.isNotEmpty() }
+            }
+
+        val autoEnabledRaw = get("BACKUP_AUTO_ENABLED", "miru.backup.autoEnabled", null) ?: "true"
+        val autoEnabled =
+            autoEnabledRaw.toBooleanStrictOrNull().also { parsed ->
+                if (parsed == null) {
+                    errors["BACKUP_AUTO_ENABLED"] = "must be 'true' or 'false'"
+                }
+            } ?: true
+
+        val scheduleCronRaw =
+            get("BACKUP_SCHEDULE_CRON", "miru.backup.scheduleCron", null)?.trim()?.takeIf { it.isNotEmpty() }
+                ?: BackupConfig.DEFAULT_SCHEDULE_CRON
+        val scheduleCron =
+            if (CronExpression.parse(scheduleCronRaw).isLeft()) {
+                errors["BACKUP_SCHEDULE_CRON"] = "must be a valid 5-field UTC cron expression"
+                BackupConfig.DEFAULT_SCHEDULE_CRON
+            } else {
+                scheduleCronRaw
+            }
+
+        val retentionCount =
+            parseBoundedInt(
+                envKey = "BACKUP_RETENTION_COUNT",
+                hoconPath = "miru.backup.retentionCount",
+                default = BackupConfig.DEFAULT_RETENTION_COUNT,
+                min = BackupConfig.MIN_RETENTION_COUNT,
+                max = BackupConfig.MAX_RETENTION_COUNT,
+                get = get,
+                errors = errors,
+            )
+        val retentionDays =
+            parseBoundedInt(
+                envKey = "BACKUP_RETENTION_DAYS",
+                hoconPath = "miru.backup.retentionDays",
+                default = BackupConfig.DEFAULT_RETENTION_DAYS,
+                min = BackupConfig.MIN_RETENTION_DAYS,
+                max = BackupConfig.MAX_RETENTION_DAYS,
+                get = get,
+                errors = errors,
+            )
+
+        if (autoEnabled && retentionCount == 0 && retentionDays == 0) {
+            errors["BACKUP_RETENTION_COUNT"] =
+                "at least one of BACKUP_RETENTION_COUNT or BACKUP_RETENTION_DAYS must be >= 1 when BACKUP_AUTO_ENABLED=true"
         }
-        return BackupConfig(dir = rawDir?.trim()?.takeIf { it.isNotEmpty() })
+
+        return BackupConfig(
+            dir = dir,
+            autoEnabled = autoEnabled,
+            scheduleCron = scheduleCron,
+            retentionCount = retentionCount,
+            retentionDays = retentionDays,
+        )
     }
 
     private fun parseGuardrailsConfig(

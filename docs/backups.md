@@ -16,6 +16,61 @@ When an admin triggers a backup from **Admin → Backups** or `POST /api/v1/admi
 
 By default, backups are stored in `<sqlite-dir>/backups` (typically `/data/backups`). Override this location with `BACKUP_DIR` (`backup.dir` in Helm).
 
+## Automatic Scheduled Backups & Retention
+
+On file-backed SQLite deployments, Miru registers the built-in `database_backup` scheduled job (visible in both **Admin → Backups** and **Admin → Tasks**). It is **not** registered on PostgreSQL or in-memory SQLite deployments.
+
+### Defaults & Configuration
+
+| Env Var | Helm Value | Default | Notes |
+| --- | --- | --- | --- |
+| `BACKUP_AUTO_ENABLED` | `backup.autoEnabled` | `true` | Enable/disable automatic scheduled backups |
+| `BACKUP_SCHEDULE_CRON` | `backup.scheduleCron` | `0 3 * * *` | 5-field UTC cron expression (daily at 03:00 UTC) |
+| `BACKUP_RETENTION_COUNT` | `backup.retentionCount` | `7` | Max scheduled backups to keep (`0..365`; `0` disables count cap) |
+| `BACKUP_RETENTION_DAYS` | `backup.retentionDays` | `30` | Max age in days for scheduled backups (`0..3650`; `0` disables age cap) |
+
+Admins can override the schedule and retention bounds at runtime from **Admin → Backups → Configure** (or `PATCH /api/v1/admin/backups/policy`) and inspect every run in **Run History** (`GET /api/v1/admin/jobs/database_backup/runs`).
+
+### Retention Pruning Guarantees
+
+- **Prune only after verified success:** If `VACUUM INTO`, `PRAGMA quick_check`, disk-space pre-flight, or compression fails, **zero** existing backups are deleted.
+- **Manual backups are never auto-pruned:** Retention pruning strictly targets `SCHEDULED` backups. Manual snapshots taken before upgrades or externally dropped `.db.gz` files are left untouched.
+- **1-backup safety floor:** Miru always retains at least the single newest successful scheduled backup, even if all backups exceed `retentionDays`.
+
+### Helm Configuration Example
+
+```yaml
+backup:
+  dir: "/data/backups"
+  autoEnabled: true
+  scheduleCron: "0 3 * * *"
+  retentionCount: 14
+  retentionDays: 30
+```
+
+### Prometheus Alerting Example
+
+When `METRICS_ENABLED=true`, Miru exports `miru_backup_last_success_timestamp_seconds`, `miru_backups_total`, `miru_backup_duration_seconds`, `miru_backup_stored_count`, `miru_backup_stored_bytes`, and `miru_backup_pruned_total`. Example Prometheus alert rule for stale or failing backups:
+
+```yaml
+groups:
+  - name: miru-backups
+    rules:
+      - alert: MiruBackupStale
+        expr: miru_backup_last_success_timestamp_seconds > 0 and (time() - miru_backup_last_success_timestamp_seconds) > 129600
+        for: 15m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Miru SQLite backup is older than 36 hours"
+      - alert: MiruBackupFailed
+        expr: increase(miru_backups_total{status="failure"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Miru SQLite backup failed in the last hour"
+```
+
 ## Security & `MIRU_ENCRYPTION_KEY`
 
 > [!IMPORTANT]

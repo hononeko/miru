@@ -123,7 +123,7 @@ describe('storageRoi helpers', () => {
 				archiveSizeBytes: 0,
 				neverPlayedSizeBytes: 0
 			})
-		).toBe('No cached media footprint yet');
+		).toBe('No media footprint yet');
 
 		const gib = 1024 ** 3;
 		const slices = buildStorageActivitySlices({

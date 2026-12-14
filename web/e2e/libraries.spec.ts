@@ -97,7 +97,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		// 1-click Hygiene inspect link opens the largest stale section directly on its Hygiene tab with Section Storage ROI
 		await overview.getByRole('link', { name: /Inspect/i }).click();
 		await expect(page).toHaveURL(/\/libraries\/.+\?.*tab=hygiene/);
-		await expect(page.getByRole('tab', { name: 'Hygiene / Stale Media' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('tab', { name: 'Hygiene & ROI' })).toHaveAttribute('aria-selected', 'true');
 		await expect(page.getByRole('region', { name: 'Section storage ROI' })).toBeVisible();
 		await page.locator('main').getByRole('link', { name: 'Libraries' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/libraries`);
@@ -139,8 +139,8 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		await expect(mediaDialog).toContainText('Severance');
 		await mediaDialog.getByRole('button', { name: 'Close', exact: true }).click();
 
-		// Switch to Hygiene / Stale Media tab and verify threshold, sortable table, cards toggle, and CSV export
-		await page.getByRole('tab', { name: 'Hygiene / Stale Media' }).click();
+		// Switch to Hygiene & ROI tab and verify threshold, sortable table, cards toggle, and CSV export
+		await page.getByRole('tab', { name: 'Hygiene & ROI' }).click();
 		await expect(page.getByText('Reclaimable Storage')).toBeVisible();
 		await expect(page.getByRole('heading', { name: 'Stale & Unwatched Media · TV Shows' })).toBeVisible();
 		await page.getByRole('radiogroup', { name: 'Unwatched threshold' }).getByRole('radio', { name: 'Never played' }).click();
@@ -206,7 +206,7 @@ test.describe('Libraries browsing, admin-triggered deep sync & media details', (
 		// Open Movies detail page: the hygiene & storage ROI reports are for admins only, in the UI and the API
 		await page.getByRole('link', { name: /Movies/ }).click();
 		await expect(page.getByRole('heading', { name: 'Movies · Technical Breakdown' })).toBeVisible();
-		await expect(page.getByText('Hygiene / Stale Media')).toHaveCount(0);
+		await expect(page.getByText('Hygiene & ROI')).toHaveCount(0);
 		const staleReport = await page.request.get(`${miru.baseUrl}/api/v1/libraries/1/stale`);
 		expect(staleReport.status()).toBe(403);
 		const roiOverview = await page.request.get(`${miru.baseUrl}/api/v1/libraries/storage-roi`);

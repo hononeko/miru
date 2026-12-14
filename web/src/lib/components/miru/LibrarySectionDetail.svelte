@@ -109,7 +109,7 @@
 
 	const VIEW_OPTIONS: ReadonlyArray<SegmentOption<SectionTab>> = [
 		{ value: 'overview', label: 'Overview & Recent', icon: Sparkles },
-		{ value: 'hygiene', label: 'Hygiene / Stale Media', icon: HardDrive }
+		{ value: 'hygiene', label: 'Hygiene & ROI', icon: HardDrive }
 	];
 
 	const STALE_VIEW_OPTIONS: ReadonlyArray<SegmentOption<StaleViewMode>> = [
@@ -503,7 +503,7 @@
 	);
 </script>
 
-<!-- Section View Mode Switcher (Overview vs Hygiene / Stale Media) -->
+<!-- Section View Mode Switcher (Overview vs Hygiene & ROI) -->
 {#if authStore.isAdmin}
 	<div class="flex flex-wrap items-center justify-between gap-3">
 		<SegmentedControl
@@ -710,9 +710,9 @@
 		<section
 			use:smoothResize
 			aria-label="Section storage ROI"
-			class="flex flex-col gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+			class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 		>
-			<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+			<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 				<div class="min-w-0">
 					<h2 class="font-heading text-sm font-semibold text-fg-primary">
 						Storage ROI · {stats.section.title}
@@ -731,14 +731,16 @@
 			</div>
 
 			{#if sectionRoiError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-					{sectionRoiError}
+				<div class="p-4">
+					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+						{sectionRoiError}
+					</div>
 				</div>
 			{:else if loadingSectionRoi && !sectionRoi}
-				<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+				<div role="status" aria-busy="true" class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
 					<span class="sr-only">Loading storage ROI…</span>
 					{#each [0, 1, 2] as idx (idx)}
-						<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
+						<div class="flex flex-col gap-2 px-4 py-3.5">
 							<Skeleton class="h-3.5 w-24" />
 							<Skeleton class="h-7 w-28" />
 							<Skeleton class="h-3.5 w-36" />
@@ -746,48 +748,65 @@
 					{/each}
 				</div>
 			{:else if sectionRoi}
-				<div class={cn('flex flex-col gap-3.5 transition-opacity duration-150', loadingSectionRoi && 'opacity-65')}>
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-						<KpiCard
-							label="Watch Efficiency"
-							value={formatWatchHoursPerTiB(sectionRoi.watchHoursPerTiB)}
-							subtitle={sectionRoi.totalSizeBytes > 0
-								? `${formatBytes(sectionRoi.totalSizeBytes)} across ${formatCount(sectionRoi.itemCount, 'item', 'items')}`
-								: 'Run a deep sync to populate file sizes'}
-						/>
-						<KpiCard
-							label="Active Storage"
-							value={formatRoiActivePercent(sectionRoi.activePercent)}
-							subtitle={formatStorageActivitySubtitle(sectionRoi)}
-						>
-							{#snippet extra()}
-								{#if sectionActivitySlices.length > 0}
-									<div
-										aria-hidden="true"
-										class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-									>
-										{#each sectionActivitySlices as slice (slice.key)}
-											<div
-												class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
-												style:width={`${Math.max(slice.percent, 1)}%`}
-												title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
-											></div>
-										{/each}
-									</div>
-								{/if}
-							{/snippet}
-						</KpiCard>
-						<KpiCard
-							label="Watch Time"
-							value={formatRoiWatchTime(sectionRoi.watchDurationSec)}
-							subtitle={sectionRoi.playCount > 0
-								? `${formatCount(sectionRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`
-								: `No plays recorded in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`}
-						/>
+				<div class={cn('flex flex-col transition-opacity duration-150', loadingSectionRoi && 'opacity-65')}>
+					<div class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
+						<div class="flex flex-col gap-1.5 px-4 py-3.5">
+							<span class="font-heading text-xs font-semibold text-fg-secondary">
+								Watch Efficiency
+							</span>
+							<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+								{formatWatchHoursPerTiB(sectionRoi.watchHoursPerTiB)}
+							</p>
+							<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+								{sectionRoi.totalSizeBytes > 0
+									? `${formatBytes(sectionRoi.totalSizeBytes)} across ${formatCount(sectionRoi.itemCount, 'item', 'items')}`
+									: 'Run a deep sync to populate file sizes'}
+							</p>
+						</div>
+						<div class="flex flex-col gap-1.5 px-4 py-3.5">
+							<span class="font-heading text-xs font-semibold text-fg-secondary">
+								Active Storage
+							</span>
+							<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+								{formatRoiActivePercent(sectionRoi.activePercent)}
+							</p>
+							{#if sectionActivitySlices.length > 0}
+								<div
+									aria-hidden="true"
+									class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+								>
+									{#each sectionActivitySlices as slice (slice.key)}
+										<div
+											class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
+											style:width={`${Math.max(slice.percent, 1)}%`}
+											title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
+										></div>
+									{/each}
+								</div>
+							{/if}
+							<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+								{formatStorageActivitySubtitle(sectionRoi)}
+							</p>
+						</div>
+						<div class="flex flex-col gap-1.5 px-4 py-3.5">
+							<span class="font-heading text-xs font-semibold text-fg-secondary">
+								Watch Time
+							</span>
+							<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+								{formatRoiWatchTime(sectionRoi.watchDurationSec)}
+							</p>
+							<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+								{sectionRoi.playCount > 0
+									? `${formatCount(sectionRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`
+									: `No plays recorded in ${formatStorageRoiWindowLabel(sectionRoi.range).toLowerCase()}`}
+							</p>
+						</div>
 					</div>
 
 					{#if isVideoSection && sectionRoi.qualityTiers.length > 0}
-						<StorageRoiQualityTiers tiers={sectionRoi.qualityTiers} compact />
+						<div class="border-t border-border px-4 py-3.5">
+							<StorageRoiQualityTiers tiers={sectionRoi.qualityTiers} compact />
+						</div>
 					{/if}
 				</div>
 			{/if}
@@ -801,7 +820,7 @@
 				subtitle={`Across ${formatCount(staleReport?.totalStaleCount ?? 0, 'matching item', 'matching items')} in ${stats.section.title}`}
 			/>
 			<KpiCard
-				label={isMusicSection ? 'Stale / Unplayed Items' : 'Stale / Unwatched Items'}
+				label={isMusicSection ? 'Unplayed Items' : 'Stale Items'}
 				value={staleReport ? staleReport.totalStaleCount.toLocaleString() : '—'}
 				subtitle={unwatchedDays === 0
 					? 'Threshold: Never played'
@@ -810,7 +829,7 @@
 			<KpiCard
 				label="Never Played"
 				value={staleReport ? staleReport.neverPlayedCount.toLocaleString() : '—'}
-				subtitle="Zero recorded playback sessions in Miru"
+				subtitle="No plays recorded in Miru"
 			/>
 		</div>
 
@@ -822,7 +841,7 @@
 						{isMusicSection ? 'Stale & Unplayed Media' : 'Stale & Unwatched Media'} · {stats.section.title}
 					</h2>
 					<p class="text-xs text-fg-muted text-pretty">
-						Cross-referenced against playback history to surface untouched media consuming disk footprint
+						Items {isMusicSection ? 'unplayed' : 'unwatched'} past the threshold below, ranked by reclaimable disk space.
 					</p>
 				</div>
 
@@ -881,7 +900,7 @@
 					{#if staleView === 'cards'}
 						<div class="grid grid-cols-1 gap-3 p-4 sm:grid-cols-2 lg:grid-cols-3">
 							{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
-								<div class="flex items-start gap-3 rounded-lg border border-border bg-elevated/40 p-3">
+								<div class="flex items-start gap-3 rounded-lg bg-elevated/50 p-3">
 									<Skeleton rounded="lg" class={cn('shrink-0', isMusicSection ? 'h-16 w-16' : 'h-20 w-14')} />
 									<div class="flex min-w-0 flex-1 flex-col gap-1.5 pt-0.5">
 										<Skeleton class="h-4 w-3/4" />
@@ -970,25 +989,27 @@
 											? [item.parentTitle, item.year, item.audioCodec?.toUpperCase()].filter(Boolean)
 											: [item.year, item.videoResolution?.toUpperCase(), item.videoCodec?.toUpperCase()].filter(Boolean)}
 										<tr class="transition-colors hover:bg-elevated/70">
-											<td class="px-4 py-3">
+											<td class="px-4 py-3 align-top">
 												<div class="flex min-w-0 flex-col gap-1">
 													<button
 														type="button"
 														onclick={() => openStaleItemDetails(item)}
-														class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+														class="inline-flex min-h-6 cursor-pointer items-center text-left font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
 													>
-														<span class="truncate">{displayTitle}</span>
+														{displayTitle}
 													</button>
 													{#if specs.length > 0}
-														<p class="truncate font-mono text-xs text-fg-muted">
+														<p class="font-mono text-xs text-fg-muted">
 															{specs.join(' · ')}
 														</p>
 													{/if}
-													<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted md:hidden">
+													<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted md:hidden">
 														{#if hasMultipleStaleServers}
 															<span class="font-medium text-fg-secondary">{server.name}</span>
+															<span aria-hidden="true">·</span>
 														{/if}
 														<span>Added <Timestamp at={item.addedAtMs} /></span>
+														<span aria-hidden="true">·</span>
 														<span>
 															{#if item.lastPlayedAtMs}
 																Last played <Timestamp at={item.lastPlayedAtMs} />
@@ -1000,7 +1021,7 @@
 												</div>
 											</td>
 											{#if hasMultipleStaleServers}
-												<td class="hidden whitespace-nowrap px-4 py-3 md:table-cell">
+												<td class="hidden whitespace-nowrap px-4 py-3 align-top md:table-cell">
 													{#if server.type}
 														<ServerBadge
 															serverId={server.id}
@@ -1012,13 +1033,13 @@
 													{/if}
 												</td>
 											{/if}
-											<td class="whitespace-nowrap px-4 py-3 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
+											<td class="whitespace-nowrap px-4 py-3 align-top text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
 												{formatBytes(item.fileSizeBytes)}
 											</td>
-											<td class="hidden whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
+											<td class="hidden whitespace-nowrap px-4 py-3 align-top font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
 												<Timestamp at={item.addedAtMs} />
 											</td>
-											<td class="hidden whitespace-nowrap px-4 py-3 text-xs text-fg-secondary md:table-cell">
+											<td class="hidden whitespace-nowrap px-4 py-3 align-top text-xs text-fg-secondary md:table-cell">
 												{#if item.lastPlayedAtMs}
 													<span class="font-mono tabular-nums"><Timestamp at={item.lastPlayedAtMs} /></span>
 													{#if item.playCount > 0}
@@ -1027,7 +1048,7 @@
 														</span>
 													{/if}
 												{:else}
-													<Tag tone="warning">Never played</Tag>
+													<span class="text-fg-muted">Never played</span>
 												{/if}
 											</td>
 										</tr>

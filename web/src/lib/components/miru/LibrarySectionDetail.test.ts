@@ -203,7 +203,7 @@ describe('LibrarySectionDetail', () => {
 		}) as never);
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		expect(screen.getByText('Reclaimable Storage')).toBeTruthy();
 		const roiCard = await screen.findByRole('region', { name: 'Section storage ROI' });
 		expect(roiCard.textContent).toContain('20.5 hrs/TiB');
@@ -270,7 +270,7 @@ describe('LibrarySectionDetail', () => {
 		}) as never);
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 
 		expect((await screen.findByTestId('stale-showing-count')).textContent).toContain('Showing 2 of 3 items');
 		const loadMoreBtn = screen.getByRole('button', { name: 'Load more' });
@@ -324,7 +324,7 @@ describe('LibrarySectionDetail', () => {
 		};
 
 		const { rerender } = render(LibrarySectionDetail, { props: { stats: section('1'), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		answer.get('1')!(staleItem('Old Movie'));
 		expect(await screen.findByRole('button', { name: /Old Movie/ })).toBeTruthy();
 
@@ -448,7 +448,7 @@ describe('LibrarySectionDetail', () => {
 		}) as never);
 
 		const { container } = render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 
 		await screen.findByRole('button', { name: 'Zodiac' });
 		const rowTitles = () =>
@@ -580,7 +580,7 @@ describe('LibrarySectionDetail', () => {
 		});
 
 		render(LibrarySectionDetail, { props: { stats: makeStats([]), recentItems: [] } });
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		await screen.findByRole('button', { name: 'Movie 1' });
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Export CSV' }));
@@ -642,7 +642,7 @@ describe('LibrarySectionDetail', () => {
 		});
 
 		await screen.findByRole('button', { name: 'Untouched Film' });
-		expect(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }).getAttribute('aria-selected')).toBe('true');
+		expect(screen.getByRole('tab', { name: 'Hygiene & ROI' }).getAttribute('aria-selected')).toBe('true');
 		expect(screen.getByRole('columnheader', { name: 'Title' })).toBeTruthy();
 		expect(screen.getByRole('columnheader', { name: 'Size' })).toBeTruthy();
 		expect(screen.queryByRole('columnheader', { name: 'Server' })).toBeNull();
@@ -738,12 +738,12 @@ describe('LibrarySectionDetail', () => {
 		expect(container.querySelector('.aspect-square')).toBeTruthy();
 
 		// Hygiene tab uses unplayed wording, shows section ROI KPIs, and omits video quality tiers for music
-		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene / Stale Media' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		await screen.findByRole('button', { name: 'Nujabes · Aruarian Dance' });
 		const musicRoiCard = screen.getByRole('region', { name: 'Section storage ROI' });
 		expect(musicRoiCard.textContent).toContain('14.2 hrs/TiB');
 		expect(musicRoiCard.textContent).not.toContain('Video Quality Tiers');
-		expect(screen.getByText('Stale / Unplayed Items')).toBeTruthy();
+		expect(screen.getByText('Unplayed Items')).toBeTruthy();
 		expect(screen.getByText('Threshold: Unplayed ≥ 180 days')).toBeTruthy();
 		expect(screen.getByText('Samurai Champloo · 2004 · FLAC')).toBeTruthy();
 	});

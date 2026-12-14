@@ -19,3 +19,17 @@ include(
     ":miru-api",
     ":miru-app",
 )
+
+// CI isolates the local build cache outside ~/.gradle/caches so gradle/actions/setup-gradle
+// (which caches ~/.gradle/caches) does not duplicate or overwrite it with stale task outputs.
+providers
+    .environmentVariable("MIRU_GRADLE_BUILD_CACHE_DIR")
+    .orNull
+    ?.takeIf { it.isNotBlank() }
+    ?.let { cacheDir ->
+        buildCache {
+            local {
+                directory = file(cacheDir)
+            }
+        }
+    }

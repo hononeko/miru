@@ -78,7 +78,7 @@ jobs:
               .github/*)
                 actions=true
                 ;;
-              src/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
+              miru-*/*|build-logic/*|build.gradle.kts|settings.gradle.kts|gradle.properties|.java-version|gradle/*)
                 kotlin=true
                 ;;
               web/*)

@@ -1,0 +1,92 @@
+name: Prepare or prune Gradle build cache
+description: >-
+  Backdates restored Gradle local build-cache entry access times before a build (mode: prepare)
+  and removes entries that were neither read (FROM-CACHE) nor written during the build (mode: prune).
+  Falls back to a cumulative byte budget if the runner filesystem is mounted with noatime.
+
+inputs:
+  cache-dir:
+    description: Absolute path to the Gradle local build cache directory
+    required: true
+  mode:
+    description: '"prepare" before Gradle runs, or "prune" after Gradle finishes'
+    required: true
+  max-bytes-fallback:
+    description: Byte budget to retain (newest by mtime) when the filesystem does not update atime
+    required: false
+    default: "167772160"
+
+runs:
+  using: composite
+  steps:
+    - name: Prepare or prune Gradle build cache
+      shell: bash
+      env:
+        CACHE_DIR: ${{ inputs.cache-dir }}
+        MODE: ${{ inputs.mode }}
+        MAX_BYTES_FALLBACK: ${{ inputs.max-bytes-fallback }}
+      run: |
+        set -euo pipefail
+
+        if [ ! -d "$CACHE_DIR" ]; then
+          exit 0
+        fi
+
+        case "$MODE" in
+          prepare)
+            # Backdate atime (preserving mtime) on restored 32-hex cache entries so Linux relatime
+            # guarantees an atime update whenever Gradle reads an entry for a FROM-CACHE hit.
+            find "$CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' \
+              -exec touch -a -d '2000-01-01T00:00:00Z' {} +
+            ;;
+
+          prune)
+            if ! [[ "$MAX_BYTES_FALLBACK" =~ ^[0-9]+$ ]]; then
+              echo "::error::Invalid max-bytes-fallback '$MAX_BYTES_FALLBACK'; expected a non-negative integer."
+              exit 1
+            fi
+
+            # Probe whether this filesystem updates atime on read when atime <= mtime (relatime/atime).
+            probe=$(mktemp "$CACHE_DIR/.atime-probe.XXXXXX")
+            marker=$(mktemp "$CACHE_DIR/.atime-marker.XXXXXX")
+            trap 'rm -f "$probe" "$marker"' EXIT
+
+            printf 'probe\n' > "$probe"
+            touch -a -d '2000-01-01T00:00:00Z' "$probe"
+            cat "$probe" >/dev/null
+            probe_year=$(stat -c '%x' "$probe" | cut -c1-4)
+            rm -f "$probe"
+
+            if [ "$probe_year" != "2000" ]; then
+              touch -d '2020-01-01T00:00:00Z' "$marker"
+              pruned=$(find "$CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' ! -anewer "$marker" | wc -l)
+              find "$CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' ! -anewer "$marker" -delete
+              kept=$(find "$CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' | wc -l)
+              echo "Gradle build cache pruned via atime: removed $pruned unused entries, kept $kept active entries."
+            else
+              echo "Filesystem does not update atime (noatime); pruning Gradle build cache by ${MAX_BYTES_FALLBACK}-byte mtime budget."
+              kept=0
+              pruned=0
+              used_bytes=0
+              while IFS=' ' read -r _mtime size file; do
+                [ -z "$file" ] && continue
+                if [ "$((used_bytes + size))" -le "$MAX_BYTES_FALLBACK" ] || [ "$kept" -eq 0 ]; then
+                  used_bytes=$((used_bytes + size))
+                  kept=$((kept + 1))
+                else
+                  rm -f "$file"
+                  pruned=$((pruned + 1))
+                fi
+              done < <(
+                find "$CACHE_DIR" -maxdepth 1 -type f -regextype posix-extended -regex '.*/[0-9a-f]{32}' -printf '%T@ %s %p\n' \
+                  | sort -rn
+              )
+              echo "Gradle build cache pruned via byte budget: removed $pruned entries, kept $kept entries ($((used_bytes / 1048576)) MiB)."
+            fi
+            ;;
+
+          *)
+            echo "::error::Unknown mode '$MODE'; expected 'prepare' or 'prune'."
+            exit 1
+            ;;
+        esac

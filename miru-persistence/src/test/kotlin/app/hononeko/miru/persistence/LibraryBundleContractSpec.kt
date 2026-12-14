@@ -821,4 +821,234 @@ internal fun libraryBundleContractSpec(handleProvider: () -> DatabaseHandle): Te
 
             listOf(srvPlex, srvJf, srvSilo).forEach { servers.delete(it).shouldBeRight() }
         }
+
+        test("findBundledRecentlyAdded handles intra-section duplicates, ties, standalone items, and holding-server toggle") {
+            val db = handleProvider()
+            val servers = ExposedMediaServerRepository(db)
+            val library = ExposedLibraryRepository(db)
+
+            val srvA = "srv-rec-a"
+            val srvB = "srv-rec-b"
+            listOf(srvA to "PLEX", srvB to "JELLYFIN").forEach { (id, type) ->
+                servers
+                    .upsert(
+                        MediaServerRecord(
+                            id = id,
+                            slug = id,
+                            name = id,
+                            serverType = type,
+                            machineId = "mach-$id",
+                            baseUrl = "http://$id.local",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                library
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = id,
+                            sectionKey = "sec-mov",
+                            title = "Movies",
+                            sectionType = "movie",
+                            lastSyncedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+            }
+            library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = srvA,
+                        sectionKey = "sec-standalone",
+                        title = "Docs",
+                        sectionType = "movie",
+                        lastSyncedAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+
+            // srvA/sec-mov holds 4 versions of the same movie (tmdb://9001) at the very top of addedAtMs,
+            // including tied timestamps, followed by older distinct movies so limit=3 MUST trigger keyset refill.
+            library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-dune-4k",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 10_000L,
+                            updatedAtMs = 10_000L,
+                            providerGuid = "tmdb://9001",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-dune-1080",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 9_900L,
+                            updatedAtMs = 9_900L,
+                            providerGuid = "tmdb://9001",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-dune-720-a",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 9_800L,
+                            updatedAtMs = 9_800L,
+                            providerGuid = "tmdb://9001",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-dune-720-b",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 9_800L,
+                            updatedAtMs = 9_800L,
+                            providerGuid = "tmdb://9001",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-arrival",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Arrival",
+                            year = 2016,
+                            addedAtMs = 9_500L,
+                            updatedAtMs = 9_500L,
+                            providerGuid = "tmdb://9002",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "a-blade",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Blade Runner 2049",
+                            year = 2017,
+                            addedAtMs = 9_200L,
+                            updatedAtMs = 9_200L,
+                            providerGuid = "tmdb://9003",
+                        ),
+                        // srvB holds Dune (older copy) and Blade Runner 2049 (tied addedAtMs with srvA -> srvA wins tie-break)
+                        MediaItemCacheRecord(
+                            serverId = srvB,
+                            ratingKey = "b-dune",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Dune",
+                            year = 2021,
+                            addedAtMs = 9_700L,
+                            updatedAtMs = 9_700L,
+                            providerGuid = "tmdb://9001",
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = srvB,
+                            ratingKey = "b-blade",
+                            sectionKey = "sec-mov",
+                            mediaType = "movie",
+                            title = "Blade Runner 2049",
+                            year = 2017,
+                            addedAtMs = 9_200L,
+                            updatedAtMs = 9_200L,
+                            providerGuid = "tmdb://9003",
+                        ),
+                        // Standalone item sits between Arrival and Blade Runner
+                        MediaItemCacheRecord(
+                            serverId = srvA,
+                            ratingKey = "s-doc",
+                            sectionKey = "sec-standalone",
+                            mediaType = "movie",
+                            title = "Planet Earth",
+                            year = 2006,
+                            addedAtMs = 9_300L,
+                            updatedAtMs = 9_300L,
+                            providerGuid = "tmdb://9999",
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val bundleMembers = mapOf("b-mov" to setOf(srvA to "sec-mov", srvB to "sec-mov"))
+            val standalone = setOf(srvA to "sec-standalone")
+
+            // Empty / zero-limit boundaries
+            library.findBundledRecentlyAdded(emptySet(), emptyMap(), limit = 5).shouldBeRight() shouldHaveSize 0
+            library.findBundledRecentlyAdded(standalone, bundleMembers, limit = 0).shouldBeRight() shouldHaveSize 0
+
+            // Top 4 across bundle + standalone: Dune (10_000, srvA+srvB), Arrival (9_500, srvA), Planet Earth (9_300, standalone),
+            // Blade Runner 2049 (9_200, srvA wins tie-break, held by srvA+srvB).
+            val withHolding =
+                library
+                    .findBundledRecentlyAdded(
+                        standaloneSections = standalone,
+                        bundleMembersByBundleId = bundleMembers,
+                        limit = 4,
+                        includeHoldingServers = true,
+                    ).shouldBeRight()
+            withHolding.map { Triple(it.item.title, it.item.serverId, it.bundleId) } shouldContainExactly
+                listOf(
+                    Triple("Dune", srvA, "b-mov"),
+                    Triple("Arrival", srvA, "b-mov"),
+                    Triple("Planet Earth", srvA, null),
+                    Triple("Blade Runner 2049", srvA, "b-mov"),
+                )
+            withHolding[0].serverIds shouldContainExactly listOf(srvA, srvB)
+            withHolding[1].serverIds shouldContainExactly listOf(srvA)
+            withHolding[2].serverIds shouldContainExactly listOf(srvA)
+            withHolding[3].serverIds shouldContainExactly listOf(srvA, srvB)
+
+            // When includeHoldingServers = false, results/order match while skipping multi-server holding enrichment.
+            val withoutHolding =
+                library
+                    .findBundledRecentlyAdded(
+                        standaloneSections = standalone,
+                        bundleMembersByBundleId = bundleMembers,
+                        limit = 4,
+                        includeHoldingServers = false,
+                    ).shouldBeRight()
+            withoutHolding.map { it.item.ratingKey } shouldContainExactly withHolding.map { it.item.ratingKey }
+            withoutHolding.forEach { entry -> entry.serverIds shouldContainExactly listOf(entry.item.serverId) }
+
+            // Unmatched item (no media_entity_keys row) falls back cleanly to k:<server>:<ratingKey> and single serverId.
+            db.dataSource.connection.use { conn ->
+                conn.prepareStatement("DELETE FROM media_entity_keys WHERE server_id = ? AND rating_key = ?").use { stmt ->
+                    stmt.setString(1, srvA)
+                    stmt.setString(2, "a-arrival")
+                    stmt.executeUpdate()
+                }
+            }
+            val withUnmatched =
+                library
+                    .findBundledRecentlyAdded(
+                        standaloneSections = emptySet(),
+                        bundleMembersByBundleId = bundleMembers,
+                        limit = 3,
+                        includeHoldingServers = true,
+                    ).shouldBeRight()
+            withUnmatched.map { it.item.title } shouldContainExactly listOf("Dune", "Arrival", "Blade Runner 2049")
+            withUnmatched[1].serverIds shouldContainExactly listOf(srvA)
+
+            val staleUnmatched =
+                library
+                    .findBundledStaleMedia(
+                        members = setOf(srvA to "sec-mov", srvB to "sec-mov"),
+                        unwatchedCutoffMs = null,
+                        neverPlayedOnly = true,
+                        sort = StaleMediaSort.AGE_ASC,
+                        limit = 10,
+                        offset = 0,
+                    ).shouldBeRight()
+            staleUnmatched.items.first { it.item.title == "Arrival" }.serverIds shouldContainExactly listOf(srvA)
+            staleUnmatched.items.first { it.item.title == "Dune" }.serverIds shouldContainExactly listOf(srvA, srvB)
+
+            listOf(srvA, srvB).forEach { servers.delete(it).shouldBeRight() }
+        }
     }

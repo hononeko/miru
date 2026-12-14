@@ -296,6 +296,7 @@ interface LibraryRepository {
         standaloneSections: Set<Pair<String, String>>,
         bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
         limit: Int,
+        includeHoldingServers: Boolean = true,
     ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> = Either.Right(emptyList())
 
     suspend fun findBundleOverlapPairs(

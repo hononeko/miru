@@ -476,6 +476,7 @@ class LibraryQueryService(
                             standaloneSections = standaloneKeys,
                             bundleMembersByBundleId = bundleMembersById,
                             limit = limit,
+                            includeHoldingServers = false,
                         ).bind()
                 val bundleIdByItemKey =
                     recent

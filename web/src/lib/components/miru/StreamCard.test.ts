@@ -157,7 +157,7 @@ describe('StreamCard layout with a long server name', () => {
 		render(StreamCard, { props: { stream } });
 
 		const audio = screen.getByText('TRUEHD → OPUS');
-		const speed = screen.getByText(/SPEED/);
+		const speed = screen.getByText('2.6x speed');
 		for (const chip of [audio, speed.closest('span') ?? speed]) {
 			expect(chip.className).not.toContain('hidden');
 		}

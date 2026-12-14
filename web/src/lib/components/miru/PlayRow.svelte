@@ -124,9 +124,14 @@
 {/snippet}
 
 {#snippet rowMetaAndFooter()}
-	<div class="flex flex-wrap items-center justify-between gap-2">
+	<div class="mt-auto flex flex-wrap items-center justify-between gap-x-2 gap-y-1.5 pt-0.5">
 		<div class="flex flex-col items-start gap-0.5">
-			<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+			<div class="flex flex-wrap items-center gap-1.5">
+				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
+				{#if showServer}
+					<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
+				{/if}
+			</div>
 			{#if causeHint}
 				<span class="text-xs text-fg-muted">{causeHint}</span>
 			{/if}
@@ -155,7 +160,7 @@
 		onclick={openMedia}
 		class={cn(
 			'group miru-card-hover flex w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
-			showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
+			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 			inset
 				? 'rounded-lg bg-elevated px-3 py-2.5 hover:bg-subtle/70'
 				: 'rounded-xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
@@ -168,7 +173,7 @@
 				{@render posterImage(true)}
 			</div>
 		{/if}
-		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-2' : 'contents'}>
+		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
 			<div class="flex items-start justify-between gap-2">
 				<div class="min-w-0">
 					<span
@@ -178,11 +183,6 @@
 					</span>
 					{#if meta}
 						<p class="truncate text-xs text-fg-secondary">{meta}</p>
-					{/if}
-					{#if showServer}
-						<div class="mt-1">
-							<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
-						</div>
 					{/if}
 				</div>
 				<span
@@ -202,7 +202,7 @@
 		data-testid="play-row"
 		class={cn(
 			'flex w-full text-left transition-colors',
-			showPoster ? 'flex-row items-center gap-3' : 'flex-col gap-2',
+			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 			inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
 			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
 			className
@@ -218,7 +218,7 @@
 				{@render posterImage(false)}
 			</button>
 		{/if}
-		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-2' : 'contents'}>
+		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
 			<div class="flex items-start justify-between gap-2">
 				<div class="min-w-0">
 					<button
@@ -230,11 +230,6 @@
 					</button>
 					{#if meta}
 						<p class="truncate text-xs text-fg-secondary">{meta}</p>
-					{/if}
-					{#if showServer}
-						<div class="mt-1">
-							<ServerBadge serverId={play.serverId} serverType={play.serverType} serverName={play.serverName} />
-						</div>
 					{/if}
 				</div>
 				<span

@@ -193,6 +193,13 @@
 
 	const remainingMs = $derived(Math.max(0, durationMs - displayedOffsetMs));
 	const remainingMin = $derived(Math.ceil(remainingMs / 60_000));
+	const remainingLabel = $derived.by(() => {
+		if (remainingMin <= 0) return null;
+		if (remainingMin < 60) return `${remainingMin}m left`;
+		const hours = Math.floor(remainingMin / 60);
+		const mins = remainingMin % 60;
+		return mins > 0 ? `${hours}h ${mins}m left` : `${hours}h left`;
+	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
 	const playerLabel = $derived(
@@ -369,9 +376,10 @@
 									stream.technical.throttled ? 'text-warning' : 'text-cyan-hi'
 								)}
 							>
-								{stream.technical.throttled ? 'THROTTLED' : 'SPEED'}
-								{#if stream.technical.transcodeSpeed}
-									· {stream.technical.transcodeSpeed.toFixed(1)}x
+								{#if stream.technical.throttled}
+									Throttled{#if stream.technical.transcodeSpeed} · {stream.technical.transcodeSpeed.toFixed(1)}x{/if}
+								{:else if stream.technical.transcodeSpeed}
+									{stream.technical.transcodeSpeed.toFixed(1)}x speed
 								{/if}
 							</span>
 						{/if}
@@ -420,8 +428,8 @@
 				</span>
 				<span class="text-fg-muted">
 					{Math.round(displayedProgressPct)}%
-					{#if remainingMin > 0}
-						· {remainingMin}m left
+					{#if remainingLabel}
+						· {remainingLabel}
 					{/if}
 				</span>
 			</div>

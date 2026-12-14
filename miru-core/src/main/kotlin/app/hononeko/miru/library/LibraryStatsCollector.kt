@@ -147,7 +147,9 @@ class LibraryStatsCollector(
 
     suspend fun syncFastCounts(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
-            syncFastCountsLocked(sectionKeyFilter)
+            withBackgroundWritePriority {
+                syncFastCountsLocked(sectionKeyFilter)
+            }
         }
 
     suspend fun syncDeep(sectionKeyFilter: String? = null): Either<MiruError, LibrarySyncSummary> =
@@ -179,12 +181,16 @@ class LibraryStatsCollector(
 
     suspend fun syncTimelineIncremental(sectionKeyFilter: String): Either<MiruError, LibrarySyncSummary> =
         syncMutex.withLock {
-            syncTimelineIncrementalLocked(sectionKeyFilter)
+            withBackgroundWritePriority {
+                syncTimelineIncrementalLocked(sectionKeyFilter)
+            }
         }
 
     suspend fun compactOldSnapshots(): Either<MiruError, Int> =
         syncMutex.withLock {
-            compactOldSnapshotsLocked()
+            withBackgroundWritePriority {
+                compactOldSnapshotsLocked()
+            }
         }
 
     /**
@@ -196,20 +202,24 @@ class LibraryStatsCollector(
             if (!adapter.capabilities.supportsLibraries) {
                 return@withLock Either.Right(emptySyncSummary(LibrarySyncMode.FAST))
             }
-            either {
-                val counted = syncFastCountsLocked(sectionKeyFilter = null).bind()
-                val serverId = serverIdProvider().bind()
-                if (libraryRepository.lacksGrandparentKeys(serverId).bind()) {
-                    syncDeepLocked(sectionKeyFilter = null).bind()
-                } else {
-                    counted
+            withBackgroundWritePriority {
+                either {
+                    val counted = syncFastCountsLocked(sectionKeyFilter = null).bind()
+                    val serverId = serverIdProvider().bind()
+                    if (libraryRepository.lacksGrandparentKeys(serverId).bind()) {
+                        syncDeepLocked(sectionKeyFilter = null).bind()
+                    } else {
+                        counted
+                    }
                 }
             }
         }
 
     suspend fun syncLibraryAccess(): Either<MiruError, Int> =
         syncMutex.withLock {
-            syncLibraryAccessLocked()
+            withBackgroundWritePriority {
+                syncLibraryAccessLocked()
+            }
         }
 
     private suspend fun syncLibraryAccessLocked(): Either<MiruError, Int> =

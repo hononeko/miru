@@ -7,6 +7,7 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.logging.kv
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -85,7 +86,9 @@ class MediaUserSyncService(
     suspend fun syncOnce(): Either<MiruError, Int> =
         syncMutex.withLock {
             if (!adapter.capabilities.supportsUserRoster) return@withLock Either.Right(0)
-            syncOnceLocked().onRight { onUsersSynced() }
+            withBackgroundWritePriority {
+                syncOnceLocked().onRight { onUsersSynced() }
+            }
         }
 
     private suspend fun syncOnceLocked(): Either<MiruError, Int> =

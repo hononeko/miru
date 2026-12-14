@@ -11,6 +11,7 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.WebhookDeliveryRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.client.HttpClient
@@ -410,9 +411,11 @@ class WebhookDispatcher(
         record: WebhookDeliveryRecord,
         alreadyInserted: Boolean,
     ) {
-        val result = if (alreadyInserted) deliveryRepository.update(record) else deliveryRepository.insert(record)
-        result.onLeft { err ->
-            logger.debug("Failed saving retrying webhook delivery {}: {}", record.id, err.message)
+        withBackgroundWritePriority {
+            val result = if (alreadyInserted) deliveryRepository.update(record) else deliveryRepository.insert(record)
+            result.onLeft { err ->
+                logger.debug("Failed saving retrying webhook delivery {}: {}", record.id, err.message)
+            }
         }
     }
 
@@ -560,22 +563,20 @@ class WebhookDispatcher(
         record: WebhookDeliveryRecord,
         alreadyInserted: Boolean,
     ) {
-        val writeResult =
-            if (alreadyInserted) {
-                deliveryRepository.update(record)
-            } else {
-                deliveryRepository.insert(record)
-            }
-        writeResult.onLeft { err ->
-            logger.warn(
-                "Failed persisting webhook delivery {} {} {}",
-                kv("deliveryId", record.id),
-                kv("targetId", record.targetId),
-                kv("reason", err.message),
-            )
-        }
-        deliveryRepository.pruneOldest(maxRetainedDeliveries).onLeft { err ->
-            logger.debug("Failed pruning old webhook deliveries: {}", err.message)
+        withBackgroundWritePriority {
+            deliveryRepository
+                .recordFinalDelivery(
+                    record = record,
+                    alreadyInserted = alreadyInserted,
+                    maxRetainedRows = maxRetainedDeliveries,
+                ).onLeft { err ->
+                    logger.warn(
+                        "Failed persisting webhook delivery {} {} {}",
+                        kv("deliveryId", record.id),
+                        kv("targetId", record.targetId),
+                        kv("reason", err.message),
+                    )
+                }
         }
     }
 

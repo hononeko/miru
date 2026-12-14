@@ -1,6 +1,8 @@
 package app.hononeko.miru.auth
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.DbWritePriorityContext
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.AuthSessionRecord
 import app.hononeko.miru.persistence.model.SessionAuthContext
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
@@ -17,12 +19,14 @@ import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import kotlin.coroutines.coroutineContext
 import kotlin.time.Duration.Companion.hours
 
 private class FakeAuthSessionRepository(
     var nextDeleteExpiredResult: (Long) -> Either<MiruError.PersistenceError, Int>,
 ) : AuthSessionRepository {
     val deleteExpiredCalls = mutableListOf<Long>()
+    val observedPriorities = mutableListOf<WritePriority?>()
 
     override suspend fun insert(session: AuthSessionRecord): Either<MiruError.PersistenceError, AuthSessionRecord> =
         session.right()
@@ -46,6 +50,7 @@ private class FakeAuthSessionRepository(
 
     override suspend fun deleteExpired(nowMs: Long): Either<MiruError.PersistenceError, Int> {
         deleteExpiredCalls += nowMs
+        observedPriorities += coroutineContext[DbWritePriorityContext]?.priority
         return nextDeleteExpiredResult(nowMs)
     }
 }
@@ -118,6 +123,7 @@ class SessionCleanupServiceTest :
                 // cleanupOnce returns typed Left on error
                 repo.nextDeleteExpiredResult = { MiruError.PersistenceError("deleteExpired", "boom").left() }
                 service.cleanupOnce().shouldBeLeft().shouldBeInstanceOf<MiruError.PersistenceError>()
+                repo.observedPriorities.all { it == WritePriority.BACKGROUND } shouldBe true
             }
         }
     })

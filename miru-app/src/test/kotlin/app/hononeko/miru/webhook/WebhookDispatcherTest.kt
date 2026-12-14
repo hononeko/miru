@@ -6,6 +6,8 @@ import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.CredentialPurpose
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.DatabaseTelemetryListener
+import app.hononeko.miru.persistence.WritePriority
 import app.hononeko.miru.persistence.model.WebhookDeliveryFilter
 import app.hononeko.miru.persistence.model.WebhookDeliveryStatus
 import app.hononeko.miru.persistence.model.WebhookEventType
@@ -841,6 +843,68 @@ class WebhookDispatcherTest :
                     jobs.awaitAll()
                 }
                 maxActive.get() shouldBe 1
+            } finally {
+                scope.cancel()
+                db.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("persists retrying and final webhook deliveries under BACKGROUND write priority") {
+            val dir = Files.createTempDirectory("miru-wh-bg-priority-")
+            val db = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            try {
+                val targetRepo = ExposedWebhookTargetRepository(db)
+                val deliveryRepo = ExposedWebhookDeliveryRepository(db)
+                val target =
+                    WebhookTargetRecord(
+                        id = "wh-bg",
+                        name = "BG Hook",
+                        url = "http://notifier.local:8080/bg",
+                        subscribedEvents = listOf(WebhookEventType.PLAYBACK_STARTED),
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    )
+                targetRepo.insert(target).shouldBeRight()
+
+                val observedPriorities = CopyOnWriteArrayList<WritePriority>()
+                db.attachTelemetryListener(
+                    object : DatabaseTelemetryListener {
+                        override fun onWriteWait(
+                            priority: WritePriority,
+                            durationNanos: Long,
+                        ) {
+                            observedPriorities += priority
+                        }
+                    },
+                )
+
+                val attempt = AtomicInteger(0)
+                val dispatcher =
+                    WebhookDispatcher(
+                        deliveryRepository = deliveryRepo,
+                        encryptionKey = DISPATCHER_TEST_ENC_KEY,
+                        appVersion = "1.0.0",
+                        scope = scope,
+                        dnsResolver = LAN_DNS,
+                        retryDelaysMs = listOf(1L),
+                        delayFn = {},
+                        httpPoster =
+                            WebhookHttpPoster { _, _ ->
+                                if (attempt.incrementAndGet() == 1) {
+                                    WebhookHttpResponse(503, "retry")
+                                } else {
+                                    WebhookHttpResponse(200, "ok")
+                                }
+                            },
+                    )
+
+                val delivered = dispatcher.deliverInternal(target, buildTestWebhookPayload(null, 5_000L))
+                delivered.status shouldBe WebhookDeliveryStatus.DELIVERED
+                delivered.attemptCount shouldBe 2
+                // One retrying insert + one combined final update/prune, both at BACKGROUND priority
+                observedPriorities shouldContainExactly listOf(WritePriority.BACKGROUND, WritePriority.BACKGROUND)
             } finally {
                 scope.cancel()
                 db.close()

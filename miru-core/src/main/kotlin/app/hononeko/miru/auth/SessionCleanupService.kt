@@ -3,6 +3,7 @@ package app.hononeko.miru.auth
 import app.hononeko.miru.adapter.RealtimeLifecycle
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineName
@@ -52,12 +53,13 @@ class SessionCleanupService(
         current?.cancelAndJoin()
     }
 
-    suspend fun cleanupOnce(): Either<MiruError.PersistenceError, Int> {
-        val nowMs = clock()
-        return sessionRepository.deleteExpired(nowMs).onRight {
-            onExpiredCleaned(nowMs)
+    suspend fun cleanupOnce(): Either<MiruError.PersistenceError, Int> =
+        withBackgroundWritePriority {
+            val nowMs = clock()
+            sessionRepository.deleteExpired(nowMs).onRight {
+                onExpiredCleaned(nowMs)
+            }
         }
-    }
 
     private suspend fun runLoop() {
         runSafeCleanup("startup session cleanup")

@@ -8,6 +8,7 @@ import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
+import app.hononeko.miru.persistence.withBackgroundWritePriority
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
@@ -108,7 +109,9 @@ class ScheduledJobService(
             if (loopJob?.isActive == true) return
             loopJob =
                 scope.launch(CoroutineName("scheduled-jobs-loop")) {
-                    runSchedulerLoop()
+                    withBackgroundWritePriority {
+                        runSchedulerLoop()
+                    }
                 }
         }
     }

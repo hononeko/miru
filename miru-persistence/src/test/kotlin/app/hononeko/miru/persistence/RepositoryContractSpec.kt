@@ -59,6 +59,7 @@ import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
+import app.hononeko.miru.persistence.model.TelemetryStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
 import app.hononeko.miru.persistence.model.TopStatsEntity
@@ -109,6 +110,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
+import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -257,6 +259,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         wrappedPatternsPersistenceTests { ctx }
         personalHighlightsPersistenceTests { ctx }
         releaseCheckStatePersistenceTests { ctx }
+        telemetryStatePersistenceTests { ctx }
         backupSettingsPersistenceTests { ctx }
         librarySectionPlaySummaryTests { ctx }
         normalizedPlatformAndRollupSummaryTests { ctx }
@@ -8101,6 +8104,53 @@ private fun FunSpecRootScope.releaseCheckStatePersistenceTests(ctxProvider: () -
                 )
             repo.upsert(updated).shouldBeRight() shouldBe updated
             repo.get().shouldBeRight() shouldBe updated
+        }
+    }
+}
+
+private fun FunSpecRootScope.telemetryStatePersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Telemetry state persistence") {
+        test("TelemetryStateRepository supports singleton get, getOrCreate, and recordSent across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedTelemetryStateRepository(ctx.handle)
+
+            repo.get().shouldBeRight().shouldBeNull()
+            repo.recordSent(version = "2.6.0", sentAtMs = 1_796_040_000_000L).shouldBeRight().shouldBeNull()
+
+            val created =
+                repo
+                    .getOrCreate(
+                        installationId = "550e8400-e29b-41d4-a716-446655440000",
+                        nowMs = 1_796_050_000_000L,
+                    ).shouldBeRight()
+            created shouldBe
+                TelemetryStateRecord(
+                    installationId = "550e8400-e29b-41d4-a716-446655440000",
+                    lastSentAtMs = null,
+                    lastSentVersion = null,
+                    createdAtMs = 1_796_050_000_000L,
+                    updatedAtMs = 1_796_050_000_000L,
+                )
+            repo.get().shouldBeRight() shouldBe created
+
+            // Second getOrCreate preserves the original installationId and timestamps
+            val second =
+                repo
+                    .getOrCreate(
+                        installationId = "11111111-2222-4333-8444-555555555555",
+                        nowMs = 1_796_060_000_000L,
+                    ).shouldBeRight()
+            second shouldBe created
+
+            val recorded =
+                repo.recordSent(version = "2.6.0-rc.9", sentAtMs = 1_796_100_000_000L).shouldBeRight()
+            recorded shouldBe
+                created.copy(
+                    lastSentAtMs = 1_796_100_000_000L,
+                    lastSentVersion = "2.6.0-rc.9",
+                    updatedAtMs = 1_796_100_000_000L,
+                )
+            repo.get().shouldBeRight() shouldBe recorded
         }
     }
 }

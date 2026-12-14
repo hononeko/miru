@@ -345,6 +345,10 @@ data class UpdateCheckConfig(
     val enabled: Boolean = true,
 )
 
+data class TelemetryConfig(
+    val enabled: Boolean = true,
+)
+
 data class MetricsConfig(
     val enabled: Boolean = false,
     val host: String = DEFAULT_HOST,
@@ -516,6 +520,7 @@ data class AppConfig(
     val backup: BackupConfig = BackupConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
     val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
+    val telemetry: TelemetryConfig = TelemetryConfig(),
 )
 
 private val stagingDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.TautulliImportStaging")
@@ -828,6 +833,7 @@ object AppConfigLoader {
             val backup = parseBackupConfig(get, security, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
             val updateCheck = parseUpdateCheckConfig(get, errors)
+            val telemetry = parseTelemetryConfig(get, errors)
 
             ensure(errors.isEmpty()) {
                 MiruError.ValidationError(
@@ -853,6 +859,7 @@ object AppConfigLoader {
                 backup = backup,
                 leaderElection = leaderElection,
                 updateCheck = updateCheck,
+                telemetry = telemetry,
             )
         }
 
@@ -1068,6 +1075,20 @@ object AppConfigLoader {
             errors["UPDATE_CHECK_ENABLED"] = "must be 'true' or 'false'"
         }
         return UpdateCheckConfig(enabled = enabled ?: true)
+    }
+
+    private fun parseTelemetryConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): TelemetryConfig {
+        val enabledRaw = get("TELEMETRY_ENABLED", "miru.telemetry.enabled", null) ?: "true"
+        val enabled = enabledRaw.toBooleanStrictOrNull()
+        if (enabled == null) {
+            errors["TELEMETRY_ENABLED"] = "must be 'true' or 'false'"
+        }
+        val dntRaw = get("DO_NOT_TRACK", "miru.telemetry.doNotTrack", null)
+        val doNotTrack = dntRaw != null && (dntRaw == "1" || dntRaw.equals("true", ignoreCase = true))
+        return TelemetryConfig(enabled = (enabled ?: true) && !doNotTrack)
     }
 
     private fun parseMetricsConfig(

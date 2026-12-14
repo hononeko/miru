@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -34,6 +35,7 @@ object BuiltInScheduledJobs {
     const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
     const val STATS_ROLLUP_MAINTENANCE = "stats_rollup_maintenance"
     const val RELEASE_UPDATE_CHECK = "release_update_check"
+    const val VERSION_TELEMETRY = "version_telemetry"
     const val DATABASE_BACKUP = DatabaseBackupService.DATABASE_BACKUP_JOB_ID
 }
 
@@ -45,6 +47,7 @@ internal fun createBuiltInScheduledJobDefinitions(
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    versionTelemetryService: VersionTelemetryService? = null,
     databaseBackupService: DatabaseBackupService? = null,
     backupConfig: BackupConfig = BackupConfig(),
     libraryRepository: LibraryRepository? = null,
@@ -191,6 +194,24 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultRunOnStartup = true,
                     triggeredAction = { triggerType ->
                         releaseCheckService.refreshUpdateStatus(force = triggerType == ScheduledJobTriggerType.MANUAL)
+                    },
+                ),
+            )
+        }
+        if (versionTelemetryService != null && versionTelemetryService.isEnabled) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.VERSION_TELEMETRY,
+                    name = "Anonymous Version Telemetry",
+                    description =
+                        "Sends a daily anonymous heartbeat with only a random installation ID and Miru version " +
+                            "(no server URLs, usernames, media metadata, or IP addresses stored).",
+                    category = "maintenance",
+                    defaultCron = versionTelemetryService.defaultCronExpression(),
+                    supportsManualRun = true,
+                    defaultRunOnStartup = false,
+                    triggeredAction = { triggerType ->
+                        versionTelemetryService.reportVersion(force = triggerType == ScheduledJobTriggerType.MANUAL)
                     },
                 ),
             )

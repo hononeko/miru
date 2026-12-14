@@ -338,6 +338,10 @@ tautulliCompat:
 updateCheck:
   enabled: true
 
+# -- Daily anonymous version telemetry heartbeat (random UUIDv4 + version only; also honors DO_NOT_TRACK=1).
+telemetry:
+  enabled: true
+
 # -- Chunked Tautulli SQLite database import settings.
 tautulliImport:
   # -- Maximum uncompressed Tautulli SQLite database size in bytes (1 MiB to 4 GiB; default 1 GiB).

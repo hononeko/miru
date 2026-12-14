@@ -894,6 +894,14 @@ data class ReleaseCheckStateRecord(
     val updatedAtMs: Long = checkedAtMs,
 )
 
+data class TelemetryStateRecord(
+    val installationId: String,
+    val lastSentAtMs: Long? = null,
+    val lastSentVersion: String? = null,
+    val createdAtMs: Long,
+    val updatedAtMs: Long = createdAtMs,
+)
+
 data class LibraryBundleMemberRefRecord(
     val serverId: String,
     val sectionKey: String,

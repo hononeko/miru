@@ -51,3 +51,9 @@ web/blob-report/
 
 # Native Rust build artifacts
 native/miru-img/target/
+
+# Telemetry Cloudflare Worker (Bun / Wrangler)
+telemetry-worker/node_modules/
+telemetry-worker/.wrangler/
+telemetry-worker/dist/
+telemetry-worker/.dev.vars

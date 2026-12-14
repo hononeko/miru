@@ -31,6 +31,7 @@ import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.StreamsAndUsersService
 import app.hononeko.miru.service.TautulliCompatService
+import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.session.LiveActiveSessionRepository
 import kotlinx.coroutines.cancel
 import org.slf4j.LoggerFactory
@@ -109,6 +110,9 @@ internal class CoreRuntime(
 
     val releaseCheckService: ReleaseCheckService
         get() = wiring.releaseCheckService
+
+    val versionTelemetryService: VersionTelemetryService
+        get() = wiring.versionTelemetryService
 
     val databaseBackupService: DatabaseBackupService
         get() = wiring.databaseBackupService
@@ -197,6 +201,7 @@ internal class CoreRuntime(
             add(wiring.jellyfinQuickConnectHttpClient)
             add(wiring.mediaServerHttpEngine)
             add(wiring.releaseCheckHttpClient)
+            add(wiring.telemetryHttpClient)
             add(wiring.artworkCache)
             metricsRuntime?.service?.let { service ->
                 add(AutoCloseable { service.close() })
@@ -251,6 +256,7 @@ internal fun createCoreRuntime(
             activeSessionRepositoryOverride = persistenceRuntime.activeSessionRepository,
             scheduledJobRepositoryOverride = persistenceRuntime.scheduledJobRepository,
             releaseCheckStateRepositoryOverride = persistenceRuntime.releaseCheckStateRepository,
+            telemetryStateRepositoryOverride = persistenceRuntime.telemetryStateRepository,
             backupSettingsRepositoryOverride = persistenceRuntime.backupSettingsRepository,
             backupS3ConfigRepositoryOverride = persistenceRuntime.backupS3ConfigRepository,
         )

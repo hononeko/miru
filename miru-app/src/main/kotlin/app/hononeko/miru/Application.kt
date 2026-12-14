@@ -114,6 +114,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepositor
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookDeliveryRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
@@ -161,6 +162,8 @@ import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
+import app.hononeko.miru.service.VersionTelemetryService
+import app.hononeko.miru.service.createTelemetryHttpClient
 import app.hononeko.miru.service.StreamControlService
 import app.hononeko.miru.service.StreamGuardrailRunner
 import app.hononeko.miru.service.StreamsAndUsersService
@@ -279,6 +282,8 @@ internal data class CoreServiceWiring(
     val tautulliCompatService: TautulliCompatService,
     val releaseCheckHttpClient: LazyCloseableHttpClient,
     val releaseCheckService: ReleaseCheckService,
+    val telemetryHttpClient: LazyCloseableHttpClient,
+    val versionTelemetryService: VersionTelemetryService,
     val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
 )
@@ -676,6 +681,7 @@ internal fun createCoreServiceWiring(
     activeSessionRepositoryOverride: ExposedActiveSessionRepository? = null,
     scheduledJobRepositoryOverride: ScheduledJobRepository? = null,
     releaseCheckStateRepositoryOverride: ExposedReleaseCheckStateRepository? = null,
+    telemetryStateRepositoryOverride: ExposedTelemetryStateRepository? = null,
     backupSettingsRepositoryOverride: BackupSettingsRepository? = null,
     backupS3ConfigRepositoryOverride: BackupS3ConfigRepository? = null,
 ): CoreServiceWiring {
@@ -839,6 +845,12 @@ internal fun createCoreServiceWiring(
             appVersion,
             releaseCheckStateRepositoryOverride ?: ExposedReleaseCheckStateRepository(databaseHandle),
         )
+    val (telemetryHttpClient, versionTelemetryService) =
+        createVersionTelemetryServices(
+            appConfig = appConfig,
+            appVersion = appVersion,
+            stateRepository = telemetryStateRepositoryOverride ?: ExposedTelemetryStateRepository(databaseHandle),
+        )
     val databaseBackupService =
         createDatabaseBackupService(
             appConfig = appConfig,
@@ -871,6 +883,7 @@ internal fun createCoreServiceWiring(
                 )
             },
             releaseCheckService = releaseCheckService,
+            versionTelemetryService = versionTelemetryService,
             databaseBackupService = databaseBackupService,
             backupConfig = appConfig.backup,
             onLibrarySynced = { sectionAccessChecker.invalidateCache() },
@@ -908,6 +921,8 @@ internal fun createCoreServiceWiring(
         tautulliCompatService = tautulliCompatService,
         releaseCheckHttpClient = releaseCheckHttpClient,
         releaseCheckService = releaseCheckService,
+        telemetryHttpClient = telemetryHttpClient,
+        versionTelemetryService = versionTelemetryService,
         databaseBackupService = databaseBackupService,
         syncServices = syncServices,
     )
@@ -982,6 +997,29 @@ private fun createReleaseCheckServices(
             httpClientProvider = { httpClient.client },
             stateRepository = stateRepository,
         )
+    return httpClient to service
+}
+
+private fun createVersionTelemetryServices(
+    appConfig: AppConfig,
+    appVersion: String,
+    stateRepository: ExposedTelemetryStateRepository,
+): Pair<LazyCloseableHttpClient, VersionTelemetryService> {
+    val isInMemoryDatabase =
+        (appConfig.database as? DatabaseConfig.Sqlite)
+            ?.let { DatabaseConfig.Sqlite.isInMemoryPath(it.path) } == true
+    val httpClient = LazyCloseableHttpClient { createTelemetryHttpClient() }
+    val service =
+        VersionTelemetryService(
+            currentVersion = appVersion,
+            enabled = appConfig.telemetry.enabled,
+            isInMemoryDatabase = isInMemoryDatabase,
+            httpClientProvider = { httpClient.client },
+            stateRepository = stateRepository,
+        )
+    if (service.isEnabled && !isInMemoryDatabase) {
+        runBlocking { service.resolveInstallationId() }
+    }
     return httpClient to service
 }
 
@@ -1433,6 +1471,7 @@ internal fun createSyncServices(
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    versionTelemetryService: VersionTelemetryService? = null,
     databaseBackupService: DatabaseBackupService? = null,
     backupConfig: app.hononeko.miru.config.BackupConfig = app.hononeko.miru.config.BackupConfig(),
     onLibrarySynced: (suspend () -> Unit)? = null,
@@ -1529,6 +1568,7 @@ internal fun createSyncServices(
                         refreshPersonalHighlights = refreshPersonalHighlights,
                         runRollupMaintenance = runRollupMaintenance,
                         releaseCheckService = releaseCheckService,
+                        versionTelemetryService = versionTelemetryService,
                         databaseBackupService = databaseBackupService,
                         backupConfig = backupConfig,
                         libraryRepository = libraryRepository,

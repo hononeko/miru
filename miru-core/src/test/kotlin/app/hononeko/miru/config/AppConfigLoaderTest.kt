@@ -615,6 +615,42 @@ class AppConfigLoaderTest :
                 .fieldErrors.keys shouldBe setOf("UPDATE_CHECK_ENABLED")
         }
 
+        test("loads and validates TELEMETRY_ENABLED and honors DO_NOT_TRACK") {
+            AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight().telemetry.enabled shouldBe true
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("TELEMETRY_ENABLED" to "false")))
+                .shouldBeRight()
+                .telemetry.enabled shouldBe false
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("DO_NOT_TRACK" to "1")))
+                .shouldBeRight()
+                .telemetry.enabled shouldBe false
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("TELEMETRY_ENABLED" to "true", "DO_NOT_TRACK" to "TRUE")))
+                .shouldBeRight()
+                .telemetry.enabled shouldBe false
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("DO_NOT_TRACK" to "0")))
+                .shouldBeRight()
+                .telemetry.enabled shouldBe true
+            AppConfigLoader
+                .load(
+                    env = mapOf("AUTH_SESSION_SECRET" to validSecret),
+                    hocon = ConfigSource.of("miru.auth.mode" to "none", "miru.telemetry.enabled" to "false"),
+                ).shouldBeRight()
+                .telemetry.enabled shouldBe false
+            AppConfigLoader
+                .load(
+                    env = mapOf("AUTH_SESSION_SECRET" to validSecret),
+                    hocon = ConfigSource.of("miru.auth.mode" to "none", "miru.telemetry.doNotTrack" to "1"),
+                ).shouldBeRight()
+                .telemetry.enabled shouldBe false
+            AppConfigLoader
+                .load(env = baseSqliteEnv(mapOf("TELEMETRY_ENABLED" to "maybe")))
+                .shouldBeLeft()
+                .fieldErrors.keys shouldBe setOf("TELEMETRY_ENABLED")
+        }
+
         test("loads and validates AUTH_COOKIE_SECURE") {
             AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight().auth.cookieSecure shouldBe CookieSecureMode.AUTO
             AppConfigLoader

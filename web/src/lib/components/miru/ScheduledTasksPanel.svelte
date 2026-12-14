@@ -563,7 +563,9 @@
 	bind:open={scheduleOpen}
 	onOpenChange={(open) => {
 		scheduleOpen = open;
-		if (!open) {
+	}}
+	onOpenChangeComplete={(open) => {
+		if (!open && !scheduleOpen) {
 			scheduleTarget = null;
 			scheduleError = null;
 		}
@@ -673,7 +675,9 @@
 	bind:open={historyOpen}
 	onOpenChange={(open) => {
 		historyOpen = open;
-		if (!open) {
+	}}
+	onOpenChangeComplete={(open) => {
+		if (!open && !historyOpen) {
 			historyTarget = null;
 		}
 	}}

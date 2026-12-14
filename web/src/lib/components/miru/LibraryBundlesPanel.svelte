@@ -411,7 +411,9 @@
 	{prefillSuggestion}
 	onOpenChange={(next) => {
 		modalOpen = next;
-		if (!next) {
+	}}
+	onOpenChangeComplete={(next) => {
+		if (!next && !modalOpen) {
 			editingBundle = null;
 			prefillSuggestion = null;
 		}

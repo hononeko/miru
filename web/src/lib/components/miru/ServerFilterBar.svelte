@@ -95,7 +95,15 @@
 
 	function handlePickerOpenChange(open: boolean) {
 		pickerOpen = open;
-		if (!open) {
+		if (open) {
+			searchQuery = '';
+		} else if (!isMobile.current) {
+			searchQuery = '';
+		}
+	}
+
+	function handlePickerOpenChangeComplete(open: boolean) {
+		if (!open && !pickerOpen) {
 			searchQuery = '';
 		}
 	}
@@ -103,7 +111,9 @@
 	function selectServer(serverId: string | null) {
 		onchange(serverId);
 		pickerOpen = false;
-		searchQuery = '';
+		if (!isMobile.current) {
+			searchQuery = '';
+		}
 	}
 
 	function optionButtons(): HTMLButtonElement[] {
@@ -458,6 +468,7 @@
 				<Sheet
 					open={pickerOpen}
 					onOpenChange={handlePickerOpenChange}
+					onOpenChangeComplete={handlePickerOpenChangeComplete}
 					title="Filter by Server"
 					description="Show all servers or narrow this view to one"
 				>

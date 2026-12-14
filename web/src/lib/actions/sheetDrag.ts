@@ -2,6 +2,8 @@ import { prefersReducedMotion } from '$lib/motion';
 
 export interface SheetDragOptions {
 	onDismiss: () => void;
+	/** Optional backdrop/overlay element whose `--sheet-overlay-exit-duration` should stay synced on swipe dismissal. */
+	getOverlay?: () => HTMLElement | null | undefined;
 	maxViewportWidthPx?: number;
 	dismissDistancePx?: number;
 	dismissVelocityPxPerMs?: number;
@@ -13,6 +15,25 @@ const DEFAULT_DISMISS_DISTANCE_PX = 100;
 const DEFAULT_DISMISS_VELOCITY_PX_PER_MS = 0.45;
 const DEFAULT_MIN_FLICK_DISTANCE_PX = 36;
 const SNAP_BACK_MS = 200;
+const DEFAULT_EXIT_MS = 180;
+const MIN_DRAG_EXIT_MS = 85;
+const MAX_DRAG_EXIT_MS = 200;
+const MIN_OVERLAY_EXIT_MS = 120;
+const EXIT_SHADOW_CLEARANCE_PX = 24;
+const DRAG_EXIT_EASING = 'cubic-bezier(0.22, 1, 0.36, 1)';
+
+export function computeSheetDismissDurationMs(
+	offsetY: number,
+	velocityPxPerMs: number,
+	sheetHeight: number
+): number {
+	const targetDistance = Math.max(1, sheetHeight) + EXIT_SHADOW_CLEARANCE_PX;
+	const remaining = Math.max(0, targetDistance - Math.max(0, offsetY));
+	if (remaining <= 0) return 0;
+	const baseSpeed = targetDistance / DEFAULT_EXIT_MS;
+	const speed = Math.max(Math.max(0, velocityPxPerMs), baseSpeed);
+	return Math.round(Math.min(MAX_DRAG_EXIT_MS, Math.max(MIN_DRAG_EXIT_MS, remaining / speed)));
+}
 
 export function shouldDismissSheetDrag(
 	offsetY: number,
@@ -78,6 +99,10 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	let velocity = 0;
 	let windowPointerAttached = false;
 	let snapBackTimer: ReturnType<typeof setTimeout> | null = null;
+	let dismissCheckFrame: number | ReturnType<typeof setTimeout> | null = null;
+	let dismissCheckUsesRaf = false;
+	let reopenObserver: MutationObserver | null = null;
+	let dismissing = false;
 
 	function attachWindowPointerListeners() {
 		if (windowPointerAttached) return;
@@ -102,11 +127,40 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 		}
 	}
 
+	function clearDismissCheck() {
+		if (dismissCheckFrame !== null) {
+			if (dismissCheckUsesRaf && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(dismissCheckFrame as number);
+			} else {
+				clearTimeout(dismissCheckFrame as ReturnType<typeof setTimeout>);
+			}
+			dismissCheckFrame = null;
+			dismissCheckUsesRaf = false;
+		}
+	}
+
+	function stopReopenObserver() {
+		reopenObserver?.disconnect();
+		reopenObserver = null;
+	}
+
+	function clearDismissVars() {
+		node.style.removeProperty('--sheet-drag-y');
+		node.style.removeProperty('--sheet-exit-duration');
+		node.style.removeProperty('--sheet-exit-easing');
+		const overlay = currentOptions.getOverlay?.();
+		overlay?.style.removeProperty('--sheet-overlay-exit-duration');
+	}
+
 	function clearInlineStyles() {
 		clearSnapBackTimer();
+		clearDismissCheck();
+		stopReopenObserver();
+		dismissing = false;
 		node.style.transition = '';
 		node.style.transform = '';
 		node.style.willChange = '';
+		clearDismissVars();
 	}
 
 	function resetGestureState() {
@@ -172,11 +226,16 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 		lastY = y;
 		lastTime = now;
 		offsetY = nextOffset;
+		node.style.setProperty('--sheet-drag-y', `${offsetY}px`);
 		node.style.transform = `translateY(${offsetY}px)`;
 		return true;
 	}
 
 	function snapBack() {
+		dismissing = false;
+		clearDismissCheck();
+		stopReopenObserver();
+		clearDismissVars();
 		if (prefersReducedMotion()) {
 			clearInlineStyles();
 			return;
@@ -187,6 +246,56 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 		snapBackTimer = setTimeout(() => {
 			clearInlineStyles();
 		}, SNAP_BACK_MS + 40);
+	}
+
+	function watchForReopen() {
+		stopReopenObserver();
+		if (typeof MutationObserver === 'undefined') return;
+		reopenObserver = new MutationObserver(() => {
+			if (node.getAttribute('data-state') === 'open') {
+				clearInlineStyles();
+			}
+		});
+		reopenObserver.observe(node, { attributes: true, attributeFilter: ['data-state'] });
+	}
+
+	function scheduleDismissVerification() {
+		clearDismissCheck();
+		const verify = () => {
+			dismissCheckFrame = null;
+			dismissCheckUsesRaf = false;
+			if (!dismissing) return;
+			if (!node.isConnected) {
+				clearInlineStyles();
+				return;
+			}
+			if (node instanceof HTMLDialogElement) {
+				if (!node.open) {
+					clearInlineStyles();
+				} else {
+					snapBack();
+				}
+				return;
+			}
+			const state = node.getAttribute('data-state');
+			if (state === 'closed') {
+				watchForReopen();
+				return;
+			}
+			if (state === 'open') {
+				// Dismiss was vetoed (e.g. busy or unsaved-changes confirmation); return smoothly to rest.
+				snapBack();
+				return;
+			}
+		};
+
+		if (typeof requestAnimationFrame === 'function') {
+			dismissCheckUsesRaf = true;
+			dismissCheckFrame = requestAnimationFrame(verify);
+		} else {
+			dismissCheckUsesRaf = false;
+			dismissCheckFrame = setTimeout(verify, 0);
+		}
 	}
 
 	function finishGesture(cancelled: boolean) {
@@ -200,14 +309,30 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 
 		const height = node.getBoundingClientRect().height || node.offsetHeight || 400;
 		if (!cancelled && shouldDismissSheetDrag(finalOffset, finalVelocity, height, currentOptions)) {
-			clearInlineStyles();
+			dismissing = true;
+			const reduced = prefersReducedMotion();
+			const exitDurationMs = reduced
+				? 0
+				: computeSheetDismissDurationMs(finalOffset, finalVelocity, height);
+			node.style.transition = '';
+			node.style.setProperty('--sheet-drag-y', `${finalOffset}px`);
+			node.style.setProperty('--sheet-exit-duration', `${exitDurationMs}ms`);
+			node.style.setProperty('--sheet-exit-easing', DRAG_EXIT_EASING);
+			node.style.transform = `translateY(${finalOffset}px)`;
+			const overlay = currentOptions.getOverlay?.();
+			if (overlay) {
+				const overlayDurationMs = reduced ? 0 : Math.max(exitDurationMs, MIN_OVERLAY_EXIT_MS);
+				overlay.style.setProperty('--sheet-overlay-exit-duration', `${overlayDurationMs}ms`);
+			}
 			currentOptions.onDismiss();
+			scheduleDismissVerification();
 		} else {
 			snapBack();
 		}
 	}
 
 	function onTouchStart(e: TouchEvent) {
+		if (dismissing || node.getAttribute('data-state') === 'closed') return;
 		if (e.touches.length !== 1) {
 			if (active) {
 				finishGesture(true);
@@ -254,6 +379,7 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	}
 
 	function onPointerDown(e: PointerEvent) {
+		if (dismissing || node.getAttribute('data-state') === 'closed') return;
 		if (e.pointerType === 'touch' || e.button !== 0) return;
 		const maxWidth = currentOptions.maxViewportWidthPx ?? DEFAULT_MAX_VIEWPORT_WIDTH_PX;
 		if (!isMobileViewport(maxWidth)) return;
@@ -280,7 +406,7 @@ export function sheetDrag(node: HTMLElement, initialOptions: SheetDragOptions) {
 	}
 
 	function onTransitionEnd(e: TransitionEvent) {
-		if (e.target === node && e.propertyName === 'transform' && !active) {
+		if (e.target === node && e.propertyName === 'transform' && !active && !dismissing) {
 			clearInlineStyles();
 		}
 	}

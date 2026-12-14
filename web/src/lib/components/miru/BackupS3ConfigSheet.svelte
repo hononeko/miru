@@ -141,7 +141,7 @@
 				.then(unwrap);
 			testResult = res;
 		} catch (err) {
-			formError = err instanceof MiruApiError ? err.message : 'S3 connection test failed.';
+			formError = err instanceof MiruApiError ? err.detail : 'S3 connection test failed.';
 		} finally {
 			testing = false;
 		}
@@ -207,7 +207,7 @@
 			await onSaved(saved);
 			onOpenChange(false);
 		} catch (err) {
-			formError = err instanceof MiruApiError ? err.message : 'Failed to save S3 configuration.';
+			formError = err instanceof MiruApiError ? err.detail : 'Failed to save S3 configuration.';
 		} finally {
 			saving = false;
 		}
@@ -220,7 +220,7 @@
 			onOpenChange(false);
 			return null;
 		} catch (err) {
-			return err instanceof MiruApiError ? err.message : 'Failed to remove S3 configuration.';
+			return err instanceof MiruApiError ? err.detail : 'Failed to remove S3 configuration.';
 		}
 	}
 </script>
@@ -237,7 +237,7 @@
 >
 	<form class="flex flex-col gap-4" onsubmit={handleSubmit}>
 		{#if envManaged}
-			<div class="flex items-center gap-2 rounded-lg border border-border bg-canvas/60 px-3 py-2 text-xs text-fg-secondary">
+			<div class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/60 px-3 py-2 text-xs text-fg-secondary">
 				<Tag tone="primary">Env-managed</Tag>
 				<span>Modify <code class="font-mono">BACKUP_S3_*</code> environment variables to update these settings.</span>
 			</div>
@@ -246,7 +246,7 @@
 		{#if formError}
 			<div
 				role="alert"
-				class="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+				class="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger"
 			>
 				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 				<span>{formError}</span>
@@ -257,10 +257,10 @@
 			<div
 				role="status"
 				class={cn(
-					'flex items-start gap-2 rounded-lg border px-3 py-2 text-xs',
+					'flex items-start gap-2 rounded-lg px-3 py-2 text-xs',
 					testResult.ok
-						? 'border-success/40 bg-success/10 text-success'
-						: 'border-danger/40 bg-danger/10 text-danger'
+						? 'bg-success-soft text-success'
+						: 'bg-danger-soft text-danger'
 				)}
 			>
 				{#if testResult.ok}
@@ -270,10 +270,11 @@
 				{/if}
 				<div class="min-w-0">
 					<div class="font-medium">
-						{testResult.message} ({testResult.latencyMs}ms)
+						{testResult.message}
+						<span class="font-mono tabular-nums">({testResult.latencyMs}ms)</span>
 					</div>
 					{#if testResult.hint}
-						<p class="mt-1 text-[11px] opacity-90">{testResult.hint}</p>
+						<p class="mt-1 text-xs">{testResult.hint}</p>
 					{/if}
 				</div>
 			</div>
@@ -281,13 +282,18 @@
 
 		{#if !envManaged}
 			<div class="flex flex-col gap-1.5">
-				<span class="text-xs font-medium text-fg-primary">Provider quick-fill</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Provider quick-fill</span>
 				<div class="flex flex-wrap gap-1.5">
 					{#each PROVIDER_PRESETS as preset (preset.id)}
 						<button
 							type="button"
 							onclick={() => applyPreset(preset)}
-							class="cursor-pointer rounded-lg border border-border bg-canvas px-2.5 py-1 text-xs text-fg-secondary transition-colors hover:border-border-strong hover:text-fg-primary"
+							class={cn(
+								'cursor-pointer rounded-md border px-2.5 py-1.5 text-xs transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+								endpoint.trim() === preset.endpoint
+									? 'border-cyan bg-cyan-soft font-semibold text-cyan-hi'
+									: 'border-border bg-elevated/50 text-fg-secondary hover:border-border-strong hover:text-fg-primary'
+							)}
 						>
 							{preset.label}
 						</button>
@@ -296,10 +302,10 @@
 			</div>
 		{/if}
 
-		<div class="flex items-center justify-between gap-3 rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
+		<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3 py-2.5">
 			<div class="min-w-0">
-				<div class="text-xs font-medium text-fg-primary">Enable off-site S3 uploads</div>
-				<div class="text-[11px] text-fg-tertiary">
+				<div class="font-heading text-xs font-semibold text-fg-primary">Enable off-site S3 uploads</div>
+				<div class="text-xs text-fg-muted">
 					Upload manual and scheduled verified backups to S3 automatically.
 				</div>
 			</div>
@@ -308,67 +314,67 @@
 				disabled={envManaged || saving}
 				onCheckedChange={(v) => (enabled = v)}
 				aria-label="Enable off-site S3 uploads"
-				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-elevated transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				<Switch.Thumb
-					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-fg-primary shadow-sm transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-canvas"
+					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
 				/>
 			</Switch.Root>
 		</div>
 
 		<label class="flex flex-col gap-1.5 text-xs">
-			<span class="font-medium text-fg-primary">Endpoint URL</span>
+			<span class="font-heading font-semibold text-fg-primary">Endpoint URL</span>
 			<input
 				id="s3-endpoint-input"
 				type="url"
 				bind:value={endpoint}
 				disabled={envManaged || saving}
 				placeholder="https://s3.us-east-1.amazonaws.com"
-				class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+				class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 			/>
 		</label>
 
 		<div class="grid gap-3 sm:grid-cols-2">
 			<label class="flex flex-col gap-1.5 text-xs">
-				<span class="font-medium text-fg-primary">Bucket</span>
+				<span class="font-heading font-semibold text-fg-primary">Bucket</span>
 				<input
 					id="s3-bucket-input"
 					type="text"
 					bind:value={bucket}
 					disabled={envManaged || saving}
 					placeholder="miru-backups"
-					class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+					class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 				/>
 			</label>
 			<label class="flex flex-col gap-1.5 text-xs">
-				<span class="font-medium text-fg-primary">Region</span>
+				<span class="font-heading font-semibold text-fg-primary">Region</span>
 				<input
 					id="s3-region-input"
 					type="text"
 					bind:value={region}
 					disabled={envManaged || saving}
 					placeholder="us-east-1 or auto"
-					class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+					class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 				/>
 			</label>
 		</div>
 
 		<label class="flex flex-col gap-1.5 text-xs">
-			<span class="font-medium text-fg-primary">Key prefix</span>
+			<span class="font-heading font-semibold text-fg-primary">Key prefix</span>
 			<input
 				id="s3-prefix-input"
 				type="text"
 				bind:value={prefix}
 				disabled={envManaged || saving}
 				placeholder="miru/backups/"
-				class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+				class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 			/>
 		</label>
 
 		{#if !envManaged}
 			<div class="grid gap-3 sm:grid-cols-2">
 				<label class="flex flex-col gap-1.5 text-xs">
-					<span class="font-medium text-fg-primary">Access Key ID</span>
+					<span class="font-heading font-semibold text-fg-primary">Access Key ID</span>
 					<input
 						id="s3-access-key-input"
 						type="text"
@@ -378,11 +384,11 @@
 						placeholder={config?.accessKeyIdPreview
 							? `Saved (${config.accessKeyIdPreview}) — leave blank to keep`
 							: 'AKIA…'}
-						class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none"
+						class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring"
 					/>
 				</label>
 				<label class="flex flex-col gap-1.5 text-xs">
-					<span class="font-medium text-fg-primary">Secret Access Key</span>
+					<span class="font-heading font-semibold text-fg-primary">Secret Access Key</span>
 					<input
 						id="s3-secret-key-input"
 						type="password"
@@ -392,7 +398,7 @@
 						placeholder={hasSavedCredentials
 							? 'Saved (write-only) — leave blank to keep'
 							: 'Enter secret access key'}
-						class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none"
+						class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring"
 					/>
 				</label>
 			</div>
@@ -402,10 +408,10 @@
 			</div>
 		{/if}
 
-		<div class="flex items-center justify-between gap-3 rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
+		<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3 py-2.5">
 			<div class="min-w-0">
-				<div class="text-xs font-medium text-fg-primary">Force path-style URLs</div>
-				<div class="text-[11px] text-fg-tertiary">
+				<div class="font-heading text-xs font-semibold text-fg-primary">Force path-style URLs</div>
+				<div class="text-xs text-fg-muted">
 					Use <code class="font-mono">endpoint/bucket/key</code> (required for MinIO, Garage, Ceph RGW).
 				</div>
 			</div>
@@ -414,56 +420,56 @@
 				disabled={envManaged || saving}
 				onCheckedChange={(v) => (forcePathStyle = v)}
 				aria-label="Force path-style URLs"
-				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-elevated transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
 			>
 				<Switch.Thumb
-					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-fg-primary shadow-sm transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-canvas"
+					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
 				/>
 			</Switch.Root>
 		</div>
 
 		<div class="flex flex-col gap-1.5 text-xs">
-			<span class="font-medium text-fg-primary">Storage mode</span>
+			<span class="font-heading font-semibold text-fg-primary">Storage mode</span>
 			<div class="grid grid-cols-2 gap-2">
 				<button
 					type="button"
 					disabled={envManaged || saving}
 					onclick={() => (storageMode = 'mirror')}
 					class={cn(
-						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
 						storageMode === 'mirror'
-							? 'border-accent bg-accent/10 text-fg-primary'
-							: 'border-border bg-canvas text-fg-secondary hover:border-border-strong'
+							? 'border-cyan bg-cyan-soft text-cyan-hi'
+							: 'border-border bg-elevated/40 text-fg-secondary hover:border-border-strong'
 					)}
 				>
-					<div class="font-medium">Mirror (Recommended)</div>
-					<div class="mt-0.5 text-[11px] text-fg-tertiary">Keep local copy and upload to S3.</div>
+					<div class="font-heading font-semibold">Mirror (Recommended)</div>
+					<div class="mt-0.5 text-xs opacity-90">Keep local copy and upload to S3.</div>
 				</button>
 				<button
 					type="button"
 					disabled={envManaged || saving}
 					onclick={() => (storageMode = 'upload_only')}
 					class={cn(
-						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors disabled:cursor-not-allowed disabled:opacity-60',
+						'cursor-pointer rounded-lg border p-2.5 text-left transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
 						storageMode === 'upload_only'
-							? 'border-accent bg-accent/10 text-fg-primary'
-							: 'border-border bg-canvas text-fg-secondary hover:border-border-strong'
+							? 'border-cyan bg-cyan-soft text-cyan-hi'
+							: 'border-border bg-elevated/40 text-fg-secondary hover:border-border-strong'
 					)}
 				>
-					<div class="font-medium">Upload only</div>
-					<div class="mt-0.5 text-[11px] text-fg-tertiary">Remove local copy after S3 upload succeeds.</div>
+					<div class="font-heading font-semibold">Upload only</div>
+					<div class="mt-0.5 text-xs opacity-90">Remove local copy after S3 upload succeeds.</div>
 				</button>
 			</div>
 		</div>
 
-		<div class="flex flex-col gap-2 rounded-lg border border-border bg-canvas/50 px-3 py-2.5">
+		<div class="flex flex-col gap-2 rounded-lg bg-elevated/60 px-3 py-2.5">
 			<div class="flex items-center justify-between gap-3">
 				<div class="min-w-0">
-					<div class="flex items-center gap-1.5 text-xs font-medium text-fg-primary">
-						<Lock class="h-3.5 w-3.5 text-accent" aria-hidden="true" />
+					<div class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary">
+						<Lock class="h-3.5 w-3.5 text-fg-secondary" aria-hidden="true" />
 						<span>Client-side AES-256-GCM encryption</span>
 					</div>
-					<div class="text-[11px] text-fg-tertiary">
+					<div class="text-xs text-fg-muted">
 						Encrypt archives (<code class="font-mono">.db.gz.enc</code>) before uploading to S3.
 					</div>
 				</div>
@@ -472,21 +478,21 @@
 					disabled={envManaged || saving || !encryptionKeyConfigured}
 					onCheckedChange={(v) => (clientEncryption = v)}
 					aria-label="Enable client-side archive encryption"
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-elevated transition-colors data-[state=checked]:border-accent data-[state=checked]:bg-accent disabled:cursor-not-allowed disabled:opacity-50"
+					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
 				>
 					<Switch.Thumb
-						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-fg-primary shadow-sm transition-transform data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-canvas"
+						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
 					/>
 				</Switch.Root>
 			</div>
 			{#if !encryptionKeyConfigured}
-				<p class="text-[11px] text-warning">
+				<p class="text-xs text-warning">
 					Set <code class="font-mono">BACKUP_S3_ENCRYPTION_KEY</code> or{' '}
 					<code class="font-mono">MIRU_ENCRYPTION_KEY</code> (at least 32 characters) to enable
 					client-side archive encryption.
 				</p>
 			{:else if clientEncryption}
-				<p class="text-[11px] text-fg-tertiary">
+				<p class="text-xs text-fg-muted">
 					Store your encryption key separately. Decrypt offline with{' '}
 					<code class="font-mono">miru backup decrypt &lt;file.db.gz.enc&gt; &lt;out.db.gz&gt;</code>.
 				</p>
@@ -495,7 +501,7 @@
 
 		<div class="grid gap-3 sm:grid-cols-2">
 			<label class="flex flex-col gap-1.5 text-xs">
-				<span class="font-medium text-fg-primary">S3 keep last N scheduled</span>
+				<span class="font-heading font-semibold text-fg-primary">S3 keep last N scheduled</span>
 				<input
 					id="s3-retention-count"
 					type="number"
@@ -504,12 +510,12 @@
 					bind:value={retentionCountInput}
 					disabled={envManaged || saving}
 					placeholder="Inherit local policy"
-					class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+					class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary tabular-nums placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 				/>
-				<span class="text-[11px] text-fg-tertiary">Blank = inherit local · 0 = no cap</span>
+				<span class="text-xs text-fg-muted">Blank = inherit local · 0 = no cap</span>
 			</label>
 			<label class="flex flex-col gap-1.5 text-xs">
-				<span class="font-medium text-fg-primary">S3 delete after N days</span>
+				<span class="font-heading font-semibold text-fg-primary">S3 delete after N days</span>
 				<input
 					id="s3-retention-days"
 					type="number"
@@ -518,9 +524,9 @@
 					bind:value={retentionDaysInput}
 					disabled={envManaged || saving}
 					placeholder="Inherit local policy"
-					class="h-9 rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary focus:border-accent focus:outline-none disabled:opacity-60"
+					class="h-9 rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary tabular-nums placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60"
 				/>
-				<span class="text-[11px] text-fg-tertiary">Blank = inherit local · 0 = no cap</span>
+				<span class="text-xs text-fg-muted">Blank = inherit local · 0 = no cap</span>
 			</label>
 		</div>
 
@@ -528,13 +534,13 @@
 			<div class="flex items-center gap-2">
 				<Button
 					type="button"
-					variant="secondary"
+					variant="outline"
 					size="sm"
 					disabled={testing || saving}
 					onclick={handleTestConnection}
 				>
 					{#if testing}
-						<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+						<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
 						<span>Testing…</span>
 					{:else}
 						<PlugZap class="h-3.5 w-3.5" aria-hidden="true" />
@@ -569,7 +575,7 @@
 				{#if !envManaged}
 					<Button type="submit" variant="primary" size="sm" disabled={saving}>
 						{#if saving}
-							<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+							<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
 							<span>Saving…</span>
 						{:else}
 							<span>Save S3 Target</span>

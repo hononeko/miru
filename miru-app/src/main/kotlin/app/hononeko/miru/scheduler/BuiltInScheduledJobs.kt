@@ -57,7 +57,7 @@ internal fun createBuiltInScheduledJobDefinitions(
                 ScheduledJobDefinition(
                     id = BuiltInScheduledJobs.SESSION_CLEANUP,
                     name = "Auth Session Cleanup",
-                    description = "Removes expired authentication sessions from the database and evicts stale cached principals.",
+                    description = "Removes expired sign-in sessions and clears stale session cache entries.",
                     category = "maintenance",
                     defaultCron = "0 * * * *",
                     supportsManualRun = true,
@@ -92,8 +92,8 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.LIBRARY_METADATA_ENRICH,
                     name = "Library Metadata Enrichment",
                     description =
-                        "Backfills genres, directors, top cast, and studios for cached media items " +
-                            "missing enriched metadata across configured media servers.",
+                        "Fills in missing genres, directors, top cast, and studios for cached media items " +
+                            "across configured servers.",
                     category = "library",
                     defaultCron = "30 4 * * *",
                     supportsManualRun = true,
@@ -139,8 +139,8 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.WRAPPED_PATTERNS_REFRESH,
                     name = "Wrapped Patterns Refresh",
                     description =
-                        "Pre-warms current-year Personal Wrapped pattern snapshots for active accounts " +
-                            "ahead of Year in Review season using their configured time zones.",
+                        "Pre-computes Year in Review insights for active accounts ahead of December " +
+                            "using each account's time zone.",
                     category = "analytics",
                     defaultCron = "0 12 30 11 *",
                     supportsManualRun = true,
@@ -154,8 +154,8 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.PERSONAL_HIGHLIGHTS_REFRESH,
                     name = "Personal Highlights Refresh",
                     description =
-                        "Refreshes calendar-gated Timely Personal Highlights snapshots for active accounts " +
-                            "using their configured time zones.",
+                        "Updates seasonal and periodic Personal Highlights for active accounts " +
+                            "using each account's time zone.",
                     category = "analytics",
                     defaultCron = "15 5 * * *",
                     supportsManualRun = true,
@@ -169,8 +169,8 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.STATS_ROLLUP_MAINTENANCE,
                     name = "Stats Rollup Maintenance",
                     description =
-                        "Verifies pre-aggregated playback rollup checksums, repairs drift in bounded resumable chunks, " +
-                            "and optimizes SQLite query planner statistics.",
+                        "Verifies daily stats rollups, repairs any drift, " +
+                            "and refreshes database query statistics.",
                     category = "maintenance",
                     defaultCron = "30 3 * * *",
                     supportsManualRun = true,
@@ -201,8 +201,8 @@ internal fun createBuiltInScheduledJobDefinitions(
                     id = BuiltInScheduledJobs.DATABASE_BACKUP,
                     name = "Automatic Database Backup",
                     description =
-                        "Takes a verified hot SQLite snapshot via VACUUM INTO, compresses it to .db.gz, " +
-                            "and prunes older scheduled backups according to the configured retention policy.",
+                        "Creates a verified, compressed SQLite backup (.db.gz) and prunes older scheduled " +
+                            "backups according to your retention policy.",
                     category = "maintenance",
                     defaultCron = backupConfig.scheduleCron,
                     defaultEnabled = backupConfig.autoEnabled,
@@ -223,8 +223,8 @@ private fun createLibraryHygieneAlertsJobDefinition(
         id = BuiltInScheduledJobs.LIBRARY_HYGIENE_ALERTS,
         name = "Library Hygiene Alerts",
         description =
-            "Scans library sections for stale or unwatched media and emits per-library digest webhooks " +
-                "to targets subscribed to library.stale_media_detected.",
+            "Scans libraries for stale or unwatched media and sends digest notifications " +
+                "to webhooks subscribed to stale-media alerts.",
         category = "library",
         defaultCron = "0 5 * * 1",
         defaultEnabled = false,

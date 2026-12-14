@@ -73,7 +73,7 @@ test.describe('Admin console: Jellyfin Quick Connect onboarding', () => {
 
 		const jellyfinRow = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Studio Jellyfin' });
 		await expect(jellyfinRow).toContainText('Connected');
-		await expect(jellyfinRow).toContainText('Stored · encrypted');
+		await expect(jellyfinRow).toContainText('Encrypted');
 		await expect(jellyfinRow).toContainText('Studio Jellyfin');
 		await expect(jellyfinRow.getByRole('button', { name: 'Reconnect Jellyfin' })).toBeVisible();
 

@@ -207,7 +207,12 @@
 			window.addEventListener('resize', sync, { passive: true });
 		}
 		if (typeof document !== 'undefined' && document.fonts?.ready) {
-			void document.fonts.ready.then(sync);
+			void document.fonts.ready.then(() => {
+				if (cancelled) return;
+				measureIndicator(false);
+				scrollSelectedIntoView(false);
+				updateOverflow();
+			});
 		}
 		return () => {
 			cancelled = true;

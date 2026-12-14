@@ -467,7 +467,7 @@
 					</h2>
 				</div>
 				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-					Push signed JSON events for transcodes, stream caps, buffering spikes, terminations, and media server outages
+					Send signed JSON webhooks when streams transcode, buffer, get stopped, or when a media server goes offline.
 				</p>
 			</div>
 			<Button variant="primary" size="sm" onclick={openCreateModal} class="self-start shrink-0">
@@ -615,8 +615,14 @@
 									{/each}
 								</div>
 
-								<p class="mt-2 text-xs text-fg-muted text-pretty">
-									Cooldown <span class="font-mono tabular-nums">{target.cooldownSeconds}s</span>{#if targetThresholds.length > 0}{#each targetThresholds as rule (rule)} · <span class="font-mono tabular-nums">{rule}</span>{/each}{/if}
+								<p class="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">
+									<span>
+										Cooldown <span class="font-mono tabular-nums">{target.cooldownSeconds}s</span>
+									</span>
+									{#each targetThresholds as rule (rule)}
+										<span aria-hidden="true">·</span>
+										<span class="font-mono tabular-nums">{rule}</span>
+									{/each}
 								</p>
 							</div>
 
@@ -677,10 +683,15 @@
 		use:smoothResize={{ duration: 220 }}
 		class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 	>
-		<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
-			<div class="flex items-center gap-2">
-				<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
-				<Tag tone="neutral" mono>{deliveryTotalCount}</Tag>
+		<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+			<div class="min-w-0">
+				<div class="flex items-center gap-2">
+					<h3 class="font-heading text-sm font-semibold text-fg-primary">Recent Deliveries</h3>
+					<Tag tone="neutral" mono>{deliveryTotalCount}</Tag>
+				</div>
+				<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+					Delivery attempts, HTTP status codes, and error details.
+				</p>
 			</div>
 			<div class="flex flex-wrap items-center gap-1.5">
 				<SegmentedControl
@@ -715,7 +726,7 @@
 					onclick={() =>
 						void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, deliveryOffset, { animate: true })}
 				>
-					<RefreshCw class={`h-3 w-3 ${loadingDeliveries ? 'animate-spin' : ''}`} />
+					<RefreshCw class={cn('h-3.5 w-3.5', loadingDeliveries && 'animate-spin motion-reduce:animate-none')} />
 					Refresh
 				</Button>
 			</div>
@@ -738,7 +749,12 @@
 						class="py-4"
 					/>
 				{:else}
-					<EmptyState compact title="No deliveries yet" class="py-4" />
+					<EmptyState
+						compact
+						title="No deliveries yet"
+						description="Webhook delivery attempts and test sends will appear here."
+						class="py-4"
+					/>
 				{/if}
 			</div>
 		{:else}
@@ -769,7 +785,7 @@
 						)}
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<div class="flex flex-wrap items-center gap-1.5">
+							<div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
 								<StatusBadge tone={deliveryStatusTone(item.status)}>
 									{deliveryStatusLabel(item.status)}
 								</StatusBadge>
@@ -779,23 +795,30 @@
 									<Tag tone="neutral" mono>HTTP {item.httpStatus}</Tag>
 								{/if}
 								{#if item.durationMs !== null && item.durationMs !== undefined}
+									<span aria-hidden="true" class="text-fg-muted">·</span>
 									<span class="font-mono text-xs text-fg-muted tabular-nums">
 										{item.durationMs}ms
 									</span>
 								{/if}
+								<span aria-hidden="true" class="text-fg-muted">·</span>
 								<span class="font-mono text-xs text-fg-muted tabular-nums">
 									{item.attemptCount} {item.attemptCount === 1 ? 'attempt' : 'attempts'}
 								</span>
 							</div>
 
-							<div class="flex items-center gap-2">
+							<div class="flex shrink-0 items-center gap-2.5">
 								{#if item.errorMessage}
 									<button
 										type="button"
 										onclick={() => toggleErrorDetail(item.id)}
 										aria-expanded={errorExpanded}
 										aria-controls={`webhook-delivery-error-${item.id}`}
-										class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-danger/40 bg-danger-soft px-2 py-0.5 font-heading text-xs font-semibold text-danger transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+										class={cn(
+											'inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border px-2 py-0.5 font-heading text-xs font-medium transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+											errorExpanded
+												? 'border-danger/40 bg-danger-soft font-semibold text-danger'
+												: 'border-border bg-elevated/45 text-fg-secondary hover:border-border-strong hover:bg-elevated hover:text-fg-primary'
+										)}
 									>
 										<span>{errorExpanded ? 'Hide error' : 'Error details'}</span>
 										<ChevronDown
@@ -807,7 +830,7 @@
 										/>
 									</button>
 								{/if}
-								<span class="font-mono text-xs text-fg-muted">
+								<span class="min-w-[4.5rem] text-right font-mono text-xs text-fg-muted tabular-nums sm:min-w-[7.5rem]">
 									<Timestamp at={item.createdAtMs} />
 								</span>
 							</div>
@@ -816,7 +839,7 @@
 						{#if item.errorMessage}
 							<div id={`webhook-delivery-error-${item.id}`}>
 								{#if errorExpanded}
-									<p class="animate-panel-in rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
+									<p class="animate-panel-in break-words rounded-lg bg-danger-soft px-3 py-1.5 font-mono text-xs text-danger">
 										{item.errorMessage}
 									</p>
 								{/if}

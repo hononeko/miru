@@ -781,7 +781,7 @@ docker compose start miru`;
 						compact
 						icon={Database}
 						title="No database backups yet"
-						description="Create your first hot SQLite snapshot. Miru verifies every backup with PRAGMA quick_check and computes SHA-256 checksums before saving."
+						description="Create your first SQLite backup. Miru runs an integrity check and computes a SHA-256 checksum before saving each archive."
 						action={{ label: 'Create Backup', onclick: openCreateModal, disabled: isBusy }}
 					/>
 				</div>
@@ -1405,7 +1405,7 @@ docker compose start miru`;
 		}
 	}}
 	title="Create Database Backup"
-	description="Takes a consistent SQLite snapshot via VACUUM INTO, runs PRAGMA quick_check, and saves a compressed .db.gz archive."
+	description="Creates a consistent SQLite backup, runs an integrity check, and saves a compressed .db.gz archive."
 	size="sm"
 	busy={creating}
 	onsubmit={handleCreateBackup}

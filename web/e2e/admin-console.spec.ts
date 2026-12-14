@@ -90,13 +90,13 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 
 		const plexRow = serversSection.getByTestId('admin-server-row').filter({ hasText: 'Miru Lab Plex' });
 		await expect(plexRow).toContainText('Connected');
-		await expect(plexRow).toContainText('Stored · encrypted');
+		await expect(plexRow).toContainText('Encrypted');
 		await expect(plexRow).toContainText('Miru Lab Plex');
 
 		// --- 2. Tautulli Dry-Run & Import Flow ---
 		await page.getByRole('tab', { name: 'Import' }).click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/admin#import`);
-		const importSection = page.locator('section').filter({ hasText: 'Data Import (Tautulli)' });
+		const importSection = page.locator('section').filter({ hasText: 'Import from Tautulli' });
 		await importSection.locator('input[type="file"]').setInputFiles(fixture.filePath);
 		await expect(importSection).toContainText('tautulli.db');
 
@@ -194,7 +194,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(keySheet).not.toBeVisible();
 
 		const keysSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'API Keys' }) });
-		await expect(keysSection).toContainText('New API Key Created — Copy now, it will not be shown again');
+		await expect(keysSection).toContainText("API key created — copy it now, it won't be shown again");
 		const rawKey = (await keysSection.locator('p.break-all.font-mono').innerText()).trim();
 		expect(rawKey.length).toBeGreaterThan(16);
 
@@ -241,7 +241,7 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(guardrailForm).toBeVisible();
 		await guardrailForm.getByRole('radiogroup', { name: 'Guardrail rule mode' }).getByRole('radio', { name: 'Dry-run warn' }).click();
 		await guardrailForm.getByLabel(/Viewer Message/i).fill('Dry-run 4K notice');
-		await guardrailForm.getByRole('button', { name: 'Save Guardrail Rule' }).click();
+		await guardrailForm.getByRole('button', { name: 'Save Rule' }).click();
 		await expect(guardrailForm).toHaveCount(0);
 
 		await expect(guardrailsSection).toContainText('Dry-run warn');

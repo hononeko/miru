@@ -323,7 +323,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 		const messageArea = within(inlineForm).getByLabelText(/Viewer Message/i) as HTMLTextAreaElement;
 		await fireEvent.input(messageArea, { target: { value: 'Updated 4K dry-run warning' } });
 
-		await fireEvent.click(within(inlineForm).getByRole('button', { name: 'Save Guardrail Rule' }));
+		await fireEvent.click(within(inlineForm).getByRole('button', { name: 'Save Rule' }));
 
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/guardrails/{ruleType}', {
@@ -603,7 +603,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 	describe('Tautulli import size limit', () => {
 		const importSection = () =>
-			screen.getByRole('heading', { name: 'Data Import (Tautulli)' }).closest('section') as HTMLElement;
+			screen.getByRole('heading', { name: 'Import from Tautulli' }).closest('section') as HTMLElement;
 
 		/** A File whose reported size is [size] without allocating it. */
 		const sizedFile = (size: number) => {
@@ -632,8 +632,8 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			vi.stubGlobal('fetch', fetchMock);
 			render(AdminPage);
 			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
-			expect(importSection().textContent).toContain('max 1 GiB');
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
+			expect(importSection().textContent).toContain('up to 1 GiB');
 
 			await chooseFile(sizedFile(1200 * 1024 * 1024));
 
@@ -758,7 +758,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 			render(AdminPage);
 			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
 
 			// Large database tips collapsible helper + copy buttons
 			const tipsToggle = within(importSection()).getByRole('button', { name: 'Large database tips' });
@@ -846,7 +846,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 
 			render(AdminPage);
 			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
 
@@ -877,7 +877,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			);
 			render(AdminPage);
 			await openTab('Import');
-			await waitFor(() => expect(screen.getByRole('heading', { name: 'Data Import (Tautulli)' })).toBeTruthy());
+			await waitFor(() => expect(screen.getByRole('heading', { name: 'Import from Tautulli' })).toBeTruthy());
 			await chooseFile(sizedFile(1024));
 			await fireEvent.click(importButtons()[0]);
 			await waitFor(() => expect(within(importSection()).getByRole('alert').textContent).toContain(detail));

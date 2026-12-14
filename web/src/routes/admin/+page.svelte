@@ -623,7 +623,7 @@
 			return { text: 'Never expires — revoke manually at any time.', timestamp: null as string | null };
 		}
 		if (newKeyExpiryPreset === 'custom' && !newKeyCustomDate) {
-			return { text: 'Pick a future calendar date in your configured timezone.', timestamp: null as string | null };
+			return { text: 'Pick a future calendar date in your configured time zone.', timestamp: null as string | null };
 		}
 		const resolved = resolveApiKeyExpiresAtMs(
 			newKeyExpiryPreset,
@@ -743,11 +743,11 @@
 	function guardrailModeDescription(mode: GuardrailMode): string {
 		switch (mode) {
 			case 'DISABLED':
-				return 'Rule inactive.';
+				return 'Rule is off and will not evaluate streams.';
 			case 'WARN':
-				return 'Log & audit only without terminating streams.';
+				return 'Record matches in the audit log without stopping streams.';
 			case 'ENFORCE':
-				return 'Auto-terminate matching live streams.';
+				return 'Stop matching live streams and show the viewer message below.';
 		}
 	}
 
@@ -894,7 +894,7 @@
 			case 'ENV_OVERRIDE':
 				return 'Managed by config';
 			case 'STORED_ENCRYPTED':
-				return 'Stored · encrypted';
+				return 'Encrypted';
 			case 'NOT_CONFIGURED':
 				return 'Not configured';
 		}
@@ -920,23 +920,23 @@
 	function websocketReadinessBadge(server: AdminServerStatusDto): {
 		tone: 'success' | 'warning' | 'danger' | 'cyan' | 'neutral';
 		label: string;
-	} {
+	} | null {
+		if (!server.configured) return null;
 		if (server.capabilities?.supportsRealtime === false) return { tone: 'neutral', label: 'Polling only' };
-		if (!server.configured) return { tone: 'neutral', label: 'WS off' };
 		if (!server.websocketEnabled) return { tone: 'neutral', label: 'Polling only' };
 		const st = server.websocketState.toUpperCase();
-		if (st === 'CONNECTED') return { tone: 'success', label: 'WS connected' };
+		if (st === 'CONNECTED') return { tone: 'success', label: 'Live updates' };
 		if (st === 'CONNECTING' || st === 'RECONNECTING') {
 			const isInitialOrHealthyHandshake =
 				(!server.reachable && server.lastCheckedAtMs == null) ||
 				(server.reachable && st === 'CONNECTING');
 			return {
 				tone: isInitialOrHealthyHandshake ? 'cyan' : 'warning',
-				label: `WS ${st.toLowerCase()}`
+				label: st === 'CONNECTING' ? 'Connecting live' : 'Reconnecting live'
 			};
 		}
-		if (st === 'BACKOFF') return { tone: 'danger', label: 'WS backoff' };
-		return { tone: 'neutral', label: `WS ${st.toLowerCase()}` };
+		if (st === 'BACKOFF') return { tone: 'danger', label: 'Retry paused' };
+		return { tone: 'neutral', label: 'Live paused' };
 	}
 
 	function serverConnectionBadge(server: AdminServerStatusDto): {
@@ -971,10 +971,10 @@
 		) {
 			return {
 				label: server.reachable
-					? 'Connecting realtime socket…'
+					? 'Connecting live updates…'
 					: server.statusMessage?.trim() || 'Attempting to reconnect…',
 				ariaLabel: server.reachable
-					? `Connecting realtime socket to ${server.name}`
+					? `Connecting live updates for ${server.name}`
 					: `Reconnecting to ${server.name}`,
 				barTone: server.reachable ? 'cyan' : 'warning'
 			};
@@ -1249,7 +1249,7 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin"
-		subtitle="Manage media servers, API keys, guardrails, webhooks, scheduled tasks, backups, and imports"
+		subtitle="Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports"
 	/>
 
 	{#if error}
@@ -1310,7 +1310,7 @@
 						onclick={() => openAddServerModal()}
 					>
 						<Plus class="h-3.5 w-3.5" />
-						Add server
+						Add Server
 					</Button>
 				</div>
 
@@ -1426,7 +1426,9 @@
 										<StatusBadge tone={connBadge.tone}>
 											{connBadge.label}
 										</StatusBadge>
-										<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
+										{#if wsBadge}
+											<StatusBadge tone={wsBadge.tone}>{wsBadge.label}</StatusBadge>
+										{/if}
 										{#if envManaged}
 											<Tag tone="cyan">
 												{srv.envKey ? `Managed by config · ${srv.envKey}` : 'Managed by config'}
@@ -1438,20 +1440,23 @@
 										{/if}
 									</div>
 									{#if srv.baseUrl}
-										<p class="mt-1 truncate font-mono text-xs text-fg-muted">
+										<p
+											class="mt-1 truncate font-mono text-xs text-fg-muted"
+											title={srv.machineId ? `${srv.baseUrl} · ID ${srv.machineId}` : srv.baseUrl}
+										>
 											{#if srv.externalUrl}
 												<span class="font-sans font-medium text-fg-secondary">Internal:</span>
 											{/if}
-											{srv.baseUrl}{srv.machineId ? ` · ${srv.machineId}` : ''}
+											{srv.baseUrl}
 										</p>
 										{#if srv.externalUrl}
-											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted">
+											<p class="mt-0.5 truncate font-mono text-xs text-fg-muted" title={srv.externalUrl}>
 												<span class="font-sans font-medium text-fg-secondary">External:</span>
 												{srv.externalUrl}
 											</p>
 										{/if}
 									{:else if srv.externalUrl}
-										<p class="mt-1 truncate font-mono text-xs text-fg-muted">
+										<p class="mt-1 truncate font-mono text-xs text-fg-muted" title={srv.externalUrl}>
 											<span class="font-sans font-medium text-fg-secondary">External:</span>
 											{srv.externalUrl}
 										</p>
@@ -1480,11 +1485,6 @@
 												{/if}
 											</button>
 										</div>
-									{/if}
-									{#if envManaged}
-										<p class="mt-1 text-xs text-fg-muted">
-											Connection settings managed via environment variables.
-										</p>
 									{/if}
 									{#if srv.id && srv.capabilities?.supportsLibraries !== false && (srv.excludedLibraryCount ?? 0) > 0}
 										<p class="mt-1 flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
@@ -1739,7 +1739,7 @@
 							</h2>
 						</div>
 						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-							Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
+							Authenticate scripts, widgets, or integrations via the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header. Keys are hashed at rest and shown once.
 						</p>
 					</div>
 					<Button
@@ -1760,7 +1760,7 @@
 					<div class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 						<div class="min-w-0 flex-1">
 							<p class="font-heading text-xs font-semibold text-success text-pretty">
-								New API Key Created — Copy now, it will not be shown again
+								API key created — copy it now, it won't be shown again
 							</p>
 							<p class="mt-2 break-all select-all rounded-lg border border-success/25 bg-surface/85 px-3 py-2 font-mono text-xs font-semibold text-fg-primary">
 								{createdRawKey}
@@ -1809,7 +1809,7 @@
 					</div>
 				{:else if apiKeys.length === 0}
 					<div class="p-4">
-						<EmptyState compact title="No API keys yet" description="Tools such as Kometa, Seerr or Grafana sign in with an API key." />
+						<EmptyState compact title="No API keys yet" description="Tools like Kometa, Seerr, or Grafana authenticate with an API key." />
 					</div>
 				{:else}
 					<div class="divide-y divide-border">
@@ -1817,13 +1817,18 @@
 							{@const status = getApiKeyStatus(key)}
 							{@const revoked = status === 'REVOKED'}
 							{@const expired = status === 'EXPIRED'}
-							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3">
-								<div class="min-w-0">
-									<p class={revoked || expired ? 'font-heading text-xs font-semibold text-fg-muted line-through' : 'font-heading text-xs font-semibold text-fg-primary'}>
-										{key.name}
-									</p>
-									<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-										<span class="font-mono">{key.keyPrefix}…</span> · {key.role} · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+								<div class="min-w-0 flex-1">
+									<div class="flex flex-wrap items-center gap-1.5">
+										<p class={revoked || expired ? 'font-heading text-sm font-semibold text-fg-muted line-through' : 'font-heading text-sm font-semibold text-fg-primary'}>
+											{key.name}
+										</p>
+										<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
+											{key.role === 'ADMIN' ? 'Admin' : 'User'}
+										</Tag>
+									</div>
+									<p class="mt-1 text-xs text-fg-muted text-pretty">
+										<span class="font-mono">{key.keyPrefix}…</span> · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
 									</p>
 								</div>
 								<div class="flex shrink-0 items-center gap-2">
@@ -1852,19 +1857,16 @@
 		{:else if activeSection === 'guardrails'}
 			<!-- Stream Guardrails -->
 			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-					<div class="min-w-0 flex-1">
-						<div class="flex items-center gap-2">
-							<ShieldAlert class="h-4 w-4 shrink-0 text-fg-secondary" />
-							<h2 class="font-heading text-sm font-semibold text-fg-primary">
-								Stream Guardrails
-							</h2>
-						</div>
-						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-							Automated resource-protection rules (default disabled; test safely with Dry-Run Warn before enforcing)
-						</p>
+				<div class="border-b border-border px-4 py-3.5">
+					<div class="flex items-center gap-2">
+						<ShieldAlert class="h-4 w-4 shrink-0 text-fg-secondary" />
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">
+							Stream Guardrails
+						</h2>
 					</div>
-					<Tag tone="neutral" class="self-start shrink-0">Evaluated on stream updates</Tag>
+					<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+						Automatically warn or stop streams that break a rule. Every rule starts disabled so you can test with Dry-Run Warn before enforcing.
+					</p>
 				</div>
 
 				{#if guardrailNotice}
@@ -2077,7 +2079,7 @@
 														Cancel
 													</Button>
 													<Button type="submit" variant="primary" size="sm" disabled={editRuleSubmitting}>
-														{editRuleSubmitting ? 'Saving…' : 'Save Guardrail Rule'}
+														{editRuleSubmitting ? 'Saving…' : 'Save Rule'}
 													</Button>
 												</div>
 											</div>
@@ -2115,12 +2117,17 @@
 				use:smoothResize={{ duration: 220 }}
 				class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 			>
-				<div class="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-3.5">
-					<div class="flex items-center gap-2">
-						<h3 class="font-heading text-sm font-semibold text-fg-primary">
-							Termination &amp; Guardrail Audit Log
-						</h3>
-						<Tag tone="neutral" mono>{auditTotalCount}</Tag>
+				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
+					<div class="min-w-0">
+						<div class="flex items-center gap-2">
+							<h3 class="font-heading text-sm font-semibold text-fg-primary">
+								Termination &amp; Guardrail Audit Log
+							</h3>
+							<Tag tone="neutral" mono>{auditTotalCount}</Tag>
+						</div>
+						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+							Recent manual stream terminations and guardrail triggers.
+						</p>
 					</div>
 					<div class="flex flex-wrap items-center gap-1.5">
 						<SegmentedControl
@@ -2138,7 +2145,7 @@
 							disabled={auditLoading}
 							onclick={() => void loadAudit(auditSourceFilter, auditOffset, { animate: true })}
 						>
-							<RefreshCw class={`h-3 w-3 ${auditLoading ? 'animate-spin' : ''}`} />
+							<RefreshCw class={cn('h-3.5 w-3.5', auditLoading && 'animate-spin motion-reduce:animate-none')} />
 							Refresh
 						</Button>
 					</div>
@@ -2154,7 +2161,12 @@
 								class="py-4"
 							/>
 						{:else}
-							<EmptyState compact title="No terminations or guardrail events yet" class="py-4" />
+							<EmptyState
+								compact
+								title="No terminations or guardrail events yet"
+								description="Manual terminations from Live Activity and triggered guardrail rules will appear here."
+								class="py-4"
+							/>
 						{/if}
 					</div>
 				{:else}
@@ -2439,7 +2451,7 @@
 	</div>
 
 	{#snippet footer()}
-		<span class="text-xs text-fg-muted">Raw key is shown once after creation</span>
+		<span class="text-xs text-fg-muted">The raw key is shown once after creation.</span>
 		<div class="ml-auto flex items-center gap-2">
 			<Button
 				type="button"
@@ -2664,7 +2676,7 @@
 		<div class="rounded-xl bg-elevated p-4 text-xs leading-relaxed text-fg-secondary">
 			<p class="font-heading font-semibold text-fg-primary">What happens when you disconnect:</p>
 			<ul class="mt-2 list-disc space-y-1.5 pl-4">
-				<li>Miru stops WebSocket updates, polling, library/user sync, and guardrails for this server immediately.</li>
+				<li>Miru stops live updates, polling, library/user sync, and guardrails for this server immediately.</li>
 				<li>Any active streams close into playback history if they meet the minimum play duration.</li>
 				<li>
 					<strong class="text-fg-primary">Playback history, users, and libraries are kept</strong> and remain visible as disconnected. Reconnecting this server later continues its history.

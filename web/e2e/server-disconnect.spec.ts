@@ -46,7 +46,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await expect(plexCard.getByRole('button', { name: 'Remove' })).toHaveCount(0);
 
 		// Connect Jellyfin via Add server -> Quick Connect from the Admin UI
-		await serversSection.getByRole('button', { name: 'Add server' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 		const dialog = page.getByRole('dialog');
 		await dialog.getByRole('radio', { name: /Jellyfin/i }).click();
 		await dialog.getByRole('button', { name: 'Continue' }).click();

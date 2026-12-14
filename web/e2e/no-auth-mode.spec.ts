@@ -103,7 +103,7 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await expect(keySheet).toBeHidden();
 
 		const keysSection = page.locator('section').filter({ has: page.getByRole('heading', { name: 'API Keys' }) });
-		await expect(keysSection).toContainText('New API Key Created — Copy now, it will not be shown again');
+		await expect(keysSection).toContainText("API key created — copy it now, it won't be shown again");
 		const rawKey = (await keysSection.locator('p.break-all.font-mono').innerText()).trim();
 		expect(rawKey.startsWith('miru_')).toBe(true);
 

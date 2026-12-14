@@ -1717,7 +1717,15 @@
 							Send in the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header · Hashed at rest · Raw key shown once
 						</p>
 					</div>
-					<Button variant="primary" size="sm" onclick={() => (createKeyOpen = true)} class="self-start shrink-0">
+					<Button
+						variant="primary"
+						size="sm"
+						onclick={() => {
+							createKeyError = null;
+							createKeyOpen = true;
+						}}
+						class="self-start shrink-0"
+					>
 						<KeyRound class="h-3.5 w-3.5" />
 						New API Key
 					</Button>
@@ -2295,7 +2303,9 @@
 	onOpenChange={(v) => {
 		if (keySubmitting) return;
 		createKeyOpen = v;
-		if (!v) createKeyError = null;
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !createKeyOpen) createKeyError = null;
 	}}
 	size="md"
 	busy={keySubmitting}
@@ -2411,7 +2421,9 @@
 	onOpenChange={(v) => {
 		if (editServerSubmitting) return;
 		editServerOpen = v;
-		if (!v) {
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !editServerOpen) {
 			editServerError = null;
 			editServerTarget = null;
 		}
@@ -2585,7 +2597,9 @@
 	onOpenChange={(v) => {
 		if (disconnectSubmitting) return;
 		disconnectOpen = v;
-		if (!v) disconnectError = null;
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !disconnectOpen) disconnectError = null;
 	}}
 	size="sm"
 	busy={disconnectSubmitting}
@@ -2660,7 +2674,9 @@
 	onOpenChange={(v) => {
 		if (removeSubmitting) return;
 		removeOpen = v;
-		if (!v) {
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !removeOpen) {
 			removeError = null;
 			removeConfirmName = '';
 		}
@@ -2823,7 +2839,9 @@
 	server={librariesTarget}
 	onOpenChange={(next) => {
 		librariesModalOpen = next;
-		if (!next) librariesTarget = null;
+	}}
+	onOpenChangeComplete={(next) => {
+		if (!next && !librariesModalOpen) librariesTarget = null;
 	}}
 	onSaved={handleExcludedLibrariesSaved}
 />

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Layers from '@lucide/svelte/icons/layers';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -17,10 +18,27 @@
 		open: boolean;
 		server: AdminServerStatusDto | null;
 		onOpenChange: (open: boolean) => void;
+		onOpenChangeComplete?: (open: boolean) => void;
 		onSaved: (result: UpdateExcludedLibrariesResponse) => void | Promise<void>;
 	};
 
-	let { open = $bindable(), server, onOpenChange, onSaved }: Props = $props();
+	let { open = $bindable(), server, onOpenChange, onOpenChangeComplete, onSaved }: Props = $props();
+
+	// Keep the last active server context during the close transition so header/title never flash fallback text.
+	let displayServer = $state.raw<AdminServerStatusDto | null>(untrack(() => server));
+
+	$effect.pre(() => {
+		if (open) {
+			displayServer = server;
+		}
+	});
+
+	function handleOpenChangeComplete(next: boolean) {
+		if (!next && !open) {
+			displayServer = server;
+		}
+		onOpenChangeComplete?.(next);
+	}
 
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
@@ -174,7 +192,8 @@
 <Modal
 	{open}
 	onOpenChange={handleOpenChange}
-	title={server ? `Libraries · ${server.name}` : 'Manage libraries'}
+	onOpenChangeComplete={handleOpenChangeComplete}
+	title={displayServer ? `Libraries · ${displayServer.name}` : 'Manage libraries'}
 	description="Choose which libraries Miru monitors and syncs. Excluded libraries stop tracking live streams and new plays; existing playback history stays intact."
 	size="md"
 	busy={submitting}
@@ -285,7 +304,7 @@
 		<LibrarySelectionList
 			{libraries}
 			{excludedKeys}
-			serverName={server?.name ?? null}
+			serverName={displayServer?.name ?? null}
 			mode="manage"
 			disabled={submitting}
 			{liveFetchUnavailable}

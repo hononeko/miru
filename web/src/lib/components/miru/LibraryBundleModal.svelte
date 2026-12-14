@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { untrack } from 'svelte';
 	import Check from '@lucide/svelte/icons/check';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import Film from '@lucide/svelte/icons/film';
@@ -27,6 +28,7 @@
 		editingBundle?: AdminLibraryBundleDto | null;
 		prefillSuggestion?: LibraryBundleSuggestionDto | null;
 		onOpenChange: (open: boolean) => void;
+		onOpenChangeComplete?: (open: boolean) => void;
 		onSaved: (bundle: AdminLibraryBundleDto, mode: 'create' | 'edit') => void | Promise<void>;
 	};
 
@@ -44,8 +46,25 @@
 		editingBundle = null,
 		prefillSuggestion = null,
 		onOpenChange,
+		onOpenChangeComplete,
 		onSaved
 	}: Props = $props();
+
+	// Preserve edit/create context during exit animations even if the parent clears editingBundle on close.
+	let displayEditingBundle = $state.raw<AdminLibraryBundleDto | null>(untrack(() => editingBundle));
+
+	$effect.pre(() => {
+		if (open) {
+			displayEditingBundle = editingBundle;
+		}
+	});
+
+	function handleOpenChangeComplete(next: boolean) {
+		if (!next && !open) {
+			displayEditingBundle = editingBundle;
+		}
+		onOpenChangeComplete?.(next);
+	}
 
 	let loading = $state(false);
 	let loadError = $state<string | null>(null);
@@ -59,7 +78,7 @@
 	let serverGroups = $state.raw<ServerSectionGroup[]>([]);
 	let requestSeq = 0;
 
-	const isEditing = $derived(editingBundle != null);
+	const isEditing = $derived(displayEditingBundle != null);
 
 	const sectionByComposite = $derived.by(() => {
 		const map = new Map<string, { group: ServerSectionGroup; lib: AdminServerLibraryDto }>();
@@ -303,7 +322,8 @@
 <Modal
 	{open}
 	onOpenChange={handleOpenChange}
-	title={isEditing ? `Edit bundle · ${editingBundle?.name ?? ''}` : 'New library bundle'}
+	onOpenChangeComplete={handleOpenChangeComplete}
+	title={isEditing ? `Edit bundle · ${displayEditingBundle?.name ?? ''}` : 'New library bundle'}
 	description="Select two or more matching libraries backed by the same storage across your media servers."
 	size="md"
 	busy={submitting}

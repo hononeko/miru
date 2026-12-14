@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
@@ -17,6 +17,8 @@
 	type Props = {
 		open: boolean;
 		onOpenChange: (open: boolean) => void;
+		/** Fired after enter/exit animations complete and closed content has unmounted. */
+		onOpenChangeComplete?: (open: boolean) => void;
 		title: string;
 		description?: string;
 		size?: ModalSize;
@@ -36,6 +38,7 @@
 	let {
 		open = $bindable(),
 		onOpenChange,
+		onOpenChangeComplete,
 		title,
 		description,
 		size = 'md',
@@ -50,7 +53,17 @@
 	}: Props = $props();
 
 	let contentEl = $state<HTMLDivElement | null>(null);
+	let overlayEl = $state<HTMLDivElement | null>(null);
 	let bodyScrollEl = $state<HTMLDivElement | undefined>(undefined);
+	let renderedTitle = $state(untrack(() => title));
+	let renderedDescription = $state(untrack(() => description));
+
+	$effect.pre(() => {
+		if (open) {
+			renderedTitle = title;
+			renderedDescription = description;
+		}
+	});
 
 	function requestClose() {
 		if (busy) return;
@@ -75,6 +88,7 @@
 	$effect(() => {
 		if (!contentEl) return;
 		const drag = sheetDrag(contentEl, {
+			getOverlay: () => overlayEl,
 			onDismiss: () => {
 				if (!busy) onOpenChange(false);
 			}
@@ -95,11 +109,11 @@
 		<div class="flex items-start justify-between gap-3">
 			<div class="min-w-0 flex-1">
 				<Dialog.Title class="font-heading text-base font-semibold text-fg-primary text-balance">
-					{title}
+					{renderedTitle}
 				</Dialog.Title>
-				{#if description}
+				{#if renderedDescription}
 					<Dialog.Description class="mt-0.5 text-xs text-fg-secondary text-pretty">
-						{description}
+						{renderedDescription}
 					</Dialog.Description>
 				{/if}
 			</div>
@@ -142,10 +156,11 @@
 	{/if}
 {/snippet}
 
-<Dialog.Root {open} onOpenChange={handleOpenChange}>
+<Dialog.Root {open} onOpenChange={handleOpenChange} {onOpenChangeComplete}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
+			bind:ref={overlayEl}
+			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			bind:ref={contentEl}

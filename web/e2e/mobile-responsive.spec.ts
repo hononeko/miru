@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Locator } from '@playwright/test';
 import { startMockPlexServer, type MockPlexServer, type MockPlexSession } from './helpers/mock-plex';
 import {
 	E2E_ADMIN_PASSWORD,
@@ -269,5 +269,131 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		expect(mockPlex.getTerminatedSessions()).toEqual([
 			{ sessionId: 'mob-plex-1', reason: 'Mobile maintenance stop' }
 		]);
+	});
+
+	test('swipe-dismissing mobile bottom-sheet modals glides off-screen without snap-back, ghosting, or title flash', async ({
+		page,
+		browserName
+	}) => {
+		test.skip(browserName !== 'chromium', 'CDP touch swipe requires Chromium');
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+		type CloseFrameSample = {
+			top: number;
+			opacity: number;
+			state: string | null;
+			heading: string | null;
+		};
+
+		async function swipeDismissAndRecord(dialog: Locator, distanceY = 220) {
+			const handle = dialog.locator('[data-sheet-drag-handle]');
+			await expect(handle).toBeVisible();
+			const openBox = (await dialog.boundingBox())!;
+			const handleBox = (await handle.boundingBox())!;
+			const start = {
+				x: handleBox.x + handleBox.width / 2,
+				y: handleBox.y + handleBox.height / 2
+			};
+
+			const cdp = await page.context().newCDPSession(page);
+			await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [start] });
+			const steps = 8;
+			for (let step = 1; step <= steps; step++) {
+				await cdp.send('Input.dispatchTouchEvent', {
+					type: 'touchMove',
+					touchPoints: [{ x: start.x, y: start.y + (distanceY * step) / steps }]
+				});
+				await page.waitForTimeout(12);
+			}
+
+			// Measure the dragged resting position right before releasing, then start sampling every rAF through unmount.
+			const releasedTop = await dialog.evaluate((el) => {
+				const top = el.getBoundingClientRect().top;
+				const samples: CloseFrameSample[] = [];
+				(window as unknown as { __sheetCloseSamples: CloseFrameSample[] }).__sheetCloseSamples = samples;
+				const sample = () => {
+					if (!el.isConnected) return;
+					samples.push({
+						top: el.getBoundingClientRect().top,
+						opacity: Number.parseFloat(getComputedStyle(el).opacity),
+						state: el.getAttribute('data-state'),
+						heading: el.querySelector('[role="heading"]')?.textContent?.trim() ?? null
+					});
+					requestAnimationFrame(sample);
+				};
+				requestAnimationFrame(sample);
+				return top;
+			});
+
+			expect(releasedTop).toBeGreaterThan(openBox.y + 100);
+			await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+			await cdp.detach();
+
+			await expect(dialog).toHaveCount(0);
+			const samples = await page.evaluate(
+				() => (window as unknown as { __sheetCloseSamples: CloseFrameSample[] }).__sheetCloseSamples
+			);
+			return { openTop: openBox.y, releasedTop, samples };
+		}
+
+		// 1. Manage libraries modal (ExcludedLibrariesModal via Modal) — verifies no snap-back, no ghosting, and no title flash
+		await page.goto(`${miru.baseUrl}/admin`);
+		const serverRow = page.getByTestId('admin-server-row').first();
+		await expect(serverRow).toBeVisible();
+		await serverRow.getByRole('button', { name: /More actions/i }).click();
+		await page.getByRole('menuitem', { name: 'Manage libraries…' }).click();
+
+		const librariesDialog = page.getByRole('dialog');
+		await expect(librariesDialog.getByRole('heading', { name: /Libraries · / })).toBeVisible();
+		const expectedLibrariesTitle = (
+			await librariesDialog.getByRole('heading', { name: /Libraries · / }).textContent()
+		)?.trim();
+
+		const librariesResult = await swipeDismissAndRecord(librariesDialog);
+		expect(librariesResult.samples.length).toBeGreaterThan(0);
+		for (const sample of librariesResult.samples) {
+			expect(sample.top).toBeGreaterThanOrEqual(librariesResult.releasedTop - 1);
+			expect(sample.opacity).toBe(1);
+			expect(sample.heading).toBe(expectedLibrariesTitle);
+		}
+
+		// 2. New API Key modal (Modal) — verifies shared Modal primitive swipe-dismiss without snap-back or opacity ghosting
+		await page.getByRole('tab', { name: 'API Keys' }).click();
+		await page.getByRole('button', { name: 'New API Key' }).click();
+		const apiKeyDialog = page.getByRole('dialog');
+		await expect(apiKeyDialog.getByRole('heading', { name: 'Create API Key' })).toBeVisible();
+
+		const apiKeyResult = await swipeDismissAndRecord(apiKeyDialog);
+		expect(apiKeyResult.samples.length).toBeGreaterThan(0);
+		for (const sample of apiKeyResult.samples) {
+			expect(sample.top).toBeGreaterThanOrEqual(apiKeyResult.releasedTop - 1);
+			expect(sample.opacity).toBe(1);
+		}
+
+		// 3. Play Details bottom sheet (Sheet primitive, shared with Server Picker) — verifies Sheet swipe-dismiss
+		await page.goto(`${miru.baseUrl}/history`);
+		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
+		const playSheet = page.getByRole('dialog');
+		await expect(playSheet.getByRole('heading', { name: 'Play Details' })).toBeVisible();
+
+		const sheetResult = await swipeDismissAndRecord(playSheet);
+		expect(sheetResult.samples.length).toBeGreaterThan(0);
+		for (const sample of sheetResult.samples) {
+			expect(sample.top).toBeGreaterThanOrEqual(sheetResult.releasedTop - 1);
+			expect(sample.opacity).toBe(1);
+		}
+
+		// 4. Reduced motion preference dismisses cleanly without snapping back
+		await page.evaluate(() => {
+			document.documentElement.dataset.motion = 'reduced';
+		});
+		await page.getByRole('button', { name: 'Details', exact: true }).first().click();
+		const reducedSheet = page.getByRole('dialog');
+		await expect(reducedSheet.getByRole('heading', { name: 'Play Details' })).toBeVisible();
+		const reducedResult = await swipeDismissAndRecord(reducedSheet);
+		for (const sample of reducedResult.samples) {
+			expect(sample.top).toBeGreaterThanOrEqual(reducedResult.releasedTop - 1);
+			expect(sample.opacity).toBe(1);
+		}
 	});
 });

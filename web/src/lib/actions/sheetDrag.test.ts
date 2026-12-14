@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { sheetDrag, shouldDismissSheetDrag } from './sheetDrag';
+import { computeSheetDismissDurationMs, sheetDrag, shouldDismissSheetDrag } from './sheetDrag';
 
 function createSheetDom(scrollTop = 0, tagName: 'div' | 'dialog' = 'div') {
 	const sheet = document.createElement(tagName);
@@ -65,6 +65,18 @@ describe('shouldDismissSheetDrag', () => {
 	});
 });
 
+describe('computeSheetDismissDurationMs', () => {
+	it('scales exit duration by remaining distance and release velocity', () => {
+		expect(computeSheetDismissDurationMs(120, 0.1, 480)).toBeGreaterThanOrEqual(85);
+		expect(computeSheetDismissDurationMs(120, 0.1, 480)).toBeLessThanOrEqual(200);
+		expect(computeSheetDismissDurationMs(440, 0.1, 480)).toBe(85);
+		expect(computeSheetDismissDurationMs(60, 5, 480)).toBeLessThan(
+			computeSheetDismissDurationMs(60, 0.1, 480)
+		);
+		expect(computeSheetDismissDurationMs(520, 0.2, 480)).toBe(0);
+	});
+});
+
 describe('sheetDrag action', () => {
 	const originalWidth = window.innerWidth;
 
@@ -81,14 +93,20 @@ describe('sheetDrag action', () => {
 		document.body.innerHTML = '';
 	});
 
-	it('dismisses when dragging down on the handle past threshold and clears inline transform', () => {
+	it('preserves dragged offset and CSS exit variables on dismiss so the sheet glides off without snapping back', () => {
 		const onDismiss = vi.fn();
 		const { sheet, handle } = createSheetDom();
-		const action = sheetDrag(sheet, { onDismiss });
+		const overlay = document.createElement('div');
+		sheet.setAttribute('data-state', 'open');
+		onDismiss.mockImplementation(() => {
+			sheet.setAttribute('data-state', 'closed');
+		});
+		const action = sheetDrag(sheet, { onDismiss, getOverlay: () => overlay });
 
 		dispatchTouch(handle, 'touchstart', 150, 120);
 		dispatchTouch(handle, 'touchmove', 150, 140);
 		expect(sheet.style.transform).toBe('translateY(20px)');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('20px');
 
 		vi.advanceTimersByTime(100);
 		dispatchTouch(handle, 'touchmove', 150, 250);
@@ -96,9 +114,107 @@ describe('sheetDrag action', () => {
 
 		dispatchTouch(handle, 'touchend', 150, 250);
 		expect(onDismiss).toHaveBeenCalledTimes(1);
-		expect(sheet.style.transform).toBe('');
+		expect(sheet.style.transform).toBe('translateY(130px)');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('130px');
+		expect(sheet.style.getPropertyValue('--sheet-exit-duration')).toMatch(/^\d+ms$/);
+		expect(sheet.style.getPropertyValue('--sheet-exit-easing')).toContain('cubic-bezier');
+		expect(overlay.style.getPropertyValue('--sheet-overlay-exit-duration')).toMatch(/^\d+ms$/);
 		expect(sheet.style.transition).toBe('');
 
+		// After the next frame with data-state="closed", offset stays intact until unmount
+		vi.advanceTimersByTime(32);
+		expect(sheet.style.transform).toBe('translateY(130px)');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('130px');
+
+		// Ignores stray touches while closing
+		dispatchTouch(handle, 'touchstart', 150, 250);
+		dispatchTouch(handle, 'touchmove', 150, 320);
+		expect(sheet.style.transform).toBe('translateY(130px)');
+
+		action.destroy();
+		expect(sheet.style.transform).toBe('');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('');
+		expect(overlay.style.getPropertyValue('--sheet-overlay-exit-duration')).toBe('');
+	});
+
+	it('snaps back cleanly if onDismiss is vetoed and the dialog stays open', () => {
+		const onDismiss = vi.fn();
+		const { sheet, handle } = createSheetDom();
+		sheet.setAttribute('data-state', 'open');
+		const action = sheetDrag(sheet, { onDismiss });
+
+		dispatchTouch(handle, 'touchstart', 150, 120);
+		vi.advanceTimersByTime(80);
+		dispatchTouch(handle, 'touchmove', 150, 260);
+		dispatchTouch(handle, 'touchend', 150, 260);
+		expect(onDismiss).toHaveBeenCalledTimes(1);
+
+		// Next animation frame detects data-state is still "open" and springs back to rest
+		vi.advanceTimersByTime(32);
+		expect(sheet.style.transform).toBe('translateY(0px)');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('');
+
+		vi.advanceTimersByTime(250);
+		expect(sheet.style.transform).toBe('');
+		action.destroy();
+	});
+
+	it('clears inline styles on reopen if data-state flips back from closed to open mid-exit', async () => {
+		const { sheet, handle } = createSheetDom();
+		sheet.setAttribute('data-state', 'open');
+		const action = sheetDrag(sheet, {
+			onDismiss: () => sheet.setAttribute('data-state', 'closed')
+		});
+
+		dispatchTouch(handle, 'touchstart', 150, 120);
+		dispatchTouch(handle, 'touchmove', 150, 260);
+		dispatchTouch(handle, 'touchend', 150, 260);
+		vi.advanceTimersByTime(32);
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('140px');
+
+		sheet.setAttribute('data-state', 'open');
+		await Promise.resolve();
+		expect(sheet.style.transform).toBe('');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('');
+		action.destroy();
+	});
+
+	it('uses 0ms exit duration under reduced motion while still avoiding snap-back before unmount', () => {
+		document.documentElement.dataset.motion = 'reduced';
+		const { sheet, handle } = createSheetDom();
+		const overlay = document.createElement('div');
+		sheet.setAttribute('data-state', 'open');
+		const action = sheetDrag(sheet, {
+			getOverlay: () => overlay,
+			onDismiss: () => sheet.setAttribute('data-state', 'closed')
+		});
+
+		dispatchTouch(handle, 'touchstart', 150, 120);
+		dispatchTouch(handle, 'touchmove', 150, 260);
+		dispatchTouch(handle, 'touchend', 150, 260);
+		expect(sheet.style.transform).toBe('translateY(140px)');
+		expect(sheet.style.getPropertyValue('--sheet-exit-duration')).toBe('0ms');
+		expect(overlay.style.getPropertyValue('--sheet-overlay-exit-duration')).toBe('0ms');
+
+		action.destroy();
+	});
+
+	it('clears inline styles after a native dialog closes on swipe dismiss', () => {
+		const { sheet, handle } = createSheetDom(0, 'dialog');
+		Object.defineProperty(sheet, 'open', { configurable: true, writable: true, value: true });
+		const onDismiss = vi.fn(() => {
+			Object.defineProperty(sheet, 'open', { configurable: true, writable: true, value: false });
+		});
+		const action = sheetDrag(sheet, { onDismiss });
+
+		dispatchTouch(handle, 'touchstart', 150, 120);
+		dispatchTouch(handle, 'touchmove', 150, 260);
+		dispatchTouch(handle, 'touchend', 150, 260);
+		expect(onDismiss).toHaveBeenCalledTimes(1);
+
+		vi.advanceTimersByTime(32);
+		expect(sheet.style.transform).toBe('');
+		expect(sheet.style.getPropertyValue('--sheet-drag-y')).toBe('');
 		action.destroy();
 	});
 

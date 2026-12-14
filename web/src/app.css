@@ -285,9 +285,11 @@
 	--animate-fade-up: miru-fade-up 240ms var(--ease-out-quart) backwards;
 	--animate-dialog-in: miru-dialog-in 210ms var(--ease-out-quart) backwards;
 	--animate-sheet-up: miru-sheet-up 230ms var(--ease-out-quart) backwards;
-	--animate-sheet-down: miru-sheet-down 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	--animate-sheet-down: miru-sheet-down var(--sheet-exit-duration, 180ms)
+		var(--sheet-exit-easing, cubic-bezier(0.32, 0.72, 0, 1)) forwards;
+	--animate-sheet-overlay-out: miru-fade-out var(--sheet-overlay-exit-duration, 180ms) ease-out forwards;
 	--animate-sheet-left: miru-sheet-left 230ms var(--ease-out-quart) backwards;
-	--animate-sheet-right: miru-sheet-right 150ms cubic-bezier(0.4, 0, 1, 1) forwards;
+	--animate-sheet-right: miru-sheet-right 180ms cubic-bezier(0.32, 0.72, 0, 1) forwards;
 	--animate-drawer-in: miru-drawer-in 220ms var(--ease-out-quart) backwards;
 	--animate-popover-in: miru-popover-in 160ms var(--ease-out-quart) backwards;
 	--animate-panel-in: miru-panel-in 180ms var(--ease-out-quart) both;
@@ -445,12 +447,10 @@
 
 @keyframes miru-sheet-down {
 	from {
-		opacity: 1;
-		transform: translateY(0);
+		transform: translateY(var(--sheet-drag-y, 0px));
 	}
 	to {
-		opacity: 0.2;
-		transform: translateY(24px);
+		transform: translateY(max(calc(100% + 24px), var(--sheet-drag-y, 0px)));
 	}
 }
 
@@ -467,12 +467,10 @@
 
 @keyframes miru-sheet-right {
 	from {
-		opacity: 1;
 		transform: translateX(0);
 	}
 	to {
-		opacity: 0.2;
-		transform: translateX(24px);
+		transform: translateX(calc(100% + 24px));
 	}
 }
 

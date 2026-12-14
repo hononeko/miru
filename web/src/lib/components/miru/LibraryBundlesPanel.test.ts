@@ -214,4 +214,92 @@ describe('LibraryBundlesPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Review & bundle' }));
 		await screen.findByRole('heading', { name: 'New library bundle' });
 	});
+
+	it('preserves Edit bundle title and submit button label throughout the modal exit transition', async () => {
+		const existingBundle: AdminLibraryBundleDto = {
+			id: 'b-music',
+			name: 'Music',
+			sectionType: 'artist',
+			activeMemberCount: 2,
+			degraded: false,
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000,
+			members: [
+				{
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					sectionKey: '3',
+					title: 'Music',
+					itemCount: 50,
+					totalSizeBytes: 10_000_000,
+					status: 'ACTIVE'
+				},
+				{
+					serverId: 'srv-jf',
+					serverName: 'Studio Jellyfin',
+					serverType: 'jellyfin',
+					sectionKey: 'jf-3',
+					title: 'Music',
+					itemCount: 50,
+					totalSizeBytes: 10_000_000,
+					status: 'ACTIVE'
+				}
+			]
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/admin/library-bundles') {
+				return Promise.resolve({
+					data: { bundles: [existingBundle] },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/admin/library-bundles/suggestions') {
+				return Promise.resolve({
+					data: { suggestions: [] },
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: {
+					serverId: 'srv-plex',
+					serverName: 'Home Plex',
+					serverType: 'plex',
+					liveFetchUnavailable: false,
+					libraries: []
+				},
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		render(LibraryBundlesPanel, {
+			servers: [makeServer('srv-plex', 'Home Plex', 'plex'), makeServer('srv-jf', 'Studio Jellyfin', 'jellyfin')]
+		});
+
+		const editButton = await screen.findByRole('button', { name: 'Edit' });
+		await fireEvent.click(editButton);
+		await screen.findByRole('heading', { name: 'Edit bundle · Music' });
+		expect(screen.getByRole('button', { name: 'Save bundle' })).toBeTruthy();
+
+		const dialog = screen.getByRole('dialog');
+		let finishExit!: () => void;
+		const exitFinished = new Promise<void>((resolve) => {
+			finishExit = resolve;
+		});
+		dialog.getAnimations = () => [{ finished: exitFinished } as unknown as Animation];
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+
+		expect(dialog.getAttribute('data-state')).toBe('closed');
+		expect(screen.getByRole('heading', { name: 'Edit bundle · Music' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Save bundle' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'New library bundle' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Create bundle' })).toBeNull();
+
+		finishExit();
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+		});
+	});
 });

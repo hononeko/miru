@@ -243,4 +243,48 @@ describe('ExcludedLibrariesModal', () => {
 			screen.getByText(/Part of 'Shared Movies' bundle — excluding leaves 1 active server/i)
 		).toBeTruthy();
 	});
+
+	it('preserves the server-specific header title throughout the close transition even if server clears on close', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeLibrariesResponse(),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const onOpenChangeComplete = vi.fn();
+		const view = render(ExcludedLibrariesModal, {
+			open: true,
+			server: makeServer({ name: 'Living Room Plex' }),
+			onOpenChange: vi.fn(),
+			onOpenChangeComplete,
+			onSaved: vi.fn()
+		});
+
+		await screen.findByRole('heading', { name: 'Libraries · Living Room Plex' });
+		const dialog = screen.getByRole('dialog');
+
+		let finishExit!: () => void;
+		const exitFinished = new Promise<void>((resolve) => {
+			finishExit = resolve;
+		});
+		dialog.getAnimations = () => [{ finished: exitFinished } as unknown as Animation];
+
+		// Simulate parent immediately closing and nulling server
+		await view.rerender({
+			open: false,
+			server: null,
+			onOpenChange: vi.fn(),
+			onOpenChangeComplete,
+			onSaved: vi.fn()
+		});
+
+		expect(dialog.getAttribute('data-state')).toBe('closed');
+		expect(screen.getByRole('heading', { name: 'Libraries · Living Room Plex' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { name: 'Manage libraries' })).toBeNull();
+
+		finishExit();
+		await waitFor(() => {
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(onOpenChangeComplete).toHaveBeenCalledWith(false);
+		});
+	});
 });

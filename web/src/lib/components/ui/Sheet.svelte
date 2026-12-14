@@ -1,5 +1,5 @@
 <script lang="ts">
-	import type { Snippet } from 'svelte';
+	import { untrack, type Snippet } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
@@ -7,25 +7,48 @@
 	type Props = {
 		open: boolean;
 		onOpenChange: (open: boolean) => void;
+		/** Fired after enter/exit animations complete and closed content has unmounted. */
+		onOpenChangeComplete?: (open: boolean) => void;
 		title: string;
 		description?: string;
 		children?: Snippet;
 	};
 
-	let { open = $bindable(), onOpenChange, title, description, children }: Props = $props();
+	let {
+		open = $bindable(),
+		onOpenChange,
+		onOpenChangeComplete,
+		title,
+		description,
+		children
+	}: Props = $props();
 	let contentEl = $state<HTMLDivElement | null>(null);
+	let overlayEl = $state<HTMLDivElement | null>(null);
+	let renderedTitle = $state(untrack(() => title));
+	let renderedDescription = $state(untrack(() => description));
+
+	$effect.pre(() => {
+		if (open) {
+			renderedTitle = title;
+			renderedDescription = description;
+		}
+	});
 
 	$effect(() => {
 		if (!contentEl) return;
-		const drag = sheetDrag(contentEl, { onDismiss: () => onOpenChange(false) });
+		const drag = sheetDrag(contentEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => onOpenChange(false)
+		});
 		return () => drag.destroy();
 	});
 </script>
 
-<Dialog.Root {open} {onOpenChange}>
+<Dialog.Root {open} {onOpenChange} {onOpenChangeComplete}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
+			bind:ref={overlayEl}
+			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out"
 		/>
 		<Dialog.Content
 			bind:ref={contentEl}
@@ -40,11 +63,11 @@
 			<div class="flex items-start justify-between gap-3 border-b border-border pb-3.5">
 				<div>
 					<Dialog.Title class="font-heading text-base font-semibold text-fg-primary">
-						{title}
+						{renderedTitle}
 					</Dialog.Title>
-					{#if description}
+					{#if renderedDescription}
 						<Dialog.Description class="mt-0.5 text-xs text-fg-secondary">
-							{description}
+							{renderedDescription}
 						</Dialog.Description>
 					{/if}
 				</div>

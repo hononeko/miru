@@ -104,11 +104,12 @@
 	// 0 = newest 7 days; increases when paging back into older weeks in 30d mode
 	let pageOffset = $state(0);
 	let pageDirection = $state<'left' | 'right' | null>(null);
+	let sheetOpen = $state(false);
 	let openBlock = $state<OpenBlockState | null>(null);
 	let selectedHourCell = $state<HeatmapCellDto | null>(null);
 
 	const activeCellForQuery = $derived(
-		openBlock && selectedHourCell && selectedHourCell.playCount > 0 ? selectedHourCell : null
+		sheetOpen && openBlock && selectedHourCell && selectedHourCell.playCount > 0 ? selectedHourCell : null
 	);
 
 	const cellPlaysQuery = createMiruQuery<{ items: HistoryItemDto[]; totalCount: number }>(() => {
@@ -215,11 +216,18 @@
 			}
 		}
 		selectedHourCell = initial;
+		sheetOpen = true;
 	}
 
 	function closeSheet() {
-		openBlock = null;
-		selectedHourCell = null;
+		sheetOpen = false;
+	}
+
+	function handleSheetOpenChangeComplete(open: boolean) {
+		if (!open && !sheetOpen) {
+			openBlock = null;
+			selectedHourCell = null;
+		}
 	}
 
 	function stepWeek(delta: number) {
@@ -437,10 +445,11 @@
 
 <!-- Native bottom sheet inspecting the 4 exact hours inside the tapped block -->
 <Sheet
-	open={openBlock !== null}
+	open={sheetOpen}
 	onOpenChange={(open) => {
 		if (!open) closeSheet();
 	}}
+	onOpenChangeComplete={handleSheetOpenChangeComplete}
 	title={sheetTitle}
 	description={sheetDescription}
 >

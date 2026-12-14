@@ -510,6 +510,7 @@ describe('Admin console Stream Guardrails & Audit Log', () => {
 			'Guardrails',
 			'Webhooks',
 			'Tasks',
+			'Backups',
 			'Import'
 		]);
 

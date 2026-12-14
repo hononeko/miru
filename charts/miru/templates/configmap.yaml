@@ -87,6 +87,11 @@ data:
   TAUTULLI_IMPORT_TMP_DIR: {{ .tmpDir | quote }}
   {{- end }}
   {{- end }}
+  {{- with .Values.backup }}
+  {{- if .dir }}
+  BACKUP_DIR: {{ .dir | quote }}
+  {{- end }}
+  {{- end }}
   {{- with .Values.analytics }}
   {{- if not (kindIs "invalid" .maxConcurrentReads) }}
   ANALYTICS_MAX_CONCURRENT_READS: {{ .maxConcurrentReads | int | quote }}

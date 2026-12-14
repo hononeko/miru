@@ -828,6 +828,61 @@ sealed interface WebhookEvent {
             }
     }
 
+    @Suppress("LongParameterList")
+    data class BackupCompleted(
+        val backupId: String,
+        val filename: String,
+        val trigger: String,
+        val compressedSizeBytes: Long,
+        val uncompressedSizeBytes: Long,
+        val sha256: String,
+        val schemaVersion: String? = null,
+        val durationMs: Long,
+        val verified: Boolean,
+        val prunedCount: Int = 0,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.BACKUP_COMPLETED
+        override val serverId: String? = null
+        override val userId: String? = null
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = backupId
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                put("backupId", backupId)
+                put("filename", filename)
+                put("trigger", trigger)
+                put("compressedSizeBytes", compressedSizeBytes)
+                put("uncompressedSizeBytes", uncompressedSizeBytes)
+                put("sha256", sha256)
+                schemaVersion?.takeIf { it.isNotBlank() }?.let { put("schemaVersion", it) }
+                put("durationMs", durationMs)
+                put("verified", verified)
+                put("prunedCount", prunedCount)
+            }
+    }
+
+    data class BackupFailed(
+        val trigger: String,
+        val error: String,
+        val durationMs: Long,
+        override val timestampMs: Long,
+    ) : WebhookEvent {
+        override val eventType: WebhookEventType = WebhookEventType.BACKUP_FAILED
+        override val serverId: String? = null
+        override val userId: String? = null
+        override val session: WebhookSessionPayload? = null
+        override val cooldownScope: String = "backup:${trigger.lowercase()}"
+
+        override fun detailsFor(target: WebhookTargetRecord): JsonObject =
+            buildJsonObject {
+                put("trigger", trigger)
+                put("error", WebhookUrlSafety.sanitizeErrorMessage(error))
+                put("durationMs", durationMs)
+            }
+    }
+
     companion object {
         const val DEFAULT_SERVER_COOLDOWN_SCOPE = "plex"
     }

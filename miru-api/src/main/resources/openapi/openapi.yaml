@@ -3270,6 +3270,264 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/backups:
+    get:
+      tags: [Admin, System]
+      operationId: listDatabaseBackups
+      summary: List SQLite database backups and storage status (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Backup support status, storage metrics, and stored backups ordered newest first
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupOverviewResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    post:
+      tags: [Admin, System]
+      operationId: createDatabaseBackup
+      summary: Create and verify a manual SQLite database backup (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateBackupRequest'
+      responses:
+        '201':
+          description: Verified compressed SQLite backup created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRecordDto'
+        '400':
+          description: Invalid backup request payload
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported on this database engine or a backup is already in progress
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance or insufficient free disk space
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/backups/{id}/download:
+    get:
+      tags: [Admin, System]
+      operationId: downloadDatabaseBackup
+      summary: Download a gzip-compressed SQLite backup archive (admin only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Gzip-compressed SQLite backup stream
+          headers:
+            ETag:
+              schema:
+                type: string
+            X-Miru-Backup-Sha256:
+              schema:
+                type: string
+            Content-Disposition:
+              schema:
+                type: string
+          content:
+            application/gzip:
+              schema:
+                type: string
+                format: binary
+        '400':
+          description: Invalid backup ID
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Backup not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported on this database engine
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/backups/{id}/verify:
+    post:
+      tags: [Admin, System]
+      operationId: verifyDatabaseBackup
+      summary: Re-verify backup archive SHA-256 checksum, gzip integrity, and SQLite PRAGMA quick_check (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '200':
+          description: Verification outcome for the backup archive
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupVerificationResponse'
+        '400':
+          description: Invalid backup ID or corrupt gzip archive
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Backup not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported on this database engine
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance or insufficient free disk space
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/backups/{id}:
+    delete:
+      tags: [Admin, System]
+      operationId: deleteDatabaseBackup
+      summary: Delete a stored SQLite backup archive and its metadata sidecar (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      responses:
+        '204':
+          description: Backup deleted
+        '400':
+          description: Invalid backup ID
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Backup not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported on this database engine
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/servers:
     get:
       tags: [Admin, Servers]
@@ -12891,6 +13149,8 @@ components:
         - auth.rate_limited
         - import.completed
         - import.failed
+        - backup.completed
+        - backup.failed
 
     WebhookDeliveryStatus:
       type: string
@@ -13703,3 +13963,139 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/TopStatsItemDto'
+
+    CreateBackupRequest:
+      type: object
+      properties:
+        note:
+          type: string
+          maxLength: 200
+          nullable: true
+          description: Optional operator note attached to the backup sidecar metadata.
+
+    BackupRecordDto:
+      type: object
+      required:
+        - id
+        - filename
+        - trigger
+        - createdAtMs
+        - compressedSizeBytes
+        - verified
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        trigger:
+          type: string
+          enum: [manual, scheduled]
+        createdAtMs:
+          type: integer
+          format: int64
+        compressedSizeBytes:
+          type: integer
+          format: int64
+        uncompressedSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        sha256:
+          type: string
+          nullable: true
+        uncompressedSha256:
+          type: string
+          nullable: true
+        schemaVersion:
+          type: string
+          nullable: true
+        appVersion:
+          type: string
+          nullable: true
+        verified:
+          type: boolean
+        verifiedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        note:
+          type: string
+          nullable: true
+
+    BackupOverviewResponse:
+      type: object
+      required:
+        - supported
+        - dialect
+        - totalBackupBytes
+        - backupInProgress
+        - backups
+      properties:
+        supported:
+          type: boolean
+        dialect:
+          type: string
+          enum: [sqlite, postgres]
+        unsupportedReason:
+          type: string
+          nullable: true
+        backupDir:
+          type: string
+          nullable: true
+        usableSpaceBytes:
+          type: integer
+          format: int64
+          nullable: true
+        databaseSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        totalBackupBytes:
+          type: integer
+          format: int64
+        backupInProgress:
+          type: boolean
+        backups:
+          type: array
+          items:
+            $ref: '#/components/schemas/BackupRecordDto'
+
+    BackupVerificationResponse:
+      type: object
+      required:
+        - id
+        - filename
+        - valid
+        - computedSha256
+        - quickCheckOk
+        - quickCheckMessage
+        - verifiedAtMs
+        - durationMs
+      properties:
+        id:
+          type: string
+        filename:
+          type: string
+        valid:
+          type: boolean
+        checksumMatched:
+          type: boolean
+          nullable: true
+        computedSha256:
+          type: string
+        uncompressedSha256:
+          type: string
+          nullable: true
+        quickCheckOk:
+          type: boolean
+        quickCheckMessage:
+          type: string
+        schemaVersion:
+          type: string
+          nullable: true
+        verifiedAtMs:
+          type: integer
+          format: int64
+        durationMs:
+          type: integer
+          format: int64

@@ -30,10 +30,13 @@ import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AppConfigLoader
+import app.hononeko.miru.config.BackupDirResolution
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.resolveBackupDir
 import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
@@ -46,6 +49,7 @@ import app.hononeko.miru.http.MAX_TAUTULLI_UPLOAD_BYTES
 import app.hononeko.miru.http.adminImportRoutes
 import app.hononeko.miru.http.artworkRoutes
 import app.hononeko.miru.http.authRoutes
+import app.hononeko.miru.http.backupRoutes
 import app.hononeko.miru.http.createDedicatedMetricsServer
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
@@ -88,6 +92,7 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.DatabaseReadinessCheck
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
+import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
@@ -134,6 +139,7 @@ import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.scheduler.runStatsRollupMaintenance
+import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.JellyfinQuickConnectService
 import app.hononeko.miru.service.LibraryBundleService
 import app.hononeko.miru.service.LibraryExclusionService
@@ -264,6 +270,7 @@ internal data class CoreServiceWiring(
     val tautulliCompatService: TautulliCompatService,
     val releaseCheckHttpClient: LazyCloseableHttpClient,
     val releaseCheckService: ReleaseCheckService,
+    val databaseBackupService: DatabaseBackupService,
     val syncServices: SyncServices,
 )
 
@@ -508,6 +515,7 @@ internal fun buildMainServer(
             webhookEmitter = coreRuntime.webhookBundle.rail,
             releaseCheckService = coreRuntime.releaseCheckService,
             scheduledJobService = coreRuntime.scheduledJobService,
+            databaseBackupService = coreRuntime.databaseBackupService,
         )
     }
 }
@@ -607,6 +615,7 @@ internal fun buildMainServer(
             webhookEmitter = wiring.webhookBundle.rail,
             releaseCheckService = wiring.releaseCheckService,
             scheduledJobService = wiring.syncServices.scheduledJobService,
+            databaseBackupService = wiring.databaseBackupService,
         )
     }
 }
@@ -819,6 +828,13 @@ internal fun createCoreServiceWiring(
             appVersion,
             releaseCheckStateRepositoryOverride ?: ExposedReleaseCheckStateRepository(databaseHandle),
         )
+    val databaseBackupService =
+        createDatabaseBackupService(
+            appConfig = appConfig,
+            appVersion = appVersion,
+            databaseHandle = databaseHandle,
+            webhookEmitter = webhookBundle.rail,
+        )
     val syncServices =
         createSyncServices(
             mediaServerRegistry = mediaServerRegistry,
@@ -877,8 +893,57 @@ internal fun createCoreServiceWiring(
         tautulliCompatService = tautulliCompatService,
         releaseCheckHttpClient = releaseCheckHttpClient,
         releaseCheckService = releaseCheckService,
+        databaseBackupService = databaseBackupService,
         syncServices = syncServices,
     )
+}
+
+internal fun createDatabaseBackupService(
+    appConfig: AppConfig,
+    appVersion: String,
+    databaseHandle: DatabaseHandle,
+    webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+): DatabaseBackupService {
+    val resolution = resolveBackupDir(appConfig)
+    val (snapshotPort, backupDir, unsupportedReason) =
+        when (resolution) {
+            is BackupDirResolution.Available ->
+                Triple(
+                    SqliteDatabaseBackupSnapshotPort(
+                        sqlitePath = resolution.sqlitePath,
+                        writeGate = databaseHandle.writeGate,
+                    ),
+                    resolution.directory,
+                    null,
+                )
+
+            is BackupDirResolution.Unsupported ->
+                Triple(
+                    UnsupportedDatabaseBackupSnapshotPort(
+                        dialect = databaseHandle.dialect,
+                        unsupportedReason = resolution.reason,
+                    ),
+                    null,
+                    resolution.reason,
+                )
+
+            is BackupDirResolution.Unavailable ->
+                Triple(
+                    UnsupportedDatabaseBackupSnapshotPort(
+                        dialect = databaseHandle.dialect,
+                        unsupportedReason = resolution.reason,
+                    ),
+                    null,
+                    resolution.reason,
+                )
+        }
+    return DatabaseBackupService(
+        snapshotPort = snapshotPort,
+        backupDir = backupDir,
+        unsupportedReason = unsupportedReason,
+        appVersion = appVersion,
+        webhookEmitter = webhookEmitter,
+    ).also { it.initializeOnStartup() }
 }
 
 private fun createReleaseCheckServices(
@@ -1621,6 +1686,7 @@ fun Application.miruModule(
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     releaseCheckService: ReleaseCheckService? = null,
     scheduledJobService: ScheduledJobService? = null,
+    databaseBackupService: DatabaseBackupService? = null,
 ) {
     val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
     val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
@@ -1737,6 +1803,7 @@ fun Application.miruModule(
                 webhookEmitter = webhookEmitter,
                 releaseCheckService = releaseCheckService,
                 scheduledJobService = scheduledJobService,
+                databaseBackupService = databaseBackupService,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1781,6 +1848,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     releaseCheckService: ReleaseCheckService? = null,
     scheduledJobService: ScheduledJobService? = null,
+    databaseBackupService: DatabaseBackupService? = null,
 ) {
     authRoutes(
         authService = authService,
@@ -1882,6 +1950,12 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             leadershipState = leadershipState,
         )
     }
+    if (databaseBackupService != null) {
+        backupRoutes(
+            backupService = databaseBackupService,
+            leadershipState = leadershipState,
+        )
+    }
 }
 
 private fun Application.installResponseCompression() {
@@ -1897,9 +1971,12 @@ private fun Application.installResponseCompression() {
         excludeContentType(
             ContentType.Text.EventStream,
             ContentType.Image.Any,
+            ContentType.Application.GZip,
         )
         condition {
-            request.path() != "/api/v1/streams/events" &&
+            val path = request.path()
+            path != "/api/v1/streams/events" &&
+                !(path.startsWith("/api/v1/admin/backups/") && path.endsWith("/download")) &&
                 !response.headers.contains(HttpHeaders.ContentEncoding)
         }
     }

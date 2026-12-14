@@ -64,6 +64,11 @@ export type ScheduledJobRunDto = Schemas['ScheduledJobRunDto'];
 export type ScheduledJobRunsResponse = Schemas['ScheduledJobRunsResponse'];
 export type UpdateScheduledJobRequest = Schemas['UpdateScheduledJobRequest'];
 
+export type CreateBackupRequest = Schemas['CreateBackupRequest'];
+export type BackupRecordDto = Schemas['BackupRecordDto'];
+export type BackupOverviewResponse = Schemas['BackupOverviewResponse'];
+export type BackupVerificationResponse = Schemas['BackupVerificationResponse'];
+
 export type UsersListResponse = Schemas['UsersListResponse'];
 export type LinkedUserProfileDto = Schemas['LinkedUserProfileDto'];
 export type UserSummaryDto = Schemas['UserSummaryDto'];

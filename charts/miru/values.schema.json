@@ -533,6 +533,12 @@
         "tmpDir": { "type": "string" }
       }
     },
+    "backup": {
+      "type": "object",
+      "properties": {
+        "dir": { "type": "string" }
+      }
+    },
     "analytics": {
       "type": "object",
       "properties": {

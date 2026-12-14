@@ -140,6 +140,14 @@ Miru caches proxied and locally compressed artwork thumbnails in a bounded in-me
 | `TAUTULLI_MAX_IMPORT_BYTES` | `1073741824` (1 GiB) | Maximum uncompressed `tautulli.db` size in bytes accepted by the chunked import endpoints, from `1048576` (1 MiB) to `4294967296` (4 GiB). |
 | `TAUTULLI_IMPORT_TMP_DIR` | *(auto)* | Staging directory for chunked Tautulli database uploads and decompression. When unset, SQLite deployments stage under `<sqliteParent>/.miru-import-tmp` (the persistent `/data` volume) if writable, and PostgreSQL or in-memory SQLite deployments fall back to `<java.io.tmpdir>/miru-import-tmp`. |
 
+## Database backups
+
+Built-in hot backups (`VACUUM INTO`, verified with `PRAGMA quick_check` and stored gzip-compressed) apply to file-backed SQLite deployments. See [Backups & Restore](backups.md) for offline restore steps and PostgreSQL guidance.
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `BACKUP_DIR` | `<sqlite-dir>/backups` (typically `/data/backups`) | Optional persistent directory where SQLite backup archives (`.db.gz`) and metadata sidecars (`.meta.json`) are stored. Refuses `tmpfs` mounts to prevent container memory exhaustion. Ignored on PostgreSQL and in-memory SQLite. |
+
 ## Prometheus metrics
 
 | Variable | Default | Description |

@@ -155,5 +155,7 @@ export const queryKeys = {
 
 	adminJobs: () => 'admin:jobs',
 
-	adminJobRuns: (jobId: string) => `admin:jobs:runs:${jobId}`
+	adminJobRuns: (jobId: string) => `admin:jobs:runs:${jobId}`,
+
+	adminBackups: () => 'admin:backups'
 } as const;

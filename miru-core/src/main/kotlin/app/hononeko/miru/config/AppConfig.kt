@@ -417,6 +417,10 @@ data class TautulliImportConfig(
     }
 }
 
+data class BackupConfig(
+    val dir: String? = null,
+)
+
 data class LeaderElectionConfig(
     val enabled: Boolean = false,
     val lockKey: Long = DEFAULT_LOCK_KEY,
@@ -449,6 +453,7 @@ data class AppConfig(
     val analytics: AnalyticsConfig = AnalyticsConfig(),
     val artworkCache: ArtworkCacheConfig = ArtworkCacheConfig(),
     val tautulliImport: TautulliImportConfig = TautulliImportConfig(),
+    val backup: BackupConfig = BackupConfig(),
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
     val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
 )
@@ -611,6 +616,122 @@ private fun canUseNonTmpfsCacheDir(
     }
 }
 
+private val backupDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.BackupDir")
+
+sealed interface BackupDirResolution {
+    data class Available(
+        val directory: Path,
+        val sqlitePath: Path,
+    ) : BackupDirResolution
+
+    data class Unsupported(
+        val dialect: String,
+        val reason: String,
+    ) : BackupDirResolution
+
+    data class Unavailable(
+        val dialect: String,
+        val reason: String,
+    ) : BackupDirResolution
+}
+
+/**
+ * Resolves and validates the local storage directory for SQLite hot backups.
+ *
+ * Returns [BackupDirResolution.Unsupported] on PostgreSQL and in-memory / URI SQLite databases.
+ * On file-backed SQLite, defaults to `<sqliteParent>/backups` (overridable via `BACKUP_DIR`),
+ * enforces the non-`tmpfs` safeguard (preventing container `shmem` cgroup OOM kills on
+ * `read_only: true` deployments), creates the directory with POSIX `0700`, and probes writability
+ * with POSIX `0600`.
+ */
+@Suppress("ReturnCount")
+fun resolveBackupDir(
+    config: AppConfig,
+    fileStoreTypeResolver: (Path) -> String? = ::defaultFileStoreType,
+): BackupDirResolution {
+    val sqliteDb =
+        config.database as? DatabaseConfig.Sqlite
+            ?: return BackupDirResolution.Unsupported(
+                dialect = "postgres",
+                reason =
+                    "Built-in backups are only available for file-backed SQLite databases. " +
+                        "For PostgreSQL, use pg_dump --format=custom, CloudNativePG Backup/ScheduledBackup, " +
+                        "or managed database snapshots.",
+            )
+
+    val trimmedSqlitePath = sqliteDb.path.trim()
+    if (DatabaseConfig.Sqlite.isInMemoryPath(trimmedSqlitePath) || trimmedSqlitePath.lowercase().startsWith("file:")) {
+        return BackupDirResolution.Unsupported(
+            dialect = "sqlite",
+            reason = "Built-in backups require a file-backed SQLite database path (in-memory and URI databases are not supported).",
+        )
+    }
+
+    val sqlitePath = Path.of(trimmedSqlitePath).toAbsolutePath().normalize()
+    val explicit = config.backup.dir?.trim()?.takeIf { it.isNotEmpty() }
+    val candidate =
+        if (explicit != null) {
+            Path.of(explicit).toAbsolutePath().normalize()
+        } else {
+            val parent =
+                sqlitePath.parent
+                    ?: return BackupDirResolution.Unavailable(
+                        dialect = "sqlite",
+                        reason = "Unable to resolve parent directory for SQLite database path.",
+                    )
+            parent.resolve("backups")
+        }
+
+    if (isTmpfsMount(candidate, fileStoreTypeResolver)) {
+        val reason =
+            "Backup directory '$candidate' is mounted on tmpfs (RAM-backed shmem). " +
+                "Configure BACKUP_DIR on persistent disk storage to avoid container OOM kills and backup loss."
+        backupDirLogger.warn(reason)
+        return BackupDirResolution.Unavailable(dialect = "sqlite", reason = reason)
+    }
+
+    return Either
+        .catch {
+            try {
+                Files.createDirectories(candidate, OWNER_ONLY_DIR_ATTR)
+            } catch (_: UnsupportedOperationException) {
+                Files.createDirectories(candidate)
+            }
+            if (!Files.isDirectory(candidate) || !Files.isWritable(candidate)) {
+                return BackupDirResolution.Unavailable(
+                    dialect = "sqlite",
+                    reason = "Backup directory '$candidate' is not writable.",
+                )
+            }
+            if (isTmpfsMount(candidate, fileStoreTypeResolver)) {
+                return BackupDirResolution.Unavailable(
+                    dialect = "sqlite",
+                    reason =
+                        "Backup directory '$candidate' is mounted on tmpfs (RAM-backed shmem). " +
+                            "Configure BACKUP_DIR on persistent disk storage.",
+                )
+            }
+            val probe =
+                try {
+                    Files.createTempFile(candidate, ".write-probe-", ".tmp", OWNER_ONLY_FILE_ATTR)
+                } catch (_: UnsupportedOperationException) {
+                    Files.createTempFile(candidate, ".write-probe-", ".tmp")
+                }
+            Files.deleteIfExists(probe)
+            BackupDirResolution.Available(directory = candidate, sqlitePath = sqlitePath)
+        }.fold(
+            ifLeft = { ex ->
+                val detail = ex.message ?: ex::class.simpleName ?: "unexpected error"
+                backupDirLogger.warn("Backup directory '{}' is unavailable: {}", candidate, detail)
+                BackupDirResolution.Unavailable(
+                    dialect = "sqlite",
+                    reason = "Backup directory '$candidate' is not writable: $detail",
+                )
+            },
+            ifRight = { it },
+        )
+}
+
 data class DatabaseAndSessionConfig(
     val database: DatabaseConfig,
     val session: SessionConfig,
@@ -644,6 +765,7 @@ object AppConfigLoader {
             val analytics = parseAnalyticsConfig(get, errors)
             val artworkCache = parseArtworkCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
+            val backup = parseBackupConfig(get, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
             val updateCheck = parseUpdateCheckConfig(get, errors)
 
@@ -668,6 +790,7 @@ object AppConfigLoader {
                 analytics = analytics,
                 artworkCache = artworkCache,
                 tautulliImport = tautulliImport,
+                backup = backup,
                 leaderElection = leaderElection,
                 updateCheck = updateCheck,
             )
@@ -1398,6 +1521,18 @@ object AppConfigLoader {
             .map { it.trim() }
             .filter { it.isNotEmpty() }
             .toSet()
+
+    private fun parseBackupConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): BackupConfig {
+        val rawDir = get("BACKUP_DIR", "miru.backup.dir", null)
+        if (rawDir != null && containsControlChars(rawDir)) {
+            errors["BACKUP_DIR"] = "must not contain control characters"
+            return BackupConfig(dir = null)
+        }
+        return BackupConfig(dir = rawDir?.trim()?.takeIf { it.isNotEmpty() })
+    }
 
     private fun parseGuardrailsConfig(
         get: (String, String, String?) -> String?,

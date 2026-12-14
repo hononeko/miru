@@ -345,6 +345,11 @@ tautulliImport:
   # -- Optional staging directory for chunked uploads (defaults to /data/.miru-import-tmp on SQLite, or /tmp/miru-import-tmp on PostgreSQL).
   tmpDir: ""
 
+# -- Built-in SQLite database backup settings (ignored on PostgreSQL).
+backup:
+  # -- Optional override directory for SQLite backup archives (defaults to <sqlite-dir>/backups, typically /data/backups).
+  dir: ""
+
 # -- Analytics read concurrency bulkhead (bounds concurrent uncached stats/wrapped/highlights/storage-roi scans).
 analytics:
   # -- Maximum concurrent uncached analytics computations (1..64).

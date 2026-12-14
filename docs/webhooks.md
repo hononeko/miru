@@ -138,6 +138,8 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `auth.rate_limited` | Login or setup requests hit Miru's auth rate limiter. | `endpoint`, `limitType`, `clientIp`, `username`, `retryAfterSeconds` |
 | `import.completed` | An async Tautulli or Tracearr import job finishes. | `source`, `jobId`, `dryRun`, `usersUpserted`, `historyImported`, `historySkippedDuplicate`, `malformedRows`, `durationMs` |
 | `import.failed` | An async Tautulli or Tracearr import job fails. | `source`, `jobId`, `dryRun`, `reason`, `durationMs` |
+| `backup.completed` | A manual or scheduled SQLite database backup finishes and passes integrity verification. | `backupId`, `filename`, `trigger`, `compressedSizeBytes`, `uncompressedSizeBytes`, `sha256`, `schemaVersion`, `durationMs`, `verified`, `prunedCount` |
+| `backup.failed` | A manual or scheduled SQLite database backup fails. | `trigger`, `error`, `durationMs` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
 ### Fields of `details`
@@ -224,6 +226,16 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `historyImported` | integer | Number of new playback history rows imported. |
 | `historySkippedDuplicate` | integer | Number of duplicate history rows skipped. |
 | `malformedRows` | integer | Number of malformed source rows skipped. |
+| `backupId` | string | Unique identifier of the created backup archive (without `.db.gz`). |
+| `filename` | string | Filename of the compressed backup archive (e.g. `miru-backup-...db.gz`). |
+| `trigger` | string | How the backup was triggered (`manual` or `scheduled`). |
+| `compressedSizeBytes` | integer | Size of the gzip-compressed backup archive in bytes. |
+| `uncompressedSizeBytes` | integer | Size of the verified SQLite database snapshot before compression, in bytes. |
+| `sha256` | string | Hex-encoded SHA-256 checksum of the compressed backup archive. |
+| `schemaVersion` | string | Latest applied Flyway schema version inside the backup, if known. |
+| `verified` | boolean | Whether `PRAGMA quick_check` succeeded on the snapshot before compression. |
+| `prunedCount` | integer | Number of older scheduled backups deleted by retention pruning during the run. |
+| `error` | string | Sanitized error message explaining why the backup failed. |
 | `message` | string | Text of the test. |
 
 ## Payload

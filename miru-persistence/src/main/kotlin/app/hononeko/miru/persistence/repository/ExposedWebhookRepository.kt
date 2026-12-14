@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.table.WebhookDeliveriesTable
 import app.hononeko.miru.persistence.table.WebhookTargetServersTable
 import app.hononeko.miru.persistence.table.WebhookTargetsTable
 import arrow.core.Either
+import arrow.core.raise.either
 import org.jetbrains.exposed.v1.core.Op
 import org.jetbrains.exposed.v1.core.ResultRow
 import org.jetbrains.exposed.v1.core.SortOrder
@@ -155,36 +156,13 @@ class ExposedWebhookDeliveryRepository(
 
     override suspend fun insert(record: WebhookDeliveryRecord): Either<MiruError.PersistenceError, WebhookDeliveryRecord> =
         database.exposedQuery("webhook_delivery_insert") {
-            WebhookDeliveriesTable.insert {
-                it[id] = record.id
-                it[targetId] = record.targetId
-                it[targetName] = record.targetName
-                it[eventId] = record.eventId
-                it[eventType] = record.eventType
-                it[status] = record.status.name
-                it[attemptCount] = record.attemptCount
-                it[httpStatus] = record.httpStatus
-                it[durationMs] = record.durationMs
-                it[errorMessage] = record.errorMessage
-                it[createdAtMs] = record.createdAtMs
-                it[completedAtMs] = record.completedAtMs
-            }
+            insertDeliveryRow(record)
             record
         }
 
     override suspend fun update(record: WebhookDeliveryRecord): Either<MiruError.PersistenceError, Boolean> =
         database.exposedQuery("webhook_delivery_update") {
-            val updated =
-                WebhookDeliveriesTable.update({ WebhookDeliveriesTable.id eq record.id }) {
-                    it[targetName] = record.targetName
-                    it[status] = record.status.name
-                    it[attemptCount] = record.attemptCount
-                    it[httpStatus] = record.httpStatus
-                    it[durationMs] = record.durationMs
-                    it[errorMessage] = record.errorMessage
-                    it[completedAtMs] = record.completedAtMs
-                }
-            updated > 0
+            updateDeliveryRow(record)
         }
 
     override suspend fun query(filter: WebhookDeliveryFilter): Either<MiruError.PersistenceError, WebhookDeliveryPage> {
@@ -233,28 +211,85 @@ class ExposedWebhookDeliveryRepository(
     }
 
     override suspend fun pruneOldest(maxRows: Int): Either<MiruError.PersistenceError, Int> =
-        database.exposedQuery("webhook_delivery_prune") {
+        either {
             val cap = maxRows.coerceAtLeast(0)
-            val total = WebhookDeliveriesTable.selectAll().count()
-            if (total <= cap) {
-                return@exposedQuery 0
+            val observedTotal =
+                readDatabase
+                    .exposedReadQuery("webhook_delivery_prune_check") {
+                        WebhookDeliveriesTable.selectAll().count()
+                    }.bind()
+            if (observedTotal <= cap) {
+                return@either 0
             }
-            val excess = (total - cap).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
-            val idsToDelete =
-                WebhookDeliveriesTable
-                    .select(WebhookDeliveriesTable.id)
-                    .orderBy(
-                        WebhookDeliveriesTable.createdAtMs to SortOrder.ASC,
-                        WebhookDeliveriesTable.id to SortOrder.ASC,
-                    ).limit(excess)
-                    .map { it[WebhookDeliveriesTable.id] }
-
-            var deleted = 0
-            for (batch in idsToDelete.chunked(PRUNE_BATCH_SIZE)) {
-                deleted += WebhookDeliveriesTable.deleteWhere { WebhookDeliveriesTable.id inList batch }
-            }
-            deleted
+            database
+                .exposedQuery("webhook_delivery_prune") {
+                    pruneOldestInCurrentTransaction(cap)
+                }.bind()
         }
+
+    override suspend fun recordFinalDelivery(
+        record: WebhookDeliveryRecord,
+        alreadyInserted: Boolean,
+        maxRetainedRows: Int,
+    ): Either<MiruError.PersistenceError, Int> =
+        database.exposedQuery("webhook_delivery_record_final") {
+            if (alreadyInserted) {
+                updateDeliveryRow(record)
+            } else {
+                insertDeliveryRow(record)
+            }
+            pruneOldestInCurrentTransaction(maxRetainedRows.coerceAtLeast(0))
+        }
+
+    private fun insertDeliveryRow(record: WebhookDeliveryRecord) {
+        WebhookDeliveriesTable.insert {
+            it[id] = record.id
+            it[targetId] = record.targetId
+            it[targetName] = record.targetName
+            it[eventId] = record.eventId
+            it[eventType] = record.eventType
+            it[status] = record.status.name
+            it[attemptCount] = record.attemptCount
+            it[httpStatus] = record.httpStatus
+            it[durationMs] = record.durationMs
+            it[errorMessage] = record.errorMessage
+            it[createdAtMs] = record.createdAtMs
+            it[completedAtMs] = record.completedAtMs
+        }
+    }
+
+    private fun updateDeliveryRow(record: WebhookDeliveryRecord): Boolean =
+        WebhookDeliveriesTable.update({ WebhookDeliveriesTable.id eq record.id }) {
+            it[targetName] = record.targetName
+            it[status] = record.status.name
+            it[attemptCount] = record.attemptCount
+            it[httpStatus] = record.httpStatus
+            it[durationMs] = record.durationMs
+            it[errorMessage] = record.errorMessage
+            it[completedAtMs] = record.completedAtMs
+        } > 0
+
+    private fun pruneOldestInCurrentTransaction(cap: Int): Int {
+        val total = WebhookDeliveriesTable.selectAll().count()
+        if (total <= cap) {
+            return 0
+        }
+        val excess = (total - cap).coerceAtMost(Int.MAX_VALUE.toLong()).toInt()
+        val idsToDelete =
+            WebhookDeliveriesTable
+                .select(WebhookDeliveriesTable.id)
+                .orderBy(
+                    WebhookDeliveriesTable.createdAtMs to SortOrder.ASC,
+                    WebhookDeliveriesTable.id to SortOrder.ASC,
+                ).limit(excess)
+                .map { it[WebhookDeliveriesTable.id] }
+
+        var deleted = 0
+        for (batch in idsToDelete.chunked(PRUNE_BATCH_SIZE)) {
+            deleted += WebhookDeliveriesTable.deleteWhere { WebhookDeliveriesTable.id inList batch }
+        }
+        return deleted
+    }
 }
 
 private fun encodeSubscribedEvents(events: List<WebhookEventType>): String =

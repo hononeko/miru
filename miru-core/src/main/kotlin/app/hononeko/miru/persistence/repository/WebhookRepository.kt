@@ -6,6 +6,7 @@ import app.hononeko.miru.persistence.model.WebhookDeliveryPage
 import app.hononeko.miru.persistence.model.WebhookDeliveryRecord
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import arrow.core.Either
+import arrow.core.raise.either
 
 interface WebhookTargetRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<WebhookTargetRecord>>
@@ -31,4 +32,22 @@ interface WebhookDeliveryRepository {
     ): Either<MiruError.PersistenceError, WebhookDeliveryPage>
 
     suspend fun pruneOldest(maxRows: Int): Either<MiruError.PersistenceError, Int>
+
+    /**
+     * Persists a terminal webhook delivery row (updating when [alreadyInserted] is true, otherwise
+     * inserting) and prunes rows beyond [maxRetainedRows] in a single write transaction when supported.
+     */
+    suspend fun recordFinalDelivery(
+        record: WebhookDeliveryRecord,
+        alreadyInserted: Boolean,
+        maxRetainedRows: Int,
+    ): Either<MiruError.PersistenceError, Int> =
+        either {
+            if (alreadyInserted) {
+                update(record).bind()
+            } else {
+                insert(record).bind()
+            }
+            pruneOldest(maxRetainedRows).bind()
+        }
 }

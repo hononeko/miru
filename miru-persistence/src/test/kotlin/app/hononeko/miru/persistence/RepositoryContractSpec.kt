@@ -289,6 +289,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         guardrailAndAuditTests { ctx }
         guardrailAuditIdempotencyTests { ctx }
         webhookTests { ctx }
+        webhookFinalDeliveryTests { ctx }
         webhookServerScopeTests { ctx }
     }
 
@@ -7059,6 +7060,62 @@ private fun FunSpecRootScope.webhookTests(ctxProvider: () -> ContractContext) {
             val afterCascade = ctx.webhookDeliveries.query().shouldBeRight()
             afterCascade.totalCount shouldBe 1L
             afterCascade.items shouldContainExactly listOf(d3)
+        }
+    }
+}
+
+private fun FunSpecRootScope.webhookFinalDeliveryTests(ctxProvider: () -> ContractContext) {
+    context("WebhookDeliveryRepository atomic recordFinalDelivery and no-op prune") {
+        test("combines final delivery insert/update with retention pruning and skips no-op prune") {
+            val ctx = ctxProvider()
+            ctx.webhookTargets
+                .insert(sampleWebhookTarget("wh-final", "Final Hook", enabled = true, createdAtMs = 1_000L))
+                .shouldBeRight()
+
+            ctx.webhookDeliveries.pruneOldest(2).shouldBeRight() shouldBe 0
+
+            fun makeDelivery(
+                id: String,
+                createdAtMs: Long,
+                status: WebhookDeliveryStatus = WebhookDeliveryStatus.DELIVERED,
+                attemptCount: Int = 1,
+                httpStatus: Int = 200,
+            ) = WebhookDeliveryRecord(
+                id = id,
+                targetId = "wh-final",
+                targetName = "Final Hook",
+                eventId = "evt-$id",
+                eventType = "library.item_added",
+                status = status,
+                attemptCount = attemptCount,
+                httpStatus = httpStatus,
+                durationMs = 25,
+                errorMessage = null,
+                createdAtMs = createdAtMs,
+                completedAtMs = createdAtMs + 25L,
+            )
+
+            val d1 = makeDelivery("final-1", 10_000L)
+            val d2 = makeDelivery("final-2", 20_000L)
+            val d3 = makeDelivery("final-3", 30_000L, status = WebhookDeliveryStatus.RETRYING)
+            ctx.webhookDeliveries.recordFinalDelivery(d1, alreadyInserted = false, maxRetainedRows = 2).shouldBeRight() shouldBe 0
+            ctx.webhookDeliveries.recordFinalDelivery(d2, alreadyInserted = false, maxRetainedRows = 2).shouldBeRight() shouldBe 0
+            ctx.webhookDeliveries.pruneOldest(2).shouldBeRight() shouldBe 0
+
+            // Third insert atomically prunes oldest row (d1)
+            ctx.webhookDeliveries.recordFinalDelivery(d3, alreadyInserted = false, maxRetainedRows = 2).shouldBeRight() shouldBe 1
+            val afterInsertPrune = ctx.webhookDeliveries.query().shouldBeRight()
+            afterInsertPrune.totalCount shouldBe 2L
+            afterInsertPrune.items shouldContainExactly listOf(d3, d2)
+
+            // Updating an existing retrying row keeps row count at cap
+            val d3Delivered = d3.copy(status = WebhookDeliveryStatus.DELIVERED, attemptCount = 2, httpStatus = 204)
+            ctx.webhookDeliveries
+                .recordFinalDelivery(d3Delivered, alreadyInserted = true, maxRetainedRows = 2)
+                .shouldBeRight() shouldBe 0
+            val afterUpdate = ctx.webhookDeliveries.query().shouldBeRight()
+            afterUpdate.totalCount shouldBe 2L
+            afterUpdate.items shouldContainExactly listOf(d3Delivered, d2)
         }
     }
 }

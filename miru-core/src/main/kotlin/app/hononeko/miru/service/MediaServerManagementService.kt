@@ -81,7 +81,7 @@ class MediaServerManagementService(
 
             val closedSessions = mediaServerRegistry.disconnectServer(record.id).bind()
 
-            mediaServerRepository.clearCredentials(record.id, clock()).bind()
+            mediaServerRepository.clearCredentials(record.id, clock()).map {}.bind()
             mediaServerRegistry.notifyServerStatusChanged()
             onServerDisconnected(record.id)
 

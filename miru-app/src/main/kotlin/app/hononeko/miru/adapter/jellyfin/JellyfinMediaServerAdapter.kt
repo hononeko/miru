@@ -575,7 +575,7 @@ class JellyfinMediaServerAdapter(
                 notFoundResource = "Stream session",
                 notFoundId = trimmedSessionId,
                 method = HttpMethod.Post,
-            ).bind()
+            ).map {}.bind()
         }
 
     override fun events(): Flow<MediaServerEvent> = eventSource

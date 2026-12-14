@@ -685,7 +685,7 @@ class WebhookDispatcherTest :
                             acceptedSocket.set(client)
                             accepted.complete(Unit)
                             // Hold socket open without replying so client blocks in read().
-                            runCatching { client.getInputStream().read() }
+                            runCatching { client.getInputStream().read() }.fold(onSuccess = {}, onFailure = {})
                         }
                     }.apply { start() }
 

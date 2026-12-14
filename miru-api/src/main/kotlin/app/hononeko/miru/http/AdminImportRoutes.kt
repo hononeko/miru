@@ -131,7 +131,7 @@ fun Route.adminImportRoutes(
                     call.respondEither(result)
                 } finally {
                     tempFile?.let { path ->
-                        runCatching { Files.deleteIfExists(path) }
+                        runCatching { Files.deleteIfExists(path) }.fold(onSuccess = {}, onFailure = {})
                     }
                 }
             }

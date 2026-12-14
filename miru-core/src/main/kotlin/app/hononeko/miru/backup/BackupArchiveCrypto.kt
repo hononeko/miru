@@ -145,7 +145,7 @@ object BackupArchiveCrypto {
                                     }
                             }
                         }
-                        Either.catch { Files.setPosixFilePermissions(outputPath, OWNER_ONLY_PERMS) }
+                        Either.catch { Files.setPosixFilePermissions(outputPath, OWNER_ONLY_PERMS) }.fold(ifLeft = {}, ifRight = {})
                         EncryptedFileStats(
                             encryptedSizeBytes = Files.size(outputPath),
                             encryptedSha256 = sha256.digest().toHex(),
@@ -241,12 +241,12 @@ object BackupArchiveCrypto {
                                             out.flush()
                                         }
                                     }
-                                Either.catch { Files.setPosixFilePermissions(outputPath, OWNER_ONLY_PERMS) }
+                                Either.catch { Files.setPosixFilePermissions(outputPath, OWNER_ONLY_PERMS) }.fold(ifLeft = {}, ifRight = {})
                                 totalWritten
                             }
                         }
                     }.mapLeft { ex ->
-                        Either.catch { Files.deleteIfExists(outputPath) }
+                        Either.catch { Files.deleteIfExists(outputPath) }.fold(ifLeft = {}, ifRight = {})
                         when (ex) {
                             is GeneralSecurityException ->
                                 MiruError.ValidationError(

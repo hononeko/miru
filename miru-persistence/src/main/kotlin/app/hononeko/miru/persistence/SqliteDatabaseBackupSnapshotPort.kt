@@ -182,9 +182,10 @@ class SqliteDatabaseBackupSnapshotPort(
             }.getOrNull()
 
     private fun applyOwnerOnlyPermissions(path: Path) {
-        Either.catch {
-            Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
-        }
+        Either
+            .catch {
+                Files.setPosixFilePermissions(path, OWNER_ONLY_FILE_PERMS)
+            }.fold(ifLeft = {}, ifRight = {})
     }
 
     private fun isBusyOrLockedError(cause: Throwable?): Boolean {

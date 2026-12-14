@@ -1123,14 +1123,16 @@ private fun seasonMappingFor(
     }
 }
 
-private fun quarterOfDate(date: LocalDate): Pair<SeasonQuarter, Int> =
-    when (date.month) {
+private fun quarterOfDate(date: LocalDate): Pair<SeasonQuarter, Int> {
+    val month: Month = date.month
+    return when (month) {
         Month.DECEMBER -> SeasonQuarter.DJF to (date.year + 1)
         Month.JANUARY, Month.FEBRUARY -> SeasonQuarter.DJF to date.year
         Month.MARCH, Month.APRIL, Month.MAY -> SeasonQuarter.MAM to date.year
         Month.JUNE, Month.JULY, Month.AUGUST -> SeasonQuarter.JJA to date.year
         Month.SEPTEMBER, Month.OCTOBER, Month.NOVEMBER -> SeasonQuarter.SON to date.year
     }
+}
 
 private fun detectAstronomicalSeason(
     ctx: TimelyHighlightsContext,

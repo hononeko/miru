@@ -1,0 +1,884 @@
+package app.hononeko.miru.backup
+
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.artwork.SystemDnsResolver
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.webhook.WebhookUrlSafety
+import arrow.core.Either
+import arrow.core.raise.either
+import arrow.core.raise.ensure
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.NonCancellable
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
+import kotlinx.coroutines.withContext
+import org.slf4j.LoggerFactory
+import org.w3c.dom.Document
+import org.w3c.dom.Element
+import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
+import java.io.InputStream
+import java.net.URI
+import java.net.UnknownHostException
+import java.net.http.HttpClient
+import java.net.http.HttpRequest
+import java.net.http.HttpResponse
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.nio.file.Path
+import java.nio.file.StandardOpenOption
+import java.time.Duration
+import java.time.Instant
+import javax.net.ssl.SSLException
+import javax.xml.XMLConstants
+import javax.xml.parsers.DocumentBuilderFactory
+
+private const val DEFAULT_CONNECT_TIMEOUT_SECONDS = 15L
+private const val DEFAULT_METADATA_TIMEOUT_SECONDS = 30L
+private const val DEFAULT_TRANSFER_TIMEOUT_MINUTES = 10L
+private const val DEFAULT_MULTIPART_THRESHOLD_BYTES = 64L * 1024L * 1024L
+private const val DEFAULT_MULTIPART_PART_SIZE_BYTES = 16 * 1024 * 1024
+private const val MAX_LIST_PAGES = 50
+private const val MAX_ERROR_BODY_BYTES = 8 * 1024
+private const val HTTP_OK = 200
+private const val HTTP_NO_CONTENT = 204
+private const val HTTP_MULTIPLE_CHOICES = 300
+private const val HTTP_BAD_REQUEST = 400
+private const val HTTP_FORBIDDEN = 403
+private const val HTTP_NOT_FOUND = 404
+private const val HTTP_DEFAULT_PORT = 80
+private const val HTTPS_DEFAULT_PORT = 443
+private const val NANOS_PER_MILLI = 1_000_000L
+private const val SHA256_HEX_LENGTH = 64
+
+private val MIRU_S3_ARCHIVE_FILENAME_REGEX =
+    Regex("""^miru-backup-[a-zA-Z0-9._-]+\.db\.gz(?:\.enc)?$""")
+
+/**
+ * Zero-dependency S3-compatible client built on JDK's [HttpClient] + [S3SigV4Signer].
+ *
+ * Enforces [HttpClient.Redirect.NEVER], disables proxies, validates endpoints via
+ * [S3EndpointUrlSafety], uses XXE-hardened XML parsing, streams downloads, and switches to
+ * S3 Multipart Upload (with automatic `AbortMultipartUpload` on failure) for large archives.
+ */
+@Suppress("TooManyFunctions", "LongParameterList")
+class JdkHttpS3BackupClient(
+    private val dnsResolver: DnsResolver = SystemDnsResolver,
+    private val allowLoopbackForTests: Boolean = false,
+    private val multipartThresholdBytes: Long = DEFAULT_MULTIPART_THRESHOLD_BYTES,
+    private val multipartPartSizeBytes: Int = DEFAULT_MULTIPART_PART_SIZE_BYTES,
+    private val clock: () -> Instant = Instant::now,
+    private val nanoClock: () -> Long = System::nanoTime,
+    private val metadataTimeout: Duration = Duration.ofSeconds(DEFAULT_METADATA_TIMEOUT_SECONDS),
+    private val transferTimeout: Duration = Duration.ofMinutes(DEFAULT_TRANSFER_TIMEOUT_MINUTES),
+) : S3BackupClient {
+    private val logger = LoggerFactory.getLogger(JdkHttpS3BackupClient::class.java)
+
+    private val httpClient: HttpClient =
+        HttpClient
+            .newBuilder()
+            .followRedirects(HttpClient.Redirect.NEVER)
+            .proxy(HttpClient.Builder.NO_PROXY)
+            .connectTimeout(Duration.ofSeconds(DEFAULT_CONNECT_TIMEOUT_SECONDS))
+            .build()
+
+    @Suppress("ReturnCount")
+    override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
+        either {
+            val startNanos = nanoClock()
+            val safetyErr = validateEndpointBeforeRequest(target).leftOrNull()
+            if (safetyErr != null) {
+                return@either S3ConnectionTestResult(
+                    ok = false,
+                    latencyMs = elapsedMs(startNanos),
+                    message = safetyErr.message,
+                    hint = "Verify the S3 endpoint URL and ensure it does not point to a blocked loopback or metadata address.",
+                )
+            }
+
+            val headResp =
+                sendBytesRequest(
+                    target = target,
+                    method = "HEAD",
+                    objectKey = null,
+                    queryParams = emptyList(),
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).fold(
+                    ifLeft = { err -> return@either failureTestResult(startNanos, err, target) },
+                    ifRight = { it },
+                )
+            if (headResp.statusCode !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                return@either httpStatusTestResult(startNanos, headResp, target, operation = "HeadBucket")
+            }
+
+            val listParams =
+                buildList {
+                    add("list-type" to "2")
+                    add("max-keys" to "1")
+                    if (target.prefix.isNotEmpty()) {
+                        add("prefix" to target.prefix)
+                    }
+                }
+            val listResp =
+                sendBytesRequest(
+                    target = target,
+                    method = "GET",
+                    objectKey = null,
+                    queryParams = listParams,
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).fold(
+                    ifLeft = { err -> return@either failureTestResult(startNanos, err, target) },
+                    ifRight = { it },
+                )
+            if (listResp.statusCode !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                return@either httpStatusTestResult(startNanos, listResp, target, operation = "ListObjectsV2")
+            }
+
+            S3ConnectionTestResult(
+                ok = true,
+                latencyMs = elapsedMs(startNanos),
+                message = "Connected to bucket '${target.bucket}' (${target.region})",
+                hint = null,
+            )
+        }
+
+    override suspend fun uploadFile(
+        target: S3TargetSettings,
+        key: String,
+        filePath: Path,
+        contentType: String,
+        sha256Hex: String,
+    ): Either<MiruError, Unit> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val fileSize =
+                Either
+                    .catch { Files.size(filePath) }
+                    .mapLeft { ex -> MiruError.InternalError("Failed to stat backup file before S3 upload: ${ex.message}", cause = ex) }
+                    .bind()
+            if (fileSize > multipartThresholdBytes) {
+                uploadFileMultipart(target, key, filePath, contentType).bind()
+            } else {
+                uploadFileSinglePart(target, key, filePath, contentType, sha256Hex).bind()
+            }
+        }
+
+    override suspend fun uploadBytes(
+        target: S3TargetSettings,
+        key: String,
+        bytes: ByteArray,
+        contentType: String,
+    ): Either<MiruError, Unit> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val resp =
+                sendBytesRequest(
+                    target = target,
+                    method = "PUT",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    body = bytes,
+                    contentType = contentType,
+                    timeout = metadataTimeout,
+                ).bind()
+            ensureSuccessStatus(resp, "PutObject", key).bind()
+        }
+
+    override suspend fun downloadBytes(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, ByteArray?> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val resp =
+                sendBytesRequest(
+                    target = target,
+                    method = "GET",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).bind()
+            if (resp.statusCode == HTTP_NOT_FOUND) {
+                return@either null
+            }
+            ensureSuccessStatus(resp, "GetObject", key).bind()
+            resp.body
+        }
+
+    override suspend fun listBackups(target: S3TargetSettings): Either<MiruError, List<S3BackupObject>> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val results = mutableListOf<S3BackupObject>()
+            var continuationToken: String? = null
+            var pages = 0
+
+            while (pages < MAX_LIST_PAGES) {
+                currentCoroutineContext().ensureActive()
+                val params =
+                    buildList {
+                        add("list-type" to "2")
+                        if (target.prefix.isNotEmpty()) {
+                            add("prefix" to target.prefix)
+                        }
+                        if (!continuationToken.isNullOrEmpty()) {
+                            add("continuation-token" to continuationToken)
+                        }
+                    }
+                val resp =
+                    sendBytesRequest(
+                        target = target,
+                        method = "GET",
+                        objectKey = null,
+                        queryParams = params,
+                        body = null,
+                        contentType = null,
+                        timeout = metadataTimeout,
+                    ).bind()
+                ensureSuccessStatus(resp, "ListObjectsV2", target.prefix).bind()
+
+                val page = parseListObjectsResponse(resp.body, target.prefix).bind()
+                results += page.objects
+                if (!page.isTruncated || page.nextContinuationToken.isNullOrEmpty()) {
+                    break
+                }
+                continuationToken = page.nextContinuationToken
+                pages++
+            }
+            results.sortedWith(compareByDescending<S3BackupObject> { it.lastModifiedMs }.thenByDescending { it.key })
+        }
+
+    override suspend fun openDownloadStream(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3DownloadStream> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val req =
+                buildSignedRequest(
+                    target = target,
+                    method = "GET",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    payloadSha256 = S3SigV4Signer.EMPTY_PAYLOAD_SHA256,
+                    bodyPublisher = HttpRequest.BodyPublishers.noBody(),
+                    contentType = null,
+                    timeout = transferTimeout,
+                ).bind()
+
+            val response =
+                withContext(Dispatchers.IO) {
+                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofInputStream()) }
+                }.mapLeft { ex -> mapTransportError("GetObject", ex) }.bind()
+
+            val status = response.statusCode()
+            if (status == HTTP_NOT_FOUND) {
+                Either.catch { response.body().close() }
+                raise(MiruError.NotFound(resource = "S3Backup", id = key))
+            }
+            if (status !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                val errBody = readBoundedErrorBody(response.body())
+                raise(mapS3HttpError("GetObject", key, status, errBody))
+            }
+            val sizeBytes = response.headers().firstValueAsLong("content-length").takeIf { it.isPresent }?.asLong
+            val contentType =
+                response
+                    .headers()
+                    .firstValue("content-type")
+                    .orElse(if (key.endsWith(".enc")) "application/octet-stream" else "application/gzip")
+            val etag = response.headers().firstValue("etag").orElse(null)?.trim('"')
+            S3DownloadStream(
+                sizeBytes = sizeBytes,
+                contentType = contentType,
+                etag = etag,
+                stream = response.body(),
+            )
+        }
+
+    override suspend fun deleteBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, Unit> =
+        either {
+            validateEndpointBeforeRequest(target).bind()
+            val resp =
+                sendBytesRequest(
+                    target = target,
+                    method = "DELETE",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).bind()
+            if (resp.statusCode != HTTP_NOT_FOUND && resp.statusCode != HTTP_NO_CONTENT) {
+                ensureSuccessStatus(resp, "DeleteObject", key).bind()
+            }
+
+            // Best-effort cleanup of paired .meta.json sidecar object
+            val sidecarKey = sidecarKeyForArchiveKey(key)
+            if (sidecarKey != null) {
+                sendBytesRequest(
+                    target = target,
+                    method = "DELETE",
+                    objectKey = sidecarKey,
+                    queryParams = emptyList(),
+                    body = null,
+                    contentType = null,
+                    timeout = metadataTimeout,
+                ).onLeft { err ->
+                    logger.debug("Best-effort S3 sidecar delete failed for '{}': {}", sidecarKey, err.message)
+                }
+            }
+        }
+
+    private suspend fun uploadFileSinglePart(
+        target: S3TargetSettings,
+        key: String,
+        filePath: Path,
+        contentType: String,
+        sha256Hex: String,
+    ): Either<MiruError, Unit> =
+        either {
+            val payloadHash = sha256Hex.takeIf { it.length == SHA256_HEX_LENGTH } ?: S3SigV4Signer.UNSIGNED_PAYLOAD
+            val req =
+                buildSignedRequest(
+                    target = target,
+                    method = "PUT",
+                    objectKey = key,
+                    queryParams = emptyList(),
+                    payloadSha256 = payloadHash,
+                    bodyPublisher = HttpRequest.BodyPublishers.ofFile(filePath),
+                    contentType = contentType,
+                    timeout = transferTimeout,
+                ).bind()
+
+            val response =
+                withContext(Dispatchers.IO) {
+                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray()) }
+                }.mapLeft { ex -> mapTransportError("PutObject", ex) }.bind()
+
+            ensureSuccessStatus(
+                RawHttpResponse(response.statusCode(), response.body(), response.headers().map()),
+                "PutObject",
+                key,
+            ).bind()
+        }
+
+    @Suppress("LongMethod")
+    private suspend fun uploadFileMultipart(
+        target: S3TargetSettings,
+        key: String,
+        filePath: Path,
+        contentType: String,
+    ): Either<MiruError, Unit> =
+        either {
+            val initResp =
+                sendBytesRequest(
+                    target = target,
+                    method = "POST",
+                    objectKey = key,
+                    queryParams = listOf("uploads" to ""),
+                    body = ByteArray(0),
+                    contentType = contentType,
+                    timeout = metadataTimeout,
+                ).bind()
+            ensureSuccessStatus(initResp, "CreateMultipartUpload", key).bind()
+            val uploadId = parseUploadId(initResp.body).bind()
+
+            var completed = false
+            try {
+                val uploadedParts = mutableListOf<Pair<Int, String>>()
+                val partBuffer = ByteArray(multipartPartSizeBytes)
+
+                withContext(Dispatchers.IO) {
+                    Files.newInputStream(filePath, StandardOpenOption.READ).use { rawIn ->
+                        BufferedInputStream(rawIn).use { input ->
+                            var partNumber = 1
+                            while (true) {
+                                currentCoroutineContext().ensureActive()
+                                val readLen = readFullyUpTo(input, partBuffer)
+                                if (readLen <= 0) break
+                                val partBytes =
+                                    if (readLen == partBuffer.size) partBuffer else partBuffer.copyOf(readLen)
+                                val partResp =
+                                    sendBytesRequest(
+                                        target = target,
+                                        method = "PUT",
+                                        objectKey = key,
+                                        queryParams =
+                                            listOf(
+                                                "partNumber" to partNumber.toString(),
+                                                "uploadId" to uploadId,
+                                            ),
+                                        body = partBytes,
+                                        contentType = "application/octet-stream",
+                                        timeout = transferTimeout,
+                                    ).bind()
+                                ensureSuccessStatus(partResp, "UploadPart", "$key#$partNumber").bind()
+                                val etag =
+                                    partResp.firstHeader("etag")?.trim()
+                                        ?: raise(
+                                            MiruError.UpstreamUnavailable(
+                                                provider = "s3",
+                                                message = "S3 UploadPart response missing ETag header for part $partNumber",
+                                            ),
+                                        )
+                                uploadedParts += partNumber to etag
+                                partNumber++
+                            }
+                        }
+                    }
+                }
+
+                ensure(uploadedParts.isNotEmpty()) {
+                    MiruError.InternalError("Multipart upload produced zero parts for $key")
+                }
+
+                val completeXml =
+                    buildString {
+                        append("<CompleteMultipartUpload>")
+                        for ((partNum, etag) in uploadedParts) {
+                            append("<Part><PartNumber>")
+                            append(partNum)
+                            append("</PartNumber><ETag>")
+                            append(escapeXml(etag))
+                            append("</ETag></Part>")
+                        }
+                        append("</CompleteMultipartUpload>")
+                    }.toByteArray(StandardCharsets.UTF_8)
+
+                val completeResp =
+                    sendBytesRequest(
+                        target = target,
+                        method = "POST",
+                        objectKey = key,
+                        queryParams = listOf("uploadId" to uploadId),
+                        body = completeXml,
+                        contentType = "application/xml",
+                        timeout = metadataTimeout,
+                    ).bind()
+                ensureSuccessStatus(completeResp, "CompleteMultipartUpload", key).bind()
+                completed = true
+            } finally {
+                if (!completed) {
+                    withContext(NonCancellable) {
+                        abortMultipartUploadBestEffort(target, key, uploadId)
+                    }
+                }
+            }
+        }
+
+    private suspend fun abortMultipartUploadBestEffort(
+        target: S3TargetSettings,
+        key: String,
+        uploadId: String,
+    ) {
+        sendBytesRequest(
+            target = target,
+            method = "DELETE",
+            objectKey = key,
+            queryParams = listOf("uploadId" to uploadId),
+            body = null,
+            contentType = null,
+            timeout = metadataTimeout,
+        ).onLeft { err ->
+            logger.warn("Failed to abort incomplete S3 multipart upload '{}' for '{}': {}", uploadId, key, err.message)
+        }
+    }
+
+    @Suppress("LongParameterList")
+    private suspend fun sendBytesRequest(
+        target: S3TargetSettings,
+        method: String,
+        objectKey: String?,
+        queryParams: List<Pair<String, String>>,
+        body: ByteArray?,
+        contentType: String?,
+        timeout: Duration,
+    ): Either<MiruError, RawHttpResponse> =
+        either {
+            val payloadSha256 =
+                if (body == null || body.isEmpty()) {
+                    S3SigV4Signer.EMPTY_PAYLOAD_SHA256
+                } else {
+                    S3SigV4Signer.sha256Hex(body)
+                }
+            val publisher =
+                if (body == null || body.isEmpty()) {
+                    HttpRequest.BodyPublishers.noBody()
+                } else {
+                    HttpRequest.BodyPublishers.ofByteArray(body)
+                }
+            val req =
+                buildSignedRequest(
+                    target = target,
+                    method = method,
+                    objectKey = objectKey,
+                    queryParams = queryParams,
+                    payloadSha256 = payloadSha256,
+                    bodyPublisher = publisher,
+                    contentType = contentType,
+                    timeout = timeout,
+                ).bind()
+
+            val response =
+                withContext(Dispatchers.IO) {
+                    Either.catch { httpClient.send(req, HttpResponse.BodyHandlers.ofByteArray()) }
+                }.mapLeft { ex -> mapTransportError(method, ex) }.bind()
+
+            RawHttpResponse(
+                statusCode = response.statusCode(),
+                body = response.body(),
+                headers = response.headers().map(),
+            )
+        }
+
+    @Suppress("LongParameterList")
+    private fun buildSignedRequest(
+        target: S3TargetSettings,
+        method: String,
+        objectKey: String?,
+        queryParams: List<Pair<String, String>>,
+        payloadSha256: String,
+        bodyPublisher: HttpRequest.BodyPublisher,
+        contentType: String?,
+        timeout: Duration,
+    ): Either<MiruError, HttpRequest> =
+        either {
+            val endpointUri =
+                Either
+                    .catch { URI(target.endpoint.trimEnd('/')) }
+                    .mapLeft { ex ->
+                        MiruError.ValidationError("Invalid S3 endpoint URL: ${ex.message}")
+                    }.bind()
+            val scheme =
+                endpointUri.scheme?.lowercase()
+                    ?: raise(MiruError.ValidationError("S3 endpoint URL missing scheme"))
+            val endpointHost =
+                endpointUri.host?.takeIf { it.isNotBlank() }
+                    ?: raise(MiruError.ValidationError("S3 endpoint URL missing host"))
+            val port = endpointUri.port
+            val isDefaultPort =
+                port == -1 ||
+                    (scheme == "http" && port == HTTP_DEFAULT_PORT) ||
+                    (scheme == "https" && port == HTTPS_DEFAULT_PORT)
+
+            val requestHost = if (target.forcePathStyle) endpointHost else "${target.bucket}.$endpointHost"
+            val hostHeader = if (isDefaultPort) requestHost else "$requestHost:$port"
+            val basePath = endpointUri.rawPath.orEmpty().trimEnd('/')
+            val keySegment = objectKey?.trimStart('/')?.takeIf { it.isNotEmpty() }
+            val rawPath =
+                if (target.forcePathStyle) {
+                    if (keySegment != null) "$basePath/${target.bucket}/$keySegment" else "$basePath/${target.bucket}"
+                } else {
+                    if (keySegment != null) "$basePath/$keySegment" else basePath.ifEmpty { "/" }
+                }
+
+            val canonicalPath = S3SigV4Signer.encodeCanonicalPath(rawPath)
+            val canonicalQuery = S3SigV4Signer.encodeCanonicalQuery(queryParams)
+            val fullUriStr =
+                buildString {
+                    append(scheme).append("://").append(hostHeader).append(canonicalPath)
+                    if (canonicalQuery.isNotEmpty()) {
+                        append('?').append(canonicalQuery)
+                    }
+                }
+            val requestUri =
+                Either
+                    .catch { URI(fullUriStr) }
+                    .mapLeft { ex -> MiruError.ValidationError("Failed to build S3 request URI: ${ex.message}") }
+                    .bind()
+
+            val headersToSign = linkedMapOf("host" to hostHeader)
+            if (!contentType.isNullOrBlank()) {
+                headersToSign["content-type"] = contentType
+            }
+
+            val signed =
+                S3SigV4Signer.sign(
+                    method = method,
+                    canonicalPath = rawPath,
+                    queryParams = queryParams,
+                    headers = headersToSign,
+                    payloadSha256 = payloadSha256,
+                    accessKeyId = target.accessKeyId,
+                    secretAccessKey = target.secretAccessKey,
+                    region = target.region,
+                    timestamp = clock(),
+                )
+
+            val builder =
+                HttpRequest
+                    .newBuilder(requestUri)
+                    .timeout(timeout)
+                    .header("Authorization", signed.authorization)
+                    .header("x-amz-date", signed.amzDate)
+                    .header("x-amz-content-sha256", signed.contentSha256)
+            if (!contentType.isNullOrBlank()) {
+                builder.header("Content-Type", contentType)
+            }
+            builder.method(method.uppercase(), bodyPublisher).build()
+        }
+
+    private fun validateEndpointBeforeRequest(target: S3TargetSettings): Either<MiruError, Unit> =
+        if (allowLoopbackForTests) {
+            Either.Right(Unit)
+        } else {
+            S3EndpointUrlSafety.resolveAndValidateEndpointHost(target.endpoint, dnsResolver).map { }
+        }
+
+    private fun parseListObjectsResponse(
+        xmlBytes: ByteArray,
+        prefix: String,
+    ): Either<MiruError, ListObjectsPage> =
+        either {
+            val doc = parseXmlSecure(xmlBytes).bind()
+            val root = doc.documentElement
+            val isTruncated = firstChildText(root, "IsTruncated").equals("true", ignoreCase = true)
+            val nextToken = firstChildText(root, "NextContinuationToken")?.takeIf { it.isNotBlank() }
+
+            val objects = mutableListOf<S3BackupObject>()
+            val contentNodes = root.getElementsByTagName("Contents")
+            for (i in 0 until contentNodes.length) {
+                val elem = contentNodes.item(i) as? Element ?: continue
+                val key = firstChildText(elem, "Key") ?: continue
+                val filename = extractMiruBackupFilename(key, prefix) ?: continue
+                val sizeBytes = firstChildText(elem, "Size")?.toLongOrNull() ?: 0L
+                val lastModifiedMs =
+                    firstChildText(elem, "LastModified")
+                        ?.let { raw -> Either.catch { Instant.parse(raw).toEpochMilli() }.getOrNull() }
+                        ?: 0L
+                val etag = firstChildText(elem, "ETag")?.trim('"')
+                objects +=
+                    S3BackupObject(
+                        key = key,
+                        filename = filename,
+                        sizeBytes = sizeBytes,
+                        lastModifiedMs = lastModifiedMs,
+                        etag = etag,
+                        encrypted = filename.endsWith(".db.gz.enc"),
+                    )
+            }
+            ListObjectsPage(
+                objects = objects,
+                isTruncated = isTruncated,
+                nextContinuationToken = nextToken,
+            )
+        }
+
+    private fun parseUploadId(xmlBytes: ByteArray): Either<MiruError, String> =
+        either {
+            val doc = parseXmlSecure(xmlBytes).bind()
+            firstChildText(doc.documentElement, "UploadId")?.takeIf { it.isNotBlank() }
+                ?: raise(MiruError.UpstreamUnavailable(provider = "s3", message = "S3 CreateMultipartUpload response missing UploadId"))
+        }
+
+    private fun parseXmlSecure(xmlBytes: ByteArray): Either<MiruError, Document> =
+        Either
+            .catch {
+                val factory = DocumentBuilderFactory.newInstance()
+                factory.setFeature(XMLConstants.FEATURE_SECURE_PROCESSING, true)
+                factory.setFeature("http://apache.org/xml/features/disallow-doctype-decl", true)
+                factory.setFeature("http://xml.org/sax/features/external-general-entities", false)
+                factory.setFeature("http://xml.org/sax/features/external-parameter-entities", false)
+                factory.isXIncludeAware = false
+                factory.isExpandEntityReferences = false
+                factory.isNamespaceAware = false
+                factory.newDocumentBuilder().parse(ByteArrayInputStream(xmlBytes))
+            }.mapLeft { ex ->
+                val sanitized = WebhookUrlSafety.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName)
+                MiruError.UpstreamUnavailable(
+                    provider = "s3",
+                    message = "Failed to parse S3 XML response: $sanitized",
+                    cause = ex,
+                )
+            }
+
+    private fun parseS3ErrorCodeAndMessage(body: ByteArray): Pair<String?, String?> {
+        if (body.isEmpty()) return null to null
+        val doc = parseXmlSecure(body).getOrNull() ?: return null to null
+        val root = doc.documentElement ?: return null to null
+        return firstChildText(root, "Code") to firstChildText(root, "Message")
+    }
+
+    private fun ensureSuccessStatus(
+        resp: RawHttpResponse,
+        operation: String,
+        key: String,
+    ): Either<MiruError, Unit> =
+        either {
+            if (resp.statusCode !in HTTP_OK until HTTP_MULTIPLE_CHOICES) {
+                raise(mapS3HttpError(operation, key, resp.statusCode, resp.body))
+            }
+        }
+
+    private fun mapS3HttpError(
+        operation: String,
+        key: String,
+        status: Int,
+        body: ByteArray,
+    ): MiruError {
+        val (code, xmlMsg) = parseS3ErrorCodeAndMessage(body)
+        val detail =
+            listOfNotNull(code, xmlMsg)
+                .joinToString(": ")
+                .ifBlank { "HTTP $status" }
+                .let { WebhookUrlSafety.sanitizeErrorMessage(it) }
+        return MiruError.UpstreamUnavailable(
+            provider = "s3",
+            message = "S3 $operation failed for '$key' (HTTP $status - $detail)",
+        )
+    }
+
+    private fun mapTransportError(
+        operation: String,
+        ex: Throwable,
+    ): MiruError =
+        MiruError.UpstreamUnavailable(
+            provider = "s3",
+            message = "S3 $operation request failed: ${WebhookUrlSafety.sanitizeErrorMessage(ex.message ?: ex.javaClass.simpleName)}",
+            cause = ex,
+        )
+
+    private fun failureTestResult(
+        startNanos: Long,
+        err: MiruError,
+        target: S3TargetSettings,
+    ): S3ConnectionTestResult {
+        val cause = (err as? MiruError.UpstreamUnavailable)?.cause
+        val hint =
+            when {
+                cause is UnknownHostException && !target.forcePathStyle ->
+                    "DNS lookup failed for '${target.bucket}.${URI(target.endpoint).host}'. " +
+                        "If using MinIO, Garage, or Ceph RGW, enable Force Path-Style."
+
+                cause is UnknownHostException ->
+                    "DNS lookup failed. Verify the endpoint hostname is reachable from the Miru host/cluster."
+
+                cause is SSLException ->
+                    "TLS handshake failed. Verify the endpoint certificate chain or scheme (https vs http)."
+
+                else ->
+                    "Check network connectivity, firewall/NetworkPolicy egress rules, and endpoint URL."
+            }
+        return S3ConnectionTestResult(
+            ok = false,
+            latencyMs = elapsedMs(startNanos),
+            message = err.message,
+            hint = hint,
+        )
+    }
+
+    private fun httpStatusTestResult(
+        startNanos: Long,
+        resp: RawHttpResponse,
+        target: S3TargetSettings,
+        operation: String,
+    ): S3ConnectionTestResult {
+        val (code, xmlMsg) = parseS3ErrorCodeAndMessage(resp.body)
+        val detail = listOfNotNull(code, xmlMsg).joinToString(": ").ifBlank { "HTTP ${resp.statusCode}" }
+        val hint =
+            when {
+                code.equals("RequestTimeTooSkewed", ignoreCase = true) ->
+                    "System clock skew detected by S3. Synchronize the host clock with NTP."
+
+                resp.statusCode == HTTP_FORBIDDEN || code.equals("SignatureDoesNotMatch", ignoreCase = true) ->
+                    "Access denied or signature mismatch. Verify Access Key ID, Secret Access Key, " +
+                        "region ('${target.region}'), and bucket IAM permissions " +
+                        "(s3:ListBucket, s3:GetObject, s3:PutObject, s3:DeleteObject)."
+
+                resp.statusCode == HTTP_NOT_FOUND || code.equals("NoSuchBucket", ignoreCase = true) ->
+                    "Bucket '${target.bucket}' was not found. Confirm bucket name, region, and whether Force Path-Style should be toggled."
+
+                resp.statusCode in HTTP_MULTIPLE_CHOICES until HTTP_BAD_REQUEST ->
+                    "S3 returned a redirect (HTTP ${resp.statusCode}). Check the endpoint region or set the exact regional endpoint URL."
+
+                else ->
+                    "Verify endpoint URL, region, bucket permissions, and path-style setting."
+            }
+        return S3ConnectionTestResult(
+            ok = false,
+            latencyMs = elapsedMs(startNanos),
+            message = "S3 $operation failed (HTTP ${resp.statusCode}: ${WebhookUrlSafety.sanitizeErrorMessage(detail)})",
+            hint = hint,
+        )
+    }
+
+    private fun elapsedMs(startNanos: Long): Long = ((nanoClock() - startNanos).coerceAtLeast(0L)) / NANOS_PER_MILLI
+
+    private fun readBoundedErrorBody(stream: InputStream): ByteArray =
+        Either
+            .catch {
+                stream.use { it.readNBytes(MAX_ERROR_BODY_BYTES) }
+            }.getOrNull() ?: ByteArray(0)
+
+    private fun readFullyUpTo(
+        input: BufferedInputStream,
+        buffer: ByteArray,
+    ): Int {
+        var total = 0
+        while (total < buffer.size) {
+            val read = input.read(buffer, total, buffer.size - total)
+            if (read < 0) break
+            total += read
+        }
+        return total
+    }
+
+    private fun firstChildText(
+        parent: Element,
+        tagName: String,
+    ): String? {
+        val nodes = parent.getElementsByTagName(tagName)
+        if (nodes.length == 0) return null
+        return nodes.item(0)?.textContent?.trim()
+    }
+
+    private data class RawHttpResponse(
+        val statusCode: Int,
+        val body: ByteArray,
+        val headers: Map<String, List<String>>,
+    ) {
+        fun firstHeader(name: String): String? =
+            headers.entries.firstOrNull { it.key.equals(name, ignoreCase = true) }?.value?.firstOrNull()
+    }
+
+    private data class ListObjectsPage(
+        val objects: List<S3BackupObject>,
+        val isTruncated: Boolean,
+        val nextContinuationToken: String?,
+    )
+
+    companion object {
+        fun extractMiruBackupFilename(
+            key: String,
+            prefix: String,
+        ): String? {
+            if (prefix.isNotEmpty() && !key.startsWith(prefix)) return null
+            val relative = if (prefix.isNotEmpty()) key.removePrefix(prefix) else key
+            if ('/' in relative) return null
+            return relative.takeIf { MIRU_S3_ARCHIVE_FILENAME_REGEX.matches(it) }
+        }
+
+        fun sidecarKeyForArchiveKey(key: String): String? =
+            when {
+                key.endsWith(".db.gz.enc") -> key.removeSuffix(".db.gz.enc") + ".meta.json"
+                key.endsWith(".db.gz") -> key.removeSuffix(".db.gz") + ".meta.json"
+                else -> null
+            }
+
+        private fun escapeXml(raw: String): String =
+            raw
+                .replace("&", "&amp;")
+                .replace("<", "&lt;")
+                .replace(">", "&gt;")
+                .replace("\"", "&quot;")
+                .replace("'", "&apos;")
+    }
+}

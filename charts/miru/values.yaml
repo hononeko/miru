@@ -357,6 +357,35 @@ backup:
   retentionCount: 7
   # -- Default max age in days for scheduled backups (0..3650; 0 disables age cap; newest scheduled backup always kept).
   retentionDays: 30
+  # -- Optional S3-compatible off-site backup target (AWS S3, Cloudflare R2, Backblaze B2, MinIO, Garage, Ceph RGW).
+  # Leaving enabled=false and endpoint/bucket/credentials empty lets admins configure S3 in the Admin UI (encrypted with MIRU_ENCRYPTION_KEY).
+  s3:
+    # -- Enable declarative S3 off-site backups (makes S3 target read-only in Admin UI).
+    enabled: false
+    # -- S3 endpoint URL (e.g. https://s3.us-east-1.amazonaws.com, https://<account>.r2.cloudflarestorage.com, http://minio.storage.svc:9000).
+    endpoint: ""
+    # -- S3 signing region (e.g. us-east-1, auto for Cloudflare R2).
+    region: "us-east-1"
+    # -- Target S3 bucket name.
+    bucket: ""
+    # -- Key prefix inside the bucket (trailing slash normalized automatically).
+    prefix: "miru/backups/"
+    # -- S3 Access Key ID (stored in chart Secret, or provide BACKUP_S3_ACCESS_KEY_ID in existingSecret).
+    accessKeyId: ""
+    # -- S3 Secret Access Key (stored in chart Secret, or provide BACKUP_S3_SECRET_ACCESS_KEY in existingSecret).
+    secretAccessKey: ""
+    # -- Use path-style URLs (endpoint/bucket/key) instead of virtual-hosted style (required for MinIO/Garage/Ceph RGW).
+    forcePathStyle: false
+    # -- Storage mode: "mirror" (keep local + S3 copy) or "upload_only" (remove local copy only after verified S3 upload).
+    storageMode: "mirror"
+    # -- Encrypt archives with streaming AES-256-GCM (MIRUENC1) before uploading to S3.
+    clientEncryption: false
+    # -- Optional dedicated >= 32 char archive encryption key (defaults to MIRU_ENCRYPTION_KEY when unset).
+    encryptionKey: ""
+    # -- Optional S3 scheduled backup retention count override (0..365; null inherits local backup.retentionCount).
+    retentionCount: null
+    # -- Optional S3 scheduled backup retention days override (0..3650; null inherits local backup.retentionDays).
+    retentionDays: null
 
 # -- Analytics read concurrency bulkhead (bounds concurrent uncached stats/wrapped/highlights/storage-roi scans).
 analytics:

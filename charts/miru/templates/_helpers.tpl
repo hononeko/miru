@@ -180,6 +180,11 @@ Refuse to render settings that would deploy a pod that cannot start or that woul
 {{- end -}}
 {{- if .Values.database.postgres.password }}{{ $ignored = append $ignored "database.postgres.password" }}{{ end -}}
 {{- if .Values.auth.oidc.clientSecret }}{{ $ignored = append $ignored "auth.oidc.clientSecret" }}{{ end -}}
+{{- with (.Values.backup).s3 -}}
+{{- if .accessKeyId }}{{ $ignored = append $ignored "backup.s3.accessKeyId" }}{{ end -}}
+{{- if .secretAccessKey }}{{ $ignored = append $ignored "backup.s3.secretAccessKey" }}{{ end -}}
+{{- if .encryptionKey }}{{ $ignored = append $ignored "backup.s3.encryptionKey" }}{{ end -}}
+{{- end -}}
 {{- if $ignored -}}
 {{- fail (printf "existingSecret is set, so the chart creates no Secret and would ignore %s. Put these in the %q Secret instead." (join ", " $ignored) .Values.existingSecret) -}}
 {{- end -}}

@@ -1614,6 +1614,33 @@
           "expr": "increase(miru_backup_pruned_total[24h])",
           "legendFormat": "Pruned Backups (24h)",
           "refId": "C"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, trigger) (rate(miru_backup_s3_upload_duration_seconds_bucket[1h])))",
+          "legendFormat": "S3 Upload p95 ({{trigger}})",
+          "refId": "D"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (trigger, status) (increase(miru_backup_s3_uploads_total[24h]))",
+          "legendFormat": "S3 Uploads 24h ({{trigger}} / {{status}})",
+          "refId": "E"
+        },
+        {
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "increase(miru_backup_s3_pruned_total[24h])",
+          "legendFormat": "S3 Pruned Backups (24h)",
+          "refId": "F"
         }
       ],
       "title": "Database Backup Duration & Outcomes",

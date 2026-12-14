@@ -4,6 +4,7 @@ import { api } from '$api/client';
 import type {
 	BackupOverviewResponse,
 	BackupRecordDto,
+	BackupS3ConfigResponse,
 	BackupVerificationResponse
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
@@ -24,6 +25,32 @@ function makeBackup(overrides: Partial<BackupRecordDto> = {}): BackupRecordDto {
 		verified: true,
 		verifiedAtMs: 1_765_713_601_000,
 		note: 'Pre-upgrade snapshot',
+		location: 'local',
+		encrypted: false,
+		s3Key: null,
+		s3Error: null,
+		...overrides
+	};
+}
+
+function makeS3Config(overrides: Partial<BackupS3ConfigResponse> = {}): BackupS3ConfigResponse {
+	return {
+		configured: false,
+		enabled: false,
+		envManaged: false,
+		endpoint: null,
+		region: 'us-east-1',
+		bucket: null,
+		prefix: 'miru/backups/',
+		accessKeyIdPreview: null,
+		hasCredentials: false,
+		forcePathStyle: false,
+		storageMode: 'mirror',
+		clientEncryption: false,
+		encryptionKeyConfigured: true,
+		retentionCount: null,
+		retentionDays: null,
+		updatedAtMs: null,
 		...overrides
 	};
 }
@@ -61,6 +88,8 @@ function makeOverview(overrides: Partial<BackupOverviewResponse> = {}): BackupOv
 			countOverridden: false,
 			daysOverridden: false
 		},
+		s3Enabled: false,
+		s3DegradedReason: null,
 		...overrides
 	};
 }
@@ -76,6 +105,7 @@ function mockOk<T>(data: T) {
 describe('BackupsPanel', () => {
 	let getSpy: ReturnType<typeof vi.spyOn>;
 	let postSpy: ReturnType<typeof vi.spyOn>;
+	let putSpy: ReturnType<typeof vi.spyOn>;
 	let patchSpy: ReturnType<typeof vi.spyOn>;
 	let deleteSpy: ReturnType<typeof vi.spyOn>;
 
@@ -83,6 +113,7 @@ describe('BackupsPanel', () => {
 		clearRouteCache();
 		getSpy = vi.spyOn(api, 'GET');
 		postSpy = vi.spyOn(api, 'POST');
+		putSpy = vi.spyOn(api, 'PUT');
 		patchSpy = vi.spyOn(api, 'PATCH');
 		deleteSpy = vi.spyOn(api, 'DELETE');
 	});
@@ -114,7 +145,15 @@ describe('BackupsPanel', () => {
 			durationMs: 42
 		};
 
-		getSpy.mockResolvedValueOnce(await mockOk(initial)).mockResolvedValue(await mockOk(afterCreate));
+		let overviewCalls = 0;
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
+			if (path === '/api/v1/admin/backups') {
+				overviewCalls += 1;
+				return mockOk(overviewCalls === 1 ? initial : afterCreate);
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
 		postSpy.mockImplementation(((path: string) => {
 			if (path === '/api/v1/admin/backups') return mockOk(created);
 			if (path === '/api/v1/admin/backups/{id}/verify') return mockOk(verification);
@@ -162,22 +201,26 @@ describe('BackupsPanel', () => {
 	});
 
 	it('renders PostgreSQL unsupported guidance with pg_dump and CloudNativePG snippets', async () => {
-		getSpy.mockReturnValue(
-			mockOk(
-				makeOverview({
-					supported: false,
-					dialect: 'postgres',
-					unsupportedReason: 'Built-in backups are only available for file-backed SQLite databases.',
-					backupDir: null,
-					usableSpaceBytes: null,
-					databaseSizeBytes: null,
-					totalBackupBytes: 0,
-					backups: [],
-					schedule: null,
-					retention: null
-				})
-			)
-		);
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
+			if (path === '/api/v1/admin/backups') {
+				return mockOk(
+					makeOverview({
+						supported: false,
+						dialect: 'postgres',
+						unsupportedReason: 'Built-in backups are only available for file-backed SQLite databases.',
+						backupDir: null,
+						usableSpaceBytes: null,
+						databaseSizeBytes: null,
+						totalBackupBytes: 0,
+						backups: [],
+						schedule: null,
+						retention: null
+					})
+				);
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
 
 		render(BackupsPanel);
 
@@ -192,9 +235,15 @@ describe('BackupsPanel', () => {
 	it('deletes a backup via ConfirmDestructiveButton', async () => {
 		const initial = makeOverview();
 		const afterDelete = makeOverview({ backups: [], totalBackupBytes: 0 });
-		getSpy
-			.mockReturnValueOnce(mockOk(initial))
-			.mockReturnValue(mockOk(afterDelete));
+		let overviewCalls = 0;
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
+			if (path === '/api/v1/admin/backups') {
+				overviewCalls += 1;
+				return mockOk(overviewCalls === 1 ? initial : afterDelete);
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
 		deleteSpy.mockReturnValue(mockOk(undefined));
 
 		render(BackupsPanel);
@@ -213,7 +262,7 @@ describe('BackupsPanel', () => {
 
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/backups/{id}', {
-				params: { path: { id: initial.backups[0].id } }
+				params: { path: { id: initial.backups[0].id }, query: { location: 'local' } }
 			});
 		});
 	});
@@ -232,6 +281,7 @@ describe('BackupsPanel', () => {
 			}
 		});
 		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
 			if (path === '/api/v1/admin/backups') return mockOk(initial);
 			if (path === '/api/v1/admin/jobs/{id}/runs') {
 				return mockOk({
@@ -262,7 +312,7 @@ describe('BackupsPanel', () => {
 		expect(screen.getByText(/Daily at 03:00 UTC · Keep last 7 \/ 30 days/i)).toBeTruthy();
 
 		// Open Configure sheet, select Every 12 hours preset, change count to 14, and save
-		await fireEvent.click(screen.getByRole('button', { name: /Configure/i }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Configure$/i }));
 		await fireEvent.click(await screen.findByRole('button', { name: /Every 12 hours/i }));
 		const countInput = screen.getByLabelText(/Keep last N scheduled/i);
 		await fireEvent.input(countInput, { target: { value: '14' } });
@@ -283,6 +333,92 @@ describe('BackupsPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Run History/i }));
 		await waitFor(() => {
 			expect(screen.getByText(/Created miru-backup-test\.db\.gz/i)).toBeTruthy();
+		});
+	});
+
+	it('renders Off-Site S3 card, configures S3 target with Test Connection, shows degraded banner & Upload to S3', async () => {
+		const localOnly = makeBackup({
+			id: 'miru-backup-20261214T120000Z-manual-local111',
+			filename: 'miru-backup-20261214T120000Z-manual-local111.db.gz',
+			location: 'local'
+		});
+		const mirrored = makeBackup({
+			id: 'miru-backup-20261214T030000Z-scheduled-both2222',
+			filename: 'miru-backup-20261214T030000Z-scheduled-both2222.db.gz',
+			trigger: 'scheduled',
+			location: 'both',
+			encrypted: true,
+			s3Key: 'miru/backups/miru-backup-20261214T030000Z-scheduled-both2222.db.gz.enc'
+		});
+		const s3Saved = makeS3Config({
+			configured: true,
+			enabled: true,
+			endpoint: 'https://s3.us-east-1.amazonaws.com',
+			bucket: 'miru-backups',
+			prefix: 'miru/backups/',
+			accessKeyIdPreview: 'AKIA…90',
+			hasCredentials: true,
+			clientEncryption: true
+		});
+
+		getSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3') return mockOk(s3Saved);
+			if (path === '/api/v1/admin/backups') {
+				return mockOk(
+					makeOverview({
+						s3Enabled: true,
+						s3DegradedReason: 'S3 timeout',
+						backups: [localOnly, mirrored]
+					})
+				);
+			}
+			throw new Error(`Unexpected GET ${path}`);
+		}) as never);
+		postSpy.mockImplementation(((path: string) => {
+			if (path === '/api/v1/admin/backups/s3/test') {
+				return mockOk({ ok: true, latencyMs: 18, message: "Connected to bucket 'miru-backups'", hint: null });
+			}
+			if (path === '/api/v1/admin/backups/{id}/upload-s3') {
+				return mockOk({ ...localOnly, location: 'both', encrypted: true });
+			}
+			throw new Error(`Unexpected POST ${path}`);
+		}) as never);
+		putSpy.mockReturnValue(mockOk(s3Saved));
+
+		render(BackupsPanel);
+
+		await waitFor(() => {
+			expect(screen.getByText('Off-Site S3 Storage')).toBeTruthy();
+		});
+		expect(screen.getByText(/S3 backup inventory temporarily unreachable/i)).toBeTruthy();
+		expect(screen.getAllByText('Local + S3').length).toBeGreaterThan(0);
+		expect(screen.getAllByText('Encrypted').length).toBeGreaterThan(0);
+
+		// Quick test connection on card
+		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
+		await waitFor(() => {
+			expect(screen.getByText(/Connected to bucket 'miru-backups'/i)).toBeTruthy();
+		});
+
+		// Upload local-only backup to S3
+		await fireEvent.click(screen.getByRole('button', { name: `Upload ${localOnly.filename} to S3` }));
+		await waitFor(() => {
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/backups/{id}/upload-s3', {
+				params: { path: { id: localOnly.id } }
+			});
+		});
+
+		// Open S3 config sheet and save
+		await fireEvent.click(screen.getByRole('button', { name: /Configure S3/i }));
+		const saveBtn = await screen.findByRole('button', { name: /Save S3 Target/i });
+		await fireEvent.click(saveBtn);
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/backups/s3',
+				expect.objectContaining({
+					body: expect.objectContaining({ bucket: 'miru-backups', enabled: true })
+				})
+			);
 		});
 	});
 });

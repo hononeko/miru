@@ -689,6 +689,7 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_ANALYTICS_QUERY_DURATION_SECONDS,
                     MiruMetricsService.METRIC_ROLLUP_MAINTENANCE_DURATION_SECONDS,
                     MiruMetricsService.METRIC_BACKUP_DURATION_SECONDS,
+                    MiruMetricsService.METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
                 )
             val histogramSeries =
                 histogramTimerBases.flatMap { base ->
@@ -722,6 +723,8 @@ class MiruMetricsServiceTest :
                     MiruMetricsService.METRIC_BACKUP_STORED_COUNT,
                     MiruMetricsService.METRIC_BACKUP_STORED_BYTES,
                     MiruMetricsService.METRIC_BACKUP_PRUNED_TOTAL,
+                    MiruMetricsService.METRIC_BACKUP_S3_UPLOADS_TOTAL,
+                    MiruMetricsService.METRIC_BACKUP_S3_PRUNED_TOTAL,
                 ) + histogramSeries
 
             val referencedMiruMetrics =
@@ -760,6 +763,8 @@ class MiruMetricsServiceTest :
                 )
                 probe.updateBackupStoredInventory(storedCount = 2, storedBytes = 204_800L)
                 probe.recordBackupsPruned(3)
+                probe.recordBackupS3Upload(trigger = "scheduled", success = true, durationNanos = 180_000_000L)
+                probe.recordBackupS3Pruned(2)
 
                 val scraped = probe.scrape()
                 for (expected in listOf(
@@ -782,6 +787,9 @@ class MiruMetricsServiceTest :
                     "miru_backup_stored_count",
                     "miru_backup_stored_bytes",
                     "miru_backup_pruned_total",
+                    "miru_backup_s3_uploads_total",
+                    "miru_backup_s3_upload_duration_seconds_bucket",
+                    "miru_backup_s3_pruned_total",
                 )) {
                     expected shouldBeIn referencedMiruMetrics
                     scraped shouldContain expected

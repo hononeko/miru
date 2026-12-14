@@ -540,7 +540,25 @@
         "autoEnabled": { "type": "boolean" },
         "scheduleCron": { "type": "string" },
         "retentionCount": { "type": "integer", "minimum": 0, "maximum": 365 },
-        "retentionDays": { "type": "integer", "minimum": 0, "maximum": 3650 }
+        "retentionDays": { "type": "integer", "minimum": 0, "maximum": 3650 },
+        "s3": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" },
+            "endpoint": { "type": "string" },
+            "region": { "type": "string" },
+            "bucket": { "type": "string" },
+            "prefix": { "type": "string" },
+            "accessKeyId": { "type": ["string", "null"] },
+            "secretAccessKey": { "type": ["string", "null"] },
+            "forcePathStyle": { "type": "boolean" },
+            "storageMode": { "type": "string", "enum": ["mirror", "upload_only"] },
+            "clientEncryption": { "type": "boolean" },
+            "encryptionKey": { "type": ["string", "null"] },
+            "retentionCount": { "type": ["integer", "null"], "minimum": 0, "maximum": 365 },
+            "retentionDays": { "type": ["integer", "null"], "minimum": 0, "maximum": 3650 }
+          }
+        }
       }
     },
     "analytics": {

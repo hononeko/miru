@@ -50,7 +50,7 @@ backup:
 
 ### Prometheus Alerting Example
 
-When `METRICS_ENABLED=true`, Miru exports `miru_backup_last_success_timestamp_seconds`, `miru_backups_total`, `miru_backup_duration_seconds`, `miru_backup_stored_count`, `miru_backup_stored_bytes`, and `miru_backup_pruned_total`. Example Prometheus alert rule for stale or failing backups:
+When `METRICS_ENABLED=true`, Miru exports `miru_backup_last_success_timestamp_seconds`, `miru_backups_total`, `miru_backup_duration_seconds`, `miru_backup_stored_count`, `miru_backup_stored_bytes`, `miru_backup_pruned_total`, `miru_backup_s3_uploads_total`, `miru_backup_s3_upload_duration_seconds`, and `miru_backup_s3_pruned_total`. Example Prometheus alert rule for stale or failing backups:
 
 ```yaml
 groups:
@@ -69,6 +69,140 @@ groups:
           severity: warning
         annotations:
           summary: "Miru SQLite backup failed in the last hour"
+      - alert: MiruS3BackupUploadFailed
+        expr: increase(miru_backup_s3_uploads_total{status="failure"}[1h]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Miru off-site S3 backup upload failed in the last hour"
+```
+
+## Off-Site S3-Compatible Backups
+
+Miru includes a zero-dependency AWS SigV4 S3 client supporting **AWS S3**, **Cloudflare R2**, **Backblaze B2**, **MinIO**, **Garage**, **Ceph RGW**, and **SeaweedFS**.
+
+You can configure S3 in two ways:
+- **Admin UI (**Admin → Backups → Configure S3**):** Credentials are encrypted at rest with `MIRU_ENCRYPTION_KEY` (AES-256-GCM) and never returned in API responses.
+- **Declarative environment variables / Helm (`BACKUP_S3_*` / `backup.s3.*`):** When any S3 target env var is set, S3 configuration is env-managed and read-only in the Admin UI.
+
+### Storage Modes & Independent S3 Retention
+
+- **`mirror` (default):** Keeps the verified local `.db.gz` archive and uploads a copy to S3. If an S3 upload fails, the verified local archive is preserved, `s3Error` is surfaced in the UI, and you can retry via **Upload to S3**.
+- **`upload_only`:** Removes the local `.db.gz` archive **only after** the S3 upload completes cleanly. If the S3 upload fails, the local archive is preserved so no backup is lost.
+- **Independent S3 retention:** Set `BACKUP_S3_RETENTION_COUNT` / `BACKUP_S3_RETENTION_DAYS` (or configure in the UI) to prune old `SCHEDULED` objects in S3 on a separate schedule from local disk. Pruning strictly filters to `<prefix>miru-backup-*-scheduled-*.db.gz[.enc]`, never touches manual backups or unrelated objects in the bucket, and always preserves the newest scheduled S3 backup.
+
+### Provider Setup Examples
+
+#### AWS S3
+
+```bash
+BACKUP_S3_ENABLED=true
+BACKUP_S3_ENDPOINT=https://s3.us-east-1.amazonaws.com
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_BUCKET=my-miru-backups
+BACKUP_S3_PREFIX=miru/backups/
+BACKUP_S3_FORCE_PATH_STYLE=false
+BACKUP_S3_ACCESS_KEY_ID=AKIA...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+#### Cloudflare R2
+
+```bash
+BACKUP_S3_ENABLED=true
+BACKUP_S3_ENDPOINT=https://<account-id>.r2.cloudflarestorage.com
+BACKUP_S3_REGION=auto
+BACKUP_S3_BUCKET=miru-backups
+BACKUP_S3_PREFIX=miru/backups/
+BACKUP_S3_FORCE_PATH_STYLE=false
+BACKUP_S3_ACCESS_KEY_ID=...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+#### Backblaze B2 (S3-Compatible API)
+
+```bash
+BACKUP_S3_ENABLED=true
+BACKUP_S3_ENDPOINT=https://s3.us-west-004.backblazeb2.com
+BACKUP_S3_REGION=us-west-004
+BACKUP_S3_BUCKET=miru-backups
+BACKUP_S3_PREFIX=miru/backups/
+BACKUP_S3_FORCE_PATH_STYLE=false
+BACKUP_S3_ACCESS_KEY_ID=...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+#### MinIO / Garage (Self-Hosted / Kubernetes)
+
+```bash
+BACKUP_S3_ENABLED=true
+BACKUP_S3_ENDPOINT=http://minio.storage.svc:9000
+BACKUP_S3_REGION=us-east-1
+BACKUP_S3_BUCKET=miru-backups
+BACKUP_S3_PREFIX=miru/backups/
+BACKUP_S3_FORCE_PATH_STYLE=true
+BACKUP_S3_ACCESS_KEY_ID=...
+BACKUP_S3_SECRET_ACCESS_KEY=...
+```
+
+> [!NOTE]
+> **Kubernetes `NetworkPolicy`:** If your chart enables a restrictive egress `NetworkPolicy`, allow egress from Miru pods to your S3 endpoint port (e.g. TCP `443` for cloud S3/R2/B2, or TCP `9000` for in-cluster MinIO/Garage).
+
+### Minimal IAM Policy
+
+Scope credentials strictly to the target bucket and prefix:
+
+```json
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {
+      "Effect": "Allow",
+      "Action": ["s3:ListBucket", "s3:GetBucketLocation"],
+      "Resource": "arn:aws:s3:::my-miru-backups",
+      "Condition": {
+        "StringLike": {
+          "s3:prefix": ["miru/backups/*"]
+        }
+      }
+    },
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      "Resource": "arn:aws:s3:::my-miru-backups/miru/backups/*"
+    }
+  ]
+}
+```
+
+### Client-Side Encryption (`MIRUENC1`) & Offline Decryption
+
+Enable `BACKUP_S3_CLIENT_ENCRYPTION=true` (or toggle **Client-side AES-256-GCM encryption** in the S3 sheet) to encrypt archives before they leave Miru. Archives are uploaded with the `.db.gz.enc` extension using a constant-memory streaming format (`MIRUENC1`):
+
+- **57-byte header:** 8-byte ASCII magic `"MIRUENC1"` + 1-byte version (`0x01`) + 4-byte big-endian chunk size (`65536`) + 32-byte random HKDF-SHA256 salt + 12-byte random base nonce.
+- **Key derivation:** HKDF-SHA256 (`info = "miru-backup-archive-v1"`) deriving a 256-bit AES key from `BACKUP_S3_ENCRYPTION_KEY` (if set) or `MIRU_ENCRYPTION_KEY`.
+- **Authenticated chunks:** Each chunk carries a 4-byte plaintext length + 1-byte flag (`0x00` continuation, `0x01` final) + AES-256-GCM ciphertext and 16-byte tag with per-chunk nonce (`baseNonce XOR chunkIndex`) and AAD (`"MIRUENC1" || chunkIndex || flags`), preventing tampering, truncation, reordering, and trailing-byte injection.
+
+#### Decrypting an S3 Archive Offline
+
+Miru ships a built-in offline CLI subcommand (`miru backup decrypt`) that requires no running server or database:
+
+```bash
+# Using the Miru container image (pass key via file or BACKUP_S3_ENCRYPTION_KEY / MIRU_ENCRYPTION_KEY)
+docker run --rm \
+  -v "$PWD:/work" \
+  -e MIRU_ENCRYPTION_KEY="$MIRU_ENCRYPTION_KEY" \
+  ghcr.io/vehkiya/miru:latest \
+  backup decrypt /work/miru-backup-20261214T030000Z-scheduled-a1b2c3d4.db.gz.enc /work/restored.db.gz
+
+# Or using a local key file:
+java -jar miru-app.jar backup decrypt \
+  miru-backup-20261214T030000Z-scheduled-a1b2c3d4.db.gz.enc \
+  restored.db.gz \
+  --key-file ./backup.key
+
+# Then verify and restore restored.db.gz using the Offline Restore steps below:
+gzip -t restored.db.gz
 ```
 
 ## Security & `MIRU_ENCRYPTION_KEY`

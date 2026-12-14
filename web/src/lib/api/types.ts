@@ -71,6 +71,10 @@ export type BackupRetentionDto = Schemas['BackupRetentionDto'];
 export type BackupRecordDto = Schemas['BackupRecordDto'];
 export type BackupOverviewResponse = Schemas['BackupOverviewResponse'];
 export type BackupVerificationResponse = Schemas['BackupVerificationResponse'];
+export type BackupS3ConfigResponse = Schemas['BackupS3ConfigResponse'];
+export type UpsertBackupS3ConfigRequest = Schemas['UpsertBackupS3ConfigRequest'];
+export type TestBackupS3Request = Schemas['TestBackupS3Request'];
+export type BackupS3TestResponse = Schemas['BackupS3TestResponse'];
 
 export type UsersListResponse = Schemas['UsersListResponse'];
 export type LinkedUserProfileDto = Schemas['LinkedUserProfileDto'];

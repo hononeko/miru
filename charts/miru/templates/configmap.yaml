@@ -103,6 +103,38 @@ data:
   {{- if not (kindIs "invalid" .retentionDays) }}
   BACKUP_RETENTION_DAYS: {{ .retentionDays | int | quote }}
   {{- end }}
+  {{- with .s3 }}
+  {{- if .enabled }}
+  BACKUP_S3_ENABLED: "true"
+  {{- end }}
+  {{- if .endpoint }}
+  BACKUP_S3_ENDPOINT: {{ .endpoint | quote }}
+  {{- end }}
+  {{- if and .region (or .enabled .endpoint .bucket) }}
+  BACKUP_S3_REGION: {{ .region | quote }}
+  {{- end }}
+  {{- if .bucket }}
+  BACKUP_S3_BUCKET: {{ .bucket | quote }}
+  {{- end }}
+  {{- if and .prefix (or .enabled .endpoint .bucket) }}
+  BACKUP_S3_PREFIX: {{ .prefix | quote }}
+  {{- end }}
+  {{- if .forcePathStyle }}
+  BACKUP_S3_FORCE_PATH_STYLE: "true"
+  {{- end }}
+  {{- if and .storageMode (or .enabled .endpoint .bucket) }}
+  BACKUP_S3_STORAGE_MODE: {{ .storageMode | quote }}
+  {{- end }}
+  {{- if .clientEncryption }}
+  BACKUP_S3_CLIENT_ENCRYPTION: "true"
+  {{- end }}
+  {{- if not (kindIs "invalid" .retentionCount) }}
+  BACKUP_S3_RETENTION_COUNT: {{ .retentionCount | int | quote }}
+  {{- end }}
+  {{- if not (kindIs "invalid" .retentionDays) }}
+  BACKUP_S3_RETENTION_DAYS: {{ .retentionDays | int | quote }}
+  {{- end }}
+  {{- end }}
   {{- end }}
   {{- with .Values.analytics }}
   {{- if not (kindIs "invalid" .maxConcurrentReads) }}

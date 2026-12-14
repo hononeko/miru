@@ -840,6 +840,10 @@ sealed interface WebhookEvent {
         val durationMs: Long,
         val verified: Boolean,
         val prunedCount: Int = 0,
+        val storageLocations: List<String>? = null,
+        val s3Key: String? = null,
+        val encrypted: Boolean? = null,
+        val s3PrunedCount: Int? = null,
         override val timestampMs: Long,
     ) : WebhookEvent {
         override val eventType: WebhookEventType = WebhookEventType.BACKUP_COMPLETED
@@ -860,6 +864,12 @@ sealed interface WebhookEvent {
                 put("durationMs", durationMs)
                 put("verified", verified)
                 put("prunedCount", prunedCount)
+                storageLocations?.takeIf { it.isNotEmpty() }?.let { locs ->
+                    put("storageLocations", JsonArray(locs.map { JsonPrimitive(it) }))
+                }
+                s3Key?.takeIf { it.isNotBlank() }?.let { put("s3Key", it) }
+                encrypted?.let { put("encrypted", it) }
+                s3PrunedCount?.let { put("s3PrunedCount", it) }
             }
     }
 

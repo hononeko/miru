@@ -3403,11 +3403,179 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/backups/s3:
+    get:
+      tags: [Admin, System]
+      operationId: getDatabaseBackupS3Config
+      summary: Get S3-compatible off-site backup target configuration (admin only, credentials masked)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Current S3 backup target configuration (secret access key is never returned)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupS3ConfigResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Admin, System]
+      operationId: saveDatabaseBackupS3Config
+      summary: Save or update S3-compatible off-site backup target configuration (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertBackupS3ConfigRequest'
+      responses:
+        '200':
+          description: Saved S3 backup target configuration
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupS3ConfigResponse'
+        '400':
+          description: Invalid S3 endpoint, bucket, region, retention, or missing credentials
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported or S3 configuration is environment-managed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin, System]
+      operationId: deleteDatabaseBackupS3Config
+      summary: Remove UI-managed S3 backup target configuration (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '204':
+          description: S3 backup configuration removed
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported or S3 configuration is environment-managed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/backups/s3/test:
+    post:
+      tags: [Admin, System]
+      operationId: testDatabaseBackupS3Connection
+      summary: Test connectivity and bucket permissions for saved or unsaved draft S3 backup settings (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestBackupS3Request'
+      responses:
+        '200':
+          description: S3 connectivity test result and diagnostics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupS3TestResponse'
+        '400':
+          description: Invalid or incomplete S3 test settings
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Too many S3 connection test requests
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/backups/{id}/download:
     get:
       tags: [Admin, System]
       operationId: downloadDatabaseBackup
-      summary: Download a gzip-compressed SQLite backup archive (admin only)
+      summary: Download a SQLite backup archive from local storage or S3 (admin only)
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -3418,9 +3586,16 @@ paths:
           required: true
           schema:
             type: string
+        - name: location
+          in: query
+          required: false
+          description: Optional storage location override (`local` or `s3`). Defaults to local when available, falling back to S3.
+          schema:
+            type: string
+            enum: [local, s3]
       responses:
         '200':
-          description: Gzip-compressed SQLite backup stream
+          description: Gzip-compressed or MIRUENC1-encrypted SQLite backup stream
           headers:
             ETag:
               schema:
@@ -3433,6 +3608,10 @@ paths:
                 type: string
           content:
             application/gzip:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
               schema:
                 type: string
                 format: binary
@@ -3526,11 +3705,11 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
-  /api/v1/admin/backups/{id}:
-    delete:
+  /api/v1/admin/backups/{id}/upload-s3:
+    post:
       tags: [Admin, System]
-      operationId: deleteDatabaseBackup
-      summary: Delete a stored SQLite backup archive and its metadata sidecar (admin only, leader only)
+      operationId: uploadDatabaseBackupToS3
+      summary: Upload an existing local SQLite backup archive to the configured S3 target (admin only, leader only)
       security:
         - CookieAuth: []
         - ApiKeyAuth: []
@@ -3541,6 +3720,78 @@ paths:
           required: true
           schema:
             type: string
+      responses:
+        '200':
+          description: Updated backup metadata reflecting off-site S3 storage
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupRecordDto'
+        '400':
+          description: Invalid backup ID
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: Local backup not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: S3 target not enabled or another backup operation is in progress
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: S3 upload failed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/backups/{id}:
+    delete:
+      tags: [Admin, System]
+      operationId: deleteDatabaseBackup
+      summary: Delete a stored SQLite backup archive from local storage, S3, or both (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+        - name: location
+          in: query
+          required: false
+          description: Storage scope to delete (`local`, `s3`, or `all`). Defaults to `all`.
+          schema:
+            type: string
+            enum: [local, s3, all]
       responses:
         '204':
           description: Backup deleted
@@ -14169,6 +14420,19 @@ components:
         note:
           type: string
           nullable: true
+        location:
+          type: string
+          enum: [local, s3, both]
+          default: local
+        encrypted:
+          type: boolean
+          default: false
+        s3Key:
+          type: string
+          nullable: true
+        s3Error:
+          type: string
+          nullable: true
 
     BackupOverviewResponse:
       type: object
@@ -14214,6 +14478,156 @@ components:
         retention:
           allOf:
             - $ref: '#/components/schemas/BackupRetentionDto'
+          nullable: true
+        s3Enabled:
+          type: boolean
+          default: false
+        s3DegradedReason:
+          type: string
+          nullable: true
+
+    BackupS3ConfigResponse:
+      type: object
+      required:
+        - configured
+        - enabled
+        - envManaged
+        - region
+        - prefix
+        - hasCredentials
+        - forcePathStyle
+        - storageMode
+        - clientEncryption
+        - encryptionKeyConfigured
+      properties:
+        configured:
+          type: boolean
+        enabled:
+          type: boolean
+        envManaged:
+          type: boolean
+        endpoint:
+          type: string
+          nullable: true
+        region:
+          type: string
+        bucket:
+          type: string
+          nullable: true
+        prefix:
+          type: string
+        accessKeyIdPreview:
+          type: string
+          nullable: true
+        hasCredentials:
+          type: boolean
+        forcePathStyle:
+          type: boolean
+        storageMode:
+          type: string
+          enum: [mirror, upload_only]
+        clientEncryption:
+          type: boolean
+        encryptionKeyConfigured:
+          type: boolean
+        retentionCount:
+          type: integer
+          nullable: true
+        retentionDays:
+          type: integer
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    UpsertBackupS3ConfigRequest:
+      type: object
+      required:
+        - endpoint
+        - bucket
+      properties:
+        enabled:
+          type: boolean
+          default: true
+        endpoint:
+          type: string
+        region:
+          type: string
+          default: us-east-1
+        bucket:
+          type: string
+        prefix:
+          type: string
+          nullable: true
+        accessKeyId:
+          type: string
+          nullable: true
+        secretAccessKey:
+          type: string
+          nullable: true
+        forcePathStyle:
+          type: boolean
+          default: false
+        storageMode:
+          type: string
+          enum: [mirror, upload_only]
+          default: mirror
+        clientEncryption:
+          type: boolean
+          default: false
+        retentionCount:
+          type: integer
+          minimum: 0
+          maximum: 365
+          nullable: true
+        retentionDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          nullable: true
+
+    TestBackupS3Request:
+      type: object
+      properties:
+        endpoint:
+          type: string
+          nullable: true
+        region:
+          type: string
+          nullable: true
+        bucket:
+          type: string
+          nullable: true
+        prefix:
+          type: string
+          nullable: true
+        accessKeyId:
+          type: string
+          nullable: true
+        secretAccessKey:
+          type: string
+          nullable: true
+        forcePathStyle:
+          type: boolean
+          nullable: true
+
+    BackupS3TestResponse:
+      type: object
+      required:
+        - ok
+        - latencyMs
+        - message
+      properties:
+        ok:
+          type: boolean
+        latencyMs:
+          type: integer
+          format: int64
+        message:
+          type: string
+        hint:
+          type: string
           nullable: true
 
     BackupVerificationResponse:

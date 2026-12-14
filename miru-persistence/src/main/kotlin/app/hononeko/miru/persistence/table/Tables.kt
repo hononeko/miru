@@ -522,6 +522,25 @@ object BackupSettingsTable : Table("backup_settings") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object BackupS3ConfigTable : Table("backup_s3_config") {
+    val id = integer("id")
+    val enabled = bool("enabled")
+    val endpoint = text("endpoint")
+    val region = text("region")
+    val bucket = text("bucket")
+    val prefix = text("prefix")
+    val forcePathStyle = bool("force_path_style")
+    val storageMode = text("storage_mode")
+    val clientEncryption = bool("client_encryption")
+    val encryptedAccessKeyId = text("encrypted_access_key_id")
+    val encryptedSecretAccessKey = text("encrypted_secret_access_key")
+    val retentionCount = integer("retention_count").nullable()
+    val retentionDays = integer("retention_days").nullable()
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object LibraryBundlesTable : Table("library_bundles") {
     val id = text("id")
     val name = text("name")

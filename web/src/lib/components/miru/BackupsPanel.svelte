@@ -3,6 +3,8 @@
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
+	import Cloud from '@lucide/svelte/icons/cloud';
+	import CloudUpload from '@lucide/svelte/icons/cloud-upload';
 	import Copy from '@lucide/svelte/icons/copy';
 	import Database from '@lucide/svelte/icons/database';
 	import Download from '@lucide/svelte/icons/download';
@@ -11,6 +13,8 @@
 	import Info from '@lucide/svelte/icons/info';
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Loader2 from '@lucide/svelte/icons/loader-2';
+	import Lock from '@lucide/svelte/icons/lock';
+	import PlugZap from '@lucide/svelte/icons/plug-zap';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
@@ -22,9 +26,12 @@
 	import type {
 		BackupOverviewResponse,
 		BackupRecordDto,
+		BackupS3ConfigResponse,
+		BackupS3TestResponse,
 		BackupVerificationResponse,
 		ScheduledJobRunDto
 	} from '$api/types';
+	import BackupS3ConfigSheet from '$components/miru/BackupS3ConfigSheet.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -95,10 +102,26 @@ docker compose start miru`;
 	// Run history sheet state
 	let historySheetOpen = $state(false);
 
+	// Off-site S3 target state
+	let s3SheetOpen = $state(false);
+	let s3TestingQuick = $state(false);
+	let s3QuickTestResult = $state<BackupS3TestResponse | null>(null);
+	let uploadingS3Ids = $state<Record<string, boolean>>({});
+	let deleteScopeTarget = $state<BackupRecordDto | null>(null);
+	let deleteScopeChoice = $state<'all' | 'local' | 's3'>('all');
+	let deleteScopeBusy = $state(false);
+	let deleteScopeError = $state<string | null>(null);
+
 	const backupsQuery = createMiruQuery<BackupOverviewResponse>(() => ({
 		key: queryKeys.adminBackups(),
 		fallbackError: 'Failed to load database backups.',
 		fetcher: (signal) => api.GET('/api/v1/admin/backups', { signal }).then(unwrap)
+	}));
+
+	const s3ConfigQuery = createMiruQuery<BackupS3ConfigResponse>(() => ({
+		key: queryKeys.adminBackupsS3(),
+		fallbackError: 'Failed to load S3 backup target settings.',
+		fetcher: (signal) => api.GET('/api/v1/admin/backups/s3', { signal }).then(unwrap)
 	}));
 
 	const historyQuery = createMiruQuery<ScheduledJobRunDto[]>(() => ({
@@ -118,6 +141,7 @@ docker compose start miru`;
 	}));
 
 	const overview = $derived(backupsQuery.data);
+	const s3Config = $derived(s3ConfigQuery.data ?? null);
 	const loading = $derived(backupsQuery.loading);
 	const refreshing = $derived(backupsQuery.refreshing);
 	const error = $derived(actionError ?? backupsQuery.error);
@@ -215,19 +239,27 @@ docker compose start miru`;
 		}
 	}
 
-	async function handleDeleteBackup(backup: BackupRecordDto): Promise<string | null> {
+	async function handleDeleteBackup(
+		backup: BackupRecordDto,
+		location: 'local' | 's3' | 'all' = 'all'
+	): Promise<string | null> {
 		actionError = null;
 		notice = null;
 		try {
 			await api
 				.DELETE('/api/v1/admin/backups/{id}', {
-					params: { path: { id: backup.id } }
+					params: {
+						path: { id: backup.id },
+						query: location === 'all' ? undefined : { location }
+					}
 				})
 				.then(unwrap);
 			if (lastVerification?.id === backup.id) {
 				lastVerification = null;
 			}
-			notice = `Deleted backup ${backup.filename}.`;
+			const scopeText =
+				location === 'local' ? ' from local disk' : location === 's3' ? ' from S3' : '';
+			notice = `Deleted backup ${backup.filename}${scopeText}.`;
 			await invalidateMiruQueries(queryKeys.adminBackups());
 			return null;
 		} catch (err) {
@@ -237,8 +269,93 @@ docker compose start miru`;
 		}
 	}
 
+	async function handleQuickTestS3() {
+		if (s3TestingQuick) return;
+		s3TestingQuick = true;
+		s3QuickTestResult = null;
+		actionError = null;
+		try {
+			s3QuickTestResult = await api
+				.POST('/api/v1/admin/backups/s3/test', { body: {} })
+				.then(unwrap);
+		} catch (err) {
+			actionError = err instanceof MiruApiError ? err.message : 'S3 connection test failed.';
+		} finally {
+			s3TestingQuick = false;
+		}
+	}
+
+	async function handleUploadBackupToS3(backup: BackupRecordDto) {
+		if (uploadingS3Ids[backup.id]) return;
+		uploadingS3Ids = { ...uploadingS3Ids, [backup.id]: true };
+		actionError = null;
+		notice = null;
+		try {
+			const uploaded = await api
+				.POST('/api/v1/admin/backups/{id}/upload-s3', {
+					params: { path: { id: backup.id } }
+				})
+				.then(unwrap);
+			notice = `Uploaded ${uploaded.filename} to S3${uploaded.encrypted ? ' (encrypted)' : ''}.`;
+			await invalidateMiruQueries(queryKeys.adminBackups());
+		} catch (err) {
+			actionError =
+				err instanceof MiruApiError
+					? err.message
+					: `Failed to upload ${backup.filename} to S3.`;
+		} finally {
+			const next = { ...uploadingS3Ids };
+			delete next[backup.id];
+			uploadingS3Ids = next;
+		}
+	}
+
+	function openDeleteScopeModal(backup: BackupRecordDto) {
+		deleteScopeTarget = backup;
+		deleteScopeChoice = 'all';
+		deleteScopeError = null;
+	}
+
+	async function handleConfirmScopedDelete(e: SubmitEvent) {
+		e.preventDefault();
+		if (!deleteScopeTarget || deleteScopeBusy) return;
+		deleteScopeBusy = true;
+		deleteScopeError = null;
+		const err = await handleDeleteBackup(deleteScopeTarget, deleteScopeChoice);
+		deleteScopeBusy = false;
+		if (err) {
+			deleteScopeError = err;
+		} else {
+			deleteScopeTarget = null;
+		}
+	}
+
+	function locationLabel(location: BackupRecordDto['location']): string {
+		if (location === 'both') return 'Local + S3';
+		if (location === 's3') return 'S3';
+		return 'Local';
+	}
+
+	function locationTone(location: BackupRecordDto['location']): BadgeTone {
+		if (location === 'both') return 'success';
+		if (location === 's3') return 'primary';
+		return 'neutral';
+	}
+
+	function formatS3RetentionSummary(cfg: BackupS3ConfigResponse): string {
+		const parts: string[] = [];
+		if (cfg.retentionCount != null) {
+			parts.push(cfg.retentionCount === 0 ? 'No count cap' : `Keep last ${cfg.retentionCount}`);
+		}
+		if (cfg.retentionDays != null) {
+			parts.push(cfg.retentionDays === 0 ? 'No age cap' : `${cfg.retentionDays} days`);
+		}
+		return parts.length > 0 ? parts.join(' / ') : 'Inherits local retention policy';
+	}
+
 	function downloadHref(backup: BackupRecordDto): string {
-		return `/api/v1/admin/backups/${encodeURIComponent(backup.id)}/download`;
+		const query = backup.location === 's3' ? '?location=s3' : '';
+		return `/api/v1/admin/backups/${encodeURIComponent(backup.id)}/download${query}`;
 	}
 
 	function shortSha(sha: string | null | undefined): string {
@@ -604,6 +721,126 @@ docker compose start miru`;
 			</div>
 		{/if}
 
+		<!-- Off-Site S3 Backup Target card -->
+		<div class="rounded-xl border border-border bg-surface p-4">
+			<div class="flex flex-wrap items-start justify-between gap-3">
+				<div class="min-w-0 flex-1">
+					<div class="flex flex-wrap items-center gap-2">
+						<Cloud class="h-4 w-4 text-accent" aria-hidden="true" />
+						<h3 class="text-sm font-semibold text-fg-primary">Off-Site S3 Storage</h3>
+						{#if s3Config?.enabled}
+							<StatusBadge tone="success">Enabled</StatusBadge>
+						{:else if s3Config?.configured}
+							<StatusBadge tone="neutral">Disabled</StatusBadge>
+						{:else}
+							<StatusBadge tone="neutral">Not configured</StatusBadge>
+						{/if}
+						{#if s3Config?.envManaged}
+							<Tag tone="primary">Env-managed</Tag>
+						{/if}
+						{#if s3Config?.configured}
+							<Tag tone="neutral">
+								{s3Config.storageMode === 'upload_only' ? 'Upload only' : 'Mirror'}
+							</Tag>
+							{#if s3Config.clientEncryption}
+								<Tag tone="primary">Encrypted</Tag>
+							{/if}
+						{/if}
+					</div>
+					{#if s3Config?.configured}
+						<p class="mt-1.5 font-mono text-xs text-fg-secondary">
+							s3://{s3Config.bucket}/{s3Config.prefix}
+							<span class="font-sans text-fg-tertiary">({s3Config.region})</span>
+						</p>
+						<div class="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-fg-tertiary">
+							<span>{formatS3RetentionSummary(s3Config)}</span>
+							{#if s3Config.accessKeyIdPreview}
+								<span class="font-mono">Key: {s3Config.accessKeyIdPreview}</span>
+							{/if}
+						</div>
+					{:else}
+						<p class="mt-1.5 text-xs text-fg-secondary">
+							Mirror verified SQLite backups to AWS S3, Cloudflare R2, Backblaze B2, MinIO, or
+							Garage with optional streaming AES-256-GCM encryption.
+						</p>
+					{/if}
+					{#if s3QuickTestResult}
+						<div
+							role="status"
+							class={cn(
+								'mt-2.5 flex items-start gap-2 rounded-lg border px-3 py-2 text-xs',
+								s3QuickTestResult.ok
+									? 'border-success/40 bg-success/10 text-success'
+									: 'border-danger/40 bg-danger/10 text-danger'
+							)}
+						>
+							{#if s3QuickTestResult.ok}
+								<CheckCircle2 class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							{:else}
+								<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							{/if}
+							<div class="min-w-0">
+								<div class="font-medium">
+									{s3QuickTestResult.message} ({s3QuickTestResult.latencyMs}ms)
+								</div>
+								{#if s3QuickTestResult.hint}
+									<p class="mt-0.5 text-[11px] opacity-90">{s3QuickTestResult.hint}</p>
+								{/if}
+							</div>
+						</div>
+					{/if}
+				</div>
+				<div class="flex shrink-0 flex-wrap items-center gap-2">
+					{#if s3Config?.configured}
+						<Button
+							variant="secondary"
+							size="sm"
+							onclick={handleQuickTestS3}
+							disabled={s3TestingQuick}
+						>
+							{#if s3TestingQuick}
+								<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+								<span>Testing…</span>
+							{:else}
+								<PlugZap class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Test Connection</span>
+							{/if}
+						</Button>
+					{/if}
+					<Button variant="secondary" size="sm" onclick={() => (s3SheetOpen = true)}>
+						<SlidersHorizontal class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>{s3Config?.envManaged ? 'View S3' : 'Configure S3'}</span>
+					</Button>
+				</div>
+			</div>
+		</div>
+
+		{#if overview.s3DegradedReason}
+			<div
+				role="alert"
+				class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning/10 px-4 py-3 text-xs text-warning"
+			>
+				<div class="flex min-w-0 flex-1 items-start gap-2.5">
+					<AlertTriangle class="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
+					<div class="min-w-0">
+						<div class="font-medium">S3 backup inventory temporarily unreachable</div>
+						<p class="mt-0.5 break-words opacity-90">
+							Showing local backups only: {overview.s3DegradedReason}
+						</p>
+					</div>
+				</div>
+				<Button
+					variant="secondary"
+					size="sm"
+					onclick={() => backupsQuery.refetch()}
+					disabled={refreshing}
+				>
+					<RefreshCw class={cn('h-3.5 w-3.5', refreshing && 'animate-spin')} aria-hidden="true" />
+					<span>Retry</span>
+				</Button>
+			</div>
+		{/if}
+
 		<!-- Storage & health summary bar -->
 		<div class="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
 			<div class="rounded-xl border border-border bg-surface p-4">
@@ -761,12 +998,26 @@ docker compose start miru`;
 										<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
 											{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
 										</Tag>
+										<Tag tone={locationTone(backup.location)}>
+											{locationLabel(backup.location)}
+										</Tag>
+										{#if backup.encrypted}
+											<Tag tone="primary">
+												<Lock class="mr-0.5 inline h-3 w-3" aria-hidden="true" />
+												Encrypted
+											</Tag>
+										{/if}
 									</div>
 									<div class="mt-0.5 font-mono text-[11px] text-fg-tertiary">
 										{backup.filename}
 									</div>
 									{#if backup.note}
 										<div class="mt-1 text-xs text-fg-secondary">{backup.note}</div>
+									{/if}
+									{#if backup.s3Error}
+										<div class="mt-1 text-[11px] text-warning">
+											S3 upload failed: {backup.s3Error}
+										</div>
 									{/if}
 								</td>
 								<td class="px-4 py-3 align-top font-mono tabular-nums text-fg-primary">
@@ -827,32 +1078,63 @@ docker compose start miru`;
 											<Download class="h-3.5 w-3.5" aria-hidden="true" />
 											<span>Download</span>
 										</a>
-										<Button
-											variant="secondary"
-											size="sm"
-											onclick={() => handleVerifyBackup(backup)}
-											disabled={verifyingIds[backup.id] === true}
-											aria-label={`Verify ${backup.filename}`}
-										>
-											{#if verifyingIds[backup.id]}
-												<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-												<span>Verifying…</span>
-											{:else}
-												<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
-												<span>Verify</span>
-											{/if}
-										</Button>
-										<ConfirmDestructiveButton
-											id={`delete-backup-${backup.id}`}
-											title="Delete backup?"
-											description={`Permanently delete ${backup.filename} and its metadata from disk. This cannot be undone.`}
-											confirmLabel="Delete backup"
-											busyLabel="Deleting…"
-											triggerLabel={`Delete ${backup.filename}`}
-											onconfirm={() => handleDeleteBackup(backup)}
-										>
-											<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-										</ConfirmDestructiveButton>
+										{#if overview.s3Enabled && backup.location === 'local'}
+											<Button
+												variant="secondary"
+												size="sm"
+												onclick={() => handleUploadBackupToS3(backup)}
+												disabled={uploadingS3Ids[backup.id] === true || isBusy}
+												aria-label={`Upload ${backup.filename} to S3`}
+											>
+												{#if uploadingS3Ids[backup.id]}
+													<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+													<span>Uploading…</span>
+												{:else}
+													<CloudUpload class="h-3.5 w-3.5" aria-hidden="true" />
+													<span>Upload to S3</span>
+												{/if}
+											</Button>
+										{/if}
+										{#if backup.location !== 's3'}
+											<Button
+												variant="secondary"
+												size="sm"
+												onclick={() => handleVerifyBackup(backup)}
+												disabled={verifyingIds[backup.id] === true}
+												aria-label={`Verify ${backup.filename}`}
+											>
+												{#if verifyingIds[backup.id]}
+													<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+													<span>Verifying…</span>
+												{:else}
+													<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
+													<span>Verify</span>
+												{/if}
+											</Button>
+										{/if}
+										{#if backup.location === 'both'}
+											<Button
+												variant="ghost"
+												size="sm"
+												onclick={() => openDeleteScopeModal(backup)}
+												aria-label={`Delete ${backup.filename}`}
+											>
+												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+											</Button>
+										{:else}
+											<ConfirmDestructiveButton
+												id={`delete-backup-${backup.id}`}
+												title="Delete backup?"
+												description={`Permanently delete ${backup.filename} from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
+												confirmLabel="Delete backup"
+												busyLabel="Deleting…"
+												triggerLabel={`Delete ${backup.filename}`}
+												onconfirm={() =>
+													handleDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}
+											>
+												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+											</ConfirmDestructiveButton>
+										{/if}
 									</div>
 								</td>
 							</tr>
@@ -874,10 +1156,21 @@ docker compose start miru`;
 									<Tag tone={backup.trigger === 'scheduled' ? 'primary' : 'neutral'}>
 										{backup.trigger === 'scheduled' ? 'Scheduled' : 'Manual'}
 									</Tag>
+									<Tag tone={locationTone(backup.location)}>
+										{locationLabel(backup.location)}
+									</Tag>
+									{#if backup.encrypted}
+										<Tag tone="primary">Encrypted</Tag>
+									{/if}
 								</div>
 								<div class="mt-0.5 break-all font-mono text-[11px] text-fg-tertiary">
 									{backup.filename}
 								</div>
+								{#if backup.s3Error}
+									<div class="mt-1 text-[11px] text-warning">
+										S3 upload failed: {backup.s3Error}
+									</div>
+								{/if}
 							</div>
 							<StatusBadge tone={backup.verified ? 'success' : 'warning'}>
 								{backup.verified ? 'Verified' : 'Unverified'}
@@ -940,32 +1233,63 @@ docker compose start miru`;
 								<Download class="h-3.5 w-3.5" aria-hidden="true" />
 								<span>Download</span>
 							</a>
-							<Button
-								variant="secondary"
-								size="sm"
-								class="flex-1"
-								onclick={() => handleVerifyBackup(backup)}
-								disabled={verifyingIds[backup.id] === true}
-							>
-								{#if verifyingIds[backup.id]}
-									<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
-									<span>Verifying…</span>
-								{:else}
-									<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
-									<span>Verify</span>
-								{/if}
-							</Button>
-							<ConfirmDestructiveButton
-								id={`delete-backup-mobile-${backup.id}`}
-								title="Delete backup?"
-								description={`Permanently delete ${backup.filename} and its metadata from disk. This cannot be undone.`}
-								confirmLabel="Delete backup"
-								busyLabel="Deleting…"
-								triggerLabel={`Delete ${backup.filename}`}
-								onconfirm={() => handleDeleteBackup(backup)}
-							>
-								<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-							</ConfirmDestructiveButton>
+							{#if overview.s3Enabled && backup.location === 'local'}
+								<Button
+									variant="secondary"
+									size="sm"
+									class="flex-1"
+									onclick={() => handleUploadBackupToS3(backup)}
+									disabled={uploadingS3Ids[backup.id] === true || isBusy}
+								>
+									{#if uploadingS3Ids[backup.id]}
+										<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+										<span>Uploading…</span>
+									{:else}
+										<CloudUpload class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Upload to S3</span>
+									{/if}
+								</Button>
+							{/if}
+							{#if backup.location !== 's3'}
+								<Button
+									variant="secondary"
+									size="sm"
+									class="flex-1"
+									onclick={() => handleVerifyBackup(backup)}
+									disabled={verifyingIds[backup.id] === true}
+								>
+									{#if verifyingIds[backup.id]}
+										<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+										<span>Verifying…</span>
+									{:else}
+										<ShieldCheck class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Verify</span>
+									{/if}
+								</Button>
+							{/if}
+							{#if backup.location === 'both'}
+								<Button
+									variant="ghost"
+									size="sm"
+									onclick={() => openDeleteScopeModal(backup)}
+									aria-label={`Delete ${backup.filename}`}
+								>
+									<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+								</Button>
+							{:else}
+								<ConfirmDestructiveButton
+									id={`delete-backup-mobile-${backup.id}`}
+									title="Delete backup?"
+									description={`Permanently delete ${backup.filename} from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
+									confirmLabel="Delete backup"
+									busyLabel="Deleting…"
+									triggerLabel={`Delete ${backup.filename}`}
+									onconfirm={() =>
+										handleDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}
+								>
+									<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+								</ConfirmDestructiveButton>
+							{/if}
 						</div>
 					</div>
 				{/each}
@@ -1288,3 +1612,119 @@ docker compose start miru`;
 		{/if}
 	</div>
 </Sheet>
+
+<!-- Off-Site S3 Target Configuration Sheet -->
+<BackupS3ConfigSheet
+	bind:open={s3SheetOpen}
+	config={s3Config}
+	onOpenChange={(next) => (s3SheetOpen = next)}
+	onSaved={async (saved) => {
+		s3ConfigQuery.setData(() => saved);
+		s3QuickTestResult = null;
+		notice = saved.enabled
+			? `Saved off-site S3 target s3://${saved.bucket}/${saved.prefix}.`
+			: 'Saved off-site S3 target (currently disabled).';
+		await invalidateMiruQueries(queryKeys.adminBackups());
+	}}
+	onDeleted={async () => {
+		s3QuickTestResult = null;
+		notice = 'Removed off-site S3 backup target.';
+		await Promise.all([
+			invalidateMiruQueries(queryKeys.adminBackupsS3()),
+			invalidateMiruQueries(queryKeys.adminBackups())
+		]);
+	}}
+/>
+
+<!-- Location-aware Delete Modal for mirrored (Local + S3) backups -->
+<Modal
+	open={deleteScopeTarget !== null}
+	onOpenChange={(next) => {
+		if (!next && !deleteScopeBusy) {
+			deleteScopeTarget = null;
+			deleteScopeError = null;
+		}
+	}}
+	title="Delete Mirrored Backup"
+	description={deleteScopeTarget
+		? `Choose where to delete ${deleteScopeTarget.filename}. This action cannot be undone.`
+		: ''}
+	size="sm"
+	busy={deleteScopeBusy}
+	onsubmit={handleConfirmScopedDelete}
+>
+	{#snippet banner()}
+		{#if deleteScopeError}
+			<div
+				role="alert"
+				class="flex items-start gap-2 rounded-lg border border-danger/40 bg-danger/10 px-3 py-2 text-xs text-danger"
+			>
+				<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+				<span>{deleteScopeError}</span>
+			</div>
+		{/if}
+	{/snippet}
+
+	<fieldset class="flex flex-col gap-2 text-xs">
+		<legend class="sr-only">Deletion scope</legend>
+		<label
+			class={cn(
+				'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5',
+				deleteScopeChoice === 'all' ? 'border-danger bg-danger/10' : 'border-border bg-canvas'
+			)}
+		>
+			<input type="radio" name="delete-scope" value="all" bind:group={deleteScopeChoice} class="mt-0.5" />
+			<span>
+				<span class="block font-medium text-fg-primary">Delete from both Local and S3</span>
+				<span class="text-[11px] text-fg-tertiary">Removes local disk copy and off-site S3 archive.</span>
+			</span>
+		</label>
+		<label
+			class={cn(
+				'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5',
+				deleteScopeChoice === 'local' ? 'border-accent bg-accent/10' : 'border-border bg-canvas'
+			)}
+		>
+			<input type="radio" name="delete-scope" value="local" bind:group={deleteScopeChoice} class="mt-0.5" />
+			<span>
+				<span class="block font-medium text-fg-primary">Delete Local copy only</span>
+				<span class="text-[11px] text-fg-tertiary">Frees local disk space while preserving the S3 archive.</span>
+			</span>
+		</label>
+		<label
+			class={cn(
+				'flex cursor-pointer items-start gap-2.5 rounded-lg border p-2.5',
+				deleteScopeChoice === 's3' ? 'border-accent bg-accent/10' : 'border-border bg-canvas'
+			)}
+		>
+			<input type="radio" name="delete-scope" value="s3" bind:group={deleteScopeChoice} class="mt-0.5" />
+			<span>
+				<span class="block font-medium text-fg-primary">Delete S3 copy only</span>
+				<span class="text-[11px] text-fg-tertiary">Removes remote object while preserving the local disk archive.</span>
+			</span>
+		</label>
+	</fieldset>
+
+	{#snippet footer()}
+		<div class="flex items-center justify-end gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={deleteScopeBusy}
+				onclick={() => (deleteScopeTarget = null)}
+			>
+				Cancel
+			</Button>
+			<Button type="submit" variant="destructive" size="sm" disabled={deleteScopeBusy}>
+				{#if deleteScopeBusy}
+					<Loader2 class="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+					<span>Deleting…</span>
+				{:else}
+					<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Delete</span>
+				{/if}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>

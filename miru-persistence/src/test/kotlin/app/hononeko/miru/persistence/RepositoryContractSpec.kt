@@ -55,6 +55,8 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
+import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
@@ -104,6 +106,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
@@ -8117,6 +8120,48 @@ private fun FunSpecRootScope.backupSettingsPersistenceTests(ctxProvider: () -> C
             val reset = BackupSettingsRecord(retentionCount = null, retentionDays = 10, updatedAtMs = 1_796_100_000_000L)
             repo.upsert(reset).shouldBeRight() shouldBe reset
             repo.get().shouldBeRight() shouldBe reset
+        }
+
+        test("BackupS3ConfigRepository supports singleton get, upsert, update, and delete across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedBackupS3ConfigRepository(ctx.handle)
+
+            repo.get().shouldBeRight().shouldBeNull()
+
+            val initial =
+                BackupS3ConfigRecord(
+                    enabled = true,
+                    endpoint = "https://s3.us-east-1.amazonaws.com",
+                    region = "us-east-1",
+                    bucket = "miru-backups",
+                    prefix = "miru/prod/",
+                    forcePathStyle = false,
+                    storageMode = BackupS3StorageMode.MIRROR,
+                    clientEncryption = true,
+                    encryptedAccessKeyId = "enc-ak-v1",
+                    encryptedSecretAccessKey = "enc-sk-v1",
+                    retentionCount = 14,
+                    retentionDays = 60,
+                    updatedAtMs = 1_796_050_000_000L,
+                )
+            repo.upsert(initial).shouldBeRight() shouldBe initial
+            repo.get().shouldBeRight() shouldBe initial
+
+            val updated =
+                initial.copy(
+                    enabled = false,
+                    endpoint = "http://minio.storage.svc:9000",
+                    forcePathStyle = true,
+                    storageMode = BackupS3StorageMode.UPLOAD_ONLY,
+                    retentionCount = null,
+                    retentionDays = null,
+                    updatedAtMs = 1_796_100_000_000L,
+                )
+            repo.upsert(updated).shouldBeRight() shouldBe updated
+            repo.get().shouldBeRight() shouldBe updated
+
+            repo.delete().shouldBeRight()
+            repo.get().shouldBeRight().shouldBeNull()
         }
     }
 }

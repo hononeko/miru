@@ -49,7 +49,7 @@
 			</div>
 		</div>
 
-		<div class="flex flex-col divide-y divide-border rounded-lg border border-border bg-elevated/40">
+		<div class="flex flex-col divide-y divide-border/80 rounded-lg bg-elevated/45">
 			{#each tiers as tier (tier.tier)}
 				<div class={cn('flex flex-col gap-2', compact ? 'px-3 py-2.5' : 'px-3.5 py-3')}>
 					<div class="flex flex-wrap items-center justify-between gap-2">
@@ -65,14 +65,18 @@
 							</span>
 						</div>
 
-						<div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
-							<span class="font-semibold text-fg-primary">
+						<div class="flex flex-wrap items-center gap-x-2 gap-y-1 font-mono text-xs tabular-nums">
+							<span class="whitespace-nowrap font-semibold text-fg-primary">
 								{formatWatchHoursPerTiB(tier.watchHoursPerTiB)}
 							</span>
-							<span class="text-fg-secondary">
-								{formatRoiWatchTime(tier.watchDurationSec)} watched
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+							<span class="whitespace-nowrap text-fg-secondary">
+								{tier.watchDurationSec > 0
+									? `${formatRoiWatchTime(tier.watchDurationSec)} watched`
+									: 'No watch time'}
 							</span>
-							<span class="text-fg-muted">
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+							<span class="whitespace-nowrap text-fg-muted">
 								{formatRoiActivePercent(tier.activePercent)} active
 							</span>
 						</div>

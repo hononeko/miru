@@ -39,7 +39,6 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
-	import KpiCard from '$components/miru/KpiCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
@@ -1010,7 +1009,7 @@
 			? visibleCatalogUnitCount === 0 && hiddenZeroSizeCount > 0
 				? `0 sections shown · ${formatCount(hiddenZeroSizeCount, '0 B section', '0 B sections')} hidden`
 				: isUnifiedBundled
-					? `${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` · ${formatCount(visibleLibraries.length, 'standalone section', 'standalone sections')}` : ''}`
+					? `${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` · ${formatCount(visibleLibraries.length, 'standalone section', 'standalone sections')}` : ''}${totalBytes > 0 ? ` · ${formatBytes(totalBytes)} deduplicated` : ''}`
 					: distinctServerCount > 1
 						? `${formatCount(visibleLibraries.length, 'section', 'sections')} across ${formatCount(distinctServerCount, 'server', 'servers')}`
 						: `${formatCount(visibleLibraries.length, 'section', 'sections')} · ${formatBytes(totalBytes)} total storage`
@@ -1028,7 +1027,7 @@
 					class={buttonVariants({ variant: 'outline', size: 'md' })}
 				>
 					<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5" />
-					Manage libraries
+					Manage Libraries
 				</a>
 				<Button
 					variant="primary"
@@ -1070,12 +1069,7 @@
 			</div>
 			{#if !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
 				<div
-					class={cn(
-						'inline-flex min-h-9 items-center gap-2.5 rounded-lg border px-3 py-1.5 text-xs shadow-xs transition-colors motion-reduce:transition-none dark:shadow-none',
-						hideZeroSize
-							? 'border-cyan/60 bg-cyan-soft/75 text-fg-primary'
-							: 'border-border bg-surface text-fg-secondary hover:border-border-strong'
-					)}
+					class="inline-flex min-h-9 items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-fg-secondary shadow-xs transition-colors hover:border-border-strong motion-reduce:transition-none dark:shadow-none"
 				>
 					<Switch.Root
 						id="libraries-hide-zero-size-switch"
@@ -1338,7 +1332,7 @@
 									<Archive class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 									Storage Hygiene
 								</span>
-								<span class="font-mono text-xs text-fg-muted tabular-nums">≥ 180d</span>
+								<span class="font-mono text-xs text-fg-muted tabular-nums">Unwatched ≥ 180d</span>
 							</div>
 
 							{#if loadingHygiene && !hygiene}
@@ -1496,9 +1490,9 @@
 				<section
 					use:smoothResize
 					aria-label="Storage ROI"
-					class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+					class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
 				>
-					<div class="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+					<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 						<div class="min-w-0">
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
 								Storage ROI
@@ -1517,14 +1511,16 @@
 					</div>
 
 					{#if storageRoiError}
-						<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-							{storageRoiError}
+						<div class="p-4">
+							<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+								{storageRoiError}
+							</div>
 						</div>
 					{:else if loadingStorageRoi && !storageRoi}
-						<div role="status" aria-busy="true" class="grid grid-cols-1 gap-3 sm:grid-cols-3">
+						<div role="status" aria-busy="true" class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
 							<span class="sr-only">Loading storage ROI…</span>
 							{#each [0, 1, 2] as idx (idx)}
-								<div class="flex flex-col gap-2 rounded-xl border border-border bg-elevated/40 p-3.5">
+								<div class="flex flex-col gap-2 px-4 py-3.5">
 									<Skeleton class="h-3.5 w-24" />
 									<Skeleton class="h-7 w-28" />
 									<Skeleton class="h-3.5 w-36" />
@@ -1532,172 +1528,195 @@
 							{/each}
 						</div>
 					{:else if storageRoi}
-						<div class={cn('flex flex-col gap-4 transition-opacity duration-150', loadingStorageRoi && 'opacity-65')}>
-							<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-								<KpiCard
-									label="Watch Efficiency"
-									value={formatWatchHoursPerTiB(storageRoi.watchHoursPerTiB)}
-									subtitle={storageRoi.totalSizeBytes > 0
-										? `${formatBytes(storageRoi.totalSizeBytes)} cached across ${formatCount(storageRoi.itemCount, 'item', 'items')}`
-										: 'Run a deep sync to populate file sizes'}
-								/>
-								<KpiCard
-									label="Active Storage"
-									value={formatRoiActivePercent(storageRoi.activePercent)}
-									subtitle={formatStorageActivitySubtitle(storageRoi)}
-								>
-									{#snippet extra()}
-										{#if overviewActivitySlices.length > 0}
-											<div
-												aria-hidden="true"
-												class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
-											>
-												{#each overviewActivitySlices as slice (slice.key)}
-													<div
-														class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
-														style:width={`${Math.max(slice.percent, 1)}%`}
-														title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
-													></div>
-												{/each}
-											</div>
-										{/if}
-									{/snippet}
-								</KpiCard>
-								<KpiCard
-									label="Watch Time"
-									value={formatRoiWatchTime(storageRoi.watchDurationSec)}
-									subtitle={storageRoi.playCount > 0
-										? `${formatCount(storageRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`
-										: `No plays recorded in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`}
-								/>
+						<div class={cn('flex flex-col transition-opacity duration-150', loadingStorageRoi && 'opacity-65')}>
+							<div class="grid grid-cols-1 divide-y divide-border md:grid-cols-3 md:divide-x md:divide-y-0">
+								<div class="flex flex-col gap-1.5 px-4 py-3.5">
+									<span class="font-heading text-xs font-semibold text-fg-secondary">
+										Watch Efficiency
+									</span>
+									<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+										{formatWatchHoursPerTiB(storageRoi.watchHoursPerTiB)}
+									</p>
+									<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+										{storageRoi.totalSizeBytes > 0
+											? `${formatBytes(storageRoi.totalSizeBytes)} across ${formatCount(storageRoi.itemCount, 'item', 'items')}`
+											: 'Run a deep sync to populate file sizes'}
+									</p>
+								</div>
+								<div class="flex flex-col gap-1.5 px-4 py-3.5">
+									<span class="font-heading text-xs font-semibold text-fg-secondary">
+										Active Storage
+									</span>
+									<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+										{formatRoiActivePercent(storageRoi.activePercent)}
+									</p>
+									{#if overviewActivitySlices.length > 0}
+										<div
+											aria-hidden="true"
+											class="flex h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+										>
+											{#each overviewActivitySlices as slice (slice.key)}
+												<div
+													class={cn('h-full transition-[width] duration-300 motion-reduce:transition-none', slice.colorClass)}
+													style:width={`${Math.max(slice.percent, 1)}%`}
+													title={`${slice.label}: ${formatBytes(slice.bytes)} (${formatStatPercent(slice.percent, 1)})`}
+												></div>
+											{/each}
+										</div>
+									{/if}
+									<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+										{formatStorageActivitySubtitle(storageRoi)}
+									</p>
+								</div>
+								<div class="flex flex-col gap-1.5 px-4 py-3.5">
+									<span class="font-heading text-xs font-semibold text-fg-secondary">
+										Watch Time
+									</span>
+									<p class="font-mono text-2xl font-bold leading-none tracking-tight text-fg-primary tabular-nums">
+										{formatRoiWatchTime(storageRoi.watchDurationSec)}
+									</p>
+									<p class="mt-auto pt-0.5 text-xs text-fg-muted">
+										{storageRoi.playCount > 0
+											? `${formatCount(storageRoi.playCount, 'play', 'plays')} in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`
+											: `No plays recorded in ${formatStorageRoiWindowLabel(storageRoi.range).toLowerCase()}`}
+									</p>
+								</div>
 							</div>
 
 							{#if sortedRoiRows.length > 0}
-								<div class="overflow-hidden rounded-xl border border-border bg-surface">
-									<div class="overflow-x-auto">
-										<table class="w-full border-collapse text-left">
-											<thead>
-												<tr class="border-b border-border bg-elevated font-heading text-xs font-semibold text-fg-muted">
-													{#each ROI_COLUMNS as column (column.field)}
-														{@const active = roiSortField === column.field}
-														<th
-															aria-sort={active ? (roiSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
+								<div class="overflow-x-auto border-t border-border">
+									<table class="w-full border-collapse text-left">
+										<thead>
+											<tr class="border-b border-border bg-elevated/70 font-heading text-xs font-semibold text-fg-muted">
+												{#each ROI_COLUMNS as column (column.field)}
+													{@const active = roiSortField === column.field}
+													<th
+														aria-sort={active ? (roiSortDir === 'desc' ? 'descending' : 'ascending') : 'none'}
+														class={cn(
+															'p-0',
+															column.alignRight && 'text-right',
+															column.hideOnMobile && 'hidden md:table-cell'
+														)}
+													>
+														<button
+															type="button"
+															onclick={() => toggleRoiColumnSort(column.field)}
 															class={cn(
-																'p-0',
-																column.alignRight && 'text-right',
-																column.hideOnMobile && 'hidden md:table-cell'
+																'group inline-flex w-full cursor-pointer items-center gap-1 px-3 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:px-4',
+																column.alignRight && 'justify-end',
+																active && 'text-fg-primary'
 															)}
 														>
-															<button
-																type="button"
-																onclick={() => toggleRoiColumnSort(column.field)}
-																class={cn(
-																	'group inline-flex w-full cursor-pointer items-center gap-1 px-3.5 py-2.5 transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring',
-																	column.alignRight && 'justify-end',
-																	active && 'text-fg-primary'
-																)}
-															>
-																{column.label}
-																{#if !active}
-																	<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" />
-																{:else if roiSortDir === 'desc'}
-																	<ArrowDown class="h-3 w-3 text-fg-primary" />
-																{:else}
-																	<ArrowUp class="h-3 w-3 text-fg-primary" />
-																{/if}
-															</button>
-														</th>
-													{/each}
-												</tr>
-											</thead>
-											<tbody class="divide-y divide-border text-xs">
-												{#each sortedRoiRows as row (row.key)}
-													{@const Icon = sectionIcon(row.sectionType)}
-													{@const rowHref =
-														row.kind === 'bundle'
-															? bundleHref(row.bundleId, 'hygiene')
-															: libraryHref(row, 'hygiene')}
-													{@const showSectionBadge =
-														row.kind === 'section' &&
-														(serversStore.hasMultipleServers || serversStore.isDisconnected(row.serverId))}
-													<tr class="transition-colors hover:bg-elevated/60">
-														<td class="px-3.5 py-2.5">
-															<div class="flex min-w-0 flex-col gap-1">
-																<div class="flex flex-wrap items-center gap-2">
-																	<a
-																		href={rowHref}
-																		class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
-																	>
-																		{#if row.kind === 'bundle'}
-																			<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
-																		{:else}
-																			<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-																		{/if}
-																		<span class="truncate">{row.title}</span>
-																	</a>
-																	{#if row.kind === 'bundle'}
-																		<div class="hidden flex-nowrap items-center gap-1 sm:flex">
-																			{#each row.members as member (`${member.serverId}:${member.sectionKey}`)}
-																				<ServerBadge
-																					serverId={member.serverId}
-																					serverType={member.serverType}
-																					serverName={member.serverName}
-																					compact
-																				/>
-																			{/each}
-																		</div>
-																		<span class="font-mono text-xs text-fg-muted tabular-nums sm:hidden">
-																			{formatCount(row.members.length, 'server', 'servers')}
-																		</span>
-																	{:else if showSectionBadge}
-																		<ServerBadge
-																			serverId={row.serverId}
-																			serverType={row.serverType}
-																			serverName={row.serverName}
-																		/>
-																	{/if}
-																</div>
-																<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 font-mono text-xs text-fg-muted tabular-nums md:hidden">
-																	<span>{formatRoiWatchTime(row.watchDurationSec)} watched</span>
-																	<span>·</span>
-																	<span>{formatRoiActivePercent(row.activePercent)} active</span>
-																	<span>·</span>
-																	<span>{formatRoiActivePercent(row.neverPlayedPercent)} never played</span>
-																</div>
-															</div>
-														</td>
-														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums">
-															{row.totalSizeBytes > 0 ? formatBytes(row.totalSizeBytes) : '—'}
-														</td>
-														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
-															{formatRoiWatchTime(row.watchDurationSec)}
-														</td>
-														<td class="whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs font-semibold text-fg-primary tabular-nums">
-															{formatWatchHoursPerTiB(row.watchHoursPerTiB)}
-														</td>
-														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
-															{formatRoiActivePercent(row.activePercent)}
-														</td>
-														<td class="hidden whitespace-nowrap px-3.5 py-2.5 text-right font-mono text-xs text-fg-secondary tabular-nums md:table-cell">
-															{formatRoiActivePercent(row.neverPlayedPercent)}
-														</td>
-													</tr>
+															{column.label}
+															{#if !active}
+																<ArrowUpDown class="h-3 w-3 opacity-50 transition-opacity group-hover:opacity-100" />
+															{:else if roiSortDir === 'desc'}
+																<ArrowDown class="h-3 w-3 text-fg-primary" />
+															{:else}
+																<ArrowUp class="h-3 w-3 text-fg-primary" />
+															{/if}
+														</button>
+													</th>
 												{/each}
-											</tbody>
-										</table>
-									</div>
+											</tr>
+										</thead>
+										<tbody class="divide-y divide-border text-xs">
+											{#each sortedRoiRows as row (row.key)}
+												{@const Icon = sectionIcon(row.sectionType)}
+												{@const rowHref =
+													row.kind === 'bundle'
+														? bundleHref(row.bundleId, 'hygiene')
+														: libraryHref(row, 'hygiene')}
+												{@const showSectionBadge =
+													row.kind === 'section' &&
+													(serversStore.hasMultipleServers || serversStore.isDisconnected(row.serverId))}
+												<tr class="transition-colors hover:bg-elevated/60">
+													<td class="px-3 py-2.5 align-top sm:px-4">
+														<div class="flex min-w-0 flex-col gap-1">
+															<div class="flex flex-wrap items-center gap-2">
+																<a
+																	href={rowHref}
+																	class="inline-flex min-h-6 items-center gap-1.5 font-heading text-xs font-semibold text-fg-primary hover:text-cyan-hi hover:underline"
+																>
+																	{#if row.kind === 'bundle'}
+																		<Layers class="h-3.5 w-3.5 shrink-0 text-cyan" aria-hidden="true" />
+																	{:else}
+																		<Icon class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+																	{/if}
+																	<span class="truncate">{row.title}</span>
+																</a>
+																{#if row.kind === 'bundle'}
+																	<div class="hidden flex-nowrap items-center gap-1 sm:flex">
+																		{#each row.members as member (`${member.serverId}:${member.sectionKey}`)}
+																			<ServerBadge
+																				serverId={member.serverId}
+																				serverType={member.serverType}
+																				serverName={member.serverName}
+																				compact
+																			/>
+																		{/each}
+																	</div>
+																	<span class="font-mono text-xs text-fg-muted tabular-nums sm:hidden">
+																		{formatCount(row.members.length, 'server', 'servers')}
+																	</span>
+																{:else if showSectionBadge}
+																	<ServerBadge
+																		serverId={row.serverId}
+																		serverType={row.serverType}
+																		serverName={row.serverName}
+																	/>
+																{/if}
+															</div>
+															<div class="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 font-mono text-xs text-fg-muted tabular-nums md:hidden">
+																<span class="whitespace-nowrap">
+																	{row.watchDurationSec > 0
+																		? `${formatRoiWatchTime(row.watchDurationSec)} watched`
+																		: 'No watch time'}
+																</span>
+																<span class="whitespace-nowrap">
+																	{formatRoiActivePercent(row.activePercent)} active
+																</span>
+																<span class="whitespace-nowrap">
+																	{formatRoiActivePercent(row.neverPlayedPercent)} never played
+																</span>
+															</div>
+														</div>
+													</td>
+													<td class="whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-xs text-fg-secondary tabular-nums sm:px-4">
+														{row.totalSizeBytes > 0 ? formatBytes(row.totalSizeBytes) : '—'}
+													</td>
+													<td class="hidden whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-xs text-fg-secondary tabular-nums sm:px-4 md:table-cell">
+														{formatRoiWatchTime(row.watchDurationSec)}
+													</td>
+													<td class="whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-xs font-semibold text-fg-primary tabular-nums sm:px-4">
+														{formatWatchHoursPerTiB(row.watchHoursPerTiB)}
+													</td>
+													<td class="hidden whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-xs text-fg-secondary tabular-nums sm:px-4 md:table-cell">
+														{formatRoiActivePercent(row.activePercent)}
+													</td>
+													<td class="hidden whitespace-nowrap px-3 py-2.5 align-top text-right font-mono text-xs text-fg-secondary tabular-nums sm:px-4 md:table-cell">
+														{formatRoiActivePercent(row.neverPlayedPercent)}
+													</td>
+												</tr>
+											{/each}
+										</tbody>
+									</table>
 								</div>
 							{:else}
-								<EmptyState
-									compact
-									title="No storage ROI data yet"
-									description="Run a deep library sync so Miru can compare file sizes against watch history."
-									class="py-6"
-								/>
+								<div class="border-t border-border px-4">
+									<EmptyState
+										compact
+										title="No storage ROI data yet"
+										description="Run a deep library sync so Miru can compare file sizes against watch history."
+										class="py-6"
+									/>
+								</div>
 							{/if}
 
 							{#if storageRoi.qualityTiers.length > 0}
-								<StorageRoiQualityTiers tiers={storageRoi.qualityTiers} />
+								<div class="border-t border-border px-4 py-3.5">
+									<StorageRoiQualityTiers tiers={storageRoi.qualityTiers} />
+								</div>
 							{/if}
 						</div>
 					{/if}
@@ -1719,7 +1738,9 @@
 							<span class="text-xs text-fg-muted">
 								{selectedServerName
 									? selectedServerName
-									: `Across ${formatCount(visibleLibraries.length, 'library', 'libraries')}`}
+									: isUnifiedBundled
+										? `Across ${formatCount(visibleBundles.length, 'bundle', 'bundles')}${visibleLibraries.length > 0 ? ` & ${formatCount(visibleLibraries.length, 'library', 'libraries')}` : ''}`
+										: `Across ${formatCount(visibleLibraries.length, 'library', 'libraries')}`}
 							</span>
 						</div>
 						{#if recentDisplayCards.length > RECENT_COLLAPSED_COUNT}

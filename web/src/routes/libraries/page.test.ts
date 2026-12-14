@@ -936,7 +936,7 @@ describe('Libraries page', () => {
 		expect(screen.queryByRole('group', { name: 'Filter by media server' })).toBeNull();
 	});
 
-	it('shows Manage libraries link to /admin#servers for admins and hides it for non-admin viewers', async () => {
+	it('shows Manage Libraries link to /admin#servers for admins and hides it for non-admin viewers', async () => {
 		vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
 			if (url === '/api/v1/libraries/recent') {
 				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
@@ -982,7 +982,7 @@ describe('Libraries page', () => {
 		}) as never);
 
 		render(LibrariesPage);
-		const manageLink = (await screen.findByRole('link', { name: 'Manage libraries' })) as HTMLAnchorElement;
+		const manageLink = (await screen.findByRole('link', { name: 'Manage Libraries' })) as HTMLAnchorElement;
 		expect(manageLink.getAttribute('href')).toBe('/admin#servers');
 
 		cleanup();
@@ -994,7 +994,7 @@ describe('Libraries page', () => {
 		};
 		render(LibrariesPage);
 		await waitFor(() => expect(screen.getAllByText('Movies').length).toBeGreaterThanOrEqual(1));
-		expect(screen.queryByRole('link', { name: 'Manage libraries' })).toBeNull();
+		expect(screen.queryByRole('link', { name: 'Manage Libraries' })).toBeNull();
 	});
 
 	it('renders unified bundles, hoisted Unified | By server toggle, provenance subtitle, and bundle ROI rows', async () => {
@@ -1051,7 +1051,23 @@ describe('Libraries page', () => {
 				return Promise.resolve({ data: { suggestions: [] }, response: new Response(null, { status: 200 }) });
 			}
 			if (url === '/api/v1/libraries/recent') {
-				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+				return Promise.resolve({
+					data: {
+						items: [
+							{
+								serverId: 'srv-plex',
+								sectionKey: '1',
+								ratingKey: 'm-1',
+								title: 'Dune',
+								mediaType: 'movie',
+								addedAtMs: Date.now() - 3600_000,
+								year: 2021,
+								videoResolution: '4k'
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				});
 			}
 			if (url === '/api/v1/libraries/hygiene') {
 				return Promise.resolve({
@@ -1164,6 +1180,10 @@ describe('Libraries page', () => {
 		const overview = screen.getByRole('region', { name: 'Library overview' });
 		expect(overview.textContent).toContain('700 GB');
 		expect(overview.textContent).toContain('Deduplicated across 1 bundle');
+
+		// Recently Added reflects bundles + standalone libraries instead of saying "Across 0 libraries"
+		const recentRegion = screen.getByRole('region', { name: 'Recently added across libraries' });
+		expect(recentRegion.textContent).toContain('Across 1 bundle & 1 library');
 
 		// Storage ROI table links bundle row to /libraries/bundles/b-movies?tab=hygiene
 		const roiSection = screen.getByRole('region', { name: 'Storage ROI' });

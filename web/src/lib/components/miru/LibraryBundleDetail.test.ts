@@ -168,7 +168,7 @@ describe('LibraryBundleDetail', () => {
 		expect(screen.getAllByText('Dune').length).toBeGreaterThanOrEqual(1);
 
 		// Switch to Hygiene & ROI tab
-		await fireEvent.click(screen.getByRole('radio', { name: 'Hygiene & ROI' }));
+		await fireEvent.click(screen.getByRole('tab', { name: 'Hygiene & ROI' }));
 		await screen.findByText('Arrival');
 		expect(screen.getAllByText('Home Plex').length).toBeGreaterThanOrEqual(1);
 		expect(screen.getAllByText('Studio Jellyfin').length).toBeGreaterThanOrEqual(1);
@@ -191,6 +191,6 @@ describe('LibraryBundleDetail', () => {
 
 		await waitFor(() => expect(screen.getAllByText('Dune').length).toBeGreaterThanOrEqual(1));
 		expect(screen.queryByText('Watch Contribution by Server')).toBeNull();
-		expect(screen.queryByRole('radio', { name: 'Hygiene & ROI' })).toBeNull();
+		expect(screen.queryByRole('tab', { name: 'Hygiene & ROI' })).toBeNull();
 	});
 });

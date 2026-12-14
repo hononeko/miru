@@ -80,7 +80,7 @@ export function formatStorageActivitySubtitle(roi: {
 	archiveSizeBytes: number;
 	neverPlayedSizeBytes: number;
 }): string {
-	if (roi.totalSizeBytes <= 0) return 'No cached media footprint yet';
+	if (roi.totalSizeBytes <= 0) return 'No media footprint yet';
 	if (roi.archiveSizeBytes > 0) {
 		return `${formatBytes(roi.activeSizeBytes)} active · ${formatBytes(roi.archiveSizeBytes)} archive · ${formatBytes(roi.neverPlayedSizeBytes)} never played`;
 	}

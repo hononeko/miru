@@ -2,12 +2,16 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
+import app.hononeko.miru.backup.BackupDeleteScope
 import app.hononeko.miru.backup.BackupDownloadHandle
 import app.hononeko.miru.backup.BackupPolicyUpdate
+import app.hononeko.miru.backup.BackupS3ConfigUpdate
+import app.hononeko.miru.backup.BackupS3TestRequest
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
+import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.service.DatabaseBackupService
 import arrow.core.Either
@@ -29,23 +33,35 @@ import io.ktor.server.routing.delete
 import io.ktor.server.routing.get
 import io.ktor.server.routing.patch
 import io.ktor.server.routing.post
+import io.ktor.server.routing.put
 import io.ktor.server.routing.route
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import java.nio.file.Files
 import java.nio.file.StandardOpenOption
+import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 private const val BACKUPS_LEADER_ONLY_DETAIL =
-    "Database backup creation, verification, policy updates, and deletion are only accepted by the active leader instance."
+    "Database backup creation, verification, policy/S3 updates, and deletion are only accepted by the active leader instance."
 private const val DOWNLOAD_BUFFER_BYTES = 64 * 1024
 private const val HEADER_BACKUP_SHA256 = "X-Miru-Backup-Sha256"
+private const val S3_TEST_RATE_LIMIT_MAX_ATTEMPTS = 10
+private const val S3_TEST_RATE_LIMIT_WINDOW_MS = 60_000L
+private const val MILLIS_PER_SECOND = 1_000L
 
+@Suppress("LongMethod")
 fun Route.backupRoutes(
     backupService: DatabaseBackupService,
     scheduledJobService: ScheduledJobService? = null,
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
+    s3TestMaxPerWindow: Int = S3_TEST_RATE_LIMIT_MAX_ATTEMPTS,
+    s3TestWindowMs: Long = S3_TEST_RATE_LIMIT_WINDOW_MS,
+    clock: () -> Long = System::currentTimeMillis,
 ) {
+    val s3TestRateLimiter = S3TestFixedWindowLimiter(s3TestMaxPerWindow, s3TestWindowMs, clock)
+
     requireAdmin {
         route("/api/v1/admin/backups") {
             get {
@@ -62,12 +78,22 @@ fun Route.backupRoutes(
                 call.respondEither(result)
             }
 
+            get("/s3") {
+                val result =
+                    either {
+                        call.requireMiruPrincipal().bind().requireAdmin().bind()
+                        backupService.getS3Config().bind().toDto()
+                    }
+                call.respondEither(result)
+            }
+
             get("/{id}/download") {
                 val id = call.parameters["id"].orEmpty()
+                val location = call.request.queryParameters["location"]
                 val handleResult =
                     either {
                         call.requireMiruPrincipal().bind().requireAdmin().bind()
-                        backupService.prepareDownload(id).bind()
+                        backupService.prepareDownload(id, location = location).bind()
                     }
                 handleResult.fold(
                     ifLeft = { error -> call.respondError(error) },
@@ -111,6 +137,39 @@ fun Route.backupRoutes(
                     call.respondEither(result)
                 }
 
+                put("/s3") {
+                    val result =
+                        either {
+                            call.requireMiruPrincipal().bind().requireAdmin().bind()
+                            val update = call.receiveBackupS3ConfigUpdate().bind()
+                            backupService.saveS3Config(update).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
+
+                delete("/s3") {
+                    val result =
+                        either {
+                            call.requireMiruPrincipal().bind().requireAdmin().bind()
+                            backupService.deleteS3Config().bind()
+                        }
+                    result.fold(
+                        ifLeft = { error -> call.respondError(error) },
+                        ifRight = { call.respond(HttpStatusCode.NoContent) },
+                    )
+                }
+
+                post("/s3/test") {
+                    val result =
+                        either {
+                            call.requireMiruPrincipal().bind().requireAdmin().bind()
+                            s3TestRateLimiter.checkAndConsume().bind()
+                            val draft = call.receiveOptionalBackupS3TestRequest().bind()
+                            backupService.testS3Connection(draft).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
+
                 post("/{id}/verify") {
                     val id = call.parameters["id"].orEmpty()
                     val result =
@@ -121,12 +180,31 @@ fun Route.backupRoutes(
                     call.respondEither(result)
                 }
 
-                delete("/{id}") {
+                post("/{id}/upload-s3") {
                     val id = call.parameters["id"].orEmpty()
                     val result =
                         either {
                             call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            backupService.deleteBackup(id).bind()
+                            backupService.uploadBackupToS3(id).bind().toDto()
+                        }
+                    call.respondEither(result)
+                }
+
+                delete("/{id}") {
+                    val id = call.parameters["id"].orEmpty()
+                    val rawLocation = call.request.queryParameters["location"]
+                    val result =
+                        either {
+                            call.requireMiruPrincipal().bind().requireAdmin().bind()
+                            val scope =
+                                BackupDeleteScope.fromWireOrNull(rawLocation)
+                                    ?: raise(
+                                        MiruError.ValidationError(
+                                            message = "Invalid delete location",
+                                            fieldErrors = mapOf("location" to "must be 'local', 's3', or 'all'"),
+                                        ),
+                                    )
+                            backupService.deleteBackup(id, scope = scope).bind()
                         }
                     result.fold(
                         ifLeft = { error -> call.respondError(error) },
@@ -138,33 +216,86 @@ fun Route.backupRoutes(
     }
 }
 
+private class S3TestFixedWindowLimiter(
+    private val maxPerWindow: Int,
+    private val windowMs: Long,
+    private val clock: () -> Long,
+) {
+    private val windowStartMs = AtomicLong(0L)
+    private val count = AtomicInteger(0)
+
+    @Synchronized
+    fun checkAndConsume(): Either<MiruError.TooManyRequests, Unit> {
+        val now = clock()
+        val start = windowStartMs.get()
+        if (start == 0L || now - start >= windowMs) {
+            windowStartMs.set(now)
+            count.set(1)
+            return Either.Right(Unit)
+        }
+        if (count.get() >= maxPerWindow) {
+            val remainingMs = (windowMs - (now - start)).coerceAtLeast(MILLIS_PER_SECOND)
+            val retryAfterSeconds = ((remainingMs + MILLIS_PER_SECOND - 1) / MILLIS_PER_SECOND).coerceAtLeast(1L)
+            return Either.Left(
+                MiruError.TooManyRequests(
+                    message = "Too many S3 connection tests. Please wait before retrying.",
+                    retryAfterSeconds = retryAfterSeconds,
+                ),
+            )
+        }
+        count.incrementAndGet()
+        return Either.Right(Unit)
+    }
+}
+
 private suspend fun ApplicationCall.streamBackupDownload(handle: BackupDownloadHandle) {
     val disposition =
         ContentDisposition.Attachment
             .withParameter(ContentDisposition.Parameters.FileName, handle.filename)
             .toString()
     response.header(HttpHeaders.ContentDisposition, disposition)
-    response.header(HttpHeaders.ContentLength, handle.sizeBytes.toString())
+    handle.sizeBytes?.let { response.header(HttpHeaders.ContentLength, it.toString()) }
     response.header(HttpHeaders.CacheControl, "no-store")
     response.header("X-Content-Type-Options", "nosniff")
     handle.sha256?.takeIf { it.isNotBlank() }?.let { sha ->
         response.header(HttpHeaders.ETag, "\"$sha\"")
         response.header(HEADER_BACKUP_SHA256, sha)
     }
-    respondOutputStream(
-        contentType = ContentType.Application.GZip,
-        status = HttpStatusCode.OK,
-    ) {
-        val out = this
-        withContext(Dispatchers.IO) {
-            val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
-            Files.newInputStream(handle.path, StandardOpenOption.READ).use { input ->
-                while (true) {
-                    val read = input.read(buffer)
-                    if (read < 0) break
-                    out.write(buffer, 0, read)
+    val contentType =
+        if (handle.encrypted) ContentType.Application.OctetStream else ContentType.Application.GZip
+    when (handle) {
+        is BackupDownloadHandle.LocalFile -> {
+            respondOutputStream(contentType = contentType, status = HttpStatusCode.OK) {
+                val out = this
+                withContext(Dispatchers.IO) {
+                    val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                    Files.newInputStream(handle.path, StandardOpenOption.READ).use { input ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
                 }
-                out.flush()
+            }
+        }
+
+        is BackupDownloadHandle.RemoteStream -> {
+            handle.downloadStream.use { remote ->
+                respondOutputStream(contentType = contentType, status = HttpStatusCode.OK) {
+                    val out = this
+                    withContext(Dispatchers.IO) {
+                        val buffer = ByteArray(DOWNLOAD_BUFFER_BYTES)
+                        val input = remote.stream
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read < 0) break
+                            out.write(buffer, 0, read)
+                        }
+                        out.flush()
+                    }
+                }
             }
         }
     }
@@ -211,5 +342,61 @@ private suspend fun ApplicationCall.receiveBackupPolicyUpdate(): Either<MiruErro
             retentionCount = dto.retentionCount,
             updateRetentionDays = "retentionDays" in jsonObj,
             retentionDays = dto.retentionDays,
+        )
+    }
+
+private suspend fun ApplicationCall.receiveBackupS3ConfigUpdate(): Either<MiruError.ValidationError, BackupS3ConfigUpdate> =
+    either {
+        val rawBody = receiveText().trim()
+        val dto =
+            Either
+                .catch { MiruJson.decodeFromString(UpsertBackupS3ConfigRequest.serializer(), rawBody) }
+                .mapLeft { ex ->
+                    MiruError.ValidationError("Invalid S3 configuration payload: ${ex.message ?: "malformed JSON"}")
+                }.bind()
+        val storageMode =
+            BackupS3StorageMode.fromWireOrNull(dto.storageMode)
+                ?: raise(
+                    MiruError.ValidationError(
+                        message = "Invalid storageMode",
+                        fieldErrors = mapOf("storageMode" to "must be 'mirror' or 'upload_only'"),
+                    ),
+                )
+        BackupS3ConfigUpdate(
+            enabled = dto.enabled,
+            endpoint = dto.endpoint,
+            region = dto.region,
+            bucket = dto.bucket,
+            prefix = dto.prefix,
+            accessKeyId = dto.accessKeyId,
+            secretAccessKey = dto.secretAccessKey,
+            forcePathStyle = dto.forcePathStyle,
+            storageMode = storageMode,
+            clientEncryption = dto.clientEncryption,
+            retentionCount = dto.retentionCount,
+            retentionDays = dto.retentionDays,
+        )
+    }
+
+private suspend fun ApplicationCall.receiveOptionalBackupS3TestRequest(): Either<MiruError.ValidationError, BackupS3TestRequest?> =
+    either {
+        val rawBody = receiveText().trim()
+        if (rawBody.isEmpty()) {
+            return@either null
+        }
+        val dto =
+            Either
+                .catch { MiruJson.decodeFromString(TestBackupS3Request.serializer(), rawBody) }
+                .mapLeft { ex ->
+                    MiruError.ValidationError("Invalid S3 test payload: ${ex.message ?: "malformed JSON"}")
+                }.bind()
+        BackupS3TestRequest(
+            endpoint = dto.endpoint,
+            region = dto.region,
+            bucket = dto.bucket,
+            prefix = dto.prefix,
+            accessKeyId = dto.accessKeyId,
+            secretAccessKey = dto.secretAccessKey,
+            forcePathStyle = dto.forcePathStyle,
         )
     }

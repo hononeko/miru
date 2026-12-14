@@ -1,9 +1,20 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.backup.BackupArchiveCrypto
+import app.hononeko.miru.backup.BackupDeleteScope
+import app.hononeko.miru.backup.BackupDownloadHandle
+import app.hononeko.miru.backup.BackupLocation
 import app.hononeko.miru.backup.BackupMetricsListener
 import app.hononeko.miru.backup.BackupPolicyUpdate
+import app.hononeko.miru.backup.BackupS3ConfigUpdate
+import app.hononeko.miru.backup.BackupS3TestRequest
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.backup.DatabaseBackupSnapshotPort
+import app.hononeko.miru.backup.S3BackupClient
+import app.hononeko.miru.backup.S3BackupObject
+import app.hononeko.miru.backup.S3ConnectionTestResult
+import app.hononeko.miru.backup.S3DownloadStream
+import app.hononeko.miru.backup.S3TargetSettings
 import app.hononeko.miru.backup.SnapshotMetadata
 import app.hononeko.miru.backup.SnapshotVerification
 import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
@@ -13,13 +24,17 @@ import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.BackupConfig
 import app.hononeko.miru.config.BackupDirResolution
+import app.hononeko.miru.config.BackupS3Config
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.resolveBackupDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
+import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
+import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
@@ -32,6 +47,7 @@ import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
 import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.longs.shouldBeGreaterThan
+import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
@@ -86,6 +102,9 @@ private class RecordingBackupMetrics : BackupMetricsListener {
     var completedCount = 0
     var failedCount = 0
     var prunedTotal = 0
+    var s3UploadCompletedCount = 0
+    var s3UploadFailedCount = 0
+    var s3PrunedTotal = 0
     var lastTrigger: BackupTrigger? = null
     var lastSizeBytes: Long? = null
     var lastStoredCount: Int? = null
@@ -121,6 +140,24 @@ private class RecordingBackupMetrics : BackupMetricsListener {
     override fun onBackupsPruned(count: Int) {
         prunedTotal += count
     }
+
+    override fun onS3UploadCompleted(
+        trigger: BackupTrigger,
+        durationNanos: Long,
+    ) {
+        s3UploadCompletedCount++
+    }
+
+    override fun onS3UploadFailed(
+        trigger: BackupTrigger,
+        durationNanos: Long,
+    ) {
+        s3UploadFailedCount++
+    }
+
+    override fun onS3BackupsPruned(count: Int) {
+        s3PrunedTotal += count
+    }
 }
 
 private class InMemoryBackupSettingsRepo(
@@ -131,6 +168,112 @@ private class InMemoryBackupSettingsRepo(
     override suspend fun upsert(record: BackupSettingsRecord): Either<MiruError.PersistenceError, BackupSettingsRecord> {
         current = record
         return record.right()
+    }
+}
+
+private class InMemoryBackupS3ConfigRepo(
+    var current: BackupS3ConfigRecord? = null,
+) : BackupS3ConfigRepository {
+    override suspend fun get(): Either<MiruError.PersistenceError, BackupS3ConfigRecord?> = current.right()
+
+    override suspend fun upsert(record: BackupS3ConfigRecord): Either<MiruError.PersistenceError, BackupS3ConfigRecord> {
+        current = record
+        return record.right()
+    }
+
+    override suspend fun delete(): Either<MiruError.PersistenceError, Boolean> {
+        val existed = current != null
+        current = null
+        return existed.right()
+    }
+}
+
+private class FakeS3BackupClient(
+    private val clock: () -> Long = System::currentTimeMillis,
+) : S3BackupClient {
+    val objects = linkedMapOf<String, Pair<ByteArray, Long>>()
+    var failUploadError: MiruError? = null
+    var failListError: MiruError? = null
+    var testResult: S3ConnectionTestResult = S3ConnectionTestResult(ok = true, latencyMs = 12L, message = "Connected")
+
+    override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
+        testResult.right()
+
+    override suspend fun uploadFile(
+        target: S3TargetSettings,
+        key: String,
+        filePath: Path,
+        contentType: String,
+        sha256Hex: String,
+    ): Either<MiruError, Unit> {
+        failUploadError?.let { return it.left() }
+        objects[key] = Files.readAllBytes(filePath) to clock()
+        return Unit.right()
+    }
+
+    override suspend fun uploadBytes(
+        target: S3TargetSettings,
+        key: String,
+        bytes: ByteArray,
+        contentType: String,
+    ): Either<MiruError, Unit> {
+        objects[key] = bytes.copyOf() to clock()
+        return Unit.right()
+    }
+
+    override suspend fun downloadBytes(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, ByteArray?> = objects[key]?.first?.copyOf().right()
+
+    override suspend fun listBackups(target: S3TargetSettings): Either<MiruError, List<S3BackupObject>> {
+        failListError?.let { return it.left() }
+        return objects.entries
+            .mapNotNull { (key, entry) ->
+                if (!key.startsWith(target.prefix)) return@mapNotNull null
+                val rel = key.removePrefix(target.prefix)
+                if ('/' in rel) return@mapNotNull null
+                if (!rel.startsWith("miru-backup-") || (!rel.endsWith(".db.gz") && !rel.endsWith(".db.gz.enc"))) {
+                    return@mapNotNull null
+                }
+                S3BackupObject(
+                    key = key,
+                    filename = rel,
+                    sizeBytes = entry.first.size.toLong(),
+                    lastModifiedMs = entry.second,
+                    etag = "etag",
+                    encrypted = rel.endsWith(".db.gz.enc"),
+                )
+            }.sortedByDescending { it.lastModifiedMs }
+            .right()
+    }
+
+    override suspend fun openDownloadStream(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3DownloadStream> {
+        val entry = objects[key] ?: return MiruError.NotFound("S3Backup", key).left()
+        return S3DownloadStream(
+            sizeBytes = entry.first.size.toLong(),
+            contentType = if (key.endsWith(".enc")) "application/octet-stream" else "application/gzip",
+            etag = "etag",
+            stream = java.io.ByteArrayInputStream(entry.first),
+        ).right()
+    }
+
+    override suspend fun deleteBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, Unit> {
+        objects.remove(key)
+        val sidecar =
+            when {
+                key.endsWith(".db.gz.enc") -> key.removeSuffix(".db.gz.enc") + ".meta.json"
+                key.endsWith(".db.gz") -> key.removeSuffix(".db.gz") + ".meta.json"
+                else -> null
+            }
+        sidecar?.let { objects.remove(it) }
+        return Unit.right()
     }
 }
 
@@ -577,6 +720,255 @@ class DatabaseBackupServiceTest :
                 updated.retention.shouldNotBeNull().countOverridden shouldBe false
                 updated.retention.shouldNotBeNull().retentionDays shouldBe 15
                 updated.retention.shouldNotBeNull().daysOverridden shouldBe true
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("AppConfigLoader parses and validates BACKUP_S3_* environment variables") {
+            val valid =
+                AppConfigLoader
+                    .load(
+                        env =
+                            mapOf(
+                                "AUTH_MODE" to "none",
+                                "MIRU_ENCRYPTION_KEY" to "0123456789abcdef0123456789abcdef",
+                                "BACKUP_S3_ENABLED" to "true",
+                                "BACKUP_S3_ENDPOINT" to "https://s3.us-east-1.amazonaws.com",
+                                "BACKUP_S3_REGION" to "us-east-1",
+                                "BACKUP_S3_BUCKET" to "miru-backups",
+                                "BACKUP_S3_PREFIX" to "miru/prod",
+                                "BACKUP_S3_ACCESS_KEY_ID" to "AKIA1234567890",
+                                "BACKUP_S3_SECRET_ACCESS_KEY" to "super-secret-value",
+                                "BACKUP_S3_FORCE_PATH_STYLE" to "true",
+                                "BACKUP_S3_STORAGE_MODE" to "upload_only",
+                                "BACKUP_S3_CLIENT_ENCRYPTION" to "true",
+                                "BACKUP_S3_RETENTION_COUNT" to "10",
+                                "BACKUP_S3_RETENTION_DAYS" to "45",
+                            ),
+                    ).shouldBeRight()
+            valid.backup.s3.enabled shouldBe true
+            valid.backup.s3.isEnvManaged shouldBe true
+            valid.backup.s3.prefix shouldBe "miru/prod/"
+            valid.backup.s3.storageMode shouldBe BackupS3StorageMode.UPLOAD_ONLY
+            valid.backup.s3.clientEncryption shouldBe true
+            valid.backup.s3.retentionCount shouldBe 10
+            valid.backup.s3.retentionDays shouldBe 45
+            valid.backup.s3.toString().contains("super-secret-value") shouldBe false
+
+            val invalid =
+                AppConfigLoader
+                    .load(
+                        env =
+                            mapOf(
+                                "AUTH_MODE" to "none",
+                                "BACKUP_S3_ENABLED" to "true",
+                                "BACKUP_S3_ENDPOINT" to "http://169.254.169.254",
+                                "BACKUP_S3_BUCKET" to "BAD_BUCKET",
+                                "BACKUP_S3_STORAGE_MODE" to "bogus",
+                                "BACKUP_S3_CLIENT_ENCRYPTION" to "true",
+                                "BACKUP_S3_ENCRYPTION_KEY" to "too-short",
+                            ),
+                    ).shouldBeLeft()
+            invalid.fieldErrors.containsKey("BACKUP_S3_ENDPOINT") shouldBe true
+            invalid.fieldErrors.containsKey("BACKUP_S3_BUCKET") shouldBe true
+            invalid.fieldErrors.containsKey("BACKUP_S3_STORAGE_MODE") shouldBe true
+            invalid.fieldErrors.containsKey("BACKUP_S3_ENCRYPTION_KEY") shouldBe true
+            invalid.fieldErrors.containsKey("BACKUP_S3_ACCESS_KEY_ID") shouldBe true
+        }
+
+        test("S3 MIRROR, client-side encryption, degraded listing, UPLOAD_ONLY, independent S3 pruning, and scoped delete") {
+            val dir = Files.createTempDirectory("miru-backup-s3-test-")
+            val masterKey = "0123456789abcdef0123456789abcdef0123456789"
+            try {
+                var nowMs = 1_765_700_000_000L
+                val dayMs = 86_400_000L
+                var seq = 0
+                val port = FakeSnapshotPort()
+                val s3Repo = InMemoryBackupS3ConfigRepo()
+                val s3Client = FakeS3BackupClient(clock = { nowMs })
+                val metrics = RecordingBackupMetrics()
+                val emitted = mutableListOf<WebhookEvent>()
+
+                val service =
+                    DatabaseBackupService(
+                        snapshotPort = port,
+                        backupDir = dir,
+                        backupConfig = BackupConfig(retentionCount = 5, retentionDays = 30),
+                        s3ConfigRepository = s3Repo,
+                        s3Client = s3Client,
+                        encryptionKey = masterKey,
+                        webhookEmitter = WebhookEmitter { ev ->
+                            emitted += ev
+                            true
+                        },
+                        metricsListener = metrics,
+                        clock = { nowMs },
+                        usableSpaceProvider = { 500L * 1024L * 1024L },
+                        idGenerator = { "s3${(++seq).toString().padStart(6, '0')}" },
+                    )
+
+                // Save UI-managed S3 config (MIRROR + client encryption + retentionCount=2)
+                val savedView =
+                    service
+                        .saveS3Config(
+                            BackupS3ConfigUpdate(
+                                enabled = true,
+                                endpoint = "https://s3.us-east-1.amazonaws.com",
+                                region = "us-east-1",
+                                bucket = "miru-backups",
+                                prefix = "miru/backups",
+                                accessKeyId = "AKIA1234567890",
+                                secretAccessKey = "my-secret-access-key",
+                                forcePathStyle = false,
+                                storageMode = BackupS3StorageMode.MIRROR,
+                                clientEncryption = true,
+                                retentionCount = 2,
+                                retentionDays = null,
+                            ),
+                        ).shouldBeRight()
+                savedView.enabled shouldBe true
+                savedView.envManaged shouldBe false
+                savedView.accessKeyIdPreview shouldBe "AKIA…90"
+                savedView.clientEncryption shouldBe true
+
+                // Test connection using saved credentials
+                service.testS3Connection(BackupS3TestRequest()).shouldBeRight().ok shouldBe true
+
+                // Create manual backup -> mirrored & encrypted (.db.gz.enc on S3, .db.gz locally)
+                val manual = service.createBackup(BackupTrigger.MANUAL, note = "keep me").shouldBeRight()
+                manual.location shouldBe BackupLocation.BOTH
+                manual.encrypted shouldBe true
+                manual.s3Key.shouldNotBeNull() shouldContain ".db.gz.enc"
+                metrics.s3UploadCompletedCount shouldBe 1
+
+                // Decrypt S3 bytes offline using BackupArchiveCrypto -> matches local gzip byte-for-byte
+                val encBytes = s3Client.objects.getValue(manual.s3Key).first
+                val encFile = dir.resolve("downloaded.db.gz.enc")
+                val decFile = dir.resolve("decrypted.db.gz")
+                Files.write(encFile, encBytes)
+                BackupArchiveCrypto.decryptFile(encFile, decFile, masterKey).shouldBeRight()
+                Files.readAllBytes(decFile) shouldBe Files.readAllBytes(dir.resolve(manual.filename))
+                Files.deleteIfExists(encFile)
+                Files.deleteIfExists(decFile)
+
+                // Unrelated object in bucket must never be touched by listing or pruning
+                s3Client.objects["miru/backups/other-app.tar.gz"] = "keep".toByteArray() to (nowMs - 100 * dayMs)
+
+                // Run 3 scheduled backups -> S3 retentionCount=2 prunes 1 old scheduled S3 object, manual + unrelated untouched
+                repeat(3) {
+                    nowMs += dayMs
+                    service.runScheduledBackup().shouldBeRight()
+                }
+                metrics.s3PrunedTotal shouldBe 1
+                s3Client.objects.containsKey("miru/backups/other-app.tar.gz") shouldBe true
+                s3Client.objects.containsKey(manual.s3Key) shouldBe true
+
+                // Graceful degradation when S3 list fails: local backups still returned
+                s3Client.failListError = MiruError.UpstreamUnavailable("s3", "timeout")
+                val degraded = service.getOverview().shouldBeRight()
+                degraded.s3Enabled shouldBe true
+                degraded.s3DegradedReason.shouldNotBeNull() shouldContain "timeout"
+                degraded.backups.isNotEmpty() shouldBe true
+                s3Client.failListError = null
+
+                // In MIRROR mode, S3 upload failure preserves verified local backup and records s3Error
+                s3Client.failUploadError = MiruError.UpstreamUnavailable("s3", "503 slow down")
+                nowMs += 60_000L
+                val mirrorFailed = service.createBackup(BackupTrigger.MANUAL).shouldBeRight()
+                mirrorFailed.location shouldBe BackupLocation.LOCAL
+                mirrorFailed.s3Error.shouldNotBeNull() shouldContain "503"
+                metrics.s3UploadFailedCount shouldBe 1
+
+                // On-demand retry via uploadBackupToS3 succeeds once S3 recovers
+                s3Client.failUploadError = null
+                val uploaded = service.uploadBackupToS3(mirrorFailed.id).shouldBeRight()
+                uploaded.location shouldBe BackupLocation.BOTH
+                uploaded.s3Error.shouldBeNull()
+
+                // Scoped delete: LOCAL only leaves S3 copy downloadable via location=s3
+                service.deleteBackup(mirrorFailed.id, BackupDeleteScope.LOCAL).shouldBeRight()
+                Files.exists(dir.resolve(mirrorFailed.filename)) shouldBe false
+                val remoteHandle =
+                    service
+                        .prepareDownload(mirrorFailed.id, location = "s3")
+                        .shouldBeRight()
+                        .shouldBeInstanceOf<BackupDownloadHandle.RemoteStream>()
+                remoteHandle.encrypted shouldBe true
+                remoteHandle.downloadStream.use { it.stream.readAllBytes().isNotEmpty() shouldBe true }
+
+                // Delete S3 copy -> gone everywhere
+                service.deleteBackup(mirrorFailed.id, BackupDeleteScope.S3).shouldBeRight()
+                service.prepareDownload(mirrorFailed.id).shouldBeLeft()
+
+                // Switch to UPLOAD_ONLY (omitting credentials preserves stored ones)
+                service
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.us-east-1.amazonaws.com",
+                            region = "us-east-1",
+                            bucket = "miru-backups",
+                            prefix = "miru/backups/",
+                            forcePathStyle = false,
+                            storageMode = BackupS3StorageMode.UPLOAD_ONLY,
+                            clientEncryption = false,
+                        ),
+                    ).shouldBeRight()
+                nowMs += 60_000L
+                val uploadOnly = service.createBackup(BackupTrigger.MANUAL).shouldBeRight()
+                uploadOnly.location shouldBe BackupLocation.S3
+                Files.exists(dir.resolve("${uploadOnly.id}.db.gz")) shouldBe false
+
+                // Delete S3 config cleanly
+                service.deleteS3Config().shouldBeRight()
+                service.getS3Config().shouldBeRight().configured shouldBe false
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("env-managed S3 config rejects UI mutations with 409 Conflict") {
+            val dir = Files.createTempDirectory("miru-backup-s3-env-")
+            try {
+                val envService =
+                    DatabaseBackupService(
+                        snapshotPort = FakeSnapshotPort(),
+                        backupDir = dir,
+                        backupConfig =
+                            BackupConfig(
+                                s3 =
+                                    BackupS3Config(
+                                        enabled = true,
+                                        endpoint = "https://s3.us-east-1.amazonaws.com",
+                                        region = "us-east-1",
+                                        bucket = "env-bucket",
+                                        accessKeyId = "AKIAENV123",
+                                        secretAccessKey = "env-secret-value",
+                                    ),
+                            ),
+                        s3ConfigRepository = InMemoryBackupS3ConfigRepo(),
+                        s3Client = FakeS3BackupClient(),
+                        encryptionKey = "0123456789abcdef0123456789abcdef",
+                    )
+                val view = envService.getS3Config().shouldBeRight()
+                view.envManaged shouldBe true
+                view.enabled shouldBe true
+                view.bucket shouldBe "env-bucket"
+
+                envService
+                    .saveS3Config(
+                        BackupS3ConfigUpdate(
+                            enabled = true,
+                            endpoint = "https://s3.us-east-1.amazonaws.com",
+                            region = "us-east-1",
+                            bucket = "other-bucket",
+                            accessKeyId = "AKIA",
+                            secretAccessKey = "secret",
+                        ),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.Conflict>()
+                envService.deleteS3Config().shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
             } finally {
                 dir.toFile().deleteRecursively()
             }

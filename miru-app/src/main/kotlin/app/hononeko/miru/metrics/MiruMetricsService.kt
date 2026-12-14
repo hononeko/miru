@@ -132,6 +132,11 @@ class MiruMetricsService(
             .builder(METRIC_BACKUP_PRUNED_TOTAL)
             .description("Total expired scheduled database backups deleted by retention pruning")
             .register(registry)
+    private val backupS3PrunedCounter: Counter =
+        Counter
+            .builder(METRIC_BACKUP_S3_PRUNED_TOTAL)
+            .description("Total expired scheduled database backups deleted from S3 by retention pruning")
+            .register(registry)
     private var collectorJob: Job? = null
     private var lastWebsocketConnected: Boolean = websocketConnected.value
     private val useMultiServerWebsocket: Boolean =
@@ -301,6 +306,24 @@ class MiruMetricsService(
 
             override fun onBackupsPruned(count: Int) {
                 recordBackupsPruned(count)
+            }
+
+            override fun onS3UploadCompleted(
+                trigger: BackupTrigger,
+                durationNanos: Long,
+            ) {
+                recordBackupS3Upload(trigger = trigger.wireValue, success = true, durationNanos = durationNanos)
+            }
+
+            override fun onS3UploadFailed(
+                trigger: BackupTrigger,
+                durationNanos: Long,
+            ) {
+                recordBackupS3Upload(trigger = trigger.wireValue, success = false, durationNanos = durationNanos)
+            }
+
+            override fun onS3BackupsPruned(count: Int) {
+                recordBackupS3Pruned(count)
             }
         }
 
@@ -750,6 +773,37 @@ class MiruMetricsService(
         }
     }
 
+    /** Records an S3 off-site backup upload outcome and duration by bounded [trigger] (`manual`, `scheduled`). */
+    fun recordBackupS3Upload(
+        trigger: String,
+        success: Boolean,
+        durationNanos: Long,
+    ) {
+        val normalizedTrigger = normalizeBackupTrigger(trigger)
+        val status = if (success) BACKUP_STATUS_SUCCESS else BACKUP_STATUS_FAILURE
+        Counter
+            .builder(METRIC_BACKUP_S3_UPLOADS_TOTAL)
+            .description("Total S3 off-site database backup upload attempts by trigger and outcome status")
+            .tags(TAG_TRIGGER, normalizedTrigger, TAG_STATUS, status)
+            .register(registry)
+            .increment()
+        if (durationNanos >= 0L) {
+            latencyTimerBuilder(
+                METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS,
+                "S3 off-site database backup upload duration in seconds by trigger",
+            ).tag(TAG_TRIGGER, normalizedTrigger)
+                .register(registry)
+                .record(durationNanos, TimeUnit.NANOSECONDS)
+        }
+    }
+
+    /** Increments the pruned S3 scheduled backups counter by [count]. */
+    fun recordBackupS3Pruned(count: Int) {
+        if (count > 0) {
+            backupS3PrunedCounter.increment(count.toDouble())
+        }
+    }
+
     /** Updates the rollup drift pending gauge (`true` -> 1, `false` -> 0). */
     fun setRollupDriftPending(pending: Boolean) {
         rollupDriftPending.set(if (pending) 1 else 0)
@@ -1047,6 +1101,9 @@ class MiruMetricsService(
         const val METRIC_BACKUP_STORED_COUNT = "miru_backup_stored_count"
         const val METRIC_BACKUP_STORED_BYTES = "miru_backup_stored_bytes"
         const val METRIC_BACKUP_PRUNED_TOTAL = "miru_backup_pruned_total"
+        const val METRIC_BACKUP_S3_UPLOADS_TOTAL = "miru_backup_s3_uploads_total"
+        const val METRIC_BACKUP_S3_UPLOAD_DURATION_SECONDS = "miru_backup_s3_upload_duration_seconds"
+        const val METRIC_BACKUP_S3_PRUNED_TOTAL = "miru_backup_s3_pruned_total"
 
         const val TAG_SERVER = "server"
         const val TAG_DECISION = "decision"

@@ -6,14 +6,21 @@ import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.MiruRole
 import app.hononeko.miru.auth.SESSION_COOKIE_NAME
+import app.hononeko.miru.backup.S3BackupClient
+import app.hononeko.miru.backup.S3BackupObject
+import app.hononeko.miru.backup.S3ConnectionTestResult
+import app.hononeko.miru.backup.S3DownloadStream
+import app.hononeko.miru.backup.S3TargetSettings
 import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.createDatabaseBackupService
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseDialect
@@ -28,6 +35,7 @@ import app.hononeko.miru.scheduler.BuiltInScheduledJobs
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
 import app.hononeko.miru.service.DatabaseBackupService
+import arrow.core.Either
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldBeEmpty
@@ -42,6 +50,7 @@ import io.ktor.client.request.get
 import io.ktor.client.request.header
 import io.ktor.client.request.patch
 import io.ktor.client.request.post
+import io.ktor.client.request.put
 import io.ktor.client.request.setBody
 import io.ktor.client.statement.bodyAsBytes
 import io.ktor.client.statement.bodyAsText
@@ -87,9 +96,84 @@ private class BackupRoutesHarness(
     }
 }
 
+private class InMemoryRoutesS3Client : S3BackupClient {
+    val objects = linkedMapOf<String, ByteArray>()
+
+    override suspend fun testConnection(target: S3TargetSettings): Either<MiruError, S3ConnectionTestResult> =
+        Either.Right(S3ConnectionTestResult(ok = true, latencyMs = 9L, message = "Connected to ${target.bucket}"))
+
+    override suspend fun uploadFile(
+        target: S3TargetSettings,
+        key: String,
+        filePath: Path,
+        contentType: String,
+        sha256Hex: String,
+    ): Either<MiruError, Unit> {
+        objects[key] = Files.readAllBytes(filePath)
+        return Either.Right(Unit)
+    }
+
+    override suspend fun uploadBytes(
+        target: S3TargetSettings,
+        key: String,
+        bytes: ByteArray,
+        contentType: String,
+    ): Either<MiruError, Unit> {
+        objects[key] = bytes.copyOf()
+        return Either.Right(Unit)
+    }
+
+    override suspend fun downloadBytes(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, ByteArray?> = Either.Right(objects[key]?.copyOf())
+
+    override suspend fun listBackups(target: S3TargetSettings): Either<MiruError, List<S3BackupObject>> =
+        Either.Right(
+            objects.entries.mapNotNull { (key, bytes) ->
+                if (!key.startsWith(target.prefix)) return@mapNotNull null
+                val rel = key.removePrefix(target.prefix)
+                if (!rel.startsWith("miru-backup-") || (!rel.endsWith(".db.gz") && !rel.endsWith(".db.gz.enc"))) {
+                    return@mapNotNull null
+                }
+                S3BackupObject(
+                    key = key,
+                    filename = rel,
+                    sizeBytes = bytes.size.toLong(),
+                    lastModifiedMs = System.currentTimeMillis(),
+                    encrypted = rel.endsWith(".db.gz.enc"),
+                )
+            },
+        )
+
+    override suspend fun openDownloadStream(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, S3DownloadStream> {
+        val bytes = objects[key] ?: return Either.Left(MiruError.NotFound("S3Backup", key))
+        return Either.Right(
+            S3DownloadStream(
+                sizeBytes = bytes.size.toLong(),
+                contentType = if (key.endsWith(".enc")) "application/octet-stream" else "application/gzip",
+                etag = "etag",
+                stream = ByteArrayInputStream(bytes),
+            ),
+        )
+    }
+
+    override suspend fun deleteBackup(
+        target: S3TargetSettings,
+        key: String,
+    ): Either<MiruError, Unit> {
+        objects.remove(key)
+        return Either.Right(Unit)
+    }
+}
+
 private fun createBackupRoutesHarness(
     supported: Boolean = true,
     isLeader: Boolean = true,
+    s3Client: S3BackupClient? = null,
 ): BackupRoutesHarness {
     val buildTmp = Path.of("build/tmp").toAbsolutePath().normalize()
     Files.createDirectories(buildTmp)
@@ -107,6 +191,7 @@ private fun createBackupRoutesHarness(
             database = DatabaseConfig.Sqlite(dbPath),
             session = SessionConfig(),
             auth = authConfig,
+            security = SecurityConfig(encryptionKey = "0123456789abcdef0123456789abcdef0123456789"),
         )
     val authService =
         AuthService(
@@ -123,6 +208,7 @@ private fun createBackupRoutesHarness(
                 appConfig = appConfig,
                 appVersion = "2.1.0-test",
                 databaseHandle = handle,
+                s3Client = s3Client,
             )
         } else {
             DatabaseBackupService(
@@ -394,6 +480,122 @@ class BackupRoutesTest :
                         .delete("/api/v1/admin/backups/some-id") {
                             cookie(SESSION_COOKIE_NAME, adminToken)
                         }.status shouldBe HttpStatusCode.Conflict
+                }
+            }
+        }
+
+        test("manages S3 target CRUD, connection test rate limit, on-demand upload-s3, S3 streaming download, and scoped delete") {
+            val fakeS3 = InMemoryRoutesS3Client()
+            createBackupRoutesHarness(supported = true, isLeader = true, s3Client = fakeS3).use { harness ->
+                val adminToken = harness.authService.setupInitialAdmin("admin", "AdminPass1234!").shouldBeRight().signedToken
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            scheduledJobService = harness.scheduledJobService,
+                            databaseBackupService = harness.backupService,
+                            leadershipState = harness.leadershipState,
+                        )
+                    }
+
+                    // Initial GET /s3 -> not configured
+                    val initialS3 =
+                        MiruJson.decodeFromString<BackupS3ConfigResponse>(
+                            client
+                                .get("/api/v1/admin/backups/s3") {
+                                    cookie(SESSION_COOKIE_NAME, adminToken)
+                                }.bodyAsText(),
+                        )
+                    initialS3.configured shouldBe false
+                    initialS3.encryptionKeyConfigured shouldBe true
+
+                    // Create a local backup before S3 is configured
+                    val localCreated =
+                        MiruJson.decodeFromString<BackupRecordDto>(
+                            client
+                                .post("/api/v1/admin/backups") {
+                                    cookie(SESSION_COOKIE_NAME, adminToken)
+                                }.bodyAsText(),
+                        )
+                    localCreated.location shouldBe "local"
+
+                    // PUT /s3 -> configure MIRROR + clientEncryption
+                    val putResp =
+                        client.put("/api/v1/admin/backups/s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"enabled":true,"endpoint":"https://s3.us-east-1.amazonaws.com","region":"us-east-1",""" +
+                                    """"bucket":"miru-backups","prefix":"miru/backups/","accessKeyId":"AKIA12345678",""" +
+                                    """"secretAccessKey":"top-secret-key","storageMode":"mirror","clientEncryption":true}""",
+                            )
+                        }
+                    putResp.status shouldBe HttpStatusCode.OK
+                    val putBody = putResp.bodyAsText()
+                    putBody.contains("top-secret-key") shouldBe false
+                    val savedS3 = MiruJson.decodeFromString<BackupS3ConfigResponse>(putBody)
+                    savedS3.configured shouldBe true
+                    savedS3.enabled shouldBe true
+                    savedS3.accessKeyIdPreview shouldBe "AKIA…78"
+
+                    // POST /s3/test -> 200 OK
+                    val testResp =
+                        client.post("/api/v1/admin/backups/s3/test") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    testResp.status shouldBe HttpStatusCode.OK
+                    MiruJson.decodeFromString<BackupS3TestResponse>(testResp.bodyAsText()).ok shouldBe true
+
+                    // POST /{id}/upload-s3 -> pushes existing local backup to S3
+                    val uploadResp =
+                        client.post("/api/v1/admin/backups/${localCreated.id}/upload-s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    uploadResp.status shouldBe HttpStatusCode.OK
+                    val uploaded = MiruJson.decodeFromString<BackupRecordDto>(uploadResp.bodyAsText())
+                    uploaded.location shouldBe "both"
+                    uploaded.encrypted shouldBe true
+
+                    // Delete local copy only -> S3 copy remains downloadable via ?location=s3
+                    client
+                        .delete("/api/v1/admin/backups/${localCreated.id}?location=local") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }.status shouldBe HttpStatusCode.NoContent
+
+                    val s3Download =
+                        client.get("/api/v1/admin/backups/${localCreated.id}/download?location=s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }
+                    s3Download.status shouldBe HttpStatusCode.OK
+                    s3Download.headers[HttpHeaders.ContentType] shouldContain "application/octet-stream"
+                    s3Download.headers[HttpHeaders.ContentDisposition] shouldContain ".db.gz.enc"
+                    s3Download.bodyAsBytes().isNotEmpty() shouldBe true
+
+                    // Delete S3 copy -> 204 No Content
+                    client
+                        .delete("/api/v1/admin/backups/${localCreated.id}?location=s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }.status shouldBe HttpStatusCode.NoContent
+
+                    // Rate limit on POST /s3/test kicks in after 10 calls -> 429 Too Many Requests
+                    var hitRateLimit = false
+                    repeat(12) {
+                        val r =
+                            client.post("/api/v1/admin/backups/s3/test") {
+                                cookie(SESSION_COOKIE_NAME, adminToken)
+                            }
+                        if (r.status == HttpStatusCode.TooManyRequests) {
+                            hitRateLimit = true
+                        }
+                    }
+                    hitRateLimit shouldBe true
+
+                    // DELETE /s3 -> 204 No Content
+                    client
+                        .delete("/api/v1/admin/backups/s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }.status shouldBe HttpStatusCode.NoContent
                 }
             }
         }

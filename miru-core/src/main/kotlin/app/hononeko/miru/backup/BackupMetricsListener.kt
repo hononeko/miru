@@ -24,6 +24,18 @@ interface BackupMetricsListener {
 
     fun onBackupsPruned(count: Int) = Unit
 
+    fun onS3UploadCompleted(
+        trigger: BackupTrigger,
+        durationNanos: Long,
+    ) = Unit
+
+    fun onS3UploadFailed(
+        trigger: BackupTrigger,
+        durationNanos: Long,
+    ) = Unit
+
+    fun onS3BackupsPruned(count: Int) = Unit
+
     companion object {
         val Noop: BackupMetricsListener =
             object : BackupMetricsListener {

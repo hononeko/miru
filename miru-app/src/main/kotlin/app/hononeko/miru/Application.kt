@@ -30,6 +30,8 @@ import app.hononeko.miru.auth.mediaServerSecretDecryptor
 import app.hononeko.miru.auth.verifyApiRouteAuthPolicies
 import app.hononeko.miru.auth.oidc.OidcAuthService
 import app.hononeko.miru.auth.oidc.OidcClient
+import app.hononeko.miru.backup.JdkHttpS3BackupClient
+import app.hononeko.miru.backup.S3BackupClient
 import app.hononeko.miru.backup.UnsupportedDatabaseBackupSnapshotPort
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AppConfigLoader
@@ -96,6 +98,7 @@ import app.hononeko.miru.persistence.SqliteDatabaseBackupSnapshotPort
 import app.hononeko.miru.persistence.repository.ActiveSessionRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.AuthSessionRepository
+import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
@@ -103,6 +106,7 @@ import app.hononeko.miru.persistence.repository.CachingMediaServerRepository
 import app.hononeko.miru.persistence.repository.CachingWebhookTargetRepository
 import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
@@ -242,6 +246,9 @@ fun main(args: Array<String>) {
 
     if (args.firstOrNull() == "import") {
         exitProcess(ImportCli.run(args.drop(1)))
+    }
+    if (args.firstOrNull() == "backup") {
+        exitProcess(BackupCli.run(args.drop(1)))
     }
 
     runServer()
@@ -670,6 +677,7 @@ internal fun createCoreServiceWiring(
     scheduledJobRepositoryOverride: ScheduledJobRepository? = null,
     releaseCheckStateRepositoryOverride: ExposedReleaseCheckStateRepository? = null,
     backupSettingsRepositoryOverride: BackupSettingsRepository? = null,
+    backupS3ConfigRepositoryOverride: BackupS3ConfigRepository? = null,
 ): CoreServiceWiring {
     val mediaServerHttpEngine = SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -837,6 +845,7 @@ internal fun createCoreServiceWiring(
             appVersion = appVersion,
             databaseHandle = databaseHandle,
             settingsRepository = backupSettingsRepositoryOverride ?: ExposedBackupSettingsRepository(databaseHandle),
+            s3ConfigRepository = backupS3ConfigRepositoryOverride ?: ExposedBackupS3ConfigRepository(databaseHandle),
             webhookEmitter = webhookBundle.rail,
         )
     val syncServices =
@@ -909,6 +918,8 @@ internal fun createDatabaseBackupService(
     appVersion: String,
     databaseHandle: DatabaseHandle,
     settingsRepository: BackupSettingsRepository? = ExposedBackupSettingsRepository(databaseHandle),
+    s3ConfigRepository: BackupS3ConfigRepository? = ExposedBackupS3ConfigRepository(databaseHandle),
+    s3Client: S3BackupClient? = JdkHttpS3BackupClient(),
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
 ): DatabaseBackupService {
     val resolution = resolveBackupDir(appConfig)
@@ -951,6 +962,9 @@ internal fun createDatabaseBackupService(
         appVersion = appVersion,
         backupConfig = appConfig.backup,
         settingsRepository = settingsRepository,
+        s3ConfigRepository = s3ConfigRepository,
+        s3Client = s3Client,
+        encryptionKey = appConfig.security.encryptionKey,
         webhookEmitter = webhookEmitter,
     ).also { it.initializeOnStartup() }
 }

@@ -3,7 +3,9 @@ package app.hononeko.miru.config
 import app.hononeko.miru.adapter.MediaServerProviderCatalog
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.auth.PasswordPolicy
+import app.hononeko.miru.backup.S3EndpointUrlSafety
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.GuardrailMode
 import app.hononeko.miru.scheduler.CronExpression
 import arrow.core.Either
@@ -418,12 +420,55 @@ data class TautulliImportConfig(
     }
 }
 
+@Suppress("LongParameterList")
+data class BackupS3Config(
+    val enabled: Boolean = false,
+    val endpoint: String? = null,
+    val region: String = DEFAULT_REGION,
+    val bucket: String? = null,
+    val prefix: String = DEFAULT_PREFIX,
+    val accessKeyId: String? = null,
+    val secretAccessKey: String? = null,
+    val forcePathStyle: Boolean = false,
+    val storageMode: BackupS3StorageMode = BackupS3StorageMode.MIRROR,
+    val clientEncryption: Boolean = false,
+    val encryptionKey: String? = null,
+    val retentionCount: Int? = null,
+    val retentionDays: Int? = null,
+) {
+    /**
+     * True when any S3 target setting is declared via environment variables/HOCON, making S3
+     * configuration read-only in the Admin UI (matching declarative `MEDIA_SERVER_*` precedence).
+     */
+    val isEnvManaged: Boolean
+        get() =
+            enabled ||
+                !endpoint.isNullOrBlank() ||
+                !bucket.isNullOrBlank() ||
+                !accessKeyId.isNullOrBlank() ||
+                !secretAccessKey.isNullOrBlank()
+
+    override fun toString(): String =
+        "BackupS3Config(enabled=$enabled, endpoint=$endpoint, region=$region, bucket=$bucket, " +
+            "prefix=$prefix, accessKeyId=${if (accessKeyId != null) "***" else "null"}, " +
+            "secretAccessKey=${if (secretAccessKey != null) "***" else "null"}, " +
+            "forcePathStyle=$forcePathStyle, storageMode=$storageMode, clientEncryption=$clientEncryption, " +
+            "encryptionKey=${if (encryptionKey != null) "***" else "null"}, " +
+            "retentionCount=$retentionCount, retentionDays=$retentionDays)"
+
+    companion object {
+        const val DEFAULT_REGION = "us-east-1"
+        const val DEFAULT_PREFIX = "miru/backups/"
+    }
+}
+
 data class BackupConfig(
     val dir: String? = null,
     val autoEnabled: Boolean = true,
     val scheduleCron: String = DEFAULT_SCHEDULE_CRON,
     val retentionCount: Int = DEFAULT_RETENTION_COUNT,
     val retentionDays: Int = DEFAULT_RETENTION_DAYS,
+    val s3: BackupS3Config = BackupS3Config(),
 ) {
     companion object {
         const val DEFAULT_SCHEDULE_CRON = "0 3 * * *"
@@ -780,7 +825,7 @@ object AppConfigLoader {
             val analytics = parseAnalyticsConfig(get, errors)
             val artworkCache = parseArtworkCacheConfig(get, errors)
             val tautulliImport = parseTautulliImportConfig(get, errors)
-            val backup = parseBackupConfig(get, errors)
+            val backup = parseBackupConfig(get, security, errors)
             val leaderElection = parseLeaderElectionConfig(get, database, errors)
             val updateCheck = parseUpdateCheckConfig(get, errors)
 
@@ -1539,6 +1584,7 @@ object AppConfigLoader {
 
     private fun parseBackupConfig(
         get: (String, String, String?) -> String?,
+        security: SecurityConfig,
         errors: MutableMap<String, String>,
     ): BackupConfig {
         val rawDir = get("BACKUP_DIR", "miru.backup.dir", null)
@@ -1595,13 +1641,181 @@ object AppConfigLoader {
                 "at least one of BACKUP_RETENTION_COUNT or BACKUP_RETENTION_DAYS must be >= 1 when BACKUP_AUTO_ENABLED=true"
         }
 
+        val s3 = parseBackupS3Config(get, security, errors)
+
         return BackupConfig(
             dir = dir,
             autoEnabled = autoEnabled,
             scheduleCron = scheduleCron,
             retentionCount = retentionCount,
             retentionDays = retentionDays,
+            s3 = s3,
         )
+    }
+
+    @Suppress("CyclomaticComplexMethod", "LongMethod")
+    private fun parseBackupS3Config(
+        get: (String, String, String?) -> String?,
+        security: SecurityConfig,
+        errors: MutableMap<String, String>,
+    ): BackupS3Config {
+        val enabled = parseBooleanFlag("BACKUP_S3_ENABLED", "miru.backup.s3.enabled", false, get, errors)
+        val rawEndpoint = get("BACKUP_S3_ENDPOINT", "miru.backup.s3.endpoint", null)
+        val endpoint =
+            if (rawEndpoint != null) {
+                S3EndpointUrlSafety.validateEndpoint(rawEndpoint).fold(
+                    ifLeft = { err ->
+                        errors["BACKUP_S3_ENDPOINT"] = err.fieldErrors["endpoint"] ?: err.message
+                        null
+                    },
+                    ifRight = { it },
+                )
+            } else {
+                null
+            }
+
+        val rawRegion = get("BACKUP_S3_REGION", "miru.backup.s3.region", null) ?: BackupS3Config.DEFAULT_REGION
+        val region =
+            S3EndpointUrlSafety.validateRegion(rawRegion).fold(
+                ifLeft = { err ->
+                    errors["BACKUP_S3_REGION"] = err.fieldErrors["region"] ?: err.message
+                    BackupS3Config.DEFAULT_REGION
+                },
+                ifRight = { it },
+            )
+
+        val rawBucket = get("BACKUP_S3_BUCKET", "miru.backup.s3.bucket", null)
+        val bucket =
+            if (rawBucket != null) {
+                S3EndpointUrlSafety.validateBucket(rawBucket).fold(
+                    ifLeft = { err ->
+                        errors["BACKUP_S3_BUCKET"] = err.fieldErrors["bucket"] ?: err.message
+                        null
+                    },
+                    ifRight = { it },
+                )
+            } else {
+                null
+            }
+
+        val rawPrefix = get("BACKUP_S3_PREFIX", "miru.backup.s3.prefix", null) ?: BackupS3Config.DEFAULT_PREFIX
+        val prefix =
+            S3EndpointUrlSafety.normalizePrefix(rawPrefix).fold(
+                ifLeft = { err ->
+                    errors["BACKUP_S3_PREFIX"] = err.fieldErrors["prefix"] ?: err.message
+                    BackupS3Config.DEFAULT_PREFIX
+                },
+                ifRight = { it },
+            )
+
+        val accessKeyId = get("BACKUP_S3_ACCESS_KEY_ID", "miru.backup.s3.accessKeyId", null)
+        val secretAccessKey = get("BACKUP_S3_SECRET_ACCESS_KEY", "miru.backup.s3.secretAccessKey", null)
+        val forcePathStyle = parseBooleanFlag("BACKUP_S3_FORCE_PATH_STYLE", "miru.backup.s3.forcePathStyle", false, get, errors)
+        val storageModeRaw = get("BACKUP_S3_STORAGE_MODE", "miru.backup.s3.storageMode", null)
+        val storageMode =
+            if (storageModeRaw == null) {
+                BackupS3StorageMode.MIRROR
+            } else {
+                BackupS3StorageMode.fromWireOrNull(storageModeRaw).also { parsed ->
+                    if (parsed == null) {
+                        errors["BACKUP_S3_STORAGE_MODE"] = "must be 'mirror' or 'upload_only', got '$storageModeRaw'"
+                    }
+                } ?: BackupS3StorageMode.MIRROR
+            }
+
+        val clientEncryption =
+            parseBooleanFlag("BACKUP_S3_CLIENT_ENCRYPTION", "miru.backup.s3.clientEncryption", false, get, errors)
+        val encryptionKey = get("BACKUP_S3_ENCRYPTION_KEY", "miru.backup.s3.encryptionKey", null)
+        if (encryptionKey != null && encryptionKey.length < CredentialCrypto.MIN_KEY_LENGTH) {
+            errors["BACKUP_S3_ENCRYPTION_KEY"] = "must be at least ${CredentialCrypto.MIN_KEY_LENGTH} characters when set"
+        }
+
+        val retentionCount =
+            parseOptionalBoundedInt(
+                envKey = "BACKUP_S3_RETENTION_COUNT",
+                hoconPath = "miru.backup.s3.retentionCount",
+                min = BackupConfig.MIN_RETENTION_COUNT,
+                max = BackupConfig.MAX_RETENTION_COUNT,
+                get = get,
+                errors = errors,
+            )
+        val retentionDays =
+            parseOptionalBoundedInt(
+                envKey = "BACKUP_S3_RETENTION_DAYS",
+                hoconPath = "miru.backup.s3.retentionDays",
+                min = BackupConfig.MIN_RETENTION_DAYS,
+                max = BackupConfig.MAX_RETENTION_DAYS,
+                get = get,
+                errors = errors,
+            )
+
+        if (enabled) {
+            if (endpoint == null && "BACKUP_S3_ENDPOINT" !in errors) {
+                errors["BACKUP_S3_ENDPOINT"] = "is required when BACKUP_S3_ENABLED=true"
+            }
+            if (bucket == null && "BACKUP_S3_BUCKET" !in errors) {
+                errors["BACKUP_S3_BUCKET"] = "is required when BACKUP_S3_ENABLED=true"
+            }
+            if (accessKeyId.isNullOrBlank()) {
+                errors["BACKUP_S3_ACCESS_KEY_ID"] = "is required when BACKUP_S3_ENABLED=true"
+            }
+            if (secretAccessKey.isNullOrBlank()) {
+                errors["BACKUP_S3_SECRET_ACCESS_KEY"] = "is required when BACKUP_S3_ENABLED=true"
+            }
+            val effectiveEncryptionKey = encryptionKey ?: security.encryptionKey
+            if (clientEncryption && effectiveEncryptionKey.isNullOrBlank()) {
+                errors["BACKUP_S3_CLIENT_ENCRYPTION"] =
+                    "requires BACKUP_S3_ENCRYPTION_KEY or MIRU_ENCRYPTION_KEY (at least ${CredentialCrypto.MIN_KEY_LENGTH} characters)"
+            }
+        }
+
+        return BackupS3Config(
+            enabled = enabled,
+            endpoint = endpoint,
+            region = region,
+            bucket = bucket,
+            prefix = prefix,
+            accessKeyId = accessKeyId,
+            secretAccessKey = secretAccessKey,
+            forcePathStyle = forcePathStyle,
+            storageMode = storageMode,
+            clientEncryption = clientEncryption,
+            encryptionKey = encryptionKey,
+            retentionCount = retentionCount,
+            retentionDays = retentionDays,
+        )
+    }
+
+    private fun parseBooleanFlag(
+        envKey: String,
+        hoconPath: String,
+        default: Boolean,
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): Boolean {
+        val raw = get(envKey, hoconPath, null) ?: return default
+        return raw.toBooleanStrictOrNull().also { parsed ->
+            if (parsed == null) {
+                errors[envKey] = "must be 'true' or 'false'"
+            }
+        } ?: default
+    }
+
+    private fun parseOptionalBoundedInt(
+        envKey: String,
+        hoconPath: String,
+        min: Int,
+        max: Int,
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): Int? {
+        val raw = get(envKey, hoconPath, null) ?: return null
+        val parsed = raw.toIntOrNull()
+        if (parsed == null || parsed !in min..max) {
+            errors[envKey] = "must be an integer between $min and $max"
+            return null
+        }
+        return parsed
     }
 
     private fun parseGuardrailsConfig(

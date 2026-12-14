@@ -1100,6 +1100,42 @@ export interface paths {
         patch: operations["updateDatabaseBackupPolicy"];
         trace?: never;
     };
+    "/api/v1/admin/backups/s3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get S3-compatible off-site backup target configuration (admin only, credentials masked) */
+        get: operations["getDatabaseBackupS3Config"];
+        /** Save or update S3-compatible off-site backup target configuration (admin only, leader only) */
+        put: operations["saveDatabaseBackupS3Config"];
+        post?: never;
+        /** Remove UI-managed S3 backup target configuration (admin only, leader only) */
+        delete: operations["deleteDatabaseBackupS3Config"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/backups/s3/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test connectivity and bucket permissions for saved or unsaved draft S3 backup settings (admin only, leader only) */
+        post: operations["testDatabaseBackupS3Connection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups/{id}/download": {
         parameters: {
             query?: never;
@@ -1107,7 +1143,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Download a gzip-compressed SQLite backup archive (admin only) */
+        /** Download a SQLite backup archive from local storage or S3 (admin only) */
         get: operations["downloadDatabaseBackup"];
         put?: never;
         post?: never;
@@ -1134,6 +1170,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/backups/{id}/upload-s3": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Upload an existing local SQLite backup archive to the configured S3 target (admin only, leader only) */
+        post: operations["uploadDatabaseBackupToS3"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups/{id}": {
         parameters: {
             query?: never;
@@ -1144,7 +1197,7 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Delete a stored SQLite backup archive and its metadata sidecar (admin only, leader only) */
+        /** Delete a stored SQLite backup archive from local storage, S3, or both (admin only, leader only) */
         delete: operations["deleteDatabaseBackup"];
         options?: never;
         head?: never;
@@ -5068,6 +5121,15 @@ export interface components {
             /** Format: int64 */
             verifiedAtMs?: number | null;
             note?: string | null;
+            /**
+             * @default local
+             * @enum {string}
+             */
+            location: "local" | "s3" | "both";
+            /** @default false */
+            encrypted: boolean;
+            s3Key?: string | null;
+            s3Error?: string | null;
         };
         BackupOverviewResponse: {
             supported: boolean;
@@ -5085,6 +5147,67 @@ export interface components {
             backups: components["schemas"]["BackupRecordDto"][];
             schedule?: components["schemas"]["BackupScheduleDto"] | null;
             retention?: components["schemas"]["BackupRetentionDto"] | null;
+            /** @default false */
+            s3Enabled: boolean;
+            s3DegradedReason?: string | null;
+        };
+        BackupS3ConfigResponse: {
+            configured: boolean;
+            enabled: boolean;
+            envManaged: boolean;
+            endpoint?: string | null;
+            region: string;
+            bucket?: string | null;
+            prefix: string;
+            accessKeyIdPreview?: string | null;
+            hasCredentials: boolean;
+            forcePathStyle: boolean;
+            /** @enum {string} */
+            storageMode: "mirror" | "upload_only";
+            clientEncryption: boolean;
+            encryptionKeyConfigured: boolean;
+            retentionCount?: number | null;
+            retentionDays?: number | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+        };
+        UpsertBackupS3ConfigRequest: {
+            /** @default true */
+            enabled: boolean;
+            endpoint: string;
+            /** @default us-east-1 */
+            region: string;
+            bucket: string;
+            prefix?: string | null;
+            accessKeyId?: string | null;
+            secretAccessKey?: string | null;
+            /** @default false */
+            forcePathStyle: boolean;
+            /**
+             * @default mirror
+             * @enum {string}
+             */
+            storageMode: "mirror" | "upload_only";
+            /** @default false */
+            clientEncryption: boolean;
+            retentionCount?: number | null;
+            retentionDays?: number | null;
+        };
+        TestBackupS3Request: {
+            endpoint?: string | null;
+            region?: string | null;
+            bucket?: string | null;
+            prefix?: string | null;
+            accessKeyId?: string | null;
+            secretAccessKey?: string | null;
+            forcePathStyle?: boolean | null;
+        };
+        BackupS3TestResponse: {
+            ok: boolean;
+            /** Format: int64 */
+            latencyMs: number;
+            message: string;
+            hint?: string | null;
         };
         BackupVerificationResponse: {
             id: string;
@@ -9105,9 +9228,242 @@ export interface operations {
             };
         };
     };
-    downloadDatabaseBackup: {
+    getDatabaseBackupS3Config: {
         parameters: {
             query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Current S3 backup target configuration (secret access key is never returned) */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupS3ConfigResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    saveDatabaseBackupS3Config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertBackupS3ConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Saved S3 backup target configuration */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupS3ConfigResponse"];
+                };
+            };
+            /** @description Invalid S3 endpoint, bucket, region, retention, or missing credentials */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported or S3 configuration is environment-managed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteDatabaseBackupS3Config: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description S3 backup configuration removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Backups unsupported or S3 configuration is environment-managed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    testDatabaseBackupS3Connection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestBackupS3Request"];
+            };
+        };
+        responses: {
+            /** @description S3 connectivity test result and diagnostics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupS3TestResponse"];
+                };
+            };
+            /** @description Invalid or incomplete S3 test settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too many S3 connection test requests */
+            429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    downloadDatabaseBackup: {
+        parameters: {
+            query?: {
+                /** @description Optional storage location override (`local` or `s3`). Defaults to local when available, falling back to S3. */
+                location?: "local" | "s3";
+            };
             header?: never;
             path: {
                 id: string;
@@ -9116,7 +9472,7 @@ export interface operations {
         };
         requestBody?: never;
         responses: {
-            /** @description Gzip-compressed SQLite backup stream */
+            /** @description Gzip-compressed or MIRUENC1-encrypted SQLite backup stream */
             200: {
                 headers: {
                     ETag?: string;
@@ -9126,6 +9482,7 @@ export interface operations {
                 };
                 content: {
                     "application/gzip": string;
+                    "application/octet-stream": string;
                 };
             };
             /** @description Invalid backup ID */
@@ -9251,9 +9608,97 @@ export interface operations {
             };
         };
     };
-    deleteDatabaseBackup: {
+    uploadDatabaseBackupToS3: {
         parameters: {
             query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Updated backup metadata reflecting off-site S3 storage */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupRecordDto"];
+                };
+            };
+            /** @description Invalid backup ID */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Local backup not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description S3 target not enabled or another backup operation is in progress */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description S3 upload failed */
+            502: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteDatabaseBackup: {
+        parameters: {
+            query?: {
+                /** @description Storage scope to delete (`local`, `s3`, or `all`). Defaults to `all`. */
+                location?: "local" | "s3" | "all";
+            };
             header?: never;
             path: {
                 id: string;

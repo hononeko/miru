@@ -1,0 +1,319 @@
+package app.hononeko.miru.backup
+
+import com.sun.net.httpserver.HttpExchange
+import com.sun.net.httpserver.HttpServer
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import java.net.InetSocketAddress
+import java.nio.charset.StandardCharsets
+import java.nio.file.Files
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicInteger
+
+class JdkHttpS3BackupClientTest :
+    FunSpec({
+        test("handles HeadBucket, single-part PutObject, paginated ListObjectsV2, streaming GetObject, and DeleteObject") {
+            val objects = ConcurrentHashMap<String, ByteArray>()
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/test-bucket") { ex ->
+                val rawPath = ex.requestURI.rawPath.removePrefix("/test-bucket").trimStart('/')
+                val query = ex.requestURI.rawQuery.orEmpty()
+                val auth = ex.requestHeaders.getFirst("Authorization").orEmpty()
+                if (!auth.startsWith("AWS4-HMAC-SHA256 ")) {
+                    sendResponse(ex, 403, "<Error><Code>AccessDenied</Code><Message>Missing SigV4</Message></Error>")
+                    return@createContext
+                }
+                when {
+                    ex.requestMethod == "HEAD" && rawPath.isEmpty() -> {
+                        ex.sendResponseHeaders(200, -1)
+                        ex.close()
+                    }
+
+                    ex.requestMethod == "GET" && rawPath.isEmpty() && query.contains("list-type=2") -> {
+                        val isPage2 = query.contains("continuation-token=page2")
+                        val xml =
+                            if (!isPage2) {
+                                """
+                                <ListBucketResult>
+                                  <IsTruncated>true</IsTruncated>
+                                  <NextContinuationToken>page2</NextContinuationToken>
+                                  <Contents>
+                                    <Key>miru/backups/miru-backup-20261214T030000Z-scheduled-11111111.db.gz</Key>
+                                    <LastModified>2026-12-14T03:00:00Z</LastModified>
+                                    <Size>128</Size>
+                                    <ETag>"etag1"</ETag>
+                                  </Contents>
+                                  <Contents>
+                                    <Key>miru/backups/unrelated-notes.txt</Key>
+                                    <LastModified>2026-12-14T02:00:00Z</LastModified>
+                                    <Size>10</Size>
+                                  </Contents>
+                                </ListBucketResult>
+                                """.trimIndent()
+                            } else {
+                                """
+                                <ListBucketResult>
+                                  <IsTruncated>false</IsTruncated>
+                                  <Contents>
+                                    <Key>miru/backups/miru-backup-20261213T030000Z-manual-22222222.db.gz.enc</Key>
+                                    <LastModified>2026-12-13T03:00:00Z</LastModified>
+                                    <Size>256</Size>
+                                    <ETag>"etag2"</ETag>
+                                  </Contents>
+                                </ListBucketResult>
+                                """.trimIndent()
+                            }
+                        sendResponse(ex, 200, xml, "application/xml")
+                    }
+
+                    ex.requestMethod == "PUT" -> {
+                        val body = ex.requestBody.readAllBytes()
+                        objects[rawPath] = body
+                        ex.responseHeaders.add("ETag", "\"put-etag\"")
+                        ex.sendResponseHeaders(200, -1)
+                        ex.close()
+                    }
+
+                    ex.requestMethod == "GET" -> {
+                        val data = objects[rawPath]
+                        if (data == null) {
+                            sendResponse(ex, 404, "<Error><Code>NoSuchKey</Code></Error>")
+                        } else {
+                            ex.responseHeaders.add("Content-Type", "application/gzip")
+                            ex.sendResponseHeaders(200, data.size.toLong())
+                            ex.responseBody.use { it.write(data) }
+                        }
+                    }
+
+                    ex.requestMethod == "DELETE" -> {
+                        objects.remove(rawPath)
+                        ex.sendResponseHeaders(204, -1)
+                        ex.close()
+                    }
+
+                    else -> sendResponse(ex, 405, "Method Not Allowed")
+                }
+            }
+            server.start()
+            val dir = Files.createTempDirectory("miru-s3-client-")
+            try {
+                val port = server.address.port
+                val target =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:$port",
+                        region = "us-east-1",
+                        bucket = "test-bucket",
+                        prefix = "miru/backups/",
+                        accessKeyId = "AKIA1234567890",
+                        secretAccessKey = "secret-key-value",
+                        forcePathStyle = true,
+                    )
+                val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+
+                val testRes = client.testConnection(target).shouldBeRight()
+                testRes.ok shouldBe true
+                testRes.message shouldContain "test-bucket"
+
+                val payload = "compressed-sqlite-bytes".toByteArray(StandardCharsets.UTF_8)
+                val file = dir.resolve("miru-backup-20261214T030000Z-scheduled-11111111.db.gz")
+                Files.write(file, payload)
+                val key = "miru/backups/miru-backup-20261214T030000Z-scheduled-11111111.db.gz"
+                client.uploadFile(target, key, file, "application/gzip", S3SigV4Signer.sha256Hex(payload)).shouldBeRight()
+                client
+                    .uploadBytes(
+                        target = target,
+                        key = "miru/backups/miru-backup-20261214T030000Z-scheduled-11111111.meta.json",
+                        bytes = "{}".toByteArray(),
+                        contentType = "application/json",
+                    ).shouldBeRight()
+
+                val listed = client.listBackups(target).shouldBeRight()
+                listed.map { it.filename } shouldContainExactly
+                    listOf(
+                        "miru-backup-20261214T030000Z-scheduled-11111111.db.gz",
+                        "miru-backup-20261213T030000Z-manual-22222222.db.gz.enc",
+                    )
+                listed[1].encrypted shouldBe true
+
+                client.openDownloadStream(target, key).shouldBeRight().use { stream ->
+                    stream.stream.readAllBytes() shouldBe payload
+                }
+
+                client.deleteBackup(target, key).shouldBeRight()
+                objects.containsKey(key) shouldBe false
+                objects.containsKey("miru/backups/miru-backup-20261214T030000Z-scheduled-11111111.meta.json") shouldBe false
+            } finally {
+                server.stop(0)
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("uses S3 Multipart Upload above threshold and calls AbortMultipartUpload on part failure") {
+            val partsUploaded = AtomicInteger(0)
+            val aborted = AtomicBoolean(false)
+            val completed = AtomicBoolean(false)
+            val failPartTwo = AtomicBoolean(false)
+
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/mp-bucket") { ex ->
+                val query = ex.requestURI.rawQuery.orEmpty()
+                when {
+                    ex.requestMethod == "POST" && query.startsWith("uploads") -> {
+                        sendResponse(
+                            ex,
+                            200,
+                            "<InitiateMultipartUploadResult><UploadId>up-42</UploadId></InitiateMultipartUploadResult>",
+                            "application/xml",
+                        )
+                    }
+
+                    ex.requestMethod == "PUT" && query.contains("partNumber=") -> {
+                        ex.requestBody.readAllBytes()
+                        val partNum = partsUploaded.incrementAndGet()
+                        if (failPartTwo.get() && partNum == 2) {
+                            sendResponse(ex, 500, "<Error><Code>InternalError</Code><Message>Boom</Message></Error>")
+                        } else {
+                            ex.responseHeaders.add("ETag", "\"etag-part-$partNum\"")
+                            ex.sendResponseHeaders(200, -1)
+                            ex.close()
+                        }
+                    }
+
+                    ex.requestMethod == "POST" && query.contains("uploadId=up-42") -> {
+                        val body = String(ex.requestBody.readAllBytes(), StandardCharsets.UTF_8)
+                        if (body.contains("<CompleteMultipartUpload>")) {
+                            completed.set(true)
+                        }
+                        sendResponse(ex, 200, "<CompleteMultipartUploadResult/>", "application/xml")
+                    }
+
+                    ex.requestMethod == "DELETE" && query.contains("uploadId=up-42") -> {
+                        aborted.set(true)
+                        ex.sendResponseHeaders(204, -1)
+                        ex.close()
+                    }
+
+                    else -> sendResponse(ex, 404, "Not Found")
+                }
+            }
+            server.start()
+            val dir = Files.createTempDirectory("miru-s3-mp-")
+            try {
+                val target =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:${server.address.port}",
+                        region = "us-east-1",
+                        bucket = "mp-bucket",
+                        prefix = "miru/backups/",
+                        accessKeyId = "AKIA1234",
+                        secretAccessKey = "secret-key",
+                        forcePathStyle = true,
+                    )
+                val client =
+                    JdkHttpS3BackupClient(
+                        allowLoopbackForTests = true,
+                        multipartThresholdBytes = 100L,
+                        multipartPartSizeBytes = 64,
+                    )
+                val bigFile = dir.resolve("big.db.gz")
+                Files.write(bigFile, ByteArray(150) { it.toByte() })
+
+                client.uploadFile(target, "miru/backups/big.db.gz", bigFile, "application/gzip", "").shouldBeRight()
+                partsUploaded.get() shouldBe 3
+                completed.get() shouldBe true
+                aborted.get() shouldBe false
+
+                // Now fail on part 2 -> must invoke AbortMultipartUpload
+                partsUploaded.set(0)
+                failPartTwo.set(true)
+                client.uploadFile(target, "miru/backups/big.db.gz", bigFile, "application/gzip", "").shouldBeLeft()
+                aborted.get() shouldBe true
+            } finally {
+                server.stop(0)
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("rejects XXE DOCTYPE payloads and never follows HTTP redirects") {
+            val server = HttpServer.create(InetSocketAddress("127.0.0.1", 0), 0)
+            server.createContext("/xxe-bucket") { ex ->
+                val xxe =
+                    """<?xml version="1.0"?><!DOCTYPE foo [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>""" +
+                        """<ListBucketResult><IsTruncated>false</IsTruncated></ListBucketResult>"""
+                sendResponse(ex, 200, xxe, "application/xml")
+            }
+            server.createContext("/redirect-bucket") { ex ->
+                ex.responseHeaders.add("Location", "http://169.254.169.254/latest/meta-data/")
+                ex.sendResponseHeaders(302, -1)
+                ex.close()
+            }
+            server.start()
+            try {
+                val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+                val xxeTarget =
+                    S3TargetSettings(
+                        enabled = true,
+                        envManaged = false,
+                        endpoint = "http://127.0.0.1:${server.address.port}",
+                        region = "us-east-1",
+                        bucket = "xxe-bucket",
+                        prefix = "",
+                        accessKeyId = "AKIA1234",
+                        secretAccessKey = "secret-key",
+                        forcePathStyle = true,
+                    )
+                client.listBackups(xxeTarget).shouldBeLeft()
+
+                val redirTarget = xxeTarget.copy(bucket = "redirect-bucket")
+                val testRes = client.testConnection(redirTarget).shouldBeRight()
+                testRes.ok shouldBe false
+                testRes.message shouldContain "302"
+            } finally {
+                server.stop(0)
+            }
+        }
+
+        test("returns ValidationError instead of throwing when virtual-hosted-style is used with an IP endpoint") {
+            val client = JdkHttpS3BackupClient(allowLoopbackForTests = true)
+            val ipVirtualHostTarget =
+                S3TargetSettings(
+                    enabled = true,
+                    envManaged = false,
+                    endpoint = "http://10.10.1.218:8333",
+                    region = "us-east-1",
+                    bucket = "miru-backup-test",
+                    prefix = "",
+                    accessKeyId = "AKIA1234",
+                    secretAccessKey = "secret-key",
+                    forcePathStyle = false,
+                )
+
+            val testRes = client.testConnection(ipVirtualHostTarget).shouldBeRight()
+            testRes.ok shouldBe false
+            testRes.message shouldContain "Path-style access is required"
+
+            val listErr = client.listBackups(ipVirtualHostTarget).shouldBeLeft()
+            listErr.message shouldContain "Path-style access is required"
+        }
+    })
+
+private fun sendResponse(
+    ex: HttpExchange,
+    status: Int,
+    body: String,
+    contentType: String = "text/plain",
+) {
+    val bytes = body.toByteArray(StandardCharsets.UTF_8)
+    ex.responseHeaders.add("Content-Type", contentType)
+    ex.sendResponseHeaders(status, bytes.size.toLong())
+    ex.responseBody.use { it.write(bytes) }
+}

@@ -151,6 +151,19 @@ Built-in hot backups (`VACUUM INTO`, verified with `PRAGMA quick_check` and stor
 | `BACKUP_SCHEDULE_CRON` | `0 3 * * *` | Default 5-field UTC cron schedule for automatic SQLite backups (daily at 03:00 UTC). Can be overridden at runtime in **Admin → Backups** or **Admin → Tasks**. |
 | `BACKUP_RETENTION_COUNT` | `7` | Default maximum number of automatic (`SCHEDULED`) backups to keep (`0` to `365`; `0` disables count pruning). Manual backups are never auto-pruned. At least one of `BACKUP_RETENTION_COUNT` or `BACKUP_RETENTION_DAYS` must be `>= 1` when `BACKUP_AUTO_ENABLED=true`. |
 | `BACKUP_RETENTION_DAYS` | `30` | Default maximum age in days for automatic (`SCHEDULED`) backups (`0` to `3650`; `0` disables age pruning). Always keeps at least the newest successful scheduled backup. |
+| `BACKUP_S3_ENABLED` | `false` | Enables declarative S3-compatible off-site backups (AWS S3, Cloudflare R2, Backblaze B2, MinIO, Garage, Ceph RGW). When any S3 target env var (`BACKUP_S3_ENABLED`, `BACKUP_S3_ENDPOINT`, `BACKUP_S3_BUCKET`, `BACKUP_S3_ACCESS_KEY_ID`, `BACKUP_S3_SECRET_ACCESS_KEY`) is set, S3 configuration is read-only in the Admin UI; leave unset to configure S3 in **Admin → Backups** (encrypted at rest with `MIRU_ENCRYPTION_KEY`). |
+| `BACKUP_S3_ENDPOINT` | *(none)* | S3 endpoint URL (e.g. `https://s3.us-east-1.amazonaws.com`, `https://<account>.r2.cloudflarestorage.com`, or `http://minio.storage.svc:9000`). Blocks loopback, link-local, and cloud metadata endpoints. Required when `BACKUP_S3_ENABLED=true`. |
+| `BACKUP_S3_REGION` | `us-east-1` | AWS SigV4 signing region (e.g. `us-east-1`, or `auto` for Cloudflare R2). |
+| `BACKUP_S3_BUCKET` | *(none)* | Target S3 bucket name (`3`–`63` lowercase letters, digits, hyphens, or dots). Required when `BACKUP_S3_ENABLED=true`. |
+| `BACKUP_S3_PREFIX` | `miru/backups/` | Object key prefix inside the bucket (trailing `/` normalized automatically). |
+| `BACKUP_S3_ACCESS_KEY_ID` 🔒 | *(none)* | S3 access key ID. Required when `BACKUP_S3_ENABLED=true`. |
+| `BACKUP_S3_SECRET_ACCESS_KEY` 🔒 | *(none)* | S3 secret access key. Required when `BACKUP_S3_ENABLED=true`. Never logged or returned in API responses. |
+| `BACKUP_S3_FORCE_PATH_STYLE` | `false` | `true` uses path-style URLs (`endpoint/bucket/key`) instead of virtual-hosted style (`bucket.endpoint/key`). Required for MinIO, Garage, SeaweedFS, and many self-hosted S3 servers. |
+| `BACKUP_S3_STORAGE_MODE` | `mirror` | `mirror` keeps both the local copy and the S3 copy; `upload_only` removes the local archive only after the S3 upload completes cleanly. |
+| `BACKUP_S3_CLIENT_ENCRYPTION` | `false` | `true` encrypts archives with constant-memory streaming AES-256-GCM (`MIRUENC1`, `.db.gz.enc`) before uploading to S3. Requires `BACKUP_S3_ENCRYPTION_KEY` or `MIRU_ENCRYPTION_KEY`. Decrypt offline with `miru backup decrypt`. |
+| `BACKUP_S3_ENCRYPTION_KEY` 🔒 | *(inherits `MIRU_ENCRYPTION_KEY`)* | Optional dedicated key (at least 32 characters) for client-side S3 archive encryption so backup archive keys can be rotated independently of DB credential encryption. |
+| `BACKUP_S3_RETENTION_COUNT` | *(inherits `BACKUP_RETENTION_COUNT`)* | Optional max number of scheduled backups to retain in S3 (`0` to `365`; `0` disables count pruning). Manual backups and non-Miru objects are never pruned. |
+| `BACKUP_S3_RETENTION_DAYS` | *(inherits `BACKUP_RETENTION_DAYS`)* | Optional max age in days for scheduled backups in S3 (`0` to `3650`; `0` disables age pruning). Always keeps at least the newest scheduled backup. |
 
 ## Prometheus metrics
 

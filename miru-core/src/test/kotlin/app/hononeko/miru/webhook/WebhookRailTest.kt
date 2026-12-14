@@ -724,6 +724,7 @@ private suspend fun samplePayloadOfEveryEvent(): Map<String, WebhookPayload> {
     return payloads.associateBy { it.event }
 }
 
+@Suppress("LongMethod")
 private fun emitSampleOperationalEvents(
     emitted: RecordingWebhookEmitter,
     session: app.hononeko.miru.persistence.model.ActiveSessionRecord,
@@ -835,6 +836,10 @@ private fun emitSampleOperationalEvents(
             durationMs = 820L,
             verified = true,
             prunedCount = 0,
+            storageLocations = listOf("local", "s3"),
+            s3Key = "miru/backups/miru-backup-20261214T120000Z-manual-abcd1234.db.gz.enc",
+            encrypted = true,
+            s3PrunedCount = 1,
             timestampMs = 92_000L,
         ),
     )

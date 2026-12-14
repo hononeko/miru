@@ -39,6 +39,14 @@ enum class CredentialPurpose(
         hkdfInfo = "miru:credential:v2:oidc.transaction_cookie",
         aadPrefix = "oidc:transaction_cookie",
     ),
+    BACKUP_S3_ACCESS_KEY_ID(
+        hkdfInfo = "miru:credential:v2:backup_s3_config.encrypted_access_key_id",
+        aadPrefix = "backup_s3_config:encrypted_access_key_id",
+    ),
+    BACKUP_S3_SECRET_ACCESS_KEY(
+        hkdfInfo = "miru:credential:v2:backup_s3_config.encrypted_secret_access_key",
+        aadPrefix = "backup_s3_config:encrypted_secret_access_key",
+    ),
 }
 
 /**

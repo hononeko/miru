@@ -138,7 +138,7 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `auth.rate_limited` | Login or setup requests hit Miru's auth rate limiter. | `endpoint`, `limitType`, `clientIp`, `username`, `retryAfterSeconds` |
 | `import.completed` | An async Tautulli or Tracearr import job finishes. | `source`, `jobId`, `dryRun`, `usersUpserted`, `historyImported`, `historySkippedDuplicate`, `malformedRows`, `durationMs` |
 | `import.failed` | An async Tautulli or Tracearr import job fails. | `source`, `jobId`, `dryRun`, `reason`, `durationMs` |
-| `backup.completed` | A manual or scheduled SQLite database backup finishes and passes integrity verification. | `backupId`, `filename`, `trigger`, `compressedSizeBytes`, `uncompressedSizeBytes`, `sha256`, `schemaVersion`, `durationMs`, `verified`, `prunedCount` |
+| `backup.completed` | A manual or scheduled SQLite database backup finishes and passes integrity verification. | `backupId`, `filename`, `trigger`, `compressedSizeBytes`, `uncompressedSizeBytes`, `sha256`, `schemaVersion`, `durationMs`, `verified`, `prunedCount`, `storageLocations`, `s3Key`, `encrypted`, `s3PrunedCount` |
 | `backup.failed` | A manual or scheduled SQLite database backup fails. | `trigger`, `error`, `durationMs` |
 | `webhook.test` | An admin sends a test. It cannot be subscribed to. | `message` |
 
@@ -235,6 +235,10 @@ Up to four deliveries are sent at a time, including the ones that wait for a ret
 | `schemaVersion` | string | Latest applied Flyway schema version inside the backup, if known. |
 | `verified` | boolean | Whether `PRAGMA quick_check` succeeded on the snapshot before compression. |
 | `prunedCount` | integer | Number of older scheduled backups deleted by retention pruning during the run. |
+| `storageLocations` | array | Storage locations where the completed backup resides (e.g. `["local"]`, `["local", "s3"]`, or `["s3"]`). |
+| `s3Key` | string | Full S3 object key when uploaded to an off-site S3 target. |
+| `encrypted` | boolean | Whether the off-site S3 archive was encrypted client-side (`MIRUENC1`, `.db.gz.enc`). |
+| `s3PrunedCount` | integer | Number of older scheduled backups deleted from S3 by retention pruning during the run. |
 | `error` | string | Sanitized error message explaining why the backup failed. |
 | `message` | string | Text of the test. |
 

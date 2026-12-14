@@ -259,13 +259,15 @@ internal class ExposedLibraryBundleQueries(
     ): List<BundleServerWatchShareRecord> {
         val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
         val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", members)
-        val windowFilter =
-            if (fromMs != null) {
-                args += LongColumnType() to fromMs
-                "WHERE ph.stopped_at_ms >= ?"
-            } else {
-                ""
-            }
+        val serverIds = members.mapTo(LinkedHashSet()) { it.first }
+        val serverPlaceholders = serverIds.joinToString(", ") { "?" }
+        serverIds.forEach { args += TextColumnType() to it }
+        val historyPredicates = mutableListOf("ph.server_id IN ($serverPlaceholders)")
+        if (fromMs != null) {
+            args += LongColumnType() to fromMs
+            historyPredicates += "ph.stopped_at_ms >= ?"
+        }
+        val windowFilter = "WHERE ${historyPredicates.joinToString(" AND ")}"
         args += memberArgs
 
         val sql =
@@ -498,6 +500,7 @@ internal class ExposedLibraryBundleQueries(
         standaloneSections: Set<Pair<String, String>>,
         bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
         limit: Int,
+        includeHoldingServers: Boolean = true,
     ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> =
         readDatabase.exposedReadQuery("library_bundle_find_recently_added") {
             val safeLimit = limit.coerceAtLeast(0)
@@ -514,59 +517,264 @@ internal class ExposedLibraryBundleQueries(
             allMembers += bundleByMember.keys
             if (allMembers.isEmpty()) return@exposedReadQuery emptyList()
 
-            val args = mutableListOf<Pair<IColumnType<*>, Any?>>()
-            val bundleIdExpr =
-                if (bundleByMember.isEmpty()) {
-                    "CAST(NULL AS TEXT)"
+            val winnersByPartitionKey = LinkedHashMap<String, RecentWinner>()
+            val bundledSectionStates = LinkedHashMap<Pair<String, String>, BundledSectionFetchState>()
+
+            val initialRows = fetchPerSectionRecentCandidates(allMembers.toList(), safeLimit)
+            recordRecentCandidates(
+                candidates = initialRows,
+                bundleByMember = bundleByMember,
+                winnersByPartitionKey = winnersByPartitionKey,
+                bundledSectionStates = bundledSectionStates,
+                batchLimit = safeLimit,
+            )
+
+            refillBundledSectionsIfNeeded(
+                bundleByMember = bundleByMember,
+                winnersByPartitionKey = winnersByPartitionKey,
+                bundledSectionStates = bundledSectionStates,
+                safeLimit = safeLimit,
+            )
+
+            if (winnersByPartitionKey.isEmpty()) return@exposedReadQuery emptyList()
+
+            val topWinners =
+                winnersByPartitionKey.values
+                    .sortedWith(RECENT_WINNER_COMPARATOR)
+                    .take(safeLimit)
+
+            val holdingByBundleAndEntity =
+                if (includeHoldingServers) {
+                    loadHoldingServersForRecentWinners(topWinners, bundleMembersByBundleId)
                 } else {
-                    val whenClauses =
-                        bundleByMember.entries.joinToString(" ") { (pair, bundleId) ->
-                            args += TextColumnType() to pair.first
-                            args += TextColumnType() to pair.second
-                            args += TextColumnType() to bundleId
-                            "WHEN m.server_id = ? AND m.section_key = ? THEN ?"
-                        }
-                    "CASE $whenClauses ELSE NULL END"
+                    emptyMap()
                 }
-            val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", allMembers)
-            args += memberArgs
-            args += IntegerColumnType() to safeLimit
 
-            val sql = buildBundledRecentSql(bundleIdExpr, memberPredicate)
-            val rows = mutableListOf<Triple<String?, String, MediaItemCacheRecord>>()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    rows += Triple(rs.getString("bundle_id"), rs.getString("item_key"), rs.toMediaItemCacheRecord())
-                }
-            }
-            if (rows.isEmpty()) return@exposedReadQuery emptyList()
-
-            val bundledKeysByBundle = LinkedHashMap<String, MutableSet<String>>()
-            for ((bundleId, itemKey, _) in rows) {
-                if (bundleId != null) {
-                    bundledKeysByBundle.getOrPut(bundleId) { linkedSetOf() }.add(itemKey)
-                }
-            }
-            val holdingByBundleAndKey = HashMap<Pair<String, String>, List<String>>()
-            for ((bundleId, keys) in bundledKeysByBundle) {
-                val members = bundleMembersByBundleId[bundleId].orEmpty()
-                if (members.isEmpty()) continue
-                val map = fetchHoldingServersByItemKey(members, keys)
-                for ((itemKey, serverIds) in map) {
-                    holdingByBundleAndKey[bundleId to itemKey] = serverIds
-                }
-            }
-
-            rows.map { (bundleId, itemKey, record) ->
+            topWinners.map { winner ->
                 val serverIds =
-                    if (bundleId != null) {
-                        holdingByBundleAndKey[bundleId to itemKey] ?: listOf(record.serverId)
+                    if (includeHoldingServers && winner.bundleId != null && winner.entityId != null) {
+                        holdingByBundleAndEntity[winner.bundleId to winner.entityId] ?: listOf(winner.record.serverId)
                     } else {
-                        listOf(record.serverId)
+                        listOf(winner.record.serverId)
                     }
-                BundledRecentMediaItemRecord(item = record, bundleId = bundleId, serverIds = serverIds)
+                BundledRecentMediaItemRecord(
+                    item = winner.record,
+                    bundleId = winner.bundleId,
+                    serverIds = serverIds,
+                )
             }
         }
+
+    private fun JdbcTransaction.fetchPerSectionRecentCandidates(
+        members: List<Pair<String, String>>,
+        perSectionLimit: Int,
+    ): List<RecentCandidateRow> {
+        val candidates = ArrayList<RecentCandidateRow>(members.size * perSectionLimit)
+        for (chunk in members.chunked(RECENT_UNION_CHUNK_SIZE)) {
+            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size * 3)
+            val branches =
+                chunk.mapIndexed { idx, (serverId, sectionKey) ->
+                    args += TextColumnType() to serverId
+                    args += TextColumnType() to sectionKey
+                    args += IntegerColumnType() to perSectionLimit
+                    """
+                    SELECT * FROM (
+                        SELECT
+                            $RECENT_CACHE_SELECT_COLUMNS
+                        FROM media_items_cache m
+                        WHERE m.server_id = ? AND m.section_key = ?
+                        ORDER BY m.added_at_ms DESC, m.rating_key ASC
+                        LIMIT ?
+                    ) AS s$idx
+                    """.trimIndent()
+                }
+            val sql =
+                """
+                WITH candidates AS (
+                    ${branches.joinToString("\nUNION ALL\n")}
+                )
+                SELECT
+                    $RECENT_CANDIDATE_SELECT_COLUMNS,
+                    mek.entity_id
+                FROM candidates c
+                LEFT JOIN media_entity_keys mek
+                    ON mek.server_id = c.server_id AND mek.rating_key = c.rating_key
+                """.trimIndent()
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                while (rs.next()) {
+                    val rawEntityId = rs.getLong("entity_id")
+                    val entityId = if (rs.wasNull()) null else rawEntityId
+                    candidates += RecentCandidateRow(record = rs.toMediaItemCacheRecord(), entityId = entityId)
+                }
+            }
+        }
+        return candidates
+    }
+
+    private fun JdbcTransaction.fetchSectionRecentContinuation(
+        serverId: String,
+        sectionKey: String,
+        cursor: MediaItemCacheRecord,
+        batchLimit: Int,
+    ): List<RecentCandidateRow> {
+        val args =
+            listOf<Pair<IColumnType<*>, Any?>>(
+                TextColumnType() to serverId,
+                TextColumnType() to sectionKey,
+                LongColumnType() to cursor.addedAtMs,
+                LongColumnType() to cursor.addedAtMs,
+                TextColumnType() to cursor.ratingKey,
+                IntegerColumnType() to batchLimit,
+            )
+        val sql =
+            """
+            SELECT
+                $RECENT_CANDIDATE_SELECT_COLUMNS,
+                mek.entity_id
+            FROM (
+                SELECT
+                    $RECENT_CACHE_SELECT_COLUMNS
+                FROM media_items_cache m
+                WHERE m.server_id = ?
+                  AND m.section_key = ?
+                  AND m.added_at_ms <= ?
+                  AND (m.added_at_ms < ? OR m.rating_key > ?)
+                ORDER BY m.added_at_ms DESC, m.rating_key ASC
+                LIMIT ?
+            ) AS c
+            LEFT JOIN media_entity_keys mek
+                ON mek.server_id = c.server_id AND mek.rating_key = c.rating_key
+            """.trimIndent()
+        val rows = ArrayList<RecentCandidateRow>(batchLimit)
+        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+            while (rs.next()) {
+                val rawEntityId = rs.getLong("entity_id")
+                val entityId = if (rs.wasNull()) null else rawEntityId
+                rows += RecentCandidateRow(record = rs.toMediaItemCacheRecord(), entityId = entityId)
+            }
+        }
+        return rows
+    }
+
+    private fun recordRecentCandidates(
+        candidates: List<RecentCandidateRow>,
+        bundleByMember: Map<Pair<String, String>, String>,
+        winnersByPartitionKey: MutableMap<String, RecentWinner>,
+        bundledSectionStates: MutableMap<Pair<String, String>, BundledSectionFetchState>,
+        batchLimit: Int,
+    ) {
+        val batchCountBySection = HashMap<Pair<String, String>, Int>()
+        val oldestBySection = HashMap<Pair<String, String>, MediaItemCacheRecord>()
+        for (candidate in candidates) {
+            val record = candidate.record
+            val member = record.serverId to record.sectionKey
+            val bundleId = bundleByMember[member]
+            val itemKey = candidate.itemKey
+            val partitionKey =
+                if (bundleId != null) {
+                    "b:$bundleId:$itemKey"
+                } else {
+                    "s:${record.serverId}:${record.sectionKey}:${record.ratingKey}"
+                }
+            val existing = winnersByPartitionKey[partitionKey]
+            if (existing == null || RECENT_RECORD_COMPARATOR.compare(record, existing.record) < 0) {
+                winnersByPartitionKey[partitionKey] =
+                    RecentWinner(
+                        bundleId = bundleId,
+                        entityId = candidate.entityId,
+                        record = record,
+                    )
+            }
+            if (bundleId != null) {
+                batchCountBySection[member] = (batchCountBySection[member] ?: 0) + 1
+                val prevOldest = oldestBySection[member]
+                if (prevOldest == null || RECENT_RECORD_COMPARATOR.compare(record, prevOldest) > 0) {
+                    oldestBySection[member] = record
+                }
+                val state = bundledSectionStates.getOrPut(member) { BundledSectionFetchState() }
+                state.distinctItemKeys.add(itemKey)
+            }
+        }
+        for ((member, count) in batchCountBySection) {
+            val state = bundledSectionStates.getValue(member)
+            state.lastBatchCount = count
+            state.lastBatchLimit = batchLimit
+            state.lastRecord = oldestBySection[member]
+        }
+    }
+
+    private fun JdbcTransaction.refillBundledSectionsIfNeeded(
+        bundleByMember: Map<Pair<String, String>, String>,
+        winnersByPartitionKey: MutableMap<String, RecentWinner>,
+        bundledSectionStates: MutableMap<Pair<String, String>, BundledSectionFetchState>,
+        safeLimit: Int,
+    ) {
+        while (true) {
+            val globalCutoff =
+                if (winnersByPartitionKey.size >= safeLimit) {
+                    winnersByPartitionKey.values
+                        .sortedWith(RECENT_WINNER_COMPARATOR)[safeLimit - 1]
+                        .record
+                } else {
+                    null
+                }
+            val toRefill =
+                bundledSectionStates.entries.filter { (_, state) ->
+                    val cursor = state.lastRecord ?: return@filter false
+                    state.lastBatchCount >= state.lastBatchLimit &&
+                        state.distinctItemKeys.size < safeLimit &&
+                        (globalCutoff == null || RECENT_RECORD_COMPARATOR.compare(cursor, globalCutoff) < 0)
+                }
+            if (toRefill.isEmpty()) return
+
+            for ((member, state) in toRefill) {
+                val cursor = state.lastRecord ?: continue
+                val nextLimit = (state.lastBatchLimit * 2).coerceAtMost(MAX_RECENT_REFILL_BATCH)
+                val more =
+                    fetchSectionRecentContinuation(
+                        serverId = member.first,
+                        sectionKey = member.second,
+                        cursor = cursor,
+                        batchLimit = nextLimit,
+                    )
+                if (more.isEmpty()) {
+                    state.lastBatchCount = 0
+                    continue
+                }
+                recordRecentCandidates(
+                    candidates = more,
+                    bundleByMember = bundleByMember,
+                    winnersByPartitionKey = winnersByPartitionKey,
+                    bundledSectionStates = bundledSectionStates,
+                    batchLimit = nextLimit,
+                )
+            }
+        }
+    }
+
+    private fun JdbcTransaction.loadHoldingServersForRecentWinners(
+        winners: List<RecentWinner>,
+        bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
+    ): Map<Pair<String, Long>, List<String>> {
+        val entityIdsByBundle = LinkedHashMap<String, MutableSet<Long>>()
+        for (winner in winners) {
+            val bundleId = winner.bundleId ?: continue
+            val entityId = winner.entityId ?: continue
+            entityIdsByBundle.getOrPut(bundleId) { linkedSetOf() }.add(entityId)
+        }
+        if (entityIdsByBundle.isEmpty()) return emptyMap()
+
+        val holdingByBundleAndEntity = HashMap<Pair<String, Long>, List<String>>()
+        for ((bundleId, entityIds) in entityIdsByBundle) {
+            val members = bundleMembersByBundleId[bundleId].orEmpty()
+            if (members.isEmpty()) continue
+            val serversByEntity = fetchHoldingServersByEntityIds(members, entityIds)
+            for ((entityId, serverIds) in serversByEntity) {
+                holdingByBundleAndEntity[bundleId to entityId] = serverIds
+            }
+        }
+        return holdingByBundleAndEntity
+    }
 
     private fun buildBundledStaleMediaSql(
         memberPredicate: String,
@@ -651,74 +859,6 @@ internal class ExposedLibraryBundleQueries(
         LIMIT ? OFFSET ?
         """.trimIndent()
 
-    private fun buildBundledRecentSql(
-        bundleIdExpr: String,
-        memberPredicate: String,
-    ): String =
-        """
-        WITH tagged AS (
-            SELECT
-                m.server_id,
-                m.rating_key,
-                m.section_key,
-                m.media_type,
-                m.title,
-                m.parent_title,
-                m.grandparent_title,
-                m.year,
-                m.thumb_path,
-                m.duration_ms,
-                m.file_size_bytes,
-                m.video_resolution,
-                m.video_codec,
-                m.audio_codec,
-                m.added_at_ms,
-                m.updated_at_ms,
-                $bundleIdExpr AS bundle_id,
-                $ITEM_KEY_EXPR AS item_key
-            FROM media_items_cache m
-            LEFT JOIN media_entity_keys mek
-                ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
-            WHERE $memberPredicate
-        ),
-        ranked AS (
-            SELECT
-                t.*,
-                ROW_NUMBER() OVER (
-                    PARTITION BY
-                        CASE
-                            WHEN t.bundle_id IS NOT NULL THEN 'b:' || t.bundle_id || ':' || t.item_key
-                            ELSE 's:' || t.server_id || ':' || t.section_key || ':' || t.rating_key
-                        END
-                    ORDER BY t.added_at_ms DESC, t.server_id ASC, t.rating_key ASC
-                ) AS rn
-            FROM tagged t
-        )
-        SELECT
-            bundle_id,
-            item_key,
-            server_id,
-            rating_key,
-            section_key,
-            media_type,
-            title,
-            parent_title,
-            grandparent_title,
-            year,
-            thumb_path,
-            duration_ms,
-            file_size_bytes,
-            video_resolution,
-            video_codec,
-            audio_codec,
-            added_at_ms,
-            updated_at_ms
-        FROM ranked
-        WHERE rn = 1
-        ORDER BY added_at_ms DESC, server_id ASC, rating_key ASC
-        LIMIT ?
-        """.trimIndent()
-
     suspend fun findBundleOverlapPairs(
         candidateSections: List<Triple<String, String, String>>,
     ): Either<MiruError.PersistenceError, List<LibraryBundleOverlapPairRecord>> =
@@ -797,33 +937,58 @@ internal class ExposedLibraryBundleQueries(
         itemKeys: Set<String>,
     ): Map<String, List<String>> {
         if (members.isEmpty() || itemKeys.isEmpty()) return emptyMap()
-        val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", members)
-        val args = memberArgs.toMutableList()
-        val keyPlaceholders = itemKeys.joinToString(", ") { "?" }
-        itemKeys.forEach { args += TextColumnType() to it }
-
-        val sql =
-            """
-            SELECT DISTINCT
-                $ITEM_KEY_EXPR AS item_key,
-                m.server_id
-            FROM media_items_cache m
-            LEFT JOIN media_entity_keys mek
-                ON mek.server_id = m.server_id AND mek.rating_key = m.rating_key
-            WHERE $memberPredicate
-              AND $ITEM_KEY_EXPR IN ($keyPlaceholders)
-            ORDER BY m.server_id ASC
-            """.trimIndent()
-
-        val map = LinkedHashMap<String, MutableList<String>>()
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val key = rs.getString("item_key")
-                val serverId = rs.getString("server_id")
-                map.getOrPut(key) { mutableListOf() }.add(serverId)
-            }
+        // Only `e:<entityId>` keys can span multiple servers; `k:<serverId>:<ratingKey>` keys encode
+        // a single server in the key itself, so callers fall back to `listOf(record.serverId)`.
+        val entityIds =
+            itemKeys
+                .asSequence()
+                .filter { it.startsWith("e:") }
+                .mapNotNull { it.removePrefix("e:").toLongOrNull() }
+                .toCollection(LinkedHashSet())
+        if (entityIds.isEmpty()) return emptyMap()
+        val byEntityId = fetchHoldingServersByEntityIds(members, entityIds)
+        val map = LinkedHashMap<String, List<String>>(byEntityId.size)
+        for ((entityId, serverIds) in byEntityId) {
+            map["e:$entityId"] = serverIds
         }
         return map
+    }
+
+    private fun JdbcTransaction.fetchHoldingServersByEntityIds(
+        members: Set<Pair<String, String>>,
+        entityIds: Set<Long>,
+    ): Map<Long, List<String>> {
+        if (members.isEmpty() || entityIds.isEmpty()) return emptyMap()
+        val (memberPredicate, memberArgs) = buildMemberPairPredicate("m", members)
+        val serverSetsByEntity = LinkedHashMap<Long, MutableSet<String>>(entityIds.size)
+        for (chunk in entityIds.chunked(ENTITY_LOOKUP_BATCH_SIZE)) {
+            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + memberArgs.size)
+            val entityPlaceholders = chunk.joinToString(", ") { "?" }
+            chunk.forEach { args += LongColumnType() to it }
+            args += memberArgs
+
+            val sql =
+                """
+                SELECT DISTINCT
+                    mek.entity_id,
+                    m.server_id
+                FROM media_entity_keys mek
+                JOIN media_items_cache m
+                    ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
+                WHERE mek.entity_id IN ($entityPlaceholders)
+                  AND $memberPredicate
+                ORDER BY m.server_id ASC
+                """.trimIndent()
+
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                while (rs.next()) {
+                    val entityId = rs.getLong("entity_id")
+                    val serverId = rs.getString("server_id")
+                    serverSetsByEntity.getOrPut(entityId) { linkedSetOf() }.add(serverId)
+                }
+            }
+        }
+        return serverSetsByEntity.mapValues { (_, servers) -> servers.sorted() }
     }
 
     private fun buildMemberPairPredicate(
@@ -940,8 +1105,76 @@ internal class ExposedLibraryBundleQueries(
             lastSyncedAtMs = null,
         )
 
+    private data class RecentCandidateRow(
+        val record: MediaItemCacheRecord,
+        val entityId: Long?,
+    ) {
+        val itemKey: String
+            get() = entityId?.let { "e:$it" } ?: "k:${record.serverId}:${record.ratingKey}"
+    }
+
+    private data class RecentWinner(
+        val bundleId: String?,
+        val entityId: Long?,
+        val record: MediaItemCacheRecord,
+    )
+
+    private class BundledSectionFetchState {
+        val distinctItemKeys: MutableSet<String> = HashSet()
+        var lastBatchCount: Int = 0
+        var lastBatchLimit: Int = 0
+        var lastRecord: MediaItemCacheRecord? = null
+    }
+
     private companion object {
         const val ITEM_KEY_EXPR =
             "COALESCE('e:' || CAST(mek.entity_id AS TEXT), 'k:' || m.server_id || ':' || m.rating_key)"
+        const val RECENT_UNION_CHUNK_SIZE = 50
+        const val MAX_RECENT_REFILL_BATCH = 1_000
+        const val ENTITY_LOOKUP_BATCH_SIZE = 500
+        val RECENT_CACHE_SELECT_COLUMNS =
+            """
+            m.server_id,
+            m.rating_key,
+            m.section_key,
+            m.media_type,
+            m.title,
+            m.parent_title,
+            m.grandparent_title,
+            m.year,
+            m.thumb_path,
+            m.duration_ms,
+            m.file_size_bytes,
+            m.video_resolution,
+            m.video_codec,
+            m.audio_codec,
+            m.added_at_ms,
+            m.updated_at_ms
+            """.trimIndent()
+        val RECENT_CANDIDATE_SELECT_COLUMNS =
+            """
+            c.server_id,
+            c.rating_key,
+            c.section_key,
+            c.media_type,
+            c.title,
+            c.parent_title,
+            c.grandparent_title,
+            c.year,
+            c.thumb_path,
+            c.duration_ms,
+            c.file_size_bytes,
+            c.video_resolution,
+            c.video_codec,
+            c.audio_codec,
+            c.added_at_ms,
+            c.updated_at_ms
+            """.trimIndent()
+        val RECENT_RECORD_COMPARATOR: Comparator<MediaItemCacheRecord> =
+            compareByDescending<MediaItemCacheRecord> { it.addedAtMs }
+                .thenBy { it.serverId }
+                .thenBy { it.ratingKey }
+        val RECENT_WINNER_COMPARATOR: Comparator<RecentWinner> =
+            compareBy(RECENT_RECORD_COMPARATOR) { it.record }
     }
 }

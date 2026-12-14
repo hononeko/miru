@@ -672,23 +672,89 @@ class ExposedLibraryRepository(
         val safeLimit = limit.coerceAtLeast(0)
         if (safeLimit == 0 || sections.isEmpty()) return Either.Right(emptyList())
         return readDatabase.exposedReadQuery("library_find_recently_added_across_sections") {
-            val byServer = sections.groupBy({ it.first }, { it.second })
-            val condition =
-                byServer.entries
-                    .map { (sid, keys) ->
-                        (MediaItemsCacheTable.serverId eq sid) and (MediaItemsCacheTable.sectionKey inList keys)
-                    }.reduce { acc, next -> acc or next }
-
-            MediaItemsCacheTable
-                .selectAll()
-                .where { condition }
-                .orderBy(
-                    MediaItemsCacheTable.addedAtMs to SortOrder.DESC,
-                    MediaItemsCacheTable.serverId to SortOrder.ASC,
-                    MediaItemsCacheTable.ratingKey to SortOrder.ASC,
-                ).limit(safeLimit)
-                .map { it.toMediaItemCacheRecord() }
+            val sectionList = sections.toList()
+            val candidates = ArrayList<MediaItemCacheRecord>(sectionList.size * safeLimit)
+            for (chunk in sectionList.chunked(RECENT_UNION_CHUNK_SIZE)) {
+                val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size * 3)
+                val branches =
+                    chunk.mapIndexed { idx, (serverId, sectionKey) ->
+                        args += TextColumnType() to serverId
+                        args += TextColumnType() to sectionKey
+                        args += IntegerColumnType() to safeLimit
+                        """
+                        SELECT * FROM (
+                            SELECT
+                                $FULL_MEDIA_ITEM_CACHE_COLUMNS
+                            FROM media_items_cache m
+                            WHERE m.server_id = ? AND m.section_key = ?
+                            ORDER BY m.added_at_ms DESC, m.rating_key ASC
+                            LIMIT ?
+                        ) AS s$idx
+                        """.trimIndent()
+                    }
+                val sql =
+                    """
+                    SELECT * FROM (
+                        ${branches.joinToString("\nUNION ALL\n")}
+                    ) AS merged
+                    ORDER BY added_at_ms DESC, server_id ASC, rating_key ASC
+                    LIMIT ?
+                    """.trimIndent()
+                args += IntegerColumnType() to safeLimit
+                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                    while (rs.next()) {
+                        candidates += rs.toFullMediaItemCacheRecord()
+                    }
+                }
+            }
+            candidates
+                .sortedWith(
+                    compareByDescending<MediaItemCacheRecord> { it.addedAtMs }
+                        .thenBy { it.serverId }
+                        .thenBy { it.ratingKey },
+                ).take(safeLimit)
         }
+    }
+
+    private fun ResultSet.toFullMediaItemCacheRecord(): MediaItemCacheRecord {
+        val rawYear = getInt("year")
+        val year = if (wasNull()) null else rawYear
+        val rawDuration = getLong("duration_ms")
+        val durationMs = if (wasNull()) null else rawDuration
+        val rawFileSize = getLong("file_size_bytes")
+        val fileSizeBytes = if (wasNull()) null else rawFileSize
+        val rawMetadataSyncedAt = getLong("metadata_synced_at_ms")
+        val metadataSyncedAtMs = if (wasNull()) null else rawMetadataSyncedAt
+        return MediaItemCacheRecord(
+            serverId = getString("server_id"),
+            ratingKey = getString("rating_key"),
+            sectionKey = getString("section_key"),
+            mediaType = getString("media_type"),
+            title = getString("title"),
+            parentTitle = getString("parent_title"),
+            grandparentTitle = getString("grandparent_title"),
+            year = year,
+            thumbPath = getString("thumb_path"),
+            durationMs = durationMs,
+            tech =
+                MediaItemTechRecord(
+                    fileSizeBytes = fileSizeBytes,
+                    videoResolution = getString("video_resolution"),
+                    videoCodec = getString("video_codec"),
+                    audioCodec = getString("audio_codec"),
+                ),
+            addedAtMs = getLong("added_at_ms"),
+            updatedAtMs = getLong("updated_at_ms"),
+            grandparentRatingKey = getString("grandparent_rating_key"),
+            genres = decodeStringListJson(getString("genres_json")),
+            directors = decodeStringListJson(getString("directors_json")),
+            cast = decodeStringListJson(getString("cast_json")),
+            studio = getString("studio")?.trim()?.takeIf { it.isNotEmpty() },
+            metadataSyncedAtMs = metadataSyncedAtMs,
+            providerGuid = getString("provider_guid")?.trim()?.takeIf { it.isNotEmpty() },
+            externalGuids = decodeStringListJson(getString("external_guids_json")),
+            grandparentProviderGuid = getString("grandparent_provider_guid")?.trim()?.takeIf { it.isNotEmpty() },
+        )
     }
 
     override suspend fun summarizeStaleMediaBySection(
@@ -1778,8 +1844,14 @@ class ExposedLibraryRepository(
         standaloneSections: Set<Pair<String, String>>,
         bundleMembersByBundleId: Map<String, Set<Pair<String, String>>>,
         limit: Int,
+        includeHoldingServers: Boolean,
     ): Either<MiruError.PersistenceError, List<BundledRecentMediaItemRecord>> =
-        bundleQueries.findBundledRecentlyAdded(standaloneSections, bundleMembersByBundleId, limit)
+        bundleQueries.findBundledRecentlyAdded(
+            standaloneSections = standaloneSections,
+            bundleMembersByBundleId = bundleMembersByBundleId,
+            limit = limit,
+            includeHoldingServers = includeHoldingServers,
+        )
 
     override suspend fun findBundleOverlapPairs(
         candidateSections: List<Triple<String, String, String>>,
@@ -1859,6 +1931,35 @@ class ExposedLibraryRepository(
 
     private companion object {
         const val BATCH_SIZE = 500
+        const val RECENT_UNION_CHUNK_SIZE = 50
         const val MILLIS_PER_DAY = 86_400_000L
+        val FULL_MEDIA_ITEM_CACHE_COLUMNS =
+            """
+            m.server_id,
+            m.rating_key,
+            m.section_key,
+            m.media_type,
+            m.title,
+            m.parent_title,
+            m.grandparent_title,
+            m.year,
+            m.thumb_path,
+            m.duration_ms,
+            m.file_size_bytes,
+            m.video_resolution,
+            m.video_codec,
+            m.audio_codec,
+            m.added_at_ms,
+            m.updated_at_ms,
+            m.grandparent_rating_key,
+            m.genres_json,
+            m.directors_json,
+            m.cast_json,
+            m.studio,
+            m.metadata_synced_at_ms,
+            m.provider_guid,
+            m.external_guids_json,
+            m.grandparent_provider_guid
+            """.trimIndent()
     }
 }

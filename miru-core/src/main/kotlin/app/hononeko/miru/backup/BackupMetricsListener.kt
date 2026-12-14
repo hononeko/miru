@@ -22,6 +22,8 @@ interface BackupMetricsListener {
         storedBytes: Long,
     )
 
+    fun onBackupsPruned(count: Int) = Unit
+
     companion object {
         val Noop: BackupMetricsListener =
             object : BackupMetricsListener {

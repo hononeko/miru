@@ -3,13 +3,21 @@ package app.hononeko.miru.service
 import app.hononeko.miru.backup.BackupDownloadHandle
 import app.hononeko.miru.backup.BackupMetadataSidecar
 import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.backup.BackupPolicyUpdate
 import app.hononeko.miru.backup.BackupRecord
+import app.hononeko.miru.backup.BackupRetentionPolicy
 import app.hononeko.miru.backup.BackupSystemStatus
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.backup.BackupVerificationResult
 import app.hononeko.miru.backup.DatabaseBackupSnapshotPort
+import app.hononeko.miru.config.BackupConfig
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.BackupSettingsRecord
+import app.hononeko.miru.persistence.repository.BackupSettingsRepository
+import app.hononeko.miru.scheduler.CronExpression
+import app.hononeko.miru.scheduler.ScheduledJobService
+import app.hononeko.miru.scheduler.ScheduledJobView
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -49,6 +57,7 @@ private const val DISK_HEADROOM_BYTES = 32L * 1024L * 1024L
 private const val UNCOMPRESSED_ESTIMATE_MULTIPLIER = 5L
 private const val NANOS_PER_MILLI = 1_000_000L
 private const val MILLIS_PER_SECOND = 1_000L
+private const val MILLIS_PER_DAY = 86_400_000L
 private const val SHORT_ID_LENGTH = 8
 private const val DISK_RETRY_AFTER_SECONDS = 60L
 private const val ARCHIVE_SUFFIX = ".db.gz"
@@ -71,6 +80,8 @@ class DatabaseBackupService(
     private val backupDir: Path?,
     private val unsupportedReason: String? = snapshotPort.unsupportedReason,
     private val appVersion: String = "dev",
+    private val backupConfig: BackupConfig = BackupConfig(),
+    private val settingsRepository: BackupSettingsRepository? = null,
     private val webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
     metricsListener: BackupMetricsListener = BackupMetricsListener.Noop,
     private val clock: () -> Long = System::currentTimeMillis,
@@ -107,7 +118,7 @@ class DatabaseBackupService(
         refreshStoredInventoryMetrics()
     }
 
-    suspend fun getOverview(): Either<MiruError, BackupSystemStatus> =
+    suspend fun getOverview(scheduleView: ScheduledJobView? = null): Either<MiruError, BackupSystemStatus> =
         either {
             val dir = backupDir
             if (!isSupported || dir == null) {
@@ -121,12 +132,15 @@ class DatabaseBackupService(
                     totalBackupBytes = 0L,
                     backupInProgress = false,
                     backups = emptyList(),
+                    schedule = null,
+                    retention = null,
                 )
             }
             val backups = listBackupsInternal(dir).bind()
             val dbSize = snapshotPort.measureDatabaseBytes().getOrNull()
             val usableSpace = readUsableSpace(dir).getOrNull()
             val totalBackupBytes = backups.sumOf { it.compressedSizeBytes }
+            val retention = resolveEffectiveRetentionPolicy().bind()
             metricsListenerRef.get().onStoredInventoryUpdated(backups.size, totalBackupBytes)
 
             BackupSystemStatus(
@@ -139,6 +153,8 @@ class DatabaseBackupService(
                 totalBackupBytes = totalBackupBytes,
                 backupInProgress = backupMutex.isLocked,
                 backups = backups,
+                schedule = scheduleView,
+                retention = retention,
             )
         }
 
@@ -146,6 +162,165 @@ class DatabaseBackupService(
         trigger: BackupTrigger = BackupTrigger.MANUAL,
         note: String? = null,
     ): Either<MiruError, BackupRecord> =
+        executeLockedBackup(trigger = trigger, note = note, pruneAfterSuccess = false).map { it.first }
+
+    /**
+     * Executes an automatic scheduled backup and, strictly after the new archive passes
+     * `PRAGMA quick_check` and is atomically published, prunes eligible older `SCHEDULED` backups
+     * according to the effective retention policy (never touching `MANUAL` backups and always
+     * keeping at least the newest successful scheduled backup).
+     */
+    suspend fun runScheduledBackup(): Either<MiruError, String> =
+        executeLockedBackup(trigger = BackupTrigger.SCHEDULED, note = null, pruneAfterSuccess = true).map { (record, prunedCount) ->
+            val sizeLabel = formatBytes(record.compressedSizeBytes)
+            val base = "Created ${record.filename} ($sizeLabel, verified)"
+            if (prunedCount > 0) {
+                val noun = if (prunedCount == 1) "backup" else "backups"
+                "$base; pruned $prunedCount old $noun"
+            } else {
+                base
+            }
+        }
+
+    @Suppress("CyclomaticComplexMethod")
+    suspend fun updatePolicy(
+        update: BackupPolicyUpdate,
+        scheduledJobService: ScheduledJobService? = null,
+        actor: String = "admin",
+        scheduledJobId: String = DATABASE_BACKUP_JOB_ID,
+    ): Either<MiruError, BackupSystemStatus> =
+        either {
+            requireSupportedDir().bind()
+            val existingSettings = settingsRepository?.get()?.bind()
+            val currentSchedule =
+                scheduledJobService
+                    ?.listJobs()
+                    ?.bind()
+                    ?.firstOrNull { it.id == scheduledJobId }
+
+            val fieldErrors = linkedMapOf<String, String>()
+            if (update.cronExpression != null && update.cronExpression.trim().isNotEmpty()) {
+                if (CronExpression.parse(update.cronExpression.trim()).isLeft()) {
+                    fieldErrors["cronExpression"] = "must be a valid 5-field UTC cron expression"
+                }
+            }
+
+            val nextOverrideCount =
+                if (update.updateRetentionCount) update.retentionCount else existingSettings?.retentionCount
+            val nextOverrideDays =
+                if (update.updateRetentionDays) update.retentionDays else existingSettings?.retentionDays
+
+            if (nextOverrideCount != null &&
+                nextOverrideCount !in BackupConfig.MIN_RETENTION_COUNT..BackupConfig.MAX_RETENTION_COUNT
+            ) {
+                fieldErrors["retentionCount"] =
+                    "must be between ${BackupConfig.MIN_RETENTION_COUNT} and ${BackupConfig.MAX_RETENTION_COUNT}"
+            }
+            if (nextOverrideDays != null &&
+                nextOverrideDays !in BackupConfig.MIN_RETENTION_DAYS..BackupConfig.MAX_RETENTION_DAYS
+            ) {
+                fieldErrors["retentionDays"] =
+                    "must be between ${BackupConfig.MIN_RETENTION_DAYS} and ${BackupConfig.MAX_RETENTION_DAYS}"
+            }
+
+            val effectiveEnabled = update.enabled ?: currentSchedule?.enabled ?: backupConfig.autoEnabled
+            val effectiveCount = nextOverrideCount ?: backupConfig.retentionCount
+            val effectiveDays = nextOverrideDays ?: backupConfig.retentionDays
+            if (effectiveEnabled && effectiveCount == 0 && effectiveDays == 0) {
+                fieldErrors["retentionCount"] =
+                    "at least one retention limit (count or days) must be >= 1 when automatic backups are enabled"
+            }
+
+            ensure(fieldErrors.isEmpty()) {
+                MiruError.ValidationError(
+                    message = "Invalid backup policy configuration",
+                    fieldErrors = fieldErrors,
+                )
+            }
+
+            if ((update.updateRetentionCount || update.updateRetentionDays) && settingsRepository != null) {
+                settingsRepository
+                    .upsert(
+                        BackupSettingsRecord(
+                            retentionCount = nextOverrideCount,
+                            retentionDays = nextOverrideDays,
+                            updatedAtMs = clock(),
+                        ),
+                    ).bind()
+            }
+
+            val hasScheduleChanges =
+                update.enabled != null || update.cronExpression != null || update.runOnStartup != null
+            val updatedSchedule =
+                if (scheduledJobService != null && hasScheduleChanges) {
+                    scheduledJobService
+                        .updateJob(
+                            jobId = scheduledJobId,
+                            enabled = update.enabled,
+                            cronExpression = update.cronExpression,
+                            runOnStartup = update.runOnStartup,
+                            actor = actor,
+                        ).bind()
+                } else {
+                    currentSchedule
+                }
+
+            getOverview(scheduleView = updatedSchedule).bind()
+        }
+
+    suspend fun resolveEffectiveRetentionPolicy(): Either<MiruError, BackupRetentionPolicy> =
+        either {
+            val stored = settingsRepository?.get()?.bind()
+            val effectiveCount = stored?.retentionCount ?: backupConfig.retentionCount
+            val effectiveDays = stored?.retentionDays ?: backupConfig.retentionDays
+            BackupRetentionPolicy(
+                retentionCount = effectiveCount,
+                defaultRetentionCount = backupConfig.retentionCount,
+                retentionDays = effectiveDays,
+                defaultRetentionDays = backupConfig.retentionDays,
+                countOverridden = stored?.retentionCount != null,
+                daysOverridden = stored?.retentionDays != null,
+            )
+        }
+
+    internal suspend fun pruneScheduledBackups(
+        dir: Path,
+        nowMs: Long,
+        policy: BackupRetentionPolicy,
+    ): Int {
+        if (policy.retentionCount <= 0 && policy.retentionDays <= 0) return 0
+        val backups = listBackupsInternal(dir).getOrNull() ?: return 0
+        val scheduledNewestFirst = backups.filter { it.trigger == BackupTrigger.SCHEDULED }
+        if (scheduledNewestFirst.size <= 1) return 0
+
+        val maxAgeMs =
+            if (policy.retentionDays > 0) {
+                policy.retentionDays.toLong() * MILLIS_PER_DAY
+            } else {
+                null
+            }
+
+        var pruned = 0
+        // Index 0 is ALWAYS preserved as the safety floor (newest successful scheduled backup).
+        for (idx in 1 until scheduledNewestFirst.size) {
+            val candidate = scheduledNewestFirst[idx]
+            val exceedsCount = policy.retentionCount > 0 && idx >= policy.retentionCount
+            val exceedsAge = maxAgeMs != null && (nowMs - candidate.createdAtMs) > maxAgeMs
+            if (!exceedsCount && !exceedsAge) continue
+
+            val deleted = deleteBackupBestEffort(dir, candidate.id)
+            if (deleted) {
+                pruned++
+            }
+        }
+        return pruned
+    }
+
+    private suspend fun executeLockedBackup(
+        trigger: BackupTrigger,
+        note: String?,
+        pruneAfterSuccess: Boolean,
+    ): Either<MiruError, Pair<BackupRecord, Int>> =
         either {
             val normalizedNote = validateNote(note).bind()
             val dir = requireSupportedDir().bind()
@@ -170,6 +345,20 @@ class DatabaseBackupService(
                         raise(error)
                     },
                     ifRight = { record ->
+                        val prunedCount =
+                            if (pruneAfterSuccess && record.verified) {
+                                val policy = resolveEffectiveRetentionPolicy().getOrNull()
+                                if (policy != null) {
+                                    pruneScheduledBackups(dir = dir, nowMs = record.createdAtMs, policy = policy)
+                                } else {
+                                    0
+                                }
+                            } else {
+                                0
+                            }
+                        if (prunedCount > 0) {
+                            metricsListenerRef.get().onBackupsPruned(prunedCount)
+                        }
                         val completedAtSec = record.createdAtMs / MILLIS_PER_SECOND
                         metricsListenerRef.get().onBackupCompleted(
                             trigger = trigger,
@@ -178,13 +367,32 @@ class DatabaseBackupService(
                             completedAtEpochSeconds = completedAtSec,
                         )
                         refreshStoredInventoryMetrics()
-                        emitBackupCompleted(record, elapsedMs, prunedCount = 0)
-                        record
+                        emitBackupCompleted(record, elapsedMs, prunedCount = prunedCount)
+                        record to prunedCount
                     },
                 )
             } finally {
                 backupMutex.unlock()
             }
+        }
+
+    private suspend fun deleteBackupBestEffort(
+        dir: Path,
+        id: String,
+    ): Boolean =
+        withContext(Dispatchers.IO) {
+            val archivePath = resolveArchivePath(dir, id).getOrNull() ?: return@withContext false
+            val sidecarPath = resolveSidecarPath(dir, id).getOrNull()
+            Either
+                .catch {
+                    val deleted = Files.deleteIfExists(archivePath)
+                    if (sidecarPath != null && !Files.isSymbolicLink(sidecarPath)) {
+                        Files.deleteIfExists(sidecarPath)
+                    }
+                    deleted
+                }.onLeft { ex ->
+                    logger.warn("Failed to prune old scheduled backup '{}': {}", id, ex.message)
+                }.getOrNull() == true
         }
 
     suspend fun verifyBackup(id: String): Either<MiruError, BackupVerificationResult> =
@@ -791,6 +999,7 @@ class DatabaseBackupService(
 
     companion object {
         const val MAX_NOTE_LENGTH = 200
+        const val DATABASE_BACKUP_JOB_ID = "database_backup"
 
         fun requiredDiskBytesForBackup(sourceBytes: Long): Long =
             ((sourceBytes.coerceAtLeast(0L) * 3L) / 2L) + DISK_HEADROOM_BYTES

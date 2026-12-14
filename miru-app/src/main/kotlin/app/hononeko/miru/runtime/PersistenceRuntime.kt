@@ -14,6 +14,7 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.ExposedTransactionRunner
 import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
@@ -23,6 +24,7 @@ import app.hononeko.miru.persistence.repository.ExposedActiveSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
@@ -73,6 +75,7 @@ internal class PersistenceRuntime(
     val activeSessionRepository: ExposedActiveSessionRepository,
     val scheduledJobRepository: ScheduledJobRepository,
     val releaseCheckStateRepository: ExposedReleaseCheckStateRepository,
+    val backupSettingsRepository: BackupSettingsRepository,
     val identityCache: MediaUserIdentityCache,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
@@ -203,6 +206,7 @@ internal fun createPersistenceRuntime(
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
     val scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle)
     val releaseCheckStateRepository = ExposedReleaseCheckStateRepository(databaseHandle)
+    val backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle)
 
     return PersistenceRuntime(
         databaseHandle = databaseHandle,
@@ -225,6 +229,7 @@ internal fun createPersistenceRuntime(
         activeSessionRepository = activeSessionRepository,
         scheduledJobRepository = scheduledJobRepository,
         releaseCheckStateRepository = releaseCheckStateRepository,
+        backupSettingsRepository = backupSettingsRepository,
         identityCache = identityCache,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,

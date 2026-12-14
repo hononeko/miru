@@ -1,6 +1,7 @@
 package app.hononeko.miru.backup
 
 import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.scheduler.ScheduledJobView
 import kotlinx.serialization.SerialName
 import kotlinx.serialization.Serializable
 import java.nio.file.Path
@@ -55,6 +56,25 @@ data class BackupRecord(
     val note: String? = null,
 )
 
+data class BackupRetentionPolicy(
+    val retentionCount: Int,
+    val defaultRetentionCount: Int,
+    val retentionDays: Int,
+    val defaultRetentionDays: Int,
+    val countOverridden: Boolean = false,
+    val daysOverridden: Boolean = false,
+)
+
+data class BackupPolicyUpdate(
+    val enabled: Boolean? = null,
+    val cronExpression: String? = null,
+    val runOnStartup: Boolean? = null,
+    val updateRetentionCount: Boolean = false,
+    val retentionCount: Int? = null,
+    val updateRetentionDays: Boolean = false,
+    val retentionDays: Int? = null,
+)
+
 data class BackupSystemStatus(
     val supported: Boolean,
     val dialect: DatabaseDialect,
@@ -65,6 +85,8 @@ data class BackupSystemStatus(
     val totalBackupBytes: Long = 0L,
     val backupInProgress: Boolean = false,
     val backups: List<BackupRecord> = emptyList(),
+    val schedule: ScheduledJobView? = null,
+    val retention: BackupRetentionPolicy? = null,
 )
 
 data class BackupVerificationResult(

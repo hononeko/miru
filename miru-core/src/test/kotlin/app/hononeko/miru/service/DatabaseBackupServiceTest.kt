@@ -1,6 +1,7 @@
 package app.hononeko.miru.service
 
 import app.hononeko.miru.backup.BackupMetricsListener
+import app.hononeko.miru.backup.BackupPolicyUpdate
 import app.hononeko.miru.backup.BackupTrigger
 import app.hononeko.miru.backup.DatabaseBackupSnapshotPort
 import app.hononeko.miru.backup.SnapshotMetadata
@@ -18,6 +19,8 @@ import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.resolveBackupDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.DatabaseDialect
+import app.hononeko.miru.persistence.model.BackupSettingsRecord
+import app.hononeko.miru.persistence.repository.BackupSettingsRepository
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -82,6 +85,7 @@ private class FakeSnapshotPort(
 private class RecordingBackupMetrics : BackupMetricsListener {
     var completedCount = 0
     var failedCount = 0
+    var prunedTotal = 0
     var lastTrigger: BackupTrigger? = null
     var lastSizeBytes: Long? = null
     var lastStoredCount: Int? = null
@@ -112,6 +116,21 @@ private class RecordingBackupMetrics : BackupMetricsListener {
     ) {
         lastStoredCount = storedCount
         lastStoredBytes = storedBytes
+    }
+
+    override fun onBackupsPruned(count: Int) {
+        prunedTotal += count
+    }
+}
+
+private class InMemoryBackupSettingsRepo(
+    var current: BackupSettingsRecord? = null,
+) : BackupSettingsRepository {
+    override suspend fun get(): Either<MiruError.PersistenceError, BackupSettingsRecord?> = current.right()
+
+    override suspend fun upsert(record: BackupSettingsRecord): Either<MiruError.PersistenceError, BackupSettingsRecord> {
+        current = record
+        return record.right()
     }
 }
 
@@ -421,6 +440,143 @@ class DatabaseBackupServiceTest :
                 pgService.verifyBackup("any-id").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
                 pgService.deleteBackup("any-id").shouldBeLeft().shouldBeInstanceOf<MiruError.Conflict>()
                 yield()
+            } finally {
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("AppConfigLoader validates automatic backup schedule and retention bounds") {
+            val valid =
+                AppConfigLoader
+                    .load(
+                        env =
+                            mapOf(
+                                "AUTH_MODE" to "none",
+                                "BACKUP_AUTO_ENABLED" to "true",
+                                "BACKUP_SCHEDULE_CRON" to "0 */12 * * *",
+                                "BACKUP_RETENTION_COUNT" to "14",
+                                "BACKUP_RETENTION_DAYS" to "0",
+                            ),
+                    ).shouldBeRight()
+            valid.backup.autoEnabled shouldBe true
+            valid.backup.scheduleCron shouldBe "0 */12 * * *"
+            valid.backup.retentionCount shouldBe 14
+            valid.backup.retentionDays shouldBe 0
+
+            // Unbounded retention rejected when autoEnabled=true
+            val unbounded =
+                AppConfigLoader
+                    .load(
+                        env =
+                            mapOf(
+                                "AUTH_MODE" to "none",
+                                "BACKUP_AUTO_ENABLED" to "true",
+                                "BACKUP_RETENTION_COUNT" to "0",
+                                "BACKUP_RETENTION_DAYS" to "0",
+                            ),
+                    ).shouldBeLeft()
+            unbounded.fieldErrors.containsKey("BACKUP_RETENTION_COUNT") shouldBe true
+
+            // Invalid cron rejected
+            val badCron =
+                AppConfigLoader
+                    .load(
+                        env = mapOf("AUTH_MODE" to "none", "BACKUP_SCHEDULE_CRON" to "not-a-cron"),
+                    ).shouldBeLeft()
+            badCron.fieldErrors.containsKey("BACKUP_SCHEDULE_CRON") shouldBe true
+        }
+
+        test("runScheduledBackup prunes only SCHEDULED backups by count and age, protects MANUAL backups, and enforces 1-backup floor") {
+            val dir = Files.createTempDirectory("miru-backup-prune-")
+            try {
+                val dayMs = 86_400_000L
+                var nowMs = 1_765_000_000_000L
+                var seq = 0
+                val port = FakeSnapshotPort()
+                val emitted = mutableListOf<WebhookEvent>()
+                val metrics = RecordingBackupMetrics()
+                val settingsRepo =
+                    InMemoryBackupSettingsRepo(
+                        BackupSettingsRecord(retentionCount = 2, retentionDays = 10, updatedAtMs = nowMs),
+                    )
+                val service =
+                    DatabaseBackupService(
+                        snapshotPort = port,
+                        backupDir = dir,
+                        backupConfig = BackupConfig(retentionCount = 7, retentionDays = 30),
+                        settingsRepository = settingsRepo,
+                        webhookEmitter = WebhookEmitter { emitted.add(it) },
+                        metricsListener = metrics,
+                        clock = { nowMs },
+                        usableSpaceProvider = { 512L * 1024L * 1024L },
+                        idGenerator = { "id${(++seq).toString().padStart(6, '0')}" },
+                    )
+
+                // Create an old MANUAL backup (30 days ago) — must NEVER be pruned
+                val manual = service.createBackup(BackupTrigger.MANUAL, note = "keep forever").shouldBeRight()
+
+                // Create 3 scheduled backups spread over days
+                nowMs += 1 * dayMs
+                service.runScheduledBackup().shouldBeRight() // sched #1 (day 1)
+                nowMs += 1 * dayMs
+                service.runScheduledBackup().shouldBeRight() // sched #2 (day 2)
+                nowMs += 1 * dayMs
+                val thirdSummary = service.runScheduledBackup().shouldBeRight() // sched #3 (day 3) -> count cap 2 prunes #1
+                thirdSummary shouldContain "pruned 1 old backup"
+                metrics.prunedTotal shouldBe 1
+
+                val remainingAfterCount = service.getOverview().shouldBeRight().backups
+                remainingAfterCount.any { it.id == manual.id } shouldBe true
+                remainingAfterCount.count { it.trigger == BackupTrigger.SCHEDULED } shouldBe 2
+
+                // Jump forward 25 days (> retentionDays=10) -> newest sched #4 is kept (safety floor), #2 and #3 pruned!
+                nowMs += 25 * dayMs
+                val fourthSummary = service.runScheduledBackup().shouldBeRight()
+                fourthSummary shouldContain "pruned 2 old backups"
+                metrics.prunedTotal shouldBe 3
+
+                val remainingAfterAge = service.getOverview().shouldBeRight().backups
+                remainingAfterAge.any { it.id == manual.id } shouldBe true
+                remainingAfterAge.count { it.trigger == BackupTrigger.SCHEDULED } shouldBe 1
+
+                // Failure skips pruning completely
+                port.failCreateError = MiruError.PersistenceError("sqlite_vacuum_into", "disk io err")
+                nowMs += 20 * dayMs
+                service.runScheduledBackup().shouldBeLeft()
+                service.getOverview().shouldBeRight().backups shouldHaveSize remainingAfterAge.size
+
+                // Verify latest BackupCompleted webhook included prunedCount = 2
+                val lastCompleted = emitted.filterIsInstance<WebhookEvent.BackupCompleted>().last()
+                lastCompleted.prunedCount shouldBe 2
+                lastCompleted.trigger shouldBe "scheduled"
+
+                // updatePolicy validates bounds and resets to defaults on null
+                service
+                    .updatePolicy(
+                        BackupPolicyUpdate(
+                            enabled = true,
+                            updateRetentionCount = true,
+                            retentionCount = 0,
+                            updateRetentionDays = true,
+                            retentionDays = 0,
+                        ),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                val updated =
+                    service
+                        .updatePolicy(
+                            BackupPolicyUpdate(
+                                updateRetentionCount = true,
+                                retentionCount = null,
+                                updateRetentionDays = true,
+                                retentionDays = 15,
+                            ),
+                        ).shouldBeRight()
+                updated.retention.shouldNotBeNull().retentionCount shouldBe 7
+                updated.retention.shouldNotBeNull().countOverridden shouldBe false
+                updated.retention.shouldNotBeNull().retentionDays shouldBe 15
+                updated.retention.shouldNotBeNull().daysOverridden shouldBe true
             } finally {
                 dir.toFile().deleteRecursively()
             }

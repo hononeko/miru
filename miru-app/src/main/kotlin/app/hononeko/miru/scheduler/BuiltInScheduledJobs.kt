@@ -2,6 +2,7 @@ package app.hononeko.miru.scheduler
 
 import app.hononeko.miru.adapter.runtime.MediaServerRegistry
 import app.hononeko.miru.auth.SessionCleanupService
+import app.hononeko.miru.config.BackupConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
 import app.hononeko.miru.persistence.model.StaleMediaItemRecord
@@ -10,6 +11,7 @@ import app.hononeko.miru.persistence.model.WebhookEventType
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
+import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -32,6 +34,7 @@ object BuiltInScheduledJobs {
     const val PERSONAL_HIGHLIGHTS_REFRESH = "personal_highlights_refresh"
     const val STATS_ROLLUP_MAINTENANCE = "stats_rollup_maintenance"
     const val RELEASE_UPDATE_CHECK = "release_update_check"
+    const val DATABASE_BACKUP = DatabaseBackupService.DATABASE_BACKUP_JOB_ID
 }
 
 @Suppress("LongParameterList", "LongMethod")
@@ -42,6 +45,8 @@ internal fun createBuiltInScheduledJobDefinitions(
     refreshPersonalHighlights: (suspend () -> Either<MiruError, String>)? = null,
     runRollupMaintenance: (suspend () -> Either<MiruError, String>)? = null,
     releaseCheckService: ReleaseCheckService? = null,
+    databaseBackupService: DatabaseBackupService? = null,
+    backupConfig: BackupConfig = BackupConfig(),
     libraryRepository: LibraryRepository? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
@@ -187,6 +192,23 @@ internal fun createBuiltInScheduledJobDefinitions(
                     triggeredAction = { triggerType ->
                         releaseCheckService.refreshUpdateStatus(force = triggerType == ScheduledJobTriggerType.MANUAL)
                     },
+                ),
+            )
+        }
+        if (databaseBackupService != null && databaseBackupService.isSupported) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.DATABASE_BACKUP,
+                    name = "Automatic Database Backup",
+                    description =
+                        "Takes a verified hot SQLite snapshot via VACUUM INTO, compresses it to .db.gz, " +
+                            "and prunes older scheduled backups according to the configured retention policy.",
+                    category = "maintenance",
+                    defaultCron = backupConfig.scheduleCron,
+                    defaultEnabled = backupConfig.autoEnabled,
+                    defaultRunOnStartup = false,
+                    supportsManualRun = true,
+                    action = { databaseBackupService.runScheduledBackup() },
                 ),
             )
         }

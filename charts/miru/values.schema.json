@@ -536,7 +536,11 @@
     "backup": {
       "type": "object",
       "properties": {
-        "dir": { "type": "string" }
+        "dir": { "type": "string" },
+        "autoEnabled": { "type": "boolean" },
+        "scheduleCron": { "type": "string" },
+        "retentionCount": { "type": "integer", "minimum": 0, "maximum": 365 },
+        "retentionDays": { "type": "integer", "minimum": 0, "maximum": 3650 }
       }
     },
     "analytics": {

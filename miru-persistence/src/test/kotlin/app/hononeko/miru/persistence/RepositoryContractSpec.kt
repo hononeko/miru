@@ -55,6 +55,7 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
 import app.hononeko.miru.persistence.model.ResolvedMediaTarget
@@ -103,6 +104,7 @@ import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
+import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
@@ -252,6 +254,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         wrappedPatternsPersistenceTests { ctx }
         personalHighlightsPersistenceTests { ctx }
         releaseCheckStatePersistenceTests { ctx }
+        backupSettingsPersistenceTests { ctx }
         librarySectionPlaySummaryTests { ctx }
         normalizedPlatformAndRollupSummaryTests { ctx }
         historyDimensionWriteAndRollbackTests { ctx }
@@ -8095,6 +8098,25 @@ private fun FunSpecRootScope.releaseCheckStatePersistenceTests(ctxProvider: () -
                 )
             repo.upsert(updated).shouldBeRight() shouldBe updated
             repo.get().shouldBeRight() shouldBe updated
+        }
+    }
+}
+
+private fun FunSpecRootScope.backupSettingsPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("Backup settings persistence") {
+        test("BackupSettingsRepository supports singleton get, upsert, and null reset across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedBackupSettingsRepository(ctx.handle)
+
+            repo.get().shouldBeRight().shouldBeNull()
+
+            val initial = BackupSettingsRecord(retentionCount = 14, retentionDays = 45, updatedAtMs = 1_796_050_000_000L)
+            repo.upsert(initial).shouldBeRight() shouldBe initial
+            repo.get().shouldBeRight() shouldBe initial
+
+            val reset = BackupSettingsRecord(retentionCount = null, retentionDays = 10, updatedAtMs = 1_796_100_000_000L)
+            repo.upsert(reset).shouldBeRight() shouldBe reset
+            repo.get().shouldBeRight() shouldBe reset
         }
     }
 }

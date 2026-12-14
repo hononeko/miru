@@ -3350,6 +3350,59 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/backups/policy:
+    patch:
+      tags: [Admin, System]
+      operationId: updateDatabaseBackupPolicy
+      summary: Update automatic SQLite backup schedule and retention policy (admin only, leader only)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpdateBackupPolicyRequest'
+      responses:
+        '200':
+          description: Updated backup overview with effective schedule and retention policy
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BackupOverviewResponse'
+        '400':
+          description: Invalid cron expression or retention bounds
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Backups unsupported on this database engine
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/backups/{id}/download:
     get:
       tags: [Admin, System]
@@ -13973,6 +14026,101 @@ components:
           nullable: true
           description: Optional operator note attached to the backup sidecar metadata.
 
+    UpdateBackupPolicyRequest:
+      type: object
+      properties:
+        enabled:
+          type: boolean
+          nullable: true
+          description: Enable or disable the automatic database_backup scheduled job.
+        cronExpression:
+          type: string
+          nullable: true
+          description: 5-field UTC cron expression override; empty string resets to BACKUP_SCHEDULE_CRON default.
+        runOnStartup:
+          type: boolean
+          nullable: true
+          description: Whether the automatic backup job should also run once on startup.
+        retentionCount:
+          type: integer
+          minimum: 0
+          maximum: 365
+          nullable: true
+          description: Max scheduled backups to retain (0 disables count cap; null resets to BACKUP_RETENTION_COUNT default).
+        retentionDays:
+          type: integer
+          minimum: 0
+          maximum: 3650
+          nullable: true
+          description: Max age in days for scheduled backups (0 disables age cap; null resets to BACKUP_RETENTION_DAYS default).
+
+    BackupScheduleDto:
+      type: object
+      required:
+        - enabled
+        - cronExpression
+        - defaultCronExpression
+        - runOnStartup
+        - defaultRunOnStartup
+        - isRunning
+      properties:
+        enabled:
+          type: boolean
+        cronExpression:
+          type: string
+        defaultCronExpression:
+          type: string
+        runOnStartup:
+          type: boolean
+        defaultRunOnStartup:
+          type: boolean
+        isRunning:
+          type: boolean
+        nextRunAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastRunAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastStatus:
+          type: string
+          nullable: true
+        lastDurationMs:
+          type: integer
+          format: int64
+          nullable: true
+        lastSummary:
+          type: string
+          nullable: true
+        lastError:
+          type: string
+          nullable: true
+
+    BackupRetentionDto:
+      type: object
+      required:
+        - retentionCount
+        - defaultRetentionCount
+        - retentionDays
+        - defaultRetentionDays
+        - countOverridden
+        - daysOverridden
+      properties:
+        retentionCount:
+          type: integer
+        defaultRetentionCount:
+          type: integer
+        retentionDays:
+          type: integer
+        defaultRetentionDays:
+          type: integer
+        countOverridden:
+          type: boolean
+        daysOverridden:
+          type: boolean
+
     BackupRecordDto:
       type: object
       required:
@@ -14059,6 +14207,14 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/BackupRecordDto'
+        schedule:
+          allOf:
+            - $ref: '#/components/schemas/BackupScheduleDto'
+          nullable: true
+        retention:
+          allOf:
+            - $ref: '#/components/schemas/BackupRetentionDto'
+          nullable: true
 
     BackupVerificationResponse:
       type: object

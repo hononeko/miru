@@ -370,6 +370,7 @@ jobs:
             sessions: Playback
             stats: Analytics
             tautulli: Tautulli API
+            telemetry: Telemetry
             ui: Web UI
             users: Users
             web: Web UI

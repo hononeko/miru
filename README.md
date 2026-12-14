@@ -112,6 +112,43 @@ Miru isolates media server credentials, sessions, and outbound fetches behind a 
 
 See [`docs/security.md`](docs/security.md) for the complete source-verified security profile.
 
+## Anonymous Analytics & Telemetry
+
+Miru includes a minimal, opt-out daily version heartbeat so maintainers can see how many active installations exist and which Miru versions (stable, `-rc`, or `edge`) are in use. Both the client sender and the receiver backend live in this repository so you can audit every line.
+
+### What is collected
+
+Once per day (on a deterministic per-install UTC schedule, **never on startup**), Miru sends a single HTTPS `POST` to `https://telemetry.miru.hononeko.app/v1/ping` containing **only** two fields:
+
+```json
+{
+  "installationId": "550e8400-e29b-41d4-a716-446655440000",
+  "version": "2.6.0"
+}
+```
+
+- **`installationId`**: a randomly generated UUIDv4 persisted in the local `telemetry_state` table — never derived from IP addresses, hostnames, or media servers.
+- **`version`**: the running Miru release version (automatically skipped on `dev` builds and in-memory SQLite databases).
+- **What is never collected or stored:** no IP addresses, no `User-Agent`, no geolocation headers, no media server URLs or types, no usernames, no library sizes, no playback history, and no tokens. The receiver discards all HTTP request headers, disables Workers invocation logging, and automatically prunes installation IDs unseen for more than 90 days.
+
+### Inspect the source
+
+- **Client logic & opt-out guards:** [`VersionTelemetryService.kt`](miru-core/src/main/kotlin/app/hononeko/miru/service/VersionTelemetryService.kt)
+- **Outbound HTTP sender (exact payload):** [`KtorTelemetrySender.kt`](miru-app/src/main/kotlin/app/hononeko/miru/service/KtorTelemetrySender.kt)
+- **Scheduled job registration:** [`BuiltInScheduledJobs.kt`](miru-app/src/main/kotlin/app/hononeko/miru/scheduler/BuiltInScheduledJobs.kt)
+- **Receiver backend (Cloudflare Worker + D1 schema):** [`telemetry-worker/src/index.ts`](telemetry-worker/src/index.ts) and [`telemetry-worker/migrations/0001_init.sql`](telemetry-worker/migrations/0001_init.sql)
+
+### How to disable
+
+You can disable anonymous telemetry at any time using any of the following (kept completely separate from `UPDATE_CHECK_ENABLED`):
+
+- **Environment variable (Docker / Compose / binary):** set `TELEMETRY_ENABLED=false`
+- **Standard Do Not Track flag:** set `DO_NOT_TRACK=1` (or `DO_NOT_TRACK=true`)
+- **Helm chart:** pass `--set telemetry.enabled=false` (or set `telemetry.enabled: false` in `values.yaml`)
+- **Web UI:** toggle **Anonymous Version Telemetry** off in **Admin → Tasks**
+
+When disabled via `TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`, Miru does **not** generate or store an `installationId`, does **not** register the `version_telemetry` scheduled job, and never initializes the telemetry HTTP client.
+
 ## Documentation
 
 | Guide | Description |

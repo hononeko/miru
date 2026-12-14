@@ -28,7 +28,9 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
+import app.hononeko.miru.service.createTelemetryHttpClient
 import app.hononeko.miru.webhook.WebhookEmitter
 import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
@@ -231,6 +233,72 @@ class BuiltInScheduledJobsTest :
 
                 // MANUAL run bypasses cooldown
                 def.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Update available: 1.10.0"
+                calls.get() shouldBe 2
+            } finally {
+                client.close()
+            }
+        }
+
+        test("registers version_telemetry only when enabled, with defaultRunOnStartup=false and MANUAL cooldown bypass") {
+            val calls = AtomicInteger(0)
+            val nowMs = AtomicLong(1_700_000_000_000L)
+            val fixedId = "550e8400-e29b-41d4-a716-446655440000"
+            val client =
+                createTelemetryHttpClient(
+                    engine =
+                        MockEngine {
+                            calls.incrementAndGet()
+                            respond(content = "", status = HttpStatusCode.NoContent)
+                        },
+                )
+            try {
+                val disabledService =
+                    VersionTelemetryService(
+                        currentVersion = "2.6.0",
+                        enabled = false,
+                        httpClientProvider = { client },
+                    )
+                val disabledDefs =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = null,
+                        mediaServerRegistry = null,
+                        versionTelemetryService = disabledService,
+                    )
+                disabledDefs.map { it.id } shouldNotContain BuiltInScheduledJobs.VERSION_TELEMETRY
+
+                val enabledService =
+                    VersionTelemetryService(
+                        currentVersion = "2.6.0",
+                        enabled = true,
+                        httpClientProvider = { client },
+                        clockMs = { nowMs.get() },
+                        installationIdGenerator = { fixedId },
+                    )
+                enabledService.resolveInstallationId() shouldBe fixedId
+                val enabledDefs =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = null,
+                        mediaServerRegistry = null,
+                        versionTelemetryService = enabledService,
+                    )
+                enabledDefs.map { it.id } shouldContainExactly listOf(BuiltInScheduledJobs.VERSION_TELEMETRY)
+
+                val def = enabledDefs.single()
+                def.name shouldBe "Anonymous Version Telemetry"
+                def.category shouldBe "maintenance"
+                def.defaultCron shouldBe VersionTelemetryService.cronForInstallationId(fixedId)
+                def.supportsManualRun shouldBe true
+                def.defaultRunOnStartup shouldBe false
+
+                def.execute(ScheduledJobTriggerType.CRON).shouldBeRight() shouldBe "Reported version 2.6.0"
+                calls.get() shouldBe 1
+
+                nowMs.addAndGet(1.minutes.inWholeMilliseconds)
+                def.execute(ScheduledJobTriggerType.CRON).shouldBeRight() shouldBe
+                    "Skipped (reported recently; version 2.6.0)"
+                calls.get() shouldBe 1
+
+                def.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Reported version 2.6.0"
                 calls.get() shouldBe 2
             } finally {
                 client.close()

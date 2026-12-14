@@ -35,6 +35,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.HistoryDimensionStore
@@ -77,6 +78,7 @@ internal class PersistenceRuntime(
     val activeSessionRepository: ExposedActiveSessionRepository,
     val scheduledJobRepository: ScheduledJobRepository,
     val releaseCheckStateRepository: ExposedReleaseCheckStateRepository,
+    val telemetryStateRepository: ExposedTelemetryStateRepository,
     val backupSettingsRepository: BackupSettingsRepository,
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val identityCache: MediaUserIdentityCache,
@@ -209,6 +211,7 @@ internal fun createPersistenceRuntime(
     val activeSessionRepository = ExposedActiveSessionRepository(databaseHandle)
     val scheduledJobRepository = ExposedScheduledJobRepository(databaseHandle)
     val releaseCheckStateRepository = ExposedReleaseCheckStateRepository(databaseHandle)
+    val telemetryStateRepository = ExposedTelemetryStateRepository(databaseHandle)
     val backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle)
     val backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle)
 
@@ -233,6 +236,7 @@ internal fun createPersistenceRuntime(
         activeSessionRepository = activeSessionRepository,
         scheduledJobRepository = scheduledJobRepository,
         releaseCheckStateRepository = releaseCheckStateRepository,
+        telemetryStateRepository = telemetryStateRepository,
         backupSettingsRepository = backupSettingsRepository,
         backupS3ConfigRepository = backupS3ConfigRepository,
         identityCache = identityCache,

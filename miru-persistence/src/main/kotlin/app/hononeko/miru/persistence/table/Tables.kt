@@ -513,6 +513,17 @@ object ReleaseCheckStateTable : Table("release_check_state") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object TelemetryStateTable : Table("telemetry_state") {
+    val id = integer("id")
+    val installationId = text("installation_id")
+    val lastSentAtMs = long("last_sent_at_ms").nullable()
+    val lastSentVersion = text("last_sent_version").nullable()
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object BackupSettingsTable : Table("backup_settings") {
     val id = integer("id")
     val retentionCount = integer("retention_count").nullable()

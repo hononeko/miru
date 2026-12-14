@@ -1,0 +1,38 @@
+{
+  "$schema": "node_modules/wrangler/config-schema.json",
+  "name": "miru-telemetry",
+  "main": "src/index.ts",
+  "compatibility_date": "2026-12-01",
+  "compatibility_flags": ["nodejs_compat"],
+  "workers_dev": false,
+  "preview_urls": false,
+  "routes": [
+    { "pattern": "telemetry.miru.hononeko.app", "custom_domain": true }
+  ],
+  "d1_databases": [
+    {
+      "binding": "DB",
+      "database_name": "miru-telemetry",
+      "database_id": "2a2234c6-2e4d-4183-ac8f-7ff07e556923",
+      "migrations_dir": "migrations"
+    }
+  ],
+  "triggers": {
+    "crons": ["5 0 * * *"]
+  },
+  "secrets": {
+    "required": ["STATS_READ_TOKEN"]
+  },
+  "observability": {
+    "enabled": true,
+    "logs": {
+      "enabled": true,
+      "invocation_logs": false,
+      "head_sampling_rate": 1
+    },
+    "traces": {
+      "enabled": true,
+      "head_sampling_rate": 0.1
+    }
+  }
+}

@@ -59,7 +59,7 @@ publishing RCs (`main.yml`) or releases (`cd.yml`) to `oci://ghcr.io/hononeko/ch
 | `.github/workflows/codeql.yml` | Push, PR, weekly | Path-filtered on PRs and `main` pushes (all three languages on weekly schedule or fallback): CodeQL (`actions`, `java-kotlin`, `javascript-typescript`) using `.github/codeql/codeql-config.yml` |
 | `.github/actions/publish-chart/action.yml` | Composite action | Packages, attests, and pushes `charts/miru` to `oci://ghcr.io/hononeko/charts/miru` for both RCs and stable releases |
 | `.github/actions/rc-target/action.yml` | Composite action | Resolves the latest releasable commit SHA/tag in the current release range for `main.yml` RC reuse/rescue and `cd.yml` promotion |
-| `.github/actions/release-upgrade-notes/action.yml` | Composite action | Auto-detects Flyway migrations, new/removed env vars, Helm values changes, and `docs/upgrading/<major>.<minor>.md` upgrade guides for GitHub Release notes, plus inserts Upgrade commands and collapsed Digests & Provenance Verification before Full Changelog |
+| `.github/actions/release-upgrade-notes/action.yml` | Composite action | Auto-detects version-specific release notices (`docs/releases/<version>.md`), Flyway migrations, new/removed env vars, Helm values changes, and `docs/upgrading/<major>.<minor>.md` upgrade guides for GitHub Release notes, plus inserts Upgrade commands and collapsed Digests & Provenance Verification before Full Changelog |
 
 ## Docs
 

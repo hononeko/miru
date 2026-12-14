@@ -1,9 +1,10 @@
 name: Release Upgrade Notes & Artifacts
 description: >-
-  Auto-detects Flyway database migrations, newly added/removed environment variables, Helm chart values.yaml changes,
-  and version-specific upgrade guides (docs/upgrading/<major>.<minor>.md) since the previous release, and inserts
-  Breaking Changes & Upgrade Guide, Upgrade Notes, Upgrade commands, and Digests & Provenance Verification blocks
-  into release-notes.md before Full Changelog.
+  Auto-detects version-specific release notices (docs/releases/<version>.md), Flyway database migrations,
+  newly added/removed environment variables, Helm chart values.yaml changes, and version-specific upgrade
+  guides (docs/upgrading/<major>.<minor>.md) since the previous release, and injects release notices,
+  Breaking Changes & Upgrade Guide, Upgrade Notes, Upgrade commands, and Digests & Provenance Verification
+  blocks into release-notes.md.
 
 inputs:
   notes-file:
@@ -75,14 +76,55 @@ runs:
         major="${version_core%%.*}"
         rest="${version_core#*.}"
         minor="${rest%%.*}"
+        patch="${rest#*.}"
         is_major_upgrade=false
+        is_minor_upgrade=true
         last_major=""
+        last_minor=""
         if [ -n "$LAST_TAG" ]; then
           last_clean="${LAST_TAG#v}"
           last_clean="${last_clean%%-*}"
           last_major="${last_clean%%.*}"
+          last_rest="${last_clean#*.}"
+          last_minor="${last_rest%%.*}"
           if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$last_major" =~ ^[0-9]+$ ]] && [ "$major" -gt "$last_major" ]; then
             is_major_upgrade=true
+          fi
+          if [ "$major" = "$last_major" ] && [ "$minor" = "$last_minor" ]; then
+            is_minor_upgrade=false
+          fi
+        fi
+
+        # Prepend version-specific release notice from docs/releases/ when present
+        # (exact docs/releases/<major>.<minor>.<patch>.md, or docs/releases/<major>.<minor>.md on minor/major bumps).
+        release_notice_candidates=()
+        if [ -n "$version_core" ]; then
+          release_notice_candidates+=("docs/releases/${version_core}.md")
+        fi
+        if [[ "$major" =~ ^[0-9]+$ ]] && [[ "$minor" =~ ^[0-9]+$ ]] && { [ "${patch:-}" = "0" ] || [ "$is_minor_upgrade" = true ]; }; then
+          release_notice_candidates+=("docs/releases/${major}.${minor}.md")
+        fi
+        release_notice_path=""
+        for candidate in "${release_notice_candidates[@]}"; do
+          if git cat-file -e "$REF:$candidate" 2>/dev/null; then
+            release_notice_path="$candidate"
+            break
+          fi
+        done
+
+        if [ -n "$release_notice_path" ]; then
+          notice_body=$(git show "$REF:$release_notice_path" | awk '
+            BEGIN { in_code = 0; skipped_h1 = 0 }
+            /^```/ { in_code = !in_code; print; next }
+            !in_code && !skipped_h1 && /^# / { skipped_h1 = 1; next }
+            { print }
+          ' | sed '/./,$!d')
+          if [ -n "$notice_body" ]; then
+            {
+              printf '%s\n\n' "$notice_body"
+              cat "$NOTES_FILE"
+            } > "${NOTES_FILE}.tmp"
+            mv "${NOTES_FILE}.tmp" "$NOTES_FILE"
           fi
         fi
 

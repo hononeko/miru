@@ -230,6 +230,25 @@ describe('BackupsPanel', () => {
 		expect(screen.getAllByText(/pg_dump --format=custom/i).length).toBeGreaterThan(0);
 		expect(screen.getAllByText(/ScheduledBackup/i).length).toBeGreaterThan(0);
 		expect(screen.queryByRole('button', { name: /Create Backup/i })).toBeNull();
+
+		// Ensure PostgreSQL example cards constrain width on mobile so long pg_dump lines scroll inside <pre>
+		const pgCopyBtn = screen.getByRole('button', { name: 'Copy pg_dump command' });
+		const cnpgCopyBtn = screen.getByRole('button', { name: 'Copy CloudNativePG manifest' });
+		expect(pgCopyBtn.className).toContain('shrink-0');
+		expect(cnpgCopyBtn.className).toContain('shrink-0');
+
+		const pgCard = pgCopyBtn.closest('div.rounded-lg');
+		const cnpgCard = cnpgCopyBtn.closest('div.rounded-lg');
+		expect(pgCard?.className).toContain('min-w-0');
+		expect(cnpgCard?.className).toContain('min-w-0');
+		expect(pgCard?.parentElement?.className).toContain('grid-cols-1');
+
+		const pgPre = pgCard?.querySelector('pre');
+		const cnpgPre = cnpgCard?.querySelector('pre');
+		expect(pgPre?.className).toContain('overflow-x-auto');
+		expect(pgPre?.className).toContain('max-w-full');
+		expect(cnpgPre?.className).toContain('overflow-x-auto');
+		expect(cnpgPre?.className).toContain('max-w-full');
 	});
 
 	it('deletes a backup via ConfirmDestructiveButton', async () => {

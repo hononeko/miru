@@ -396,4 +396,195 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 			expect(sample.opacity).toBe(1);
 		}
 	});
+
+	test('renders Admin → Backups PostgreSQL and SQLite code cards without horizontal overflow or clipping on mobile', async ({
+		page
+	}) => {
+		await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+
+		let mockBackupsPayload: Record<string, unknown> = {
+			supported: true,
+			dialect: 'sqlite',
+			unsupportedReason: null,
+			backupDir: '/var/lib/miru/persistent-storage/backups/production-instance',
+			usableSpaceBytes: 10 * 1024 * 1024 * 1024,
+			databaseSizeBytes: 12 * 1024 * 1024,
+			totalBackupBytes: 2_097_152,
+			backupInProgress: false,
+			backups: [
+				{
+					id: 'miru-backup-20261214T120000Z-manual-abcd1234',
+					filename: 'miru-backup-20261214T120000Z-manual-abcd1234.db.gz',
+					trigger: 'manual',
+					createdAtMs: 1_765_713_600_000,
+					compressedSizeBytes: 2_097_152,
+					uncompressedSizeBytes: 10_485_760,
+					sha256: '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef',
+					uncompressedSha256: 'fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210',
+					schemaVersion: '64',
+					appVersion: '2.1.0',
+					verified: true,
+					verifiedAtMs: 1_765_713_601_000,
+					note: 'Pre-upgrade snapshot',
+					location: 'local',
+					encrypted: false,
+					s3Key: null,
+					s3Error: null
+				}
+			],
+			schedule: {
+				enabled: true,
+				cronExpression: '0 3 * * *',
+				defaultCronExpression: '0 3 * * *',
+				runOnStartup: false,
+				defaultRunOnStartup: false,
+				isRunning: false,
+				nextRunAtMs: 1_765_767_600_000,
+				lastRunAtMs: 1_765_681_200_000,
+				lastStatus: 'SUCCEEDED',
+				lastDurationMs: 420,
+				lastSummary: 'Created miru-backup-20261214T030000Z-scheduled-aaaa1111.db.gz (2.0 MiB, verified)',
+				lastError: null
+			},
+			retention: {
+				retentionCount: 7,
+				defaultRetentionCount: 7,
+				retentionDays: 30,
+				defaultRetentionDays: 30,
+				countOverridden: false,
+				daysOverridden: false
+			},
+			s3Enabled: false,
+			s3DegradedReason: null
+		};
+
+		await page.route('**/api/v1/admin/backups', async (route) => {
+			if (route.request().method() !== 'GET') {
+				await route.continue();
+				return;
+			}
+			await route.fulfill({
+				status: 200,
+				contentType: 'application/json',
+				body: JSON.stringify(mockBackupsPayload)
+			});
+		});
+
+		// 1. SQLite state at 375px narrow mobile width, including mobile inventory row + expanded offline restore snippet
+		await page.setViewportSize({ width: 375, height: 812 });
+		await page.goto(`${miru.baseUrl}/admin?section=backups`);
+		await expect(page.getByRole('heading', { name: 'Database Backups' })).toBeVisible();
+
+		const restoreSummary = page.getByText('Offline restore commands (Docker Compose)');
+		await expect(restoreSummary).toBeVisible();
+		await restoreSummary.click();
+
+		const restoreCopyBtn = page.getByRole('button', { name: 'Copy offline restore commands' });
+		await expect(restoreCopyBtn).toBeVisible();
+
+		const sqliteLayout = await page.evaluate(() => {
+			const viewportWidth = document.documentElement.clientWidth;
+			const docOverflow = document.documentElement.scrollWidth > viewportWidth;
+			const section = document.querySelector(
+				'section[aria-label="Backup security and offline restore guidance"]'
+			)!;
+			const sectionRect = section.getBoundingClientRect();
+			const copyBtn = section.querySelector('button[aria-label="Copy offline restore commands"]')!;
+			const copyRect = copyBtn.getBoundingClientRect();
+			const pre = section.querySelector('pre')!;
+			const preRect = pre.getBoundingClientRect();
+			return {
+				viewportWidth,
+				docOverflow,
+				sectionRight: sectionRect.right,
+				copyLeft: copyRect.left,
+				copyRight: copyRect.right,
+				preRight: preRect.right,
+				preOverflowX: getComputedStyle(pre).overflowX
+			};
+		});
+
+		expect(sqliteLayout.docOverflow).toBe(false);
+		expect(sqliteLayout.sectionRight).toBeLessThanOrEqual(sqliteLayout.viewportWidth + 0.5);
+		expect(sqliteLayout.copyRight).toBeLessThanOrEqual(sqliteLayout.sectionRight + 0.5);
+		expect(sqliteLayout.copyRight).toBeLessThanOrEqual(sqliteLayout.viewportWidth + 0.5);
+		expect(sqliteLayout.preRight).toBeLessThanOrEqual(sqliteLayout.sectionRight + 0.5);
+		expect(sqliteLayout.preOverflowX).toBe('auto');
+
+		// 2. PostgreSQL unsupported state at 375px narrow mobile width
+		mockBackupsPayload = {
+			supported: false,
+			dialect: 'postgres',
+			unsupportedReason: 'Built-in backups are only available for file-backed SQLite databases.',
+			backupDir: null,
+			usableSpaceBytes: null,
+			databaseSizeBytes: null,
+			totalBackupBytes: 0,
+			backupInProgress: false,
+			backups: [],
+			schedule: null,
+			retention: null,
+			s3Enabled: false,
+			s3DegradedReason: null
+		};
+
+		await page.getByRole('button', { name: 'Refresh backups' }).click();
+		await expect(page.getByRole('heading', { name: 'Built-in Backups Unavailable (POSTGRES)' })).toBeVisible();
+
+		const pgCopyBtn = page.getByRole('button', { name: 'Copy pg_dump command' });
+		const cnpgCopyBtn = page.getByRole('button', { name: 'Copy CloudNativePG manifest' });
+		await expect(pgCopyBtn).toBeVisible();
+		await expect(cnpgCopyBtn).toBeVisible();
+
+		const pgLayout = await page.evaluate(() => {
+			const viewportWidth = document.documentElement.clientWidth;
+			const docOverflow = document.documentElement.scrollWidth > viewportWidth;
+			const section = document.querySelector('section[aria-labelledby="backups-heading"]')!;
+			const sectionRect = section.getBoundingClientRect();
+
+			const measureCard = (copyAriaLabel: string) => {
+				const btn = section.querySelector(`button[aria-label="${copyAriaLabel}"]`)!;
+				const card = btn.closest('div.rounded-lg')!;
+				const pre = card.querySelector('pre')!;
+				const cardRect = card.getBoundingClientRect();
+				const btnRect = btn.getBoundingClientRect();
+				const preRect = pre.getBoundingClientRect();
+				return {
+					cardLeft: cardRect.left,
+					cardRight: cardRect.right,
+					btnLeft: btnRect.left,
+					btnRight: btnRect.right,
+					preRight: preRect.right,
+					preScrollWidth: pre.scrollWidth,
+					preClientWidth: pre.clientWidth,
+					preOverflowX: getComputedStyle(pre).overflowX
+				};
+			};
+
+			return {
+				viewportWidth,
+				docOverflow,
+				sectionLeft: sectionRect.left,
+				sectionRight: sectionRect.right,
+				pgDump: measureCard('Copy pg_dump command'),
+				cnpg: measureCard('Copy CloudNativePG manifest')
+			};
+		});
+
+		expect(pgLayout.docOverflow).toBe(false);
+		expect(pgLayout.sectionRight).toBeLessThanOrEqual(pgLayout.viewportWidth + 0.5);
+
+		for (const card of [pgLayout.pgDump, pgLayout.cnpg]) {
+			expect(card.cardLeft).toBeGreaterThanOrEqual(pgLayout.sectionLeft);
+			expect(card.cardRight).toBeLessThanOrEqual(pgLayout.sectionRight + 0.5);
+			expect(card.cardRight).toBeLessThanOrEqual(pgLayout.viewportWidth + 0.5);
+			expect(card.btnLeft).toBeGreaterThanOrEqual(card.cardLeft);
+			expect(card.btnRight).toBeLessThanOrEqual(card.cardRight + 0.5);
+			expect(card.btnRight).toBeLessThanOrEqual(pgLayout.viewportWidth + 0.5);
+			expect(card.preRight).toBeLessThanOrEqual(card.cardRight + 0.5);
+			expect(card.preOverflowX).toBe('auto');
+		}
+		// The long single-line pg_dump command scrolls inside its <pre> rather than stretching the card
+		expect(pgLayout.pgDump.preScrollWidth).toBeGreaterThan(pgLayout.pgDump.preClientWidth);
+	});
 });

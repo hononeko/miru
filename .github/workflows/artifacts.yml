@@ -57,8 +57,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    env:
-      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -79,6 +77,8 @@ jobs:
             gradle-build-cache-v5-${{ runner.os }}-
 
       - name: Build backend fat JAR
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew :miru-app:shadowJar --no-daemon
 
       - name: Upload backend fat JAR

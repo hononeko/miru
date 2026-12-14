@@ -363,8 +363,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    env:
-      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -413,6 +411,8 @@ jobs:
           mode: prepare
 
       - name: Run Detekt (main)
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew detektMain --no-daemon
 
       - name: Prune unused Gradle build-cache entries
@@ -428,8 +428,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    env:
-      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -478,6 +476,8 @@ jobs:
           mode: prepare
 
       - name: Run Detekt (test)
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew detektTest --no-daemon
 
       - name: Prune unused Gradle build-cache entries
@@ -493,8 +493,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    env:
-      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -532,6 +530,8 @@ jobs:
           mode: prepare
 
       - name: Run unit tests and Kover
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: ./gradlew test :koverXmlReport :koverVerify --no-daemon
 
       - name: Prune unused Gradle build-cache entries
@@ -576,8 +576,6 @@ jobs:
     runs-on: ubuntu-26.04
     permissions:
       contents: read
-    env:
-      MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -626,6 +624,8 @@ jobs:
           mode: prepare
 
       - name: Run PostgreSQL integration tests
+        env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
         run: |
           set -euo pipefail
           tasks=()

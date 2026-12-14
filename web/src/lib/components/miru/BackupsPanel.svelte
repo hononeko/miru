@@ -504,7 +504,7 @@ docker compose start miru`;
 	}
 </script>
 
-<div class="flex flex-col gap-5">
+<div class="flex min-w-0 flex-col gap-5">
 	<!-- Primary Database Backups Panel -->
 	<section
 		class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none"
@@ -626,12 +626,12 @@ docker compose start miru`;
 				</div>
 			</div>
 		{:else if overview && !overview.supported}
-			<div class="p-5">
+			<div class="p-4 sm:p-5">
 				<div class="flex items-start gap-3">
 					<div
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
+						class="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary sm:h-9 sm:w-9"
 					>
-						<Info class="h-4.5 w-4.5" aria-hidden="true" />
+						<Info class="h-4 w-4 sm:h-4.5 sm:w-4.5" aria-hidden="true" />
 					</div>
 					<div class="min-w-0 flex-1">
 						<div class="flex flex-wrap items-center gap-2">
@@ -644,69 +644,71 @@ docker compose start miru`;
 							{overview.unsupportedReason ??
 								'Built-in hot backups are only supported for file-backed SQLite databases.'}
 						</p>
-
-						{#if overview.dialect === 'postgres'}
-							<div class="mt-4 grid gap-3 lg:grid-cols-2">
-								<div class="rounded-lg bg-elevated/60 p-3.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="font-heading text-xs font-semibold text-fg-primary">
-											Logical backup with pg_dump
-										</span>
-										<Button
-											variant="ghost"
-											size="sm"
-											onclick={() => copyText('pg-dump', PG_DUMP_SNIPPET)}
-											aria-label="Copy pg_dump command"
-										>
-											{#if copiedKey === 'pg-dump'}
-												<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-												<span>Copied</span>
-											{:else}
-												<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-												<span>Copy</span>
-											{/if}
-										</Button>
-									</div>
-									<pre
-										class="mt-2 overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-									><code>{PG_DUMP_SNIPPET}</code></pre>
-								</div>
-
-								<div class="rounded-lg bg-elevated/60 p-3.5">
-									<div class="flex items-center justify-between gap-2">
-										<span class="font-heading text-xs font-semibold text-fg-primary">
-											Kubernetes (CloudNativePG ScheduledBackup)
-										</span>
-										<Button
-											variant="ghost"
-											size="sm"
-											onclick={() => copyText('cnpg', CNPG_SNIPPET)}
-											aria-label="Copy CloudNativePG manifest"
-										>
-											{#if copiedKey === 'cnpg'}
-												<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-												<span>Copied</span>
-											{:else}
-												<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-												<span>Copy</span>
-											{/if}
-										</Button>
-									</div>
-									<pre
-										class="mt-2 overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-									><code>{CNPG_SNIPPET}</code></pre>
-								</div>
-							</div>
-						{/if}
 					</div>
 				</div>
+
+				{#if overview.dialect === 'postgres'}
+					<div class="mt-4 grid grid-cols-1 gap-3 lg:grid-cols-2">
+						<div class="min-w-0 max-w-full rounded-lg bg-elevated/60 p-3.5">
+							<div class="flex items-start justify-between gap-2 sm:items-center">
+								<span class="min-w-0 font-heading text-xs font-semibold text-fg-primary">
+									Logical backup with pg_dump
+								</span>
+								<Button
+									variant="ghost"
+									size="sm"
+									class="shrink-0"
+									onclick={() => copyText('pg-dump', PG_DUMP_SNIPPET)}
+									aria-label="Copy pg_dump command"
+								>
+									{#if copiedKey === 'pg-dump'}
+										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+										<span>Copied</span>
+									{:else}
+										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Copy</span>
+									{/if}
+								</Button>
+							</div>
+							<pre
+								class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
+							><code>{PG_DUMP_SNIPPET}</code></pre>
+						</div>
+
+						<div class="min-w-0 max-w-full rounded-lg bg-elevated/60 p-3.5">
+							<div class="flex items-start justify-between gap-2 sm:items-center">
+								<span class="min-w-0 font-heading text-xs font-semibold text-fg-primary">
+									Kubernetes (CloudNativePG ScheduledBackup)
+								</span>
+								<Button
+									variant="ghost"
+									size="sm"
+									class="shrink-0"
+									onclick={() => copyText('cnpg', CNPG_SNIPPET)}
+									aria-label="Copy CloudNativePG manifest"
+								>
+									{#if copiedKey === 'cnpg'}
+										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+										<span>Copied</span>
+									{:else}
+										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+										<span>Copy</span>
+									{/if}
+								</Button>
+							</div>
+							<pre
+								class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
+							><code>{CNPG_SNIPPET}</code></pre>
+						</div>
+					</div>
+				{/if}
 			</div>
 		{:else if overview}
 			<!-- Storage & health telemetry strip -->
 			<dl
 				class="grid grid-cols-2 gap-px border-b border-border bg-border lg:grid-cols-4"
 			>
-				<div class="bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
+				<div class="min-w-0 bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
 					<dt class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-muted">
 						<Database class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 						<span>Database Size</span>
@@ -717,7 +719,7 @@ docker compose start miru`;
 					<p class="mt-0.5 text-xs text-fg-muted">SQLite WAL + main</p>
 				</div>
 
-				<div class="bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
+				<div class="min-w-0 bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
 					<dt class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-muted">
 						<HardDrive class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 						<span>Stored Backups</span>
@@ -733,7 +735,7 @@ docker compose start miru`;
 					</p>
 				</div>
 
-				<div class={cn('bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5', lowDiskSpace && 'bg-warning-soft/70')}>
+				<div class={cn('min-w-0 bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5', lowDiskSpace && 'bg-warning-soft/70')}>
 					<dt class="flex flex-wrap items-center justify-between gap-1 font-heading text-xs font-semibold text-fg-muted">
 						<span>Free Disk Space</span>
 						{#if lowDiskSpace}
@@ -750,7 +752,7 @@ docker compose start miru`;
 					</p>
 				</div>
 
-				<div class="bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
+				<div class="min-w-0 bg-surface px-3.5 py-3 sm:px-4 sm:py-3.5">
 					<dt class="flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-muted">
 						<ShieldCheck class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 						<span>Latest Backup</span>
@@ -984,17 +986,17 @@ docker compose start miru`;
 							</div>
 
 							{#if backup.note}
-								<p class="mt-2 text-xs text-fg-secondary">{backup.note}</p>
+								<p class="mt-2 break-words text-xs text-fg-secondary">{backup.note}</p>
 							{/if}
 							{#if backup.s3Error}
-								<p class="mt-1.5 flex items-center gap-1 text-xs text-warning">
-									<AlertTriangle class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-									<span>S3 upload failed: {backup.s3Error}</span>
+								<p class="mt-1.5 flex items-start gap-1 text-xs text-warning">
+									<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+									<span class="min-w-0 break-words">S3 upload failed: {backup.s3Error}</span>
 								</p>
 							{/if}
 
 							<dl class="mt-3 grid grid-cols-2 gap-3 rounded-lg bg-elevated/60 px-3 py-2 text-xs">
-								<div>
+								<div class="min-w-0">
 									<dt class="font-heading font-semibold text-fg-muted">Size</dt>
 									<dd class="mt-0.5 font-mono text-fg-primary tabular-nums">
 										{formatBytes(backup.compressedSizeBytes)}
@@ -1005,7 +1007,7 @@ docker compose start miru`;
 										{/if}
 									</dd>
 								</div>
-								<div>
+								<div class="min-w-0">
 									<dt class="font-heading font-semibold text-fg-muted">Version</dt>
 									<dd class="mt-0.5 font-mono text-fg-secondary tabular-nums">
 										{backup.schemaVersion ? `Schema v${backup.schemaVersion}` : '—'}
@@ -1018,12 +1020,13 @@ docker compose start miru`;
 
 							{#if backup.sha256}
 								<div class="mt-2 flex items-center justify-between gap-2 rounded-lg bg-elevated/60 px-3 py-1.5">
-									<code class="truncate font-mono text-xs text-fg-secondary tabular-nums">
+									<code class="min-w-0 truncate font-mono text-xs text-fg-secondary tabular-nums">
 										SHA-256: {shortSha(backup.sha256)}
 									</code>
 									<Button
 										variant="ghost"
 										size="sm"
+										class="shrink-0"
 										onclick={() => copyText(`sha-m-${backup.id}`, backup.sha256!)}
 										aria-label={`Copy SHA-256 for ${backup.filename}`}
 									>
@@ -1119,7 +1122,7 @@ docker compose start miru`;
 			<div class="grid grid-cols-1 divide-y divide-border lg:grid-cols-2 lg:divide-x lg:divide-y-0">
 				<!-- Automatic Backups -->
 				{#if schedule && retention}
-					<div class="flex flex-col justify-between gap-4 p-4">
+					<div class="flex min-w-0 flex-col justify-between gap-4 p-4">
 						<div class="space-y-2.5">
 							<div class="flex flex-wrap items-center justify-between gap-2">
 								<div class="flex flex-wrap items-center gap-2">
@@ -1212,7 +1215,7 @@ docker compose start miru`;
 				{/if}
 
 				<!-- Off-Site S3 Storage -->
-				<div class="flex flex-col justify-between gap-4 p-4">
+				<div class="flex min-w-0 flex-col justify-between gap-4 p-4">
 					<div class="space-y-2.5">
 						<div class="flex flex-wrap items-center gap-2">
 							<Cloud class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
@@ -1295,12 +1298,12 @@ docker compose start miru`;
 									<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 								{/if}
 								<div class="min-w-0">
-									<div class="font-medium">
+									<div class="break-words font-medium">
 										{s3QuickTestResult.message}
 										<span class="font-mono tabular-nums">({s3QuickTestResult.latencyMs}ms)</span>
 									</div>
 									{#if s3QuickTestResult.hint}
-										<p class="mt-0.5 text-xs">{s3QuickTestResult.hint}</p>
+										<p class="mt-0.5 break-words text-xs">{s3QuickTestResult.hint}</p>
 									{/if}
 								</div>
 							</div>
@@ -1335,7 +1338,7 @@ docker compose start miru`;
 
 		<!-- Security & offline restore guidance -->
 		<section
-			class="rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
+			class="overflow-hidden rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none"
 			aria-label="Backup security and offline restore guidance"
 		>
 			<div class="flex items-start gap-3">
@@ -1350,43 +1353,44 @@ docker compose start miru`;
 						Always restore offline while Miru is stopped and delete stale
 						<code class="font-mono">-wal</code>/<code class="font-mono">-shm</code> files first.
 					</p>
-					<details class="group mt-2.5">
-						<summary
-							class="inline-flex cursor-pointer list-none items-center gap-1 font-heading font-semibold text-primary-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							<ChevronRight
-								class="h-3.5 w-3.5 transition-transform group-open:rotate-90 motion-reduce:transition-none"
-								aria-hidden="true"
-							/>
-							<span>Offline restore commands (Docker Compose)</span>
-						</summary>
-						<div class="mt-2.5 rounded-lg bg-elevated/60 p-3">
-							<div class="flex flex-wrap items-center justify-between gap-2">
-								<span class="font-heading text-xs font-semibold text-fg-secondary">
-									Stop Miru, clear WAL/SHM sidecars, gunzip over miru.db, restart
-								</span>
-								<Button
-									variant="ghost"
-									size="sm"
-									onclick={() => copyText('docker-restore', DOCKER_RESTORE_SNIPPET)}
-									aria-label="Copy offline restore commands"
-								>
-									{#if copiedKey === 'docker-restore'}
-										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										<span>Copied</span>
-									{:else}
-										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
-								</Button>
-							</div>
-							<pre
-								class="mt-2 overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
-							><code>{DOCKER_RESTORE_SNIPPET}</code></pre>
-						</div>
-					</details>
 				</div>
 			</div>
+			<details class="group mt-2.5 text-xs leading-relaxed text-fg-secondary sm:pl-7">
+				<summary
+					class="inline-flex cursor-pointer list-none items-center gap-1 font-heading font-semibold text-primary-text hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<ChevronRight
+						class="h-3.5 w-3.5 shrink-0 transition-transform group-open:rotate-90 motion-reduce:transition-none"
+						aria-hidden="true"
+					/>
+					<span>Offline restore commands (Docker Compose)</span>
+				</summary>
+				<div class="mt-2.5 min-w-0 max-w-full rounded-lg bg-elevated/60 p-3">
+					<div class="flex items-start justify-between gap-2 sm:items-center">
+						<span class="min-w-0 font-heading text-xs font-semibold text-fg-secondary">
+							Stop Miru, clear WAL/SHM sidecars, gunzip over miru.db, restart
+						</span>
+						<Button
+							variant="ghost"
+							size="sm"
+							class="shrink-0"
+							onclick={() => copyText('docker-restore', DOCKER_RESTORE_SNIPPET)}
+							aria-label="Copy offline restore commands"
+						>
+							{#if copiedKey === 'docker-restore'}
+								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
+								<span>Copied</span>
+							{:else}
+								<Copy class="h-3.5 w-3.5" aria-hidden="true" />
+								<span>Copy</span>
+							{/if}
+						</Button>
+					</div>
+					<pre
+						class="mt-2 max-w-full overflow-x-auto rounded-md bg-canvas p-2.5 font-mono text-xs leading-relaxed text-fg-primary"
+					><code>{DOCKER_RESTORE_SNIPPET}</code></pre>
+				</div>
+			</details>
 		</section>
 	{/if}
 </div>
@@ -1552,8 +1556,8 @@ docker compose start miru`;
 				</Switch.Root>
 			</div>
 
-			<div class="grid gap-3 sm:grid-cols-2">
-				<div class="flex flex-col gap-1.5">
+			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<div class="flex min-w-0 flex-col gap-1.5">
 					<div class="flex items-center justify-between gap-1">
 						<label for="backup-retention-count" class="font-heading text-xs font-semibold text-fg-primary">
 							Keep last N scheduled
@@ -1582,7 +1586,7 @@ docker compose start miru`;
 					<span class="text-xs text-fg-muted">0 = no count cap</span>
 				</div>
 
-				<div class="flex flex-col gap-1.5">
+				<div class="flex min-w-0 flex-col gap-1.5">
 					<div class="flex items-center justify-between gap-1">
 						<label for="backup-retention-days" class="font-heading text-xs font-semibold text-fg-primary">
 							Delete after N days
@@ -1694,10 +1698,10 @@ docker compose start miru`;
 							<Timestamp at={run.startedAtMs} />
 						</div>
 						{#if run.summary}
-							<p class="mt-1 text-fg-primary">{run.summary}</p>
+							<p class="mt-1 break-words text-fg-primary">{run.summary}</p>
 						{/if}
 						{#if run.errorDetail}
-							<p class="mt-1 text-danger">{run.errorDetail}</p>
+							<p class="mt-1 break-words text-danger">{run.errorDetail}</p>
 						{/if}
 					</li>
 				{/each}

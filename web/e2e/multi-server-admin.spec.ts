@@ -109,7 +109,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await expect(serversSection).toContainText('1/4 active');
 
 		// 2. Add 2nd Plex server via Plex OAuth — Plex #1 is greyed out as Already connected; set custom slug "plex-second"
-		await serversSection.getByRole('button', { name: 'Add server' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 		const dialog = page.getByRole('dialog');
 		await expect(dialog.getByRole('heading', { name: 'Add Media Server' })).toBeVisible();
 		await dialog.getByRole('button', { name: 'Continue' }).click();
@@ -135,7 +135,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await expect(plex2Row.getByTestId('server-tautulli-base-path')).toHaveText('/tautulli/plex-second');
 
 		// 3. Add 1st Jellyfin server via Quick Connect
-		await serversSection.getByRole('button', { name: 'Add server' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 		await dialog.getByRole('radio', { name: /Jellyfin/i }).click();
 		await dialog.getByRole('button', { name: 'Continue' }).click();
 		await dialog.getByLabel('Jellyfin Server URL').fill(mockJf1.baseUrl);
@@ -151,7 +151,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await expect(serversSection).toContainText('3/4 active');
 
 		// 4. Add 2nd Jellyfin server via Manual API Key Connect -> hits maxServers limit (4/4)
-		await serversSection.getByRole('button', { name: 'Add server' }).click();
+		await serversSection.getByRole('button', { name: 'Add Server' }).click();
 		await dialog.getByRole('radio', { name: /Jellyfin/i }).click();
 		await dialog.getByRole('radio', { name: /Manual API Key Connect/i }).click();
 		await dialog.getByRole('button', { name: 'Continue' }).click();
@@ -169,7 +169,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		// 5. Server limit reached (4/4): Add server disabled + explanation banner visible
 		await expect(serversSection).toContainText('4/4 active');
 		await expect(serversSection.getByTestId('server-limit-banner')).toContainText('Miru monitors up to 4 servers');
-		await expect(serversSection.getByRole('button', { name: 'Add server' })).toBeDisabled();
+		await expect(serversSection.getByRole('button', { name: 'Add Server' })).toBeDisabled();
 
 		// 6. Edit stored Plex #2's slug with inline validation, then verify updated /tautulli/{slug} responds live
 		await plex2Row.getByRole('button', { name: 'More actions for Media Server' }).click();
@@ -225,7 +225,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		// 8. Tautulli Import tab shows Target Plex Server selector with both disambiguated Plex servers
 		await nav.getByRole('link', { name: 'Admin' }).click();
 		await page.getByRole('tab', { name: 'Import' }).click();
-		const importSection = page.locator('section').filter({ hasText: 'Data Import (Tautulli)' });
+		const importSection = page.locator('section').filter({ hasText: 'Import from Tautulli' });
 		await expect(importSection).toContainText('Target Plex Server');
 		await importSection.locator('#tautulli-target-server').click();
 		await page.getByRole('option', { name: 'Media Server (plex-cinema)' }).click();
@@ -243,7 +243,7 @@ test.describe.serial('Multi-server Admin UI, slugs, server limit & disambiguatio
 		await expect(dialog).not.toBeVisible();
 
 		await expect(serversSection).toContainText('3/4 active');
-		await expect(serversSection.getByRole('button', { name: 'Add server' })).toBeEnabled();
+		await expect(serversSection.getByRole('button', { name: 'Add Server' })).toBeEnabled();
 		await expect(serversSection.getByTestId('admin-server-row').filter({ hasText: 'Studio Jellyfin' })).toContainText(
 			'Connected'
 		);

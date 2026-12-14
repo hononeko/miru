@@ -145,7 +145,7 @@
 	function formatJobStatusText(progress: TracearrImportProgress): string {
 		switch (progress.phase) {
 			case 'CONNECTING':
-				return 'Connecting to Tracearr Public API v2…';
+				return 'Connecting to Tracearr…';
 			case 'READING_USERS':
 				return 'Reading Tracearr users and server accounts…';
 			case 'IMPORTING_HISTORY': {
@@ -303,25 +303,22 @@
 </script>
 
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-		<div class="min-w-0 flex-1">
-			<div class="flex items-center gap-2">
-				<Link2 class="h-4 w-4 shrink-0 text-fg-secondary" />
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Data Import (Tracearr)
-				</h2>
-			</div>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Connect to a Tracearr instance via Public API v2 to import Plex and Jellyfin playback history (movies, episodes, and music tracks).
-			</p>
+	<div class="border-b border-border px-4 py-3.5">
+		<div class="flex items-center gap-2">
+			<Link2 class="h-4 w-4 shrink-0 text-fg-secondary" />
+			<h2 class="font-heading text-sm font-semibold text-fg-primary">
+				Import from Tracearr
+			</h2>
 		</div>
-		<Tag tone="neutral" class="self-start shrink-0">Safe to re-run</Tag>
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+			Connect to a Tracearr instance to import Plex and Jellyfin playback history for movies, episodes, and music. Safe to re-run — duplicate plays are skipped automatically.
+		</p>
 	</div>
 
 	{#if !inspectResult}
 		<form onsubmit={handleInspect} class="flex flex-col gap-4 px-4 py-4">
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-				<div class="flex flex-col gap-1.5">
+				<div class="flex min-w-0 flex-col gap-1.5">
 					<label for="tracearr-base-url" class="font-heading text-xs font-semibold text-fg-primary">
 						Tracearr Base URL
 					</label>
@@ -332,14 +329,14 @@
 						placeholder="http://tracearr:3000"
 						bind:value={baseUrl}
 						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
 					/>
-					<p class="text-[11px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						Include any reverse-proxy subpath (e.g. <span class="font-mono">https://host/tracearr</span>).
 					</p>
 				</div>
 
-				<div class="flex flex-col gap-1.5">
+				<div class="flex min-w-0 flex-col gap-1.5">
 					<label for="tracearr-api-token" class="font-heading text-xs font-semibold text-fg-primary">
 						Public API Token
 					</label>
@@ -351,9 +348,9 @@
 						placeholder="trr_pub_..."
 						bind:value={apiToken}
 						disabled={inspecting}
-						class="h-9 w-full rounded-lg border border-border-strong bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:opacity-50"
 					/>
-					<p class="text-[11px] text-fg-muted">
+					<p class="text-xs text-fg-muted">
 						Created in Tracearr under <span class="font-medium text-fg-secondary">Settings → API Keys</span>. Never saved by Miru.
 					</p>
 				</div>
@@ -383,7 +380,7 @@
 				<StatusBadge tone="success">Connected</StatusBadge>
 				<span class="font-mono text-fg-primary">{baseUrl.trim()}</span>
 				{#if inspectResult.tracearrVersion}
-					<Tag tone="neutral" class="font-mono">v{inspectResult.tracearrVersion}</Tag>
+					<Tag tone="neutral" mono>v{inspectResult.tracearrVersion}</Tag>
 				{/if}
 			</div>
 			<Button variant="outline" size="sm" disabled={submitting} onclick={resetConnection}>
@@ -407,10 +404,10 @@
 						</p>
 					</div>
 
-					<div class="flex flex-col gap-2.5">
+					<div class="flex flex-col gap-2">
 						{#each supportedServers as server (server.tracearrServerId)}
 							{@const checked = Boolean(selectedByServerId[server.tracearrServerId])}
-							<div class="flex flex-col gap-2 rounded-lg border border-border bg-canvas/50 p-3 sm:flex-row sm:items-center sm:justify-between">
+							<div class="flex flex-col gap-2 rounded-lg bg-elevated/55 p-3 sm:flex-row sm:items-center sm:justify-between">
 								<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
 									<input
 										type="checkbox"
@@ -423,7 +420,7 @@
 												[server.tracearrServerId]: (e.currentTarget as HTMLInputElement).checked
 											};
 										}}
-										class="h-4 w-4 rounded border-border-strong accent-cyan"
+										class="h-4 w-4 rounded border-input-border accent-cyan"
 									/>
 									<div class="flex min-w-0 flex-wrap items-center gap-2">
 										<span class="truncate font-heading text-xs font-semibold text-fg-primary">
@@ -449,7 +446,7 @@
 						{/each}
 
 						{#each unsupportedServers as server (server.tracearrServerId)}
-							<div class="flex flex-col gap-1.5 rounded-lg border border-border/70 bg-canvas/25 p-3 opacity-75 sm:flex-row sm:items-center sm:justify-between">
+							<div class="flex flex-col gap-1.5 rounded-lg bg-elevated/30 p-3 opacity-75 sm:flex-row sm:items-center sm:justify-between">
 								<div class="flex min-w-0 flex-wrap items-center gap-2">
 									<span class="truncate font-heading text-xs font-medium text-fg-secondary">
 										{server.name}
@@ -465,10 +462,10 @@
 					</div>
 
 					{#if hasSelectedPlexServer}
-						<div class="flex items-start gap-2 rounded-lg border border-border bg-elevated/40 px-3 py-2 text-xs text-fg-muted">
-							<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-amber-500" />
+						<div class="flex items-start gap-2 rounded-lg bg-warning-soft/75 px-3 py-2 text-xs text-fg-secondary">
+							<AlertTriangle class="mt-0.5 h-3.5 w-3.5 shrink-0 text-warning" />
 							<p class="text-pretty">
-								If you already imported Tautulli history for a mapped Plex server, set a start date under <span class="font-medium text-fg-secondary">Options</span> to avoid importing overlapping Tautulli plays.
+								If you already imported Tautulli history for a selected Plex server, set a start date under <span class="font-medium text-fg-primary">Import options</span> to avoid overlapping plays.
 							</p>
 						</div>
 					{/if}
@@ -607,7 +604,7 @@
 					</span>
 				</div>
 				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					Users upserted: {importReport.usersUpserted}
+					Users synced: {importReport.usersUpserted}
 				</span>
 			</div>
 
@@ -754,12 +751,12 @@
 			inert={!cliTipsOpen}
 		>
 			<div class="miru-collapse-inner">
-				<div class="flex flex-col gap-1.5 pt-3 text-xs text-fg-muted">
+				<div class="flex min-w-0 flex-col gap-1.5 pt-3 text-xs text-fg-muted">
 					<div class="flex flex-wrap items-center justify-between gap-2">
-						<p class="text-fg-secondary">
-							For unattended runs or large archives, run the headless CLI directly on the Miru host:
+						<p class="min-w-0 text-fg-secondary text-pretty">
+							For unattended runs or large histories, run the CLI directly on the Miru host:
 						</p>
-						<Button variant="outline" size="sm" onclick={copyCliCommand}>
+						<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliCommand}>
 							{#if cliCmdCopied}
 								<Check class="h-3.5 w-3.5 text-success" />
 								Copied
@@ -769,7 +766,7 @@
 							{/if}
 						</Button>
 					</div>
-					<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TRACEARR_CLI_COMMAND}</code></pre>
+					<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TRACEARR_CLI_COMMAND}</code></pre>
 				</div>
 			</div>
 		</div>

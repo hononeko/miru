@@ -326,14 +326,17 @@
 <section aria-labelledby="scheduled-tasks-heading" class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 		<div class="min-w-0 flex-1">
-			<div class="flex items-center gap-2">
+			<div class="flex flex-wrap items-center gap-2">
 				<CalendarClock aria-hidden="true" class="h-4 w-4 shrink-0 text-fg-secondary" />
 				<h2 id="scheduled-tasks-heading" class="font-heading text-sm font-semibold text-fg-primary">
 					Scheduled Tasks
 				</h2>
+				{#if jobs.length > 0}
+					<Tag tone="neutral" mono>{jobs.length}</Tag>
+				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Leader-managed background jobs running on UTC cron schedules. Run times are shown in your timezone.
+				Background maintenance and sync jobs on UTC cron schedules. Run times are shown in your time zone.
 			</p>
 		</div>
 		<Button
@@ -437,10 +440,10 @@
 								{job.description}
 							</p>
 
-							<dl class="grid grid-cols-1 divide-y divide-border/70 rounded-lg bg-elevated/60 text-xs sm:grid-cols-[minmax(0,1.25fr)_minmax(0,0.85fr)_minmax(0,1fr)] sm:divide-x sm:divide-y-0">
-								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+							<dl class="grid grid-cols-1 divide-y divide-border/70 rounded-lg bg-elevated/60 text-xs sm:grid-cols-[minmax(0,1.15fr)_minmax(0,0.95fr)_minmax(0,1.1fr)] sm:divide-x sm:divide-y-0">
+								<div class="flex min-w-0 items-baseline justify-between gap-2 px-3 py-2 sm:block">
 									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Schedule</dt>
-									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
+									<dd class="flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-1 text-fg-primary sm:mt-1 sm:justify-start">
 										<span class="whitespace-nowrap">{describeCron(job.cronExpression)}</span>
 										<code class="whitespace-nowrap rounded bg-surface px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums text-fg-secondary">
 											{job.cronExpression}
@@ -448,31 +451,33 @@
 									</dd>
 								</div>
 
-								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+								<div class="flex min-w-0 items-baseline justify-between gap-2 px-3 py-2 sm:block">
 									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Last run</dt>
-									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
+									<dd class="flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-fg-primary sm:mt-1 sm:justify-start">
 										{#if job.lastRunAtMs != null}
-											<Timestamp at={job.lastRunAtMs} class="text-xs text-fg-primary" />
-											{#if job.lastDurationMs != null}
-												<span class="font-mono text-xs tabular-nums text-fg-secondary">
-													· {formatDurationMs(job.lastDurationMs)}
-												</span>
-											{/if}
+											<span class="inline-flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+												<Timestamp at={job.lastRunAtMs} class="whitespace-nowrap text-xs text-fg-primary" />
+												{#if job.lastDurationMs != null}
+													<span class="whitespace-nowrap rounded bg-surface px-1.5 py-0.5 font-mono text-xs tabular-nums text-fg-secondary">
+														{formatDurationMs(job.lastDurationMs)}
+													</span>
+												{/if}
+											</span>
 										{:else}
 											<span class="text-fg-muted">Never run</span>
 										{/if}
 									</dd>
 								</div>
 
-								<div class="flex items-baseline justify-between gap-2 px-3 py-2 sm:block">
+								<div class="flex min-w-0 items-baseline justify-between gap-2 px-3 py-2 sm:block">
 									<dt class="shrink-0 font-heading text-xs font-semibold text-fg-muted">Next run</dt>
-									<dd class="flex flex-wrap items-center justify-end gap-1.5 text-fg-primary sm:mt-1 sm:justify-start">
+									<dd class="flex min-w-0 flex-wrap items-center justify-end gap-x-1.5 gap-y-0.5 text-fg-primary sm:mt-1 sm:justify-start">
 										{#if !job.enabled}
 											<span class="text-fg-muted">Paused</span>
 										{:else if job.nextRunAtMs != null}
 											<Clock aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-fg-muted" />
-											<Timestamp at={job.nextRunAtMs} absolute class="text-xs text-fg-primary" />
-											<span class="font-mono text-xs text-fg-muted">
+											<Timestamp at={job.nextRunAtMs} absolute class="whitespace-nowrap text-xs text-fg-primary" />
+											<span class="whitespace-nowrap font-mono text-xs text-fg-muted">
 												{formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, job.nextRunAtMs)}
 											</span>
 										{:else}
@@ -615,13 +620,13 @@
 				</p>
 			</div>
 
-			<div class="flex items-start justify-between gap-4 rounded-lg border border-border bg-elevated/50 px-3.5 py-3">
+			<div class="flex items-start justify-between gap-4 rounded-lg bg-elevated/60 px-3.5 py-3">
 				<div class="min-w-0 space-y-0.5">
 					<label for="run-on-startup-switch" class="block cursor-pointer font-heading text-xs font-semibold text-fg-primary">
 						Run at startup
 					</label>
 					<p class="text-xs text-fg-secondary">
-						Execute this task once automatically whenever the leader starts.
+						Run this task once automatically whenever Miru starts.
 					</p>
 					<p class="text-xs text-fg-muted">
 						Default: <span class="font-medium text-fg-secondary">{scheduleTarget.defaultRunOnStartup ? 'On' : 'Off'}</span>
@@ -694,7 +699,7 @@
 		}
 	}}
 	title={historyTarget ? `Run History · ${historyTarget.name}` : 'Run History'}
-	description="Recent scheduled and manual executions (newest first)"
+	description="Recent scheduled and manual runs, newest first."
 >
 	{#if historyError}
 		<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger">

@@ -178,8 +178,8 @@ describe('Multi-server Admin & Users views', () => {
 		await waitFor(() => {
 			expect(screen.getByText('Home Plex')).toBeTruthy();
 			expect(screen.getByText('Studio Jellyfin')).toBeTruthy();
-			expect(screen.getByText('WS connected')).toBeTruthy();
-			expect(screen.getByText('WS reconnecting')).toBeTruthy();
+			expect(screen.getByText('Live updates')).toBeTruthy();
+			expect(screen.getByText('Reconnecting live')).toBeTruthy();
 		});
 		expect(document.querySelector('[data-server-glyph="plex"]')).toBeTruthy();
 		expect(document.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();

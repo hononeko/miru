@@ -274,10 +274,11 @@ describe('ScheduledTasksPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
 
 		await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
-		expect(screen.getByText('Manual')).toBeTruthy();
-		expect(screen.getByText('Scheduled')).toBeTruthy();
-		expect(screen.getByText('145ms')).toBeTruthy();
-		expect(screen.getByText('2.5s')).toBeTruthy();
+		const historyDialog = screen.getByRole('dialog');
+		expect(within(historyDialog).getByText('Manual')).toBeTruthy();
+		expect(within(historyDialog).getByText('Scheduled')).toBeTruthy();
+		expect(within(historyDialog).getByText('145ms')).toBeTruthy();
+		expect(within(historyDialog).getByText('2.5s')).toBeTruthy();
 	});
 
 	it('renders a calm skeleton list while loading and includes focus-ring and reduced-motion classes on the enable switch', async () => {

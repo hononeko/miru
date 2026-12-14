@@ -20,7 +20,6 @@
 	import Button from '$components/ui/Button.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
-	import Tag from '$components/ui/Tag.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
@@ -261,21 +260,18 @@
 	});
 </script>
 
-<!-- Data Import (Tautulli) -->
+<!-- Import from Tautulli -->
 <section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
-	<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
-		<div class="min-w-0 flex-1">
-			<div class="flex items-center gap-2">
-				<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					Data Import (Tautulli)
-				</h2>
-			</div>
-			<p class="mt-0.5 text-xs text-fg-muted text-pretty">
-				Upload a <span class="font-mono">tautulli.db</span> SQLite database (max 1 GiB; compressed and uploaded in chunks) to import historical users and playback sessions.
-			</p>
+	<div class="border-b border-border px-4 py-3.5">
+		<div class="flex items-center gap-2">
+			<Upload class="h-4 w-4 shrink-0 text-fg-secondary" />
+			<h2 class="font-heading text-sm font-semibold text-fg-primary">
+				Import from Tautulli
+			</h2>
 		</div>
-		<Tag tone="neutral" class="self-start shrink-0">Safe to re-run</Tag>
+		<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+			Upload a <span class="font-mono">tautulli.db</span> SQLite file (up to 1 GiB) to import users and playback history. Safe to re-run — duplicate plays are skipped automatically.
+		</p>
 	</div>
 
 	{#if plexImportServers.length > 1}
@@ -301,7 +297,7 @@
 
 	<div class="flex flex-col gap-3 px-4 py-4 sm:flex-row sm:items-center sm:justify-between">
 		<div class="flex min-w-0 flex-1 items-center gap-3">
-			<label class="inline-flex cursor-pointer items-center gap-2 rounded-lg border border-border-strong bg-canvas px-3 py-2 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
+			<label class="inline-flex h-9 shrink-0 cursor-pointer items-center gap-2 rounded-lg border border-input-border bg-canvas px-3 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-cyan focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring">
 				<Upload class="h-3.5 w-3.5 text-cyan-hi" />
 				<span>Choose .db File</span>
 				<input
@@ -424,7 +420,7 @@
 					</span>
 				</div>
 				<span class="font-mono text-xs text-fg-muted tabular-nums">
-					Users upserted: {importReport.usersUpserted}
+					Users synced: {importReport.usersUpserted}
 				</span>
 			</div>
 
@@ -518,13 +514,13 @@
 			inert={!largeDbTipsOpen}
 		>
 			<div class="miru-collapse-inner">
-				<div class="flex flex-col gap-3 pt-3 text-xs text-fg-muted">
-					<div class="flex flex-col gap-1.5">
+				<div class="flex min-w-0 flex-col gap-3 pt-3 text-xs text-fg-muted">
+					<div class="flex min-w-0 flex-col gap-1.5">
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="text-fg-secondary">
-								Strip unused tables and metadata columns into a compact <span class="font-mono">tautulli-slim.db</span> before uploading (keeps <span class="font-mono">users</span>, <span class="font-mono">session_history</span>, needed <span class="font-mono">session_history_metadata</span> columns, and <span class="font-mono">session_history_media_info</span>):
+							<p class="min-w-0 text-fg-secondary text-pretty">
+								Trim unused tables into a smaller <span class="font-mono">tautulli-slim.db</span> before uploading:
 							</p>
-							<Button variant="outline" size="sm" onclick={copySlimDbCommand}>
+							<Button variant="outline" size="sm" class="shrink-0" onclick={copySlimDbCommand}>
 								{#if slimCmdCopied}
 									<Check class="h-3.5 w-3.5 text-success" />
 									Copied
@@ -534,15 +530,15 @@
 								{/if}
 							</Button>
 						</div>
-						<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
+						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_SLIM_DB_COMMAND}</code></pre>
 					</div>
 
-					<div class="flex flex-col gap-1.5">
+					<div class="flex min-w-0 flex-col gap-1.5">
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<p class="text-fg-secondary">
-								Or import directly on the Miru host with the headless CLI (bypasses HTTP limits):
+							<p class="min-w-0 text-fg-secondary text-pretty">
+								Or import directly on the Miru host using the CLI (no browser upload limit):
 							</p>
-							<Button variant="outline" size="sm" onclick={copyCliImportCommand}>
+							<Button variant="outline" size="sm" class="shrink-0" onclick={copyCliImportCommand}>
 								{#if cliCmdCopied}
 									<Check class="h-3.5 w-3.5 text-success" />
 									Copied
@@ -552,7 +548,7 @@
 								{/if}
 							</Button>
 						</div>
-						<pre class="overflow-x-auto rounded-lg border border-border bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
+						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{TAUTULLI_CLI_IMPORT_COMMAND}</code></pre>
 					</div>
 				</div>
 			</div>

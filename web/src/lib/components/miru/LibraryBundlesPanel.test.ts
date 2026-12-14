@@ -184,7 +184,7 @@ describe('LibraryBundlesPanel', () => {
 		await screen.findByText('Detected overlapping libraries');
 		expect(screen.getByText('Inactive · 1 active server')).toBeTruthy();
 		expect(screen.getByRole('button', { name: 'Bundle' })).toBeTruthy();
-		expect(screen.getByRole('button', { name: 'Review & bundle' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Review & Bundle' })).toBeTruthy();
 
 		// Accepting >=80% suggestion shows Undo + View on Libraries
 		await fireEvent.click(screen.getByRole('button', { name: 'Bundle' }));
@@ -211,7 +211,7 @@ describe('LibraryBundlesPanel', () => {
 		});
 
 		// Clicking <80% suggestion opens prefilled modal
-		await fireEvent.click(screen.getByRole('button', { name: 'Review & bundle' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Review & Bundle' }));
 		await screen.findByRole('heading', { name: 'New library bundle' });
 	});
 

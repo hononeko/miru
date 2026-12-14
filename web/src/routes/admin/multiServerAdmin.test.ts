@@ -246,7 +246,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		render(AdminPage);
 		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Server' }));
 		const dialog = await waitFor(() => screen.getByRole('dialog'));
 		await fireEvent.click(within(dialog).getByRole('button', { name: 'Continue' }));
 
@@ -337,7 +337,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 
 		render(AdminPage);
 		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Add server' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Add Server' }));
 
 		const dialog = await waitFor(() => screen.getByRole('dialog'));
 		await fireEvent.click(within(dialog).getByRole('radio', { name: /Jellyfin/i }));
@@ -428,7 +428,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => expect(screen.getByTestId('server-limit-banner')).toBeTruthy());
 
 		expect(screen.getByTestId('server-limit-banner').textContent).toContain('Miru monitors up to 2 servers');
-		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(true);
 
 		// Env-managed server shows Managed by config + Environment badges, has no Reconnect,
 		// and its overflow menu only exposes Manage libraries… (no Edit/Disconnect/Remove)
@@ -788,7 +788,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		expect(screen.getByTestId('admin-servers-skeleton')).toBeTruthy();
 		expect(screen.getAllByTestId('admin-server-skeleton-row')).toHaveLength(2);
 		expect(screen.getByText('Checking media server connections…')).toBeTruthy();
-		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(true);
 
 		resolveServers({
 			data: {
@@ -803,7 +803,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
 		expect(screen.queryByTestId('admin-servers-skeleton')).toBeNull();
 		expect(screen.queryByTestId('server-connecting-indicator')).toBeNull();
-		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(false);
+		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it('surfaces an inline error with Retry when /api/v1/admin/servers fails and recovers on retry', async () => {
@@ -833,12 +833,12 @@ describe('Admin multi-server management (MRU-62)', () => {
 		const errorBox = await waitFor(() => screen.getByTestId('admin-servers-error'));
 		expect(errorBox.getAttribute('role')).toBe('alert');
 		expect(errorBox.textContent).toContain('Server status registry temporarily unavailable.');
-		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(true);
+		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(true);
 
 		await fireEvent.click(within(errorBox).getByRole('button', { name: 'Retry' }));
 		await waitFor(() => expect(screen.getByText('Home Plex')).toBeTruthy());
 		expect(screen.queryByTestId('admin-servers-error')).toBeNull();
-		expect((screen.getByRole('button', { name: 'Add server' }) as HTMLButtonElement).disabled).toBe(false);
+		expect((screen.getByRole('button', { name: 'Add Server' }) as HTMLButtonElement).disabled).toBe(false);
 	});
 
 	it('shows per-server progress bar while checking or reconnecting and clears when SSE marks it connected', async () => {
@@ -885,17 +885,17 @@ describe('Admin multi-server management (MRU-62)', () => {
 		// Healthy row stays calm with no progress bar
 		expect(within(plexRow).queryByRole('progressbar')).toBeNull();
 
-		// Initial checking row harmonizes Checking… + WS connecting in calm cyan tone
+		// Initial checking row harmonizes Checking… + Connecting live in calm cyan tone
 		expect(within(siloRow).getByText('Checking…')).toBeTruthy();
-		expect(within(siloRow).getByText('WS connecting').className).toContain('bg-cyan-soft');
+		expect(within(siloRow).getByText('Connecting live').className).toContain('bg-cyan-soft');
 		expect(within(siloRow).getByText('Checking connectivity…')).toBeTruthy();
 		expect(
 			within(siloRow).getByRole('progressbar', { name: 'Checking connection to Home Silo' })
 		).toBeTruthy();
 
-		// Previously checked unreachable server uses warning tone for WS reconnecting
+		// Previously checked unreachable server uses warning tone for Reconnecting live
 		expect(within(jfRow).getByText('Unreachable')).toBeTruthy();
-		expect(within(jfRow).getByText('WS reconnecting').className).toContain('bg-warning-soft');
+		expect(within(jfRow).getByText('Reconnecting live').className).toContain('bg-warning-soft');
 		expect(
 			within(jfRow).getByRole('progressbar', { name: 'Reconnecting to Studio Jellyfin' })
 		).toBeTruthy();

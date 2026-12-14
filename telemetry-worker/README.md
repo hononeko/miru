@@ -52,9 +52,19 @@ bunx wrangler d1 execute miru-telemetry --remote \
   --command "SELECT version, COUNT(*) AS active_30d FROM installations WHERE last_seen_day >= date('now', '-29 days') GROUP BY version ORDER BY active_30d DESC"
 ```
 
-### Grafana Infinity Datasource
+### Grafana Dashboard (Infinity Datasource)
 
-- **URL:** `https://telemetry.miru.hononeko.app/v1/stats`
-- **Header:** `Authorization: Bearer ${STATS_READ_TOKEN}`
-- **Active versions table:** JSONata / root selector `versions`
-- **Daily trend chart:** JSONata / root selector `dailySnapshots` (group by `version`, X-axis `day`, value `active7d` or `active30d`)
+A ready-to-import dashboard is included at [`grafana-dashboard.json`](./grafana-dashboard.json).
+
+1. Install the **Infinity** datasource plugin (`yesoreyeram-infinity-datasource`) in Grafana.
+2. Create an Infinity datasource named **Miru Telemetry** (recommended UID: `miru-telemetry-infinity`):
+   - **Authentication:** Bearer Token → `<STATS_READ_TOKEN>`
+   - **Allowed hosts:** `https://telemetry.miru.hononeko.app`
+   - **Custom health check URL (optional):** `https://telemetry.miru.hononeko.app/v1/stats`
+3. Import `telemetry-worker/grafana-dashboard.json` in Grafana and select your **Miru Telemetry** datasource.
+
+Panels included:
+- **Overview:** 24h / 7d / 30d active install KPIs and last refreshed timestamp (`generatedAt`)
+- **Version Distribution:** 30d horizontal bar gauge and 7d donut share chart
+- **Adoption Over Time:** 30-day stacked area trend from `dailySnapshots` (populated daily at `00:05 UTC`)
+- **Detailed Breakdown:** Sortable DAU / WAU / MAU table per version with totals footer

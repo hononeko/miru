@@ -1,0 +1,290 @@
+package app.hononeko.miru.service
+
+import app.hononeko.miru.artwork.DnsResolver
+import app.hononeko.miru.auth.CredentialCrypto
+import app.hononeko.miru.auth.CredentialPurpose
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.ExternalIntegrationTestResult
+import app.hononeko.miru.integration.ExternalIntegrationUpsertInput
+import app.hononeko.miru.integration.IntegrationType
+import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import arrow.core.Either
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldBeEmpty
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.maps.shouldContainKey
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import java.net.InetAddress
+
+private class InMemoryExternalIntegrationRepository : ExternalIntegrationRepository {
+    private val byId = linkedMapOf<String, ExternalIntegrationRecord>()
+
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ExternalIntegrationRecord>> =
+        byId.values.sortedBy { it.integrationType.name }.right()
+
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
+        byId[id].right()
+
+    override suspend fun findByType(type: IntegrationType): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
+        byId.values.firstOrNull { it.integrationType == type }.right()
+
+    override suspend fun upsert(record: ExternalIntegrationRecord): Either<MiruError.PersistenceError, ExternalIntegrationRecord> {
+        byId[record.id] = record
+        return record.right()
+    }
+
+    override suspend fun deleteByType(type: IntegrationType): Either<MiruError.PersistenceError, Boolean> {
+        val existing = byId.values.firstOrNull { it.integrationType == type } ?: return false.right()
+        byId.remove(existing.id)
+        return true.right()
+    }
+}
+
+class ExternalIntegrationServiceTest :
+    FunSpec({
+        val validEncryptionKey = "0123456789abcdef0123456789abcdef"
+        val lanDnsResolver =
+            DnsResolver { host ->
+                when (host) {
+                    "seerr.local" -> listOf(InetAddress.getByName("192.168.1.50"))
+                    "evil-metadata.test" -> listOf(InetAddress.getByName("169.254.169.254"))
+                    else -> listOf(InetAddress.getByName("10.0.0.10"))
+                }
+            }
+
+        test("IntegrationType.parse normalizes case and whitespace and rejects unknown values") {
+            IntegrationType.parse("seerr") shouldBe IntegrationType.SEERR
+            IntegrationType.parse("  SEERR  ") shouldBe IntegrationType.SEERR
+            IntegrationType.parse("radarr").shouldBeNull()
+            IntegrationType.parse(null).shouldBeNull()
+            ExternalIntegrationTestResult(ok = true, version = "2.1.0", message = "Connected").ok shouldBe true
+        }
+
+        test("creates, resolves, updates, rotates, clears, and deletes integrations with record-bound encryption and redaction") {
+            val repo = InMemoryExternalIntegrationRepository()
+            var nowMs = 1_700_000_000_000L
+            var seq = 0
+            val service =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = validEncryptionKey,
+                    dnsResolver = lanDnsResolver,
+                    idGenerator = { "int-${++seq}" },
+                    clock = { nowMs },
+                )
+
+            service.list().shouldBeRight().shouldBeEmpty()
+            service.get(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
+            service.resolve(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
+
+            // Create with secret
+            val createInput =
+                ExternalIntegrationUpsertInput(
+                    baseUrl = "http://seerr.local:5055/",
+                    secret = "  seerr-super-secret-api-key  ",
+                    enabled = true,
+                    configJson = """{ "syncIntervalMinutes": 60 }""",
+                )
+            createInput.toString() shouldNotContain "seerr-super-secret-api-key"
+            createInput.toString() shouldContain "***"
+
+            val created = service.upsert(IntegrationType.SEERR, createInput, requireSecret = true).shouldBeRight()
+            created.id shouldBe "int-1"
+            created.type shouldBe IntegrationType.SEERR
+            created.baseUrl shouldBe "http://seerr.local:5055"
+            created.enabled shouldBe true
+            created.hasSecret shouldBe true
+            created.configJson shouldBe """{"syncIntervalMinutes":60}"""
+            created.createdAtMs shouldBe 1_700_000_000_000L
+            created.updatedAtMs shouldBe 1_700_000_000_000L
+
+            // Persisted record stores v2 ciphertext bound to recordId and redacts in toString()
+            val stored = repo.findByType(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
+            val ciphertext = stored.encryptedSecret.shouldNotBeNull()
+            ciphertext shouldNotContain "seerr-super-secret-api-key"
+            stored.toString() shouldNotContain ciphertext
+            stored.toString() shouldContain "***"
+            CredentialCrypto
+                .decrypt(
+                    encrypted = ciphertext,
+                    encryptionKey = validEncryptionKey,
+                    purpose = CredentialPurpose.EXTERNAL_INTEGRATION_SECRET,
+                    recordId = "int-1",
+                ).shouldBeRight() shouldBe "seerr-super-secret-api-key"
+
+            // Resolve decrypts cleanly and redacts in toString()
+            val resolved = service.resolve(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
+            resolved.secret shouldBe "seerr-super-secret-api-key"
+            resolved.toString() shouldNotContain "seerr-super-secret-api-key"
+            resolved.toString() shouldContain "***"
+
+            // Update without secret preserves id, createdAtMs, and existing encrypted secret
+            nowMs += 60_000L
+            val updated =
+                service
+                    .upsert(
+                        IntegrationType.SEERR,
+                        ExternalIntegrationUpsertInput(
+                            baseUrl = "https://seerr.local:5055",
+                            secret = null,
+                            enabled = false,
+                            configJson = "",
+                        ),
+                        requireSecret = true,
+                    ).shouldBeRight()
+            updated.id shouldBe "int-1"
+            updated.baseUrl shouldBe "https://seerr.local:5055"
+            updated.enabled shouldBe false
+            updated.hasSecret shouldBe true
+            updated.configJson shouldBe "{}"
+            updated.createdAtMs shouldBe 1_700_000_000_000L
+            updated.updatedAtMs shouldBe 1_700_000_060_000L
+            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe "seerr-super-secret-api-key"
+            service.list().shouldBeRight() shouldHaveSize 1
+            service.get(IntegrationType.SEERR).shouldBeRight() shouldBe updated
+
+            // Rotate secret
+            nowMs += 60_000L
+            service
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(
+                        baseUrl = "https://seerr.local:5055",
+                        secret = "seerr-rotated-key-2",
+                    ),
+                ).shouldBeRight()
+            service.resolve(IntegrationType.SEERR).shouldBeRight()?.secret shouldBe "seerr-rotated-key-2"
+
+            // Clear secret (when requireSecret = false)
+            nowMs += 60_000L
+            val cleared =
+                service
+                    .upsert(
+                        IntegrationType.SEERR,
+                        ExternalIntegrationUpsertInput(
+                            baseUrl = "https://seerr.local:5055",
+                            clearSecret = true,
+                        ),
+                        requireSecret = false,
+                    ).shouldBeRight()
+            cleared.hasSecret shouldBe false
+            val resolvedCleared = service.resolve(IntegrationType.SEERR).shouldBeRight().shouldNotBeNull()
+            resolvedCleared.secret.shouldBeNull()
+            resolvedCleared.toString() shouldContain "secret=null"
+
+            // Delete
+            service.delete(IntegrationType.SEERR).shouldBeRight() shouldBe true
+            service.delete(IntegrationType.SEERR).shouldBeRight() shouldBe false
+            service.get(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
+        }
+
+        test("rejects SSRF targets, secret-bearing configJson, invalid secrets, and missing encryption key") {
+            val repo = InMemoryExternalIntegrationRepository()
+            val service =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = validEncryptionKey,
+                    dnsResolver = lanDnsResolver,
+                )
+
+            // Blocked cloud metadata IP & DNS resolution
+            service
+                .upsert(IntegrationType.SEERR, ExternalIntegrationUpsertInput(baseUrl = "http://169.254.169.254"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "baseUrl"
+            service
+                .upsert(IntegrationType.SEERR, ExternalIntegrationUpsertInput(baseUrl = "http://evil-metadata.test:5055"))
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "baseUrl"
+
+            // Syntax-only mode skips DNS but still validates syntax
+            val syntaxOnlyService =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = validEncryptionKey,
+                    validateSsrfDns = false,
+                )
+            syntaxOnlyService
+                .upsert(IntegrationType.SEERR, ExternalIntegrationUpsertInput(baseUrl = "http://seerr.unresolvable.invalid:5055"))
+                .shouldBeRight()
+            syntaxOnlyService.delete(IntegrationType.SEERR).shouldBeRight()
+
+            // Conflicting clearSecret + secret
+            service
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "abc", clearSecret = true),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "secret"
+
+            // Blank / control-char secret
+            service
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "   "),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "secret"
+            service
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "bad\nsecret"),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "secret"
+
+            // Missing required secret
+            service
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055"),
+                    requireSecret = true,
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "secret"
+
+            // Invalid configJson (malformed, non-object, oversized, secret keys top-level & nested)
+            for (badConfig in listOf(
+                "{not-json}",
+                "[1, 2, 3]",
+                """{"apiKey":"leaked"}""",
+                """{"nested":[{"Authorization":"Bearer xyz"}]}""",
+                """{"pad":"${"a".repeat(20_000)}"}""",
+            )) {
+                service
+                    .upsert(
+                        IntegrationType.SEERR,
+                        ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", configJson = badConfig),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                    .fieldErrors shouldContainKey "configJson"
+            }
+
+            // Missing encryption key fails cleanly when encrypting a secret
+            val noKeyService =
+                ExternalIntegrationService(
+                    repository = repo,
+                    encryptionKey = null,
+                    dnsResolver = lanDnsResolver,
+                )
+            noKeyService
+                .upsert(
+                    IntegrationType.SEERR,
+                    ExternalIntegrationUpsertInput(baseUrl = "http://seerr.local:5055", secret = "valid-secret"),
+                ).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+                .fieldErrors shouldContainKey "encryptionKey"
+        }
+    })

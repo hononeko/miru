@@ -552,6 +552,19 @@ object BackupS3ConfigTable : Table("backup_s3_config") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object ExternalIntegrationsTable : Table("external_integrations") {
+    val id = text("id")
+    val integrationType = text("integration_type").uniqueIndex()
+    val baseUrl = text("base_url")
+    val encryptedSecret = text("encrypted_secret").nullable()
+    val configJson = text("config_json").default("{}")
+    val enabled = bool("enabled").default(true)
+    val createdAtMs = long("created_at_ms")
+    val updatedAtMs = long("updated_at_ms")
+
+    override val primaryKey = PrimaryKey(id)
+}
+
 object LibraryBundlesTable : Table("library_bundles") {
     val id = text("id")
     val name = text("name")

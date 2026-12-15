@@ -82,6 +82,23 @@ class CredentialCryptoTest :
                 .decrypt(encSigning, validKey, CredentialPurpose.WEBHOOK_AUTH_HEADER, recordId = "wh-1")
                 .shouldBeLeft()
                 .shouldBeInstanceOf<MiruError.InternalError>()
+
+            // External integration secret is isolated by purpose and recordId AAD
+            val encIntegration =
+                CredentialCrypto
+                    .encrypt("seerr-api-key-secret", validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-1")
+                    .shouldBeRight()
+            CredentialCrypto
+                .decrypt(encIntegration, validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-1")
+                .shouldBeRight() shouldBe "seerr-api-key-secret"
+            CredentialCrypto
+                .decrypt(encIntegration, validKey, CredentialPurpose.EXTERNAL_INTEGRATION_SECRET, recordId = "int-2")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
+            CredentialCrypto
+                .decrypt(encIntegration, validKey, CredentialPurpose.MEDIA_SERVER_TOKEN, recordId = "int-1")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.InternalError>()
         }
 
         test("maintains backward-compatible decryption for legacy v1 persisted ciphertexts") {

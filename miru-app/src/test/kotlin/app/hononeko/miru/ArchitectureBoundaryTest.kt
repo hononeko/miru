@@ -104,6 +104,7 @@ class ArchitectureBoundaryTest :
                     "$ROOT_PKG.session",
                     "$ROOT_PKG.webhook",
                     "$ROOT_PKG.service",
+                    "$ROOT_PKG.integration",
                 )
             assertNoForbiddenImports("domain..", files, forbidden)
             assertNoForbiddenFqns("domain..", files, forbidden)
@@ -361,7 +362,8 @@ class ArchitectureBoundaryTest :
                     filesInPackageOrSubpackages("$ROOT_PKG.importer") +
                     filesInPackageOrSubpackages("$ROOT_PKG.service") +
                     filesInPackageOrSubpackages("$ROOT_PKG.auth") +
-                    filesInPackageOrSubpackages("$ROOT_PKG.webhook")
+                    filesInPackageOrSubpackages("$ROOT_PKG.webhook") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.integration")
             val forbidden = listOf("$ROOT_PKG.runtime")
             assertNoForbiddenImports("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
             assertNoForbiddenFqns("domain/subsystem packages -> runtime..", nonCompositionFiles, forbidden)
@@ -400,5 +402,94 @@ class ArchitectureBoundaryTest :
             val forbidden = listOf("$ROOT_PKG.http", "$ROOT_PKG.analytics.http")
             assertNoForbiddenImports("service.., analytics.service.., analytics.cache.. -> http/analytics.http", files, forbidden)
             assertNoForbiddenFqns("service.., analytics.service.., analytics.cache.. -> http/analytics.http", files, forbidden)
+        }
+
+        test("integration root contracts have zero Ktor, Exposed, SQL, persistence, HTTP, analytics, service, or runtime imports") {
+            val files = filesInExactPackage("$ROOT_PKG.integration")
+            val forbidden =
+                listOf(
+                    "io.ktor",
+                    "org.jetbrains.exposed",
+                    "java.sql",
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.repository",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.service",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.integration.http",
+                )
+            assertNoForbiddenImports("integration (pure contracts)", files, forbidden)
+            assertNoForbiddenFqns("integration (pure contracts)", files, forbidden)
+
+            val subpackageViolations =
+                files.flatMap { file ->
+                    file.imports
+                        .map { it.name }
+                        .filter { it.startsWith("$ROOT_PKG.integration.") && it.substringAfter("$ROOT_PKG.integration.").contains('.') }
+                        .map { "${file.nameWithExtension} -> $it" }
+                }
+            withClue(
+                "integration root contracts must not import concrete integration subpackages:\n" +
+                    subpackageViolations.joinToString("\n"),
+            ) {
+                subpackageViolations.shouldBeEmpty()
+            }
+        }
+
+        test("integration.http.. and concrete providers isolate persistence, HTTP, analytics, session, media adapters, and siblings") {
+            val sharedForbidden =
+                listOf(
+                    "$ROOT_PKG.persistence.table",
+                    "$ROOT_PKG.persistence.repository",
+                    "$ROOT_PKG.persistence.rollup",
+                    "$ROOT_PKG.http",
+                    "$ROOT_PKG.analytics",
+                    "$ROOT_PKG.session",
+                    "$ROOT_PKG.runtime",
+                    "$ROOT_PKG.adapter.plex",
+                    "$ROOT_PKG.adapter.jellyfin",
+                    "$ROOT_PKG.adapter.silo",
+                )
+            val integrationHttpFiles = filesInPackageOrSubpackages("$ROOT_PKG.integration.http")
+            assertNoForbiddenImports("integration.http..", integrationHttpFiles, sharedForbidden)
+            assertNoForbiddenFqns("integration.http..", integrationHttpFiles, sharedForbidden)
+
+            val providerPackages =
+                productionFiles
+                    .mapNotNull { it.packagee?.name }
+                    .filter { it.startsWith("$ROOT_PKG.integration.") }
+                    .map { pkg -> "$ROOT_PKG.integration.${pkg.removePrefix("$ROOT_PKG.integration.").substringBefore('.')}" }
+                    .filter { it != "$ROOT_PKG.integration.http" }
+                    .distinct()
+            providerPackages.forEach { providerPkg ->
+                val siblingPackages = providerPackages.filterNot { it == providerPkg }
+                val providerFiles = filesInPackageOrSubpackages(providerPkg)
+                assertNoForbiddenImports(providerPkg, providerFiles, sharedForbidden + siblingPackages)
+                assertNoForbiddenFqns(providerPkg, providerFiles, sharedForbidden + siblingPackages)
+            }
+        }
+
+        test("core and analytics services never import integration.http.. or concrete integration providers") {
+            val files =
+                filesInPackageOrSubpackages("$ROOT_PKG.service") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.service") +
+                    filesInPackageOrSubpackages("$ROOT_PKG.analytics.patterns")
+            val forbiddenSubpackages =
+                productionFiles
+                    .mapNotNull { it.packagee?.name }
+                    .filter { it.startsWith("$ROOT_PKG.integration.") }
+                    .distinct()
+                    .ifEmpty { listOf("$ROOT_PKG.integration.http") }
+            assertNoForbiddenImports(
+                "service.., analytics.service.., analytics.patterns.. -> concrete integration adapters",
+                files,
+                forbiddenSubpackages,
+            )
+            assertNoForbiddenFqns(
+                "service.., analytics.service.., analytics.patterns.. -> concrete integration adapters",
+                files,
+                forbiddenSubpackages,
+            )
         }
     })

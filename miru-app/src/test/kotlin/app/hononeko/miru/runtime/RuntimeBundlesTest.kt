@@ -7,9 +7,11 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.IntegrationsConfig
 import app.hononeko.miru.config.LeaderElectionConfig
 import app.hononeko.miru.config.MetricsConfig
 import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliImportConfig
@@ -281,7 +283,7 @@ class RuntimeBundlesTest :
                 )
         }
 
-        test("createServerRuntime assembles all 5 domain bundles with PersistenceRuntime closed last and OIDC/Metrics hooks wired") {
+        test("createServerRuntime assembles all 6 domain bundles with PersistenceRuntime closed last and OIDC/Metrics hooks wired") {
             val dir = Files.createTempDirectory("miru-runtime-bundles-test-")
             try {
                 val dbPath = dir.resolve("bundles.db").toString()
@@ -315,7 +317,8 @@ class RuntimeBundlesTest :
                         databaseHandle = handle,
                     )
 
-                runtime.bundles.map { it.name } shouldContainExactly listOf("core", "auth", "analytics", "import", "persistence")
+                runtime.bundles.map { it.name } shouldContainExactly
+                    listOf("core", "auth", "analytics", "import", "integration", "persistence")
                 runtime.authRuntime.oidcClient.shouldNotBeNull()
                 runtime.authRuntime.oidcAuthService.shouldNotBeNull()
                 runtime.coreRuntime.metricsRuntime.shouldNotBeNull()
@@ -323,13 +326,25 @@ class RuntimeBundlesTest :
                 runtime.analyticsRuntime.statsOverviewService shouldBe runtime.analyticsRuntime.services.statsOverview
                 runtime.analyticsRuntime.wrappedStatsService shouldBe runtime.analyticsRuntime.services.wrapped
                 runtime.importRuntime.adminImportRuntime.hasAnyRoutes.shouldBeTrue()
+                runtime.integrationRuntime.seerrEnabled shouldBe false
+                runtime.integrationRuntime.leaderLifecycles shouldBe emptyList()
+                runtime.integrationRuntime.closeables shouldBe emptyList()
 
-                // Verify bundle-wide cache invalidation exercises all 5 bundles cleanly
+                // Verify enabled integration flag propagates into IntegrationRuntime
+                val enabledIntegrationRuntime =
+                    createIntegrationRuntime(
+                        appConfig = config.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true))),
+                        persistenceRuntime = runtime.persistenceRuntime,
+                        mediaServerHttpEngine = runtime.coreRuntime.mediaServerHttpEngine,
+                    )
+                enabledIntegrationRuntime.seerrEnabled shouldBe true
+
+                // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly
                 runtime.statsCache.managedRefreshScope?.isActive shouldBe true
                 invalidateRuntimeCaches(runtime.bundles)
                 runtime.persistenceRuntime.reconcileRollups("test-check")
 
-                // Exercise cleanupOnStartupFailure with full 5-bundle stack (single-node mode)
+                // Exercise cleanupOnStartupFailure with full 6-bundle stack (single-node mode)
                 cleanupOnStartupFailure(bundles = runtime.bundles, leaderElectionCoordinator = runtime.leaderElectionCoordinator)
                 runtime.statsCache.managedRefreshScope?.isActive shouldBe false
             } finally {

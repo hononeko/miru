@@ -55,8 +55,10 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
+import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.TelemetryStateRecord
@@ -109,6 +111,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
+import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
@@ -8269,6 +8272,60 @@ private fun FunSpecRootScope.backupSettingsPersistenceTests(ctxProvider: () -> C
 
             repo.delete().shouldBeRight()
             repo.get().shouldBeRight().shouldBeNull()
+        }
+
+        test("ExternalIntegrationRepository supports CRUD, stable id updates, and UNIQUE(integration_type) across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedExternalIntegrationRepository(ctx.handle)
+
+            repo.findAll().shouldBeRight().shouldBeEmpty()
+            repo.findById("int-missing").shouldBeRight().shouldBeNull()
+            repo.findByType(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
+
+            val initial =
+                ExternalIntegrationRecord(
+                    id = "int-seerr-1",
+                    integrationType = IntegrationType.SEERR,
+                    baseUrl = "http://seerr.local:5055",
+                    encryptedSecret = "v2:enc-secret-1",
+                    configJson = """{"syncIntervalMinutes":60}""",
+                    enabled = true,
+                    createdAtMs = 1_796_050_000_000L,
+                    updatedAtMs = 1_796_050_000_000L,
+                )
+            initial.toString() shouldNotContain "v2:enc-secret-1"
+
+            repo.upsert(initial).shouldBeRight() shouldBe initial
+            repo.findById("int-seerr-1").shouldBeRight() shouldBe initial
+            repo.findByType(IntegrationType.SEERR).shouldBeRight() shouldBe initial
+            repo.findAll().shouldBeRight() shouldContainExactly listOf(initial)
+
+            // Updating with the same id preserves createdAtMs and updates mutable fields
+            val updated =
+                initial.copy(
+                    baseUrl = "https://seerr.example.internal",
+                    encryptedSecret = null,
+                    configJson = "{}",
+                    enabled = false,
+                    updatedAtMs = 1_796_100_000_000L,
+                )
+            repo.upsert(updated).shouldBeRight() shouldBe updated
+            repo.findByType(IntegrationType.SEERR).shouldBeRight() shouldBe updated
+
+            // Inserting a second distinct id with the same integrationType violates UNIQUE(integration_type)
+            val duplicateType =
+                updated.copy(
+                    id = "int-seerr-2",
+                    updatedAtMs = 1_796_150_000_000L,
+                )
+            val conflictErr = repo.upsert(duplicateType).shouldBeLeft()
+            conflictErr.isUniqueViolation shouldBe true
+
+            // Delete by type
+            repo.deleteByType(IntegrationType.SEERR).shouldBeRight() shouldBe true
+            repo.deleteByType(IntegrationType.SEERR).shouldBeRight() shouldBe false
+            repo.findByType(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
+            repo.findAll().shouldBeRight().shouldBeEmpty()
         }
     }
 }

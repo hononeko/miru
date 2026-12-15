@@ -37,14 +37,25 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await expect(sidebar).not.toContainText('__miru_noauth_admin__');
 		await expect(sidebar.getByRole('button', { name: 'Sign Out' })).toHaveCount(0);
 
-		// --- 1. /profile: edit display name, link media user, persist preferences ---
+		// --- 1. /profile & /settings: Personal Hub + edit display name, link media user, persist preferences ---
 		await page.goto(`${miru.baseUrl}/profile`);
+		const profileHeader = page.getByTestId('page-header');
+		await expect(profileHeader).toContainText('Admin');
+		await expect(profileHeader).toContainText('No-auth admin');
+		await expect(profileHeader).not.toContainText('__miru_noauth_admin__');
+		await expect(page.getByRole('heading', { name: 'Link your media server profile' })).toBeVisible();
+
+		// Navigate via Account Settings CTA to /settings#account; Security tab is omitted in AUTH_MODE=none
+		await page.getByRole('link', { name: 'Account Settings' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings#account`);
+		await expect(page.getByRole('tab', { name: 'Security' })).toHaveCount(0);
+		await expect(page.getByRole('heading', { name: 'Security & Session' })).toHaveCount(0);
+		await expect(page.getByRole('button', { name: 'Sign Out' })).toHaveCount(0);
+
 		const identitySection = page.getByRole('region', { name: 'Identity & Account' });
 		await expect(identitySection).toBeVisible();
 		await expect(identitySection).toContainText('No-auth admin');
 		await expect(identitySection).not.toContainText('__miru_noauth_admin__');
-		await expect(page.getByRole('heading', { name: 'Security & Session' })).toHaveCount(0);
-		await expect(page.getByRole('button', { name: 'Sign Out' })).toHaveCount(0);
 
 		// Update display name and verify persistence across reload
 		const nameInput = identitySection.getByLabel('Display name');
@@ -74,9 +85,22 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		await saveLinks;
 		await expect(manageDialog).toBeHidden();
 
-		// Personal highlights toggle unlocks once linked (Year in Review is accessed from sidebar/mobile header in-season)
+		// Linked media server profile chip appears immediately in Media Server Links
+		await expect(
+			page.getByRole('region', { name: 'Media Server Links' }).getByRole('list', {
+				name: 'Linked media server profiles'
+			})
+		).toContainText('Home Plex');
+
+		// Switch to Preferences tab: personal highlights toggle unlocks once linked
+		await page.getByRole('tab', { name: 'Preferences' }).click();
 		await expect(page.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeVisible();
 		await expect(page.locator('main').getByRole('link', { name: /Year in Review/ })).toHaveCount(0);
+
+		// Deep-linking to #security in AUTH_MODE=none falls back to #preferences
+		await page.goto(`${miru.baseUrl}/settings#security`);
+		await expect(page.getByRole('tab', { name: 'Preferences' })).toHaveAttribute('aria-selected', 'true');
+		await expect(page.getByRole('tab', { name: 'Security' })).toHaveCount(0);
 
 		// Persist theme preference across reload
 		const saveTheme = page.waitForResponse(
@@ -87,9 +111,10 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 		const themeClassAfterToggle = await page.locator('html').getAttribute('class');
 
 		await page.reload();
-		await expect(page.getByRole('region', { name: 'Identity & Account' })).toContainText('Home Owner');
 		await expect(page.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeVisible();
 		expect(await page.locator('html').getAttribute('class')).toBe(themeClassAfterToggle);
+		await page.getByRole('tab', { name: 'Account' }).click();
+		await expect(page.getByRole('region', { name: 'Identity & Account' })).toContainText('Home Owner');
 
 		// --- 2. /admin#api-keys: create and revoke an API key in AUTH_MODE=none ---
 		await page.goto(`${miru.baseUrl}/admin#api-keys`);

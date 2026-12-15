@@ -48,6 +48,14 @@ data class LoginRequest(
 }
 
 @Serializable
+data class LinkedMediaUserDto(
+    val id: String,
+    val serverId: String,
+    val username: String,
+    val displayName: String? = null,
+)
+
+@Serializable
 data class PrincipalResponse(
     val accountId: String,
     val username: String,
@@ -56,6 +64,7 @@ data class PrincipalResponse(
     val email: String? = null,
     val role: MiruRole,
     val linkedMediaUserIds: List<String>,
+    val linkedMediaUsers: List<LinkedMediaUserDto> = emptyList(),
     val authSource: AuthSource,
     val authProvider: String = "LOCAL",
     val avatarUrl: String? = null,
@@ -243,6 +252,7 @@ data class UpdateUserPreferencesRequest(
 fun MiruPrincipal.toResponse(
     avatarUrl: String? = null,
     resolvedDisplayName: String? = displayName.normalizedDisplayName(),
+    linkedMediaUsers: List<LinkedMediaUserDto> = emptyList(),
 ): PrincipalResponse =
     PrincipalResponse(
         accountId = accountId,
@@ -251,6 +261,7 @@ fun MiruPrincipal.toResponse(
         email = email,
         role = role,
         linkedMediaUserIds = linkedMediaUserIds.sorted(),
+        linkedMediaUsers = linkedMediaUsers,
         authSource = authSource,
         authProvider = authProvider,
         avatarUrl = avatarUrl,

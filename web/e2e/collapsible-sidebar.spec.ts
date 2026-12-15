@@ -72,12 +72,17 @@ test.describe('Collapsible sidebar across desktop and tablet viewports', () => {
 			await page.keyboard.press('Escape');
 			await expect(popover).not.toBeVisible();
 
-			// Collapsed 68px rail also exposes 1-click Quick Preferences
-			await sidebar.getByRole('button', { name: 'Quick preferences' }).click();
-			const collapsedQuickPrefs = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-			await expect(collapsedQuickPrefs.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
-			await page.keyboard.press('Escape');
-			await expect(collapsedQuickPrefs).not.toBeVisible();
+			// Collapsed 68px rail also exposes 1-click Settings link
+			const collapsedSettingsLink = sidebar.getByRole('link', { name: 'Settings' });
+			await expect(collapsedSettingsLink).toHaveAttribute('href', '/settings');
+			await collapsedSettingsLink.click();
+			await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
+			await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+			await expect(collapsedSettingsLink).toHaveAttribute('aria-current', 'page');
+
+			// Navigate back to Live Activity before reload check
+			await page.getByRole('navigation', { name: 'Primary navigation' }).getByRole('link', { name: 'Live' }).click();
+			await expect(page).toHaveURL(`${miru.baseUrl}/`);
 
 			// Verify zero WCAG 2.2 AA violations in collapsed desktop state
 			const collapsedA11y = await new AxeBuilder({ page }).withTags(WCAG_TAGS).analyze();
@@ -97,14 +102,15 @@ test.describe('Collapsible sidebar across desktop and tablet viewports', () => {
 			expect((await sidebar.boundingBox())?.width).toBeCloseTo(240, 0);
 			expect(await page.evaluate(() => window.localStorage.getItem('miru-sidebar-collapsed'))).toBe('false');
 
-			// Sidebar profile card links to /profile and Quick Preferences opens the slim modal
-			await sidebar.getByRole('button', { name: 'Quick preferences' }).click();
-			const quickPrefs = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-			await expect(quickPrefs.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
-			await quickPrefs.getByRole('link', { name: /Open full Profile & account settings/ }).click();
-			await expect(quickPrefs).not.toBeVisible();
+			// Expanded sidebar links Settings to /settings and its BackLink returns to /profile
+			const expandedSettingsLink = sidebar.getByRole('link', { name: 'Settings' });
+			await expect(expandedSettingsLink).toHaveAttribute('href', '/settings');
+			await expandedSettingsLink.click();
+			await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
+			await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+			await page.getByTestId('page-header').getByRole('link', { name: 'Profile' }).click();
 			await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
-			await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+			await expect(page.getByTestId('page-header')).toContainText(`@${E2E_ADMIN_USERNAME}`);
 		} finally {
 			await context.close();
 		}

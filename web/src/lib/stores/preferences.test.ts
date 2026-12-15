@@ -176,12 +176,9 @@ describe('PreferencesStore', () => {
 		expect(store.saving).toBe(false);
 	});
 
-	it('manages modal open/close state and captures save errors', async () => {
+	it('captures save errors and resets loadedAccountId on clearLoadedAccount', async () => {
 		const themeSpy = { set: vi.fn() };
 		const store = new PreferencesStore(themeSpy);
-
-		store.openModal();
-		expect(store.modalOpen).toBe(true);
 
 		vi.spyOn(api, 'PUT').mockResolvedValueOnce({
 			error: { title: 'Validation Error', detail: 'Invalid theme', status: 400 },
@@ -202,14 +199,141 @@ describe('PreferencesStore', () => {
 		expect(store.error).toBe('Invalid theme');
 		expect(store.saving).toBe(false);
 
-		store.closeModal();
-		expect(store.modalOpen).toBe(false);
-		expect(store.error).toBeNull();
-
-		store.openModal();
 		store.clearLoadedAccount();
-		expect(store.modalOpen).toBe(false);
+		expect(store.error).toBeNull();
 		expect(store.loadedAccountId).toBeNull();
+	});
+
+	it('optimistically updates Appearance & Motion via updateImmediate, persists via PUT, and rolls back on failure', async () => {
+		const themeSpy = { resolved: 'dark' as const, set: vi.fn() };
+		const store = new PreferencesStore(themeSpy);
+
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
+			data: {
+				...DEFAULT_USER_PREFERENCES,
+				motionPreference: 'reduced',
+				smoothLiveProgress: false,
+				updatedAtMs: 12_000
+			},
+			response: jsonResponse(200)
+		} as never);
+
+		const saved = await store.updateImmediate({ motionPreference: 'reduced', smoothLiveProgress: false });
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({
+				motionPreference: 'reduced',
+				smoothLiveProgress: false
+			})
+		});
+		expect(saved.motionPreference).toBe('reduced');
+		expect(store.prefs.smoothLiveProgress).toBe(false);
+		expect(document.documentElement.dataset.motion).toBe('reduced');
+
+		// On PUT failure, updateImmediate rolls back prefs, theme, motion, and rethrows
+		vi.spyOn(api, 'PUT').mockResolvedValueOnce({
+			error: { title: 'Server Error', detail: 'Storage unavailable', status: 503 },
+			response: jsonResponse(503)
+		} as never);
+
+		const pending = store.updateImmediate({ theme: 'light', motionPreference: 'full' });
+		// Optimistically applied before server responds
+		expect(store.prefs.theme).toBe('light');
+		expect(store.prefs.motionPreference).toBe('full');
+		expect(document.documentElement.dataset.motion).toBe('full');
+		expect(themeSpy.set).toHaveBeenLastCalledWith('light');
+
+		await expect(pending).rejects.toBeInstanceOf(MiruApiError);
+		expect(store.error).toBe('Storage unavailable');
+		expect(store.prefs.theme).toBe('system');
+		expect(store.prefs.motionPreference).toBe('reduced');
+		expect(document.documentElement.dataset.motion).toBe('reduced');
+		expect(themeSpy.set).toHaveBeenLastCalledWith('system');
+	});
+
+	it('preserves optimistic motionPreference and smoothLiveProgress across an in-flight loadForAccount', async () => {
+		let finishGet!: (value: unknown) => void;
+		vi.spyOn(api, 'GET').mockReturnValueOnce(new Promise((resolve) => (finishGet = resolve)) as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValueOnce({
+			data: {
+				...DEFAULT_USER_PREFERENCES,
+				dateFormat: 'dmy',
+				motionPreference: 'reduced',
+				smoothLiveProgress: false,
+				updatedAtMs: 25_000
+			},
+			response: jsonResponse(200)
+		} as never);
+
+		const store = new PreferencesStore({ resolved: 'dark', set: vi.fn() });
+		const loadTask = store.loadForAccount('acc-1');
+		const updateTask = store.updateImmediate({ motionPreference: 'reduced', smoothLiveProgress: false });
+
+		expect(store.prefs.motionPreference).toBe('reduced');
+		expect(store.prefs.smoothLiveProgress).toBe(false);
+
+		finishGet({
+			data: {
+				...DEFAULT_USER_PREFERENCES,
+				dateFormat: 'dmy',
+				motionPreference: 'system',
+				smoothLiveProgress: true
+			},
+			response: jsonResponse(200)
+		});
+
+		await Promise.all([loadTask, updateTask]);
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({
+				dateFormat: 'dmy',
+				motionPreference: 'reduced',
+				smoothLiveProgress: false
+			})
+		});
+		expect(store.prefs.motionPreference).toBe('reduced');
+		expect(store.prefs.smoothLiveProgress).toBe(false);
+	});
+
+	it('serializes concurrent updateImmediate and save PUTs in order', async () => {
+		let finishFirstPut!: (value: unknown) => void;
+		let secondPutCalled = false;
+		const putSpy = vi
+			.spyOn(api, 'PUT')
+			.mockImplementationOnce(() => new Promise((resolve) => (finishFirstPut = resolve)) as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) => {
+				secondPutCalled = true;
+				return {
+					data: { ...DEFAULT_USER_PREFERENCES, ...init.body, updatedAtMs: 30_000 },
+					response: jsonResponse(200)
+				};
+			}) as never);
+
+		const store = new PreferencesStore({ resolved: 'dark', set: vi.fn() });
+		const first = store.updateImmediate({ theme: 'light' });
+		// Let the first PUT enter flight before queueing save()
+		await Promise.resolve();
+		expect(putSpy).toHaveBeenCalledTimes(1);
+
+		const second = store.save({
+			...store.prefs,
+			timeFormat: '12h'
+		});
+
+		// Second PUT must wait for the first in-flight PUT to settle
+		await Promise.resolve();
+		await Promise.resolve();
+		expect(putSpy).toHaveBeenCalledTimes(1);
+		expect(secondPutCalled).toBe(false);
+
+		finishFirstPut({
+			data: { ...DEFAULT_USER_PREFERENCES, theme: 'light', updatedAtMs: 29_000 },
+			response: jsonResponse(200)
+		});
+		await Promise.all([first, second]);
+
+		expect(putSpy).toHaveBeenCalledTimes(2);
+		expect(secondPutCalled).toBe(true);
+		expect(store.prefs.theme).toBe('light');
+		expect(store.prefs.timeFormat).toBe('12h');
 	});
 
 	it('persists toggleTheme through the preferences API and survives reload without reverting to system', async () => {

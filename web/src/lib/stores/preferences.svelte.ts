@@ -126,7 +126,6 @@ function clearCachedPreferences(): void {
 
 export class PreferencesStore {
 	prefs = $state<UserPreferencesResponse>(DEFAULT_USER_PREFERENCES);
-	modalOpen = $state(false);
 	loading = $state(false);
 	saving = $state(false);
 	error = $state<string | null>(null);
@@ -134,7 +133,8 @@ export class PreferencesStore {
 
 	private loadPromise: Promise<UserPreferencesResponse> | null = null;
 	private loadingAccountId: string | null = null;
-	private themeChangeSeq = 0;
+	private writeQueue: Promise<unknown> = Promise.resolve();
+	private changeSeq = 0;
 
 	constructor(private readonly theme: ThemeSyncTarget = themeStore) {
 		const cached = readCachedPreferences();
@@ -145,25 +145,15 @@ export class PreferencesStore {
 		}
 	}
 
-	openModal(): void {
-		this.error = null;
-		this.modalOpen = true;
-	}
-
-	closeModal(): void {
-		this.modalOpen = false;
-		this.error = null;
-	}
-
 	clearLoadedAccount(): void {
-		this.themeChangeSeq++;
+		this.changeSeq++;
 		this.prefs = { ...DEFAULT_USER_PREFERENCES };
 		this.loadedAccountId = null;
 		this.loadingAccountId = null;
 		this.loadPromise = null;
+		this.writeQueue = Promise.resolve();
 		this.loading = false;
 		this.saving = false;
-		this.modalOpen = false;
 		this.error = null;
 		clearCachedPreferences();
 		this.theme.set(DEFAULT_USER_PREFERENCES.theme);
@@ -180,7 +170,7 @@ export class PreferencesStore {
 		) {
 			this.clearLoadedAccount();
 		}
-		const startSeq = this.themeChangeSeq;
+		const startSeq = this.changeSeq;
 		this.loadingAccountId = accountId;
 		let run: Promise<UserPreferencesResponse> | null = null;
 		run = (async (): Promise<UserPreferencesResponse> => {
@@ -192,17 +182,22 @@ export class PreferencesStore {
 					return this.prefs;
 				}
 				const normalized = normalizePreferences(res);
-				// Preserve a theme toggle made while the initial preferences load was still in flight.
+				// Preserve immediate appearance/motion updates made while the initial load was still in flight.
 				const merged =
-					this.themeChangeSeq !== startSeq
-						? { ...normalized, theme: this.prefs.theme }
+					this.changeSeq !== startSeq
+						? {
+								...normalized,
+								theme: this.prefs.theme,
+								motionPreference: this.prefs.motionPreference,
+								smoothLiveProgress: this.prefs.smoothLiveProgress
+							}
 						: normalized;
 				this.prefs = merged;
 				this.loadedAccountId = accountId;
 				writeCachedPreferences(merged);
-				applyMotionPreference(merged.motionPreference);
-				if (this.themeChangeSeq === startSeq) {
+				if (this.changeSeq === startSeq) {
 					this.theme.set(merged.theme);
+					applyMotionPreference(merged.motionPreference);
 				}
 				return merged;
 			} catch (e) {
@@ -222,54 +217,104 @@ export class PreferencesStore {
 		return run;
 	}
 
-	async setTheme(nextTheme: ThemePreference): Promise<UserPreferencesResponse> {
-		const seq = ++this.themeChangeSeq;
+	private enqueueWrite<T>(task: () => Promise<T>): Promise<T> {
+		const next = this.writeQueue.then(task, task);
+		this.writeQueue = next.catch(() => undefined);
+		return next;
+	}
+
+	/**
+	 * Optimistically applies an Appearance & Motion preference patch and persists it immediately.
+	 * Mutations are serialized in order; on error, only the patched keys roll back before rethrowing.
+	 */
+	updateImmediate(
+		patch: Partial<Pick<UserPreferencesResponse, 'theme' | 'motionPreference' | 'smoothLiveProgress'>>
+	): Promise<UserPreferencesResponse> {
+		const seq = ++this.changeSeq;
+		const rollbackPatch: Partial<
+			Pick<UserPreferencesResponse, 'theme' | 'motionPreference' | 'smoothLiveProgress'>
+		> = {};
+		if (patch.theme !== undefined) rollbackPatch.theme = this.prefs.theme;
+		if (patch.motionPreference !== undefined) {
+			rollbackPatch.motionPreference = this.prefs.motionPreference;
+		}
+		if (patch.smoothLiveProgress !== undefined) {
+			rollbackPatch.smoothLiveProgress = this.prefs.smoothLiveProgress;
+		}
+
 		const optimistic: UserPreferencesResponse = {
 			...this.prefs,
-			theme: nextTheme
+			...patch
 		};
 		this.prefs = optimistic;
 		writeCachedPreferences(optimistic);
-		this.theme.set(nextTheme);
-
-		if (this.loadPromise) {
-			await this.loadPromise.catch(() => undefined);
+		if (patch.theme !== undefined) {
+			this.theme.set(optimistic.theme);
 		}
-		if (seq !== this.themeChangeSeq) {
-			return this.prefs;
+		if (patch.motionPreference !== undefined) {
+			applyMotionPreference(optimistic.motionPreference);
 		}
 
-		this.error = null;
+		return this.enqueueWrite(async () => {
+			if (this.loadPromise) {
+				await this.loadPromise.catch(() => undefined);
+			}
+			if (seq !== this.changeSeq) {
+				return this.prefs;
+			}
+
+			this.error = null;
+			try {
+				const body: UpdateUserPreferencesRequest = {
+					theme: this.prefs.theme,
+					timeFormat: this.prefs.timeFormat,
+					dateFormat: this.prefs.dateFormat,
+					defaultStatsRange: this.prefs.defaultStatsRange,
+					relativeTimestamps: this.prefs.relativeTimestamps,
+					analyticsMetric: this.prefs.analyticsMetric,
+					motionPreference: this.prefs.motionPreference,
+					smoothLiveProgress: this.prefs.smoothLiveProgress,
+					showDashboardHighlights: this.prefs.showDashboardHighlights,
+					...(this.prefs.timeZone !== null ? { timeZone: this.prefs.timeZone } : {})
+				};
+				const res = unwrap(
+					await api.PUT('/api/v1/auth/me/preferences', {
+						body
+					})
+				);
+				const normalized = normalizePreferences(res);
+				if (seq === this.changeSeq) {
+					this.prefs = normalized;
+					writeCachedPreferences(normalized);
+					this.theme.set(normalized.theme);
+					applyMotionPreference(normalized.motionPreference);
+				}
+				return normalized;
+			} catch (e) {
+				if (seq === this.changeSeq) {
+					const rolledBack: UserPreferencesResponse = {
+						...this.prefs,
+						...rollbackPatch
+					};
+					this.prefs = rolledBack;
+					writeCachedPreferences(rolledBack);
+					if (rollbackPatch.theme !== undefined) {
+						this.theme.set(rolledBack.theme);
+					}
+					if (rollbackPatch.motionPreference !== undefined) {
+						applyMotionPreference(rolledBack.motionPreference);
+					}
+					this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+				}
+				throw e;
+			}
+		});
+	}
+
+	async setTheme(nextTheme: ThemePreference): Promise<UserPreferencesResponse> {
 		try {
-			const body: UpdateUserPreferencesRequest = {
-				theme: nextTheme,
-				timeFormat: this.prefs.timeFormat,
-				dateFormat: this.prefs.dateFormat,
-				defaultStatsRange: this.prefs.defaultStatsRange,
-				relativeTimestamps: this.prefs.relativeTimestamps,
-				analyticsMetric: this.prefs.analyticsMetric,
-				motionPreference: this.prefs.motionPreference,
-				smoothLiveProgress: this.prefs.smoothLiveProgress,
-				showDashboardHighlights: this.prefs.showDashboardHighlights,
-				...(this.prefs.timeZone !== null ? { timeZone: this.prefs.timeZone } : {})
-			};
-			const res = unwrap(
-				await api.PUT('/api/v1/auth/me/preferences', {
-					body
-				})
-			);
-			const normalized = normalizePreferences(res);
-			if (seq === this.themeChangeSeq) {
-				this.prefs = normalized;
-				writeCachedPreferences(normalized);
-				this.theme.set(normalized.theme);
-				applyMotionPreference(normalized.motionPreference);
-			}
-			return normalized;
-		} catch (e) {
-			if (seq === this.themeChangeSeq) {
-				this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
-			}
+			return await this.updateImmediate({ theme: nextTheme });
+		} catch {
 			return this.prefs;
 		}
 	}
@@ -282,50 +327,55 @@ export class PreferencesStore {
 		return this.setTheme(currentIsDark ? 'light' : 'dark');
 	}
 
-	async save(input: UpdateUserPreferencesRequest): Promise<UserPreferencesResponse> {
-		const seq = ++this.themeChangeSeq;
-		this.saving = true;
-		this.error = null;
-		try {
-			const body: UpdateUserPreferencesRequest = {
-				theme: input.theme,
-				timeFormat: input.timeFormat,
-				dateFormat: input.dateFormat,
-				defaultStatsRange: input.defaultStatsRange,
-				relativeTimestamps: input.relativeTimestamps,
-				analyticsMetric: input.analyticsMetric,
-				motionPreference: input.motionPreference,
-				smoothLiveProgress: input.smoothLiveProgress,
-				...(input.showDashboardHighlights !== undefined
-					? { showDashboardHighlights: input.showDashboardHighlights }
-					: {}),
-				...(input.timeZone !== undefined && input.timeZone !== null
-					? { timeZone: input.timeZone }
-					: {})
-			};
-			const res = unwrap(
-				await api.PUT('/api/v1/auth/me/preferences', {
-					body
-				})
-			);
-			const normalized = normalizePreferences(res);
-			if (seq === this.themeChangeSeq) {
-				this.prefs = normalized;
-				writeCachedPreferences(normalized);
-				this.theme.set(normalized.theme);
-				applyMotionPreference(normalized.motionPreference);
+	save(input: UpdateUserPreferencesRequest): Promise<UserPreferencesResponse> {
+		const seq = ++this.changeSeq;
+		return this.enqueueWrite(async () => {
+			if (this.loadPromise) {
+				await this.loadPromise.catch(() => undefined);
 			}
-			return normalized;
-		} catch (e) {
-			if (seq === this.themeChangeSeq) {
-				this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+			this.saving = true;
+			this.error = null;
+			try {
+				const body: UpdateUserPreferencesRequest = {
+					theme: input.theme,
+					timeFormat: input.timeFormat,
+					dateFormat: input.dateFormat,
+					defaultStatsRange: input.defaultStatsRange,
+					relativeTimestamps: input.relativeTimestamps,
+					analyticsMetric: input.analyticsMetric,
+					motionPreference: input.motionPreference,
+					smoothLiveProgress: input.smoothLiveProgress,
+					...(input.showDashboardHighlights !== undefined
+						? { showDashboardHighlights: input.showDashboardHighlights }
+						: {}),
+					...(input.timeZone !== undefined && input.timeZone !== null
+						? { timeZone: input.timeZone }
+						: {})
+				};
+				const res = unwrap(
+					await api.PUT('/api/v1/auth/me/preferences', {
+						body
+					})
+				);
+				const normalized = normalizePreferences(res);
+				if (seq === this.changeSeq) {
+					this.prefs = normalized;
+					writeCachedPreferences(normalized);
+					this.theme.set(normalized.theme);
+					applyMotionPreference(normalized.motionPreference);
+				}
+				return normalized;
+			} catch (e) {
+				if (seq === this.changeSeq) {
+					this.error = e instanceof MiruApiError ? e.detail : 'Failed to save user preferences';
+				}
+				throw e;
+			} finally {
+				if (seq === this.changeSeq) {
+					this.saving = false;
+				}
 			}
-			throw e;
-		} finally {
-			if (seq === this.themeChangeSeq) {
-				this.saving = false;
-			}
-		}
+		});
 	}
 }
 

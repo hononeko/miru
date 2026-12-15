@@ -1,0 +1,685 @@
+<script lang="ts" module>
+	let cachedManageAccountSheet:
+		| typeof import('$components/miru/ManageAccountSheet.svelte').default
+		| null = null;
+</script>
+
+<script lang="ts">
+	import { tick, untrack } from 'svelte';
+	import Camera from '@lucide/svelte/icons/camera';
+	import Link2 from '@lucide/svelte/icons/link-2';
+	import Trash2 from '@lucide/svelte/icons/trash-2';
+	import Upload from '@lucide/svelte/icons/upload';
+	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
+	import type { AccountResponse, PrincipalResponse, UserSummaryDto } from '$api/types';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
+	import Tag from '$components/ui/Tag.svelte';
+	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
+	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
+	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
+	import { smoothResize } from '$lib/actions/smoothResize';
+	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
+	import { cn } from '$lib/utils';
+	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
+
+	type Props = {
+		hasDirtyChanges?: boolean;
+	};
+
+	let { hasDirtyChanges = $bindable(false) }: Props = $props();
+
+	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
+	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
+		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
+	}
+
+	function principalSyncKey(p: PrincipalResponse | null): string {
+		return `${p?.accountId ?? ''}:${p?.hasCustomDisplayName ? (p.displayName ?? '') : ''}`;
+	}
+
+	let profileDisplayName = $state(ownDisplayName(authStore.principal));
+	let displayNameDirty = $state(false);
+	let savingDisplayName = $state(false);
+	let displayNameError = $state<string | null>(null);
+	let displayNameSuccess = $state<string | null>(null);
+
+	let avatarPanelOpen = $state(false);
+	let avatarDragOver = $state(false);
+	let avatarBusy = $state(false);
+	let avatarError = $state<string | null>(null);
+	let avatarSuccess = $state<string | null>(null);
+	let avatarTriggerEl: HTMLButtonElement | undefined = $state();
+
+	// Admin self-service media links sheet state
+	let mediaLinksSheetOpen = $state(false);
+	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
+	let mediaLinksLoading = $state(false);
+	let mediaLinksError = $state<string | null>(null);
+	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
+	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
+	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
+	let mediaLinksEmailLinkingEnabled = $state(false);
+
+	$effect(() => {
+		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
+			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
+				cachedManageAccountSheet = mod.default;
+				ManageAccountSheetComponent = mod.default;
+			});
+		}
+	});
+
+	const principalDisplayLabel = $derived(
+		authStore.principal ? accountLabel(authStore.principal) : 'Guest'
+	);
+	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
+	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
+	const hasDisplayNameChange = $derived(profileDisplayName.trim() !== savedOwnDisplayName.trim());
+	const linkedCount = $derived(authStore.principal?.linkedMediaUserIds?.length ?? 0);
+	const linkedMediaUsers = $derived(authStore.principal?.linkedMediaUsers ?? []);
+
+	$effect(() => {
+		hasDirtyChanges = authStore.authenticated && hasDisplayNameChange;
+	});
+
+	let lastPrincipalKey = untrack(() => principalSyncKey(authStore.principal));
+	$effect(() => {
+		const p = authStore.principal;
+		const key = principalSyncKey(p);
+		if (key !== lastPrincipalKey) {
+			lastPrincipalKey = key;
+			if (!displayNameDirty) {
+				profileDisplayName = ownDisplayName(p);
+			}
+		}
+	});
+
+	async function closeAvatarPanel(restoreFocus = true) {
+		avatarPanelOpen = false;
+		avatarDragOver = false;
+		if (restoreFocus) {
+			await tick();
+			avatarTriggerEl?.focus();
+		}
+	}
+
+	function handleAvatarDropzoneKeydown(e: KeyboardEvent) {
+		if (e.key === 'Escape' && avatarPanelOpen && !avatarBusy) {
+			e.preventDefault();
+			void closeAvatarPanel(true);
+		}
+	}
+
+	async function uploadAvatarFile(file: File) {
+		avatarError = null;
+		avatarSuccess = null;
+		const sourceValidationMsg = validateAvatarSourceFile(file);
+		if (sourceValidationMsg) {
+			avatarError = sourceValidationMsg;
+			return;
+		}
+		avatarBusy = true;
+		try {
+			const preparedFile = await optimizeAvatarFile(file);
+			const validationMsg = validateAvatarFile(preparedFile);
+			if (validationMsg) {
+				avatarError = validationMsg;
+				return;
+			}
+			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', preparedFile);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
+			authStore.setPrincipal(updated);
+			avatarSuccess = 'Avatar updated.';
+			await closeAvatarPanel(true);
+		} catch (err) {
+			avatarError =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to upload avatar';
+		} finally {
+			avatarBusy = false;
+		}
+	}
+
+	function handleAvatarFileSelected(e: Event) {
+		const input = e.currentTarget as HTMLInputElement;
+		const file = input.files?.[0];
+		if (!file) return;
+		input.value = '';
+		void uploadAvatarFile(file);
+	}
+
+	function handleAvatarDragOver(e: DragEvent) {
+		if (avatarBusy) return;
+		e.preventDefault();
+		avatarDragOver = true;
+	}
+
+	function handleAvatarDragLeave(e: DragEvent) {
+		if (
+			e.currentTarget instanceof HTMLElement &&
+			e.relatedTarget instanceof Node &&
+			e.currentTarget.contains(e.relatedTarget)
+		) {
+			return;
+		}
+		avatarDragOver = false;
+	}
+
+	function handleAvatarDrop(e: DragEvent) {
+		e.preventDefault();
+		avatarDragOver = false;
+		if (avatarBusy) return;
+		const file = e.dataTransfer?.files?.[0];
+		if (!file) return;
+		void uploadAvatarFile(file);
+	}
+
+	async function handleRemoveAvatar(): Promise<string | null> {
+		if (avatarBusy || !authStore.principal?.hasCustomAvatar) return null;
+		avatarError = null;
+		avatarSuccess = null;
+		avatarBusy = true;
+		try {
+			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
+			authStore.setPrincipal(updated);
+			avatarSuccess = 'Custom avatar removed.';
+			await closeAvatarPanel(true);
+			return null;
+		} catch (err) {
+			const msg =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to remove avatar';
+			avatarError = msg;
+			return msg;
+		} finally {
+			avatarBusy = false;
+		}
+	}
+
+	function resetDisplayNameDraft() {
+		profileDisplayName = savedOwnDisplayName;
+		displayNameDirty = false;
+		displayNameError = null;
+		displayNameSuccess = null;
+	}
+
+	async function handleSaveDisplayName(e: SubmitEvent) {
+		e.preventDefault();
+		if (!authStore.authenticated || savingDisplayName) return;
+		const trimmed = profileDisplayName.trim();
+		const hadCustom = Boolean(authStore.principal?.hasCustomDisplayName);
+		const currentSaved = savedOwnDisplayName.trim();
+
+		if (trimmed === currentSaved) return;
+
+		displayNameError = null;
+		displayNameSuccess = null;
+		savingDisplayName = true;
+		try {
+			if (!trimmed && hadCustom) {
+				const updated = unwrap(
+					await api.PATCH('/api/v1/auth/me/profile', {
+						body: { clearDisplayName: true }
+					})
+				);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
+				authStore.setPrincipal(updated);
+				profileDisplayName = ownDisplayName(updated);
+				displayNameDirty = false;
+				displayNameSuccess = 'Custom display name cleared.';
+			} else if (trimmed) {
+				const updated = unwrap(
+					await api.PATCH('/api/v1/auth/me/profile', {
+						body: { displayName: trimmed }
+					})
+				);
+				void invalidateMiruQueries('users:', 'user:', 'history:users:');
+				authStore.setPrincipal(updated);
+				profileDisplayName = ownDisplayName(updated);
+				displayNameDirty = false;
+				displayNameSuccess = 'Display name updated.';
+			}
+		} catch (err) {
+			displayNameError =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to update display name';
+		} finally {
+			savingDisplayName = false;
+		}
+	}
+
+	async function handleClearDisplayName() {
+		if (savingDisplayName) return;
+		displayNameError = null;
+		displayNameSuccess = null;
+
+		if (!authStore.principal?.hasCustomDisplayName) {
+			profileDisplayName = '';
+			displayNameDirty = false;
+			return;
+		}
+
+		savingDisplayName = true;
+		try {
+			const updated = unwrap(
+				await api.PATCH('/api/v1/auth/me/profile', {
+					body: { clearDisplayName: true }
+				})
+			);
+			void invalidateMiruQueries('users:', 'user:', 'history:users:');
+			authStore.setPrincipal(updated);
+			profileDisplayName = ownDisplayName(updated);
+			displayNameDirty = false;
+			displayNameSuccess = 'Custom display name cleared.';
+		} catch (err) {
+			displayNameError =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to clear display name';
+		} finally {
+			savingDisplayName = false;
+		}
+	}
+
+	async function openManageMediaLinks() {
+		const principal = authStore.principal;
+		if (!principal || !authStore.isAdmin || mediaLinksLoading) return;
+		mediaLinksLoading = true;
+		mediaLinksError = null;
+		try {
+			const [accRes, usersRes] = await Promise.all([
+				api.GET('/api/v1/admin/accounts'),
+				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } })
+			]);
+			const accData = unwrap(accRes);
+			const usersData = unwrap(usersRes);
+			const selfAccount = accData.accounts.find((a) => a.id === principal.accountId) ?? null;
+			if (!selfAccount) {
+				mediaLinksError = 'Unable to load your admin account details.';
+				return;
+			}
+			mediaLinksAccounts = accData.accounts;
+			mediaLinksEmailLinkingEnabled = accData.emailLinkingEnabled ?? false;
+			mediaLinksUsers = usersData.users;
+			mediaLinksAccount = selfAccount;
+			mediaLinksSheetOpen = true;
+		} catch (err) {
+			mediaLinksError = err instanceof MiruApiError ? err.detail : 'Failed to load media server users';
+		} finally {
+			mediaLinksLoading = false;
+		}
+	}
+
+	async function handleMediaLinksUpdated(updated: AccountResponse) {
+		mediaLinksAccount = updated;
+		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
+		await authStore.refreshPrincipal();
+		await invalidateMiruQueries(
+			'users:',
+			'user:',
+			'history:users:',
+			'wrapped:',
+			'highlights:',
+			'stats:request-funnel-me:'
+		);
+	}
+</script>
+
+{#if authStore.principal}
+	<div class="flex flex-col gap-5">
+		<section
+			aria-labelledby="settings-identity-heading"
+			class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex flex-col gap-1">
+				<h2 id="settings-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
+					Identity &amp; Account
+				</h2>
+				<p class="text-xs text-fg-secondary text-pretty">
+					Update your profile photo and how your name appears across Miru.
+				</p>
+			</div>
+
+			<!-- Calm resting identity row + expandable avatar dropzone grouped so no phantom flex gap appears when closed -->
+			<div class="flex flex-col">
+				<div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
+					<div class="flex min-w-0 flex-1 items-center gap-3.5">
+						<button
+							bind:this={avatarTriggerEl}
+							type="button"
+							aria-label="Change profile picture"
+							aria-expanded={avatarPanelOpen}
+							aria-controls="settings-avatar-dropzone"
+							onclick={() => {
+								avatarPanelOpen = !avatarPanelOpen;
+								avatarError = null;
+							}}
+							class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							<ProxiedImage
+								src={authStore.principal.avatarUrl}
+								alt={principalDisplayLabel}
+								fallbackLabel={principalDisplayLabel}
+								variant="avatar"
+								width={56}
+								height={56}
+								eager
+								class="h-14 w-14 text-base"
+							/>
+							<span
+								aria-hidden="true"
+								class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
+							>
+								<Camera class="h-3 w-3" />
+							</span>
+						</button>
+
+						<div class="flex min-w-0 flex-1 flex-col gap-1">
+							<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+								{principalDisplayLabel}
+							</p>
+							<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+								{#if authStore.principal.role === 'ADMIN'}
+									<Tag tone="primary">Admin</Tag>
+								{/if}
+								<span class="min-w-0 break-words">
+									{#if isNoAuthPrincipal}
+										No-auth admin
+									{:else}
+										{[
+											`@${authStore.principal.username}`,
+											authStore.authMode === 'none'
+												? 'Auth\u00A0disabled'
+												: authStore.principal.authProvider === 'OIDC'
+													? 'SSO'
+													: 'Local',
+											authStore.principal.email
+										]
+											.filter(Boolean)
+											.join(' · ')}
+									{/if}
+								</span>
+							</div>
+						</div>
+					</div>
+
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						aria-expanded={avatarPanelOpen}
+						aria-controls="settings-avatar-dropzone"
+						onclick={() => {
+							if (avatarPanelOpen) {
+								void closeAvatarPanel(false);
+							} else {
+								avatarPanelOpen = true;
+								avatarError = null;
+							}
+						}}
+					>
+						<Camera class="h-3.5 w-3.5" aria-hidden="true" />
+						{avatarPanelOpen ? 'Close' : 'Change photo'}
+					</Button>
+				</div>
+
+				<!-- Expandable Avatar Dropzone -->
+				<div use:smoothResize={{ duration: 200 }}>
+					{#if avatarPanelOpen}
+						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+						<div
+							id="settings-avatar-dropzone"
+							role="group"
+							aria-label="Profile Avatar"
+							ondragover={handleAvatarDragOver}
+							ondragleave={handleAvatarDragLeave}
+							ondrop={handleAvatarDrop}
+							onkeydown={handleAvatarDropzoneKeydown}
+							class={cn(
+								'mt-4 flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
+								avatarDragOver
+									? 'border-cyan bg-cyan-soft/40'
+									: 'border-border-strong bg-canvas'
+							)}
+						>
+							<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
+							<div class="flex flex-wrap items-center justify-center gap-2">
+								<label
+									class={cn(
+										buttonVariants({ variant: 'outline', size: 'sm' }),
+										'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+										avatarBusy && 'pointer-events-none opacity-50'
+									)}
+								>
+									<input
+										type="file"
+										accept="image/png,image/jpeg,image/webp"
+										aria-label="Upload Avatar"
+										disabled={avatarBusy}
+										onchange={handleAvatarFileSelected}
+										class="sr-only"
+									/>
+									{avatarBusy ? 'Uploading…' : 'Choose image'}
+								</label>
+								<span class="text-xs text-fg-secondary">or drag and drop here</span>
+							</div>
+							<p class="text-xs text-fg-muted text-pretty">
+								{#if avatarDragOver}
+									Drop image to upload as your new avatar.
+								{:else}
+									PNG, JPEG, or WebP · up to 512 KiB (larger images are resized automatically)
+								{/if}
+							</p>
+							<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
+								{#if authStore.principal.hasCustomAvatar}
+									<ConfirmDestructiveButton
+										id="settings-remove-avatar"
+										title="Remove custom photo?"
+										description="Your profile will revert to your media server avatar or initials."
+										confirmLabel="Remove photo"
+										busyLabel="Removing…"
+										onconfirm={handleRemoveAvatar}
+									>
+										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+										Remove photo
+									</ConfirmDestructiveButton>
+								{/if}
+								<Button
+									type="button"
+									variant="ghost"
+									size="sm"
+									disabled={avatarBusy}
+									onclick={() => void closeAvatarPanel(true)}
+								>
+									Done
+								</Button>
+							</div>
+						</div>
+					{/if}
+				</div>
+			</div>
+
+			{#if avatarError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+					{avatarError}
+				</div>
+			{/if}
+			<div aria-live="polite" aria-atomic="true" class={avatarSuccess ? undefined : 'sr-only'}>
+				{#if avatarSuccess}
+					<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
+						{avatarSuccess}
+					</div>
+				{/if}
+			</div>
+
+			<!-- Display Name Form -->
+			<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
+				<label for="settings-display-name" class="font-heading text-xs font-semibold text-fg-primary">
+					Display name
+				</label>
+				<div class="flex flex-wrap items-center gap-2">
+					<input
+						id="settings-display-name"
+						type="text"
+						maxlength={100}
+						placeholder={authStore.principal.displayName || (isNoAuthPrincipal ? 'Admin' : authStore.principal.username) || 'Display name'}
+						bind:value={profileDisplayName}
+						oninput={() => {
+							displayNameDirty = true;
+							displayNameError = null;
+							displayNameSuccess = null;
+						}}
+						class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					/>
+					<Button
+						type="submit"
+						variant="primary"
+						size="md"
+						disabled={savingDisplayName || !hasDisplayNameChange}
+					>
+						{savingDisplayName ? 'Saving…' : 'Save'}
+					</Button>
+					{#if hasDisplayNameChange}
+						<Button
+							type="button"
+							variant="ghost"
+							size="md"
+							disabled={savingDisplayName}
+							onclick={resetDisplayNameDraft}
+						>
+							Reset
+						</Button>
+					{:else if authStore.principal.hasCustomDisplayName}
+						<Button
+							type="button"
+							variant="ghost"
+							size="md"
+							disabled={savingDisplayName}
+							onclick={() => void handleClearDisplayName()}
+						>
+							Use server name
+						</Button>
+					{/if}
+				</div>
+				{#if authStore.principal.hasCustomDisplayName}
+					<p class="text-xs text-fg-muted">
+						Shown across Miru instead of your media server name.
+					</p>
+				{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
+					<p class="text-xs text-fg-muted">
+						Using your media server name. Enter a name to override.
+					</p>
+				{/if}
+				{#if displayNameError}
+					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+						{displayNameError}
+					</div>
+				{/if}
+				<div aria-live="polite" aria-atomic="true" class={displayNameSuccess ? undefined : 'sr-only'}>
+					{#if displayNameSuccess}
+						<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
+							{displayNameSuccess}
+						</div>
+					{/if}
+				</div>
+			</form>
+		</section>
+
+		<!-- Media Server Links -->
+		<section
+			aria-labelledby="settings-media-links-heading"
+			class="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		>
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex min-w-0 flex-1 basis-[220px] flex-col gap-1">
+					<h2 id="settings-media-links-heading" class="font-heading text-base font-semibold text-fg-primary">
+						Media Server Links
+					</h2>
+					<p class="text-xs text-fg-secondary text-pretty">
+						{#if linkedCount > 0}
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights, Your Requests, and Year in Review.
+							{:else}
+								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights and Year in Review.
+							{/if}
+						{:else if authStore.isAdmin}
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Link your media server profile to unlock Personal Highlights, Your Requests, and Year in Review.
+							{:else}
+								Link your media server profile to unlock Personal Highlights and Year in Review.
+							{/if}
+						{:else}
+							Your account is not linked to a media server profile yet. Ask a server administrator to link your profile.
+						{/if}
+					</p>
+				</div>
+				{#if authStore.isAdmin}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="shrink-0"
+						disabled={mediaLinksLoading}
+						onclick={() => void openManageMediaLinks()}
+					>
+						<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+						{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
+					</Button>
+				{/if}
+			</div>
+
+			{#if linkedMediaUsers.length > 0}
+				<ul aria-label="Linked media server profiles" class="flex flex-col gap-2">
+					{#each linkedMediaUsers as profile (profile.id)}
+						<li
+							class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1.5 rounded-lg bg-elevated px-3.5 py-2.5"
+						>
+							<ServerBadge serverId={profile.serverId} />
+							<div class="flex min-w-0 items-center gap-1.5 text-xs">
+								<span class="truncate font-heading font-semibold text-fg-primary">
+									{profile.displayName || profile.username}
+								</span>
+								{#if profile.displayName && profile.displayName !== profile.username}
+									<span class="truncate text-fg-muted">@{profile.username}</span>
+								{/if}
+							</div>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+
+			{#if mediaLinksError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+					{mediaLinksError}
+				</div>
+			{/if}
+		</section>
+	</div>
+{/if}
+
+{#if authStore.isAdmin && ManageAccountSheetComponent}
+	<ManageAccountSheetComponent
+		bind:open={mediaLinksSheetOpen}
+		account={mediaLinksAccount}
+		accounts={mediaLinksAccounts}
+		mediaUsers={mediaLinksUsers}
+		emailLinkingEnabled={mediaLinksEmailLinkingEnabled}
+		initialTab="links"
+		onupdated={handleMediaLinksUpdated}
+	/>
+{/if}

@@ -6,6 +6,7 @@ import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.AccountResponse
+import app.hononeko.miru.http.LinkedMediaUserDto
 import app.hononeko.miru.http.PrincipalResponse
 import app.hononeko.miru.http.UpdateProfileRequest
 import app.hononeko.miru.http.UpdateUserPreferencesRequest
@@ -842,11 +843,8 @@ class AuthService(
     /** The `/auth/me` view of [principal]: its own display name and avatar, else those of its linked media users. */
     suspend fun resolvePrincipalResponse(principal: MiruPrincipal): Either<MiruError, PrincipalResponse> =
         either {
-            val needsProfiles =
-                principal.linkedMediaUserIds.isNotEmpty() &&
-                    (principal.displayName.isNullOrBlank() || principal.avatarUpdatedAtMs == null)
             val orderedProfiles =
-                if (needsProfiles) {
+                if (principal.linkedMediaUserIds.isNotEmpty()) {
                     userRepository
                         .findByIds(principal.linkedMediaUserIds)
                         .bind()
@@ -857,10 +855,20 @@ class AuthService(
 
             val resolvedDisplayName = ViewerIdentityResolver.resolveDisplayName(principal.displayName, orderedProfiles)
             val avatarUrl = ViewerIdentityResolver.accountAvatarUrl(principal.accountId, principal.avatarUpdatedAtMs)
+            val linkedMediaUsers =
+                orderedProfiles.map { profile ->
+                    LinkedMediaUserDto(
+                        id = profile.id,
+                        serverId = profile.serverId,
+                        username = profile.username,
+                        displayName = profile.shownName,
+                    )
+                }
 
             principal.toResponse(
                 avatarUrl = avatarUrl,
                 resolvedDisplayName = resolvedDisplayName,
+                linkedMediaUsers = linkedMediaUsers,
             )
         }
 

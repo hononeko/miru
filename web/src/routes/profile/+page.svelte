@@ -5,35 +5,30 @@
 </script>
 
 <script lang="ts">
-	import { tick, untrack } from 'svelte';
-	import Camera from '@lucide/svelte/icons/camera';
+	import { Popover } from 'bits-ui';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Eye from '@lucide/svelte/icons/eye';
+	import History from '@lucide/svelte/icons/history';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import LogOut from '@lucide/svelte/icons/log-out';
+	import Moon from '@lucide/svelte/icons/moon';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
-	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import Upload from '@lucide/svelte/icons/upload';
-	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
+	import Sun from '@lucide/svelte/icons/sun';
+	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
-		AnalyticsMetricPreference,
-		DateFormatPreference,
 		PersonalHighlightsResponse,
 		PersonalRequestFunnelResponse,
 		PersonalWaitingRequestDto,
-		PrincipalResponse,
-		StatsRange,
-		TimeFormatPreference,
-		UpdateUserPreferencesRequest,
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
-	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
-	import Select, { type SelectOption } from '$components/ui/Select.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
@@ -42,10 +37,10 @@
 		type PersonalRequestRange
 	} from '$components/miru/PersonalRequestsCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
 	import { accountLabel, isNoAuthAccount } from '$lib/accounts';
-	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -53,87 +48,22 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
-	import { cn, formatPreferencePreview, validatePassword } from '$lib/utils';
+	import { cn } from '$lib/utils';
 	import {
 		clearDismissedHighlightsWindowKey,
 		formatPatternEyebrow,
 		getPatternThemeAccent,
-		getSupportedTimeZones,
 		readDismissedHighlightsWindowKey,
-		resolveBrowserTimeZone,
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
+	import { getDefaultWrappedYear } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { themeStore } from '$stores/theme.svelte';
-
-	type DisplayPreferencesDraft = Pick<
-		UpdateUserPreferencesRequest,
-		| 'timeFormat'
-		| 'dateFormat'
-		| 'defaultStatsRange'
-		| 'relativeTimestamps'
-		| 'analyticsMetric'
-		| 'showDashboardHighlights'
-	> & {
-		timeZone: string;
-	};
-
-	const signOutTitleId = 'profile-sign-out-title';
-
-	const TIME_OPTIONS: { value: TimeFormatPreference; label: string }[] = [
-		{ value: '24h', label: '24-hour' },
-		{ value: '12h', label: '12-hour' }
-	];
-
-	const DATE_OPTIONS: { value: DateFormatPreference; label: string }[] = [
-		{ value: 'iso', label: 'YYYY-MM-DD (ISO)' },
-		{ value: 'mdy', label: 'MMM D, YYYY (US)' },
-		{ value: 'dmy', label: 'DD/MM/YYYY (EU)' }
-	];
-
-	const RANGE_OPTIONS = (['7d', '30d', '90d'] as const satisfies readonly StatsRange[]).map((range) => ({
-		value: range,
-		label: range
-	}));
-
-	const ANALYTICS_METRIC_OPTIONS: { value: AnalyticsMetricPreference; label: string }[] = [
-		{ value: 'plays', label: 'Play count' },
-		{ value: 'duration', label: 'Watch time' }
-	];
-
-	/** The account's own display name, which the field edits; a name taken from a linked server is only its placeholder. */
-	function ownDisplayName(principal: PrincipalResponse | null | undefined): string {
-		return principal?.hasCustomDisplayName ? (principal.displayName ?? '') : '';
-	}
-
-	function clonePrefs(): DisplayPreferencesDraft {
-		return {
-			timeFormat: preferencesStore.prefs.timeFormat,
-			dateFormat: preferencesStore.prefs.dateFormat,
-			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
-			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric,
-			showDashboardHighlights: preferencesStore.prefs.showDashboardHighlights,
-			timeZone: preferencesStore.prefs.timeZone ?? ''
-		};
-	}
-
-	const detectedBrowserTimeZone = resolveBrowserTimeZone();
-	const autoTimeZoneLabel = detectedBrowserTimeZone
-		? `Auto (Browser — ${detectedBrowserTimeZone})`
-		: 'Auto (Browser)';
-
-	// Identity & Account state
-	let profileDisplayName = $state(ownDisplayName(authStore.principal));
-	let displayNameDirty = $state(false);
-	let savingDisplayName = $state(false);
-	let displayNameError = $state<string | null>(null);
-	let displayNameSuccess = $state<string | null>(null);
 
 	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
 	const effectiveTimeZone = $derived(resolveEffectiveTimeZone(preferencesStore.prefs.timeZone));
@@ -198,6 +128,164 @@
 
 	const personalRequests = $derived(personalRequestsQuery.data);
 
+	// Admin self-service media links sheet state (for quick onboarding from empty state)
+	let mediaLinksSheetOpen = $state(false);
+	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
+	let mediaLinksLoading = $state(false);
+	let mediaLinksError = $state<string | null>(null);
+	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
+	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
+	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
+	let mediaLinksEmailLinkingEnabled = $state(false);
+
+	$effect(() => {
+		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
+			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
+				cachedManageAccountSheet = mod.default;
+				ManageAccountSheetComponent = mod.default;
+			});
+		}
+	});
+
+	const principalDisplayLabel = $derived(
+		authStore.principal ? accountLabel(authStore.principal) : 'Profile'
+	);
+	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
+	const linkedCount = $derived(authStore.principal?.linkedMediaUserIds?.length ?? 0);
+	const linkedMediaUsers = $derived(authStore.principal?.linkedMediaUsers ?? []);
+	const defaultWrappedYear = $derived(
+		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
+	);
+	const canMobileSignOut = $derived(authStore.authMode !== 'none' && authStore.authenticated);
+
+	let mobileSignOutOpen = $state(false);
+	const mobileSignOutTitleId = 'profile-mobile-sign-out-title';
+
+	function handleMobileSignOutOpenChange(next: boolean) {
+		if (!next && authStore.loggingOut) return;
+		mobileSignOutOpen = next;
+	}
+
+	const profileMetaLine = $derived.by(() => {
+		const p = authStore.principal;
+		if (!p) return '';
+		const parts: string[] = [];
+		if (isNoAuthPrincipal) {
+			parts.push('No-auth admin');
+		} else {
+			if (p.username) parts.push(`@${p.username}`);
+			if (authStore.authMode === 'none') {
+				parts.push('Auth disabled');
+			} else {
+				parts.push(p.authProvider === 'OIDC' ? 'SSO' : 'Local');
+			}
+		}
+		if (linkedCount > 0) {
+			parts.push(`${linkedCount} ${linkedCount === 1 ? 'linked profile' : 'linked profiles'}`);
+		}
+		return parts.join(' · ');
+	});
+
+	const displayedPatterns = $derived((highlights?.patterns ?? []).slice(0, 3));
+
+	const showHighlightsSection = $derived(
+		!authStore.isUnlinkedUser && authStore.authenticated && displayedPatterns.length > 0
+	);
+
+	const showPersonalRequestsSection = $derived(
+		!authStore.isUnlinkedUser &&
+			authStore.authenticated &&
+			highlightsScopeKey !== null &&
+			capabilitiesStore.seerrIntegrationEnabled &&
+			Boolean(personalRequests?.seerrConfigured && personalRequests.hasAnyRequests)
+	);
+
+	const hubQueriesLoading = $derived(
+		highlightsScopeKey !== null &&
+			!showHighlightsSection &&
+			!showPersonalRequestsSection &&
+			(highlightsQuery.loading ||
+				(capabilitiesStore.seerrIntegrationEnabled && personalRequestsQuery.loading))
+	);
+
+	const hubError = $derived(
+		highlightsScopeKey !== null &&
+			!showHighlightsSection &&
+			!showPersonalRequestsSection &&
+			!hubQueriesLoading
+			? (highlightsQuery.error ??
+				(capabilitiesStore.seerrIntegrationEnabled && !personalRequests
+					? personalRequestsQuery.error
+					: null))
+			: null
+	);
+
+	const showExploreSection = $derived(
+		!authStore.loading &&
+			authStore.authenticated &&
+			!authStore.isUnlinkedUser &&
+			linkedCount > 0 &&
+			!hubQueriesLoading &&
+			!hubError
+	);
+
+	const showHubEmptyState = $derived(
+		!authStore.loading &&
+			authStore.authenticated &&
+			!showHighlightsSection &&
+			!showPersonalRequestsSection &&
+			!hubQueriesLoading &&
+			!hubError
+	);
+
+	const highlightsThemeAccent = $derived(
+		highlights?.theme ? getPatternThemeAccent(highlights.theme) : null
+	);
+	const highlightsTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
+	const highlightsSubtitle = 'Highlights from your recent watch history';
+
+	function retryHubQueries() {
+		void highlightsQuery.refetch();
+		if (capabilitiesStore.seerrIntegrationEnabled) {
+			void personalRequestsQuery.refetch();
+		}
+	}
+
+	const effectiveHighlightsWindowKey = $derived(
+		highlights ? highlights.windowKey?.trim() || highlights.window : null
+	);
+
+	const canRestoreDashboardHighlights = $derived(
+		preferencesStore.prefs.showDashboardHighlights &&
+			effectiveHighlightsWindowKey !== null &&
+			dismissedWindowKey === effectiveHighlightsWindowKey
+	);
+
+	const showRestoredHighlightsConfirmation = $derived(
+		preferencesStore.prefs.showDashboardHighlights &&
+			effectiveHighlightsWindowKey !== null &&
+			restoredHighlightsWindowKey === effectiveHighlightsWindowKey &&
+			dismissedWindowKey !== effectiveHighlightsWindowKey
+	);
+
+	let lastHighlightsWindowKey: string | null = null;
+	$effect(() => {
+		const currentKey = effectiveHighlightsWindowKey;
+		if (currentKey !== lastHighlightsWindowKey) {
+			lastHighlightsWindowKey = currentKey;
+			dismissedWindowKey = readDismissedHighlightsWindowKey();
+			if (restoredHighlightsWindowKey !== null && restoredHighlightsWindowKey !== currentKey) {
+				restoredHighlightsWindowKey = null;
+			}
+		}
+	});
+
+	function handleRestoreDashboardHighlights() {
+		clearDismissedHighlightsWindowKey();
+		dismissedWindowKey = null;
+		restoredHighlightsWindowKey = effectiveHighlightsWindowKey;
+	}
+
 	function openWaitingRequestMedia(
 		item: PersonalWaitingRequestDto,
 		anchorEl?: HTMLElement | null
@@ -226,509 +314,6 @@
 			serverName: sid ? serversStore.byId(sid)?.name : null,
 			anchorEl: anchorEl ?? null
 		});
-	}
-
-	let avatarPanelOpen = $state(false);
-	let avatarDragOver = $state(false);
-	let avatarBusy = $state(false);
-	let avatarError = $state<string | null>(null);
-	let avatarSuccess = $state<string | null>(null);
-
-	// Preferences state
-	let draft = $state<DisplayPreferencesDraft>(clonePrefs());
-	const timeZoneOptions = $derived(
-		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone, draft.timeZone])
-	);
-	const timeZoneSelectOptions = $derived<SelectOption<string>[]>([
-		{ value: '', label: autoTimeZoneLabel },
-		...timeZoneOptions.map((tz) => ({ value: tz, label: tz }))
-	]);
-	let dirtyPrefs = $state(false);
-	let previewSampleMs = $state(Date.now());
-	let savingPreferences = $state(false);
-	let preferencesError = $state<string | null>(null);
-	let preferencesSuccess = $state<string | null>(null);
-
-	// Security & Session state
-	let currentPassword = $state('');
-	let newPassword = $state('');
-	let confirmNewPassword = $state('');
-	let passwordSubmitting = $state(false);
-	let passwordError = $state<string | null>(null);
-	let passwordSuccess = $state<string | null>(null);
-
-	let confirmingSignOut = $state(false);
-	let signOutBarEl: HTMLDivElement | undefined = $state();
-	let signOutSectionEl: HTMLDivElement | undefined = $state();
-
-	// Admin self-service media links sheet state
-	let mediaLinksSheetOpen = $state(false);
-	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
-	let mediaLinksLoading = $state(false);
-	let mediaLinksError = $state<string | null>(null);
-	let mediaLinksAccount = $state.raw<AccountResponse | null>(null);
-	let mediaLinksAccounts = $state.raw<AccountResponse[]>([]);
-	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
-	let mediaLinksEmailLinkingEnabled = $state(false);
-
-	$effect(() => {
-		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
-			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
-				cachedManageAccountSheet = mod.default;
-				ManageAccountSheetComponent = mod.default;
-			});
-		}
-	});
-
-	const showAccountSections = $derived(authStore.authenticated);
-
-	const canChangePassword = $derived(
-		showAccountSections &&
-			authStore.localEnabled &&
-			authStore.principal?.authSource !== 'API_KEY' &&
-			authStore.principal?.authProvider === 'LOCAL'
-	);
-
-	const isSsoAccount = $derived(
-		showAccountSections &&
-			authStore.authMode !== 'none' &&
-			authStore.principal?.authSource !== 'API_KEY' &&
-			authStore.principal?.authProvider === 'OIDC'
-	);
-
-	const canSignOut = $derived(authStore.authMode !== 'none' && authStore.authenticated);
-
-	const showSecuritySection = $derived(canChangePassword || isSsoAccount || canSignOut);
-
-	const ssoProviderName = $derived(authStore.oidcDisplayName?.trim() || 'SSO');
-
-	const displayedPatterns = $derived((highlights?.patterns ?? []).slice(0, 3));
-
-	const showHighlightsSection = $derived(
-		!authStore.isUnlinkedUser && authStore.authenticated && displayedPatterns.length > 0
-	);
-
-	const showPersonalRequestsSection = $derived(
-		!authStore.isUnlinkedUser &&
-			authStore.authenticated &&
-			highlightsScopeKey !== null &&
-			capabilitiesStore.seerrIntegrationEnabled &&
-			Boolean(personalRequests?.seerrConfigured && personalRequests.hasAnyRequests)
-	);
-
-	const highlightsThemeAccent = $derived(
-		highlights?.theme ? getPatternThemeAccent(highlights.theme) : null
-	);
-
-	const highlightsTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
-
-	const highlightsSubtitle = 'Personal playback highlights across your servers';
-
-	const showDashboardHighlightsControl = $derived(
-		resolvePersonalHighlightsScopeKey(authStore) !== null
-	);
-
-	const effectiveHighlightsWindowKey = $derived(
-		highlights ? highlights.windowKey?.trim() || highlights.window : null
-	);
-
-	const canRestoreDashboardHighlights = $derived(
-		preferencesStore.prefs.showDashboardHighlights &&
-			effectiveHighlightsWindowKey !== null &&
-			dismissedWindowKey === effectiveHighlightsWindowKey
-	);
-
-	const showRestoredHighlightsConfirmation = $derived(
-		preferencesStore.prefs.showDashboardHighlights &&
-			effectiveHighlightsWindowKey !== null &&
-			restoredHighlightsWindowKey === effectiveHighlightsWindowKey &&
-			dismissedWindowKey !== effectiveHighlightsWindowKey
-	);
-
-	function handleRestoreDashboardHighlights() {
-		clearDismissedHighlightsWindowKey();
-		dismissedWindowKey = null;
-		restoredHighlightsWindowKey = effectiveHighlightsWindowKey;
-	}
-
-	const principalDisplayLabel = $derived(
-		authStore.principal ? accountLabel(authStore.principal) : 'Guest'
-	);
-
-	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
-
-	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
-
-	const hasDisplayNameChange = $derived(profileDisplayName.trim() !== savedOwnDisplayName.trim());
-
-	const hasPreferenceChanges = $derived(
-		draft.timeFormat !== preferencesStore.prefs.timeFormat ||
-			draft.dateFormat !== preferencesStore.prefs.dateFormat ||
-			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
-			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
-			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
-			draft.showDashboardHighlights !== preferencesStore.prefs.showDashboardHighlights ||
-			draft.timeZone !== (preferencesStore.prefs.timeZone ?? '')
-	);
-
-	const hasUnsavedChanges = $derived(
-		hasPreferenceChanges ||
-			(showAccountSections && hasDisplayNameChange) ||
-			Boolean(currentPassword || newPassword || confirmNewPassword)
-	);
-
-	const previewText = $derived(formatPreferencePreview(draft, previewSampleMs));
-
-	const appearanceMotionSummary = $derived.by(() => {
-		const { theme, motionPreference, smoothLiveProgress } = preferencesStore.prefs;
-		const themeLabel =
-			theme === 'system'
-				? `System (${themeStore.systemTheme})`
-				: theme === 'dark'
-					? 'Dark'
-					: 'Light';
-		const motionLabel =
-			motionPreference === 'system'
-				? 'System motion'
-				: motionPreference === 'full'
-					? 'Full motion'
-					: 'Reduced motion';
-		const parts = [themeLabel, motionLabel];
-		if (smoothLiveProgress) {
-			parts.push('Smooth progress');
-		}
-		return parts.join(' · ');
-	});
-
-	const pageSubtitle = $derived(
-		authStore.authMode === 'none'
-			? 'Manage your profile identity, media links, and display preferences.'
-			: 'Manage your identity, display preferences, and account security.'
-	);
-
-	// Keep dismissedWindowKey synced and clear any stale restore confirmation when the active highlights window changes.
-	let lastHighlightsWindowKey: string | null = null;
-	$effect(() => {
-		const currentKey = effectiveHighlightsWindowKey;
-		if (currentKey !== lastHighlightsWindowKey) {
-			lastHighlightsWindowKey = currentKey;
-			dismissedWindowKey = readDismissedHighlightsWindowKey();
-			if (restoredHighlightsWindowKey !== null && restoredHighlightsWindowKey !== currentKey) {
-				restoredHighlightsWindowKey = null;
-			}
-		}
-	});
-
-	function principalSyncKey(p: PrincipalResponse | null): string {
-		return `${p?.accountId ?? ''}:${p?.hasCustomDisplayName ? (p.displayName ?? '') : ''}`;
-	}
-
-	function prefsSyncKey(p: typeof preferencesStore.prefs): string {
-		return `${p.timeFormat}|${p.dateFormat}|${p.defaultStatsRange}|${p.relativeTimestamps}|${p.analyticsMetric}|${p.showDashboardHighlights}|${p.timeZone ?? ''}`;
-	}
-
-	// Sync display name if principal loads or changes externally while user hasn't edited it.
-	let lastPrincipalKey = untrack(() => principalSyncKey(authStore.principal));
-	$effect(() => {
-		const p = authStore.principal;
-		const key = principalSyncKey(p);
-		if (key !== lastPrincipalKey) {
-			lastPrincipalKey = key;
-			if (!displayNameDirty) {
-				profileDisplayName = ownDisplayName(p);
-			}
-		}
-	});
-
-	// Sync display preferences draft when preferencesStore loads or updates externally while clean.
-	let lastPrefsKey = untrack(() => prefsSyncKey(preferencesStore.prefs));
-	$effect(() => {
-		const key = prefsSyncKey(preferencesStore.prefs);
-		if (key !== lastPrefsKey) {
-			lastPrefsKey = key;
-			if (!dirtyPrefs) {
-				draft = clonePrefs();
-			}
-		}
-	});
-
-	function markPrefsDirty() {
-		dirtyPrefs = true;
-		preferencesError = null;
-		preferencesSuccess = null;
-	}
-
-	function resetPreferencesDraft() {
-		draft = clonePrefs();
-		dirtyPrefs = false;
-		preferencesError = null;
-		preferencesSuccess = null;
-	}
-
-	async function handleSavePreferences(e: SubmitEvent) {
-		e.preventDefault();
-		if (savingPreferences || preferencesStore.saving) return;
-		preferencesError = null;
-		preferencesSuccess = null;
-		savingPreferences = true;
-		const wasDashboardHighlightsDisabled = !preferencesStore.prefs.showDashboardHighlights;
-		try {
-			const saved = await preferencesStore.save({
-				...preferencesStore.prefs,
-				...draft
-			});
-			if (wasDashboardHighlightsDisabled && saved.showDashboardHighlights) {
-				clearDismissedHighlightsWindowKey();
-				dismissedWindowKey = null;
-				restoredHighlightsWindowKey = null;
-			} else if (!saved.showDashboardHighlights) {
-				restoredHighlightsWindowKey = null;
-			}
-			dirtyPrefs = false;
-			preferencesSuccess = 'Preferences saved.';
-		} catch (err) {
-			preferencesError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to save preferences';
-		} finally {
-			savingPreferences = false;
-		}
-	}
-
-	async function uploadAvatarFile(file: File) {
-		avatarError = null;
-		avatarSuccess = null;
-		const sourceValidationMsg = validateAvatarSourceFile(file);
-		if (sourceValidationMsg) {
-			avatarError = sourceValidationMsg;
-			return;
-		}
-		avatarBusy = true;
-		try {
-			const preparedFile = await optimizeAvatarFile(file);
-			const validationMsg = validateAvatarFile(preparedFile);
-			if (validationMsg) {
-				avatarError = validationMsg;
-				return;
-			}
-			const updated = await uploadBinaryAvatar<PrincipalResponse>('/api/v1/auth/me/avatar', preparedFile);
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
-			authStore.setPrincipal(updated);
-			avatarSuccess = 'Avatar updated.';
-			avatarPanelOpen = false;
-		} catch (err) {
-			avatarError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to upload avatar';
-		} finally {
-			avatarBusy = false;
-		}
-	}
-
-	function handleAvatarFileSelected(e: Event) {
-		const input = e.currentTarget as HTMLInputElement;
-		const file = input.files?.[0];
-		if (!file) return;
-		input.value = '';
-		void uploadAvatarFile(file);
-	}
-
-	function handleAvatarDragOver(e: DragEvent) {
-		if (avatarBusy) return;
-		e.preventDefault();
-		avatarDragOver = true;
-	}
-
-	function handleAvatarDragLeave(e: DragEvent) {
-		if (
-			e.currentTarget instanceof HTMLElement &&
-			e.relatedTarget instanceof Node &&
-			e.currentTarget.contains(e.relatedTarget)
-		) {
-			return;
-		}
-		avatarDragOver = false;
-	}
-
-	function handleAvatarDrop(e: DragEvent) {
-		e.preventDefault();
-		avatarDragOver = false;
-		if (avatarBusy) return;
-		const file = e.dataTransfer?.files?.[0];
-		if (!file) return;
-		void uploadAvatarFile(file);
-	}
-
-	async function handleRemoveAvatar() {
-		if (avatarBusy || !authStore.principal?.hasCustomAvatar) return;
-		avatarError = null;
-		avatarSuccess = null;
-		avatarBusy = true;
-		try {
-			const updated = unwrap(await api.DELETE('/api/v1/auth/me/avatar'));
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
-			authStore.setPrincipal(updated);
-			avatarSuccess = 'Custom avatar removed.';
-			avatarPanelOpen = false;
-		} catch (err) {
-			avatarError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to remove avatar';
-		} finally {
-			avatarBusy = false;
-		}
-	}
-
-	async function handleSaveDisplayName(e: SubmitEvent) {
-		e.preventDefault();
-		if (!showAccountSections || savingDisplayName) return;
-		const trimmed = profileDisplayName.trim();
-		const hadCustom = Boolean(authStore.principal?.hasCustomDisplayName);
-		const currentSaved = savedOwnDisplayName.trim();
-
-		if (trimmed === currentSaved) return;
-
-		displayNameError = null;
-		displayNameSuccess = null;
-		savingDisplayName = true;
-		try {
-			if (!trimmed && hadCustom) {
-				const updated = unwrap(
-					await api.PATCH('/api/v1/auth/me/profile', {
-						body: { clearDisplayName: true }
-					})
-				);
-				void invalidateMiruQueries('users:', 'user:', 'history:users:');
-				authStore.setPrincipal(updated);
-				profileDisplayName = ownDisplayName(updated);
-				displayNameDirty = false;
-				displayNameSuccess = 'Custom display name cleared.';
-			} else if (trimmed) {
-				const updated = unwrap(
-					await api.PATCH('/api/v1/auth/me/profile', {
-						body: { displayName: trimmed }
-					})
-				);
-				void invalidateMiruQueries('users:', 'user:', 'history:users:');
-				authStore.setPrincipal(updated);
-				profileDisplayName = ownDisplayName(updated);
-				displayNameDirty = false;
-				displayNameSuccess = 'Display name updated.';
-			}
-		} catch (err) {
-			displayNameError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to update display name';
-		} finally {
-			savingDisplayName = false;
-		}
-	}
-
-	async function handleClearDisplayName() {
-		if (savingDisplayName) return;
-		displayNameError = null;
-		displayNameSuccess = null;
-
-		if (!authStore.principal?.hasCustomDisplayName) {
-			profileDisplayName = '';
-			displayNameDirty = false;
-			return;
-		}
-
-		savingDisplayName = true;
-		try {
-			const updated = unwrap(
-				await api.PATCH('/api/v1/auth/me/profile', {
-					body: { clearDisplayName: true }
-				})
-			);
-			void invalidateMiruQueries('users:', 'user:', 'history:users:');
-			authStore.setPrincipal(updated);
-			profileDisplayName = ownDisplayName(updated);
-			displayNameDirty = false;
-			displayNameSuccess = 'Custom display name cleared.';
-		} catch (err) {
-			displayNameError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to clear display name';
-		} finally {
-			savingDisplayName = false;
-		}
-	}
-
-	async function handleChangePassword(e: SubmitEvent) {
-		e.preventDefault();
-		if (passwordSubmitting) return;
-		passwordError = null;
-		passwordSuccess = null;
-		if (!currentPassword) {
-			passwordError = 'Current password is required.';
-			return;
-		}
-		const validationMsg = validatePassword(newPassword);
-		if (validationMsg) {
-			passwordError = validationMsg;
-			return;
-		}
-		if (newPassword !== confirmNewPassword) {
-			passwordError = 'New passwords do not match.';
-			return;
-		}
-		passwordSubmitting = true;
-		try {
-			const res = await api.POST('/api/v1/auth/me/password', {
-				body: {
-					currentPassword,
-					newPassword
-				}
-			});
-			if (res.error) {
-				throw new MiruApiError(res.response.status, res.error);
-			}
-			currentPassword = '';
-			newPassword = '';
-			confirmNewPassword = '';
-			passwordSuccess = 'Password updated. Other active sessions have been signed out.';
-		} catch (err) {
-			passwordError = err instanceof MiruApiError ? err.detail : 'Failed to update password';
-		} finally {
-			passwordSubmitting = false;
-		}
-	}
-
-	async function askToSignOut() {
-		confirmingSignOut = true;
-		await tick();
-		signOutBarEl?.querySelector('button')?.focus();
-	}
-
-	async function cancelSignOut() {
-		if (!confirmingSignOut || authStore.loggingOut) return;
-		confirmingSignOut = false;
-		await tick();
-		signOutSectionEl?.querySelector<HTMLElement>('[data-sign-out]')?.focus();
-	}
-
-	function handleSignOutBarKeydown(e: KeyboardEvent) {
-		if (e.key === 'Escape' && confirmingSignOut) {
-			e.preventDefault();
-			void cancelSignOut();
-		}
 	}
 
 	async function openManageMediaLinks() {
@@ -780,7 +365,103 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
-	<PageHeader title="Profile" subtitle={pageSubtitle} />
+	<PageHeader title={principalDisplayLabel}>
+		{#snippet leading()}
+			<ProxiedImage
+				src={authStore.principal?.avatarUrl}
+				alt=""
+				fallbackLabel={principalDisplayLabel}
+				variant="avatar"
+				width={56}
+				height={56}
+				eager
+				class="h-14 w-14 text-base"
+			/>
+		{/snippet}
+
+		{#snippet badges()}
+			{#if authStore.principal?.role === 'ADMIN'}
+				<Tag tone="primary">Admin</Tag>
+			{/if}
+		{/snippet}
+
+		{#snippet meta()}
+			{#if profileMetaLine}
+				<p class="text-xs text-fg-secondary sm:text-sm">{profileMetaLine}</p>
+			{/if}
+		{/snippet}
+
+		{#snippet details()}
+			{#if linkedMediaUsers.length > 0}
+				<ul
+					aria-label="Linked media server profiles"
+					class="flex flex-wrap items-center gap-x-3 gap-y-1.5 pt-0.5"
+				>
+					{#each linkedMediaUsers as profile (profile.id)}
+						<li class="inline-flex min-w-0 items-center gap-1.5 text-xs text-fg-secondary">
+							<ServerBadge serverId={profile.serverId} />
+							<span class="truncate font-medium text-fg-primary">
+								{profile.displayName || profile.username}
+							</span>
+						</li>
+					{/each}
+				</ul>
+			{/if}
+		{/snippet}
+
+		{#snippet actions()}
+			<div class="flex items-center gap-2">
+				<a href="/settings" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+					<SlidersHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+					Settings
+				</a>
+				<button
+					type="button"
+					onclick={() => void preferencesStore.toggleTheme()}
+					aria-label="Toggle color theme"
+					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,transform] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"
+				>
+					{#key themeStore.resolved}
+						{#if themeStore.resolved === 'dark'}
+							<Sun aria-hidden="true" class="animate-icon-pop h-4 w-4" />
+						{:else}
+							<Moon aria-hidden="true" class="animate-icon-pop h-4 w-4" />
+						{/if}
+					{/key}
+				</button>
+				{#if canMobileSignOut}
+					<Popover.Root bind:open={() => mobileSignOutOpen, handleMobileSignOutOpenChange}>
+						<Popover.Trigger
+							type="button"
+							aria-label="Sign out"
+							title="Sign out"
+							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,transform] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
+						>
+							<LogOut aria-hidden="true" class="h-4 w-4" />
+						</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Content
+								side="bottom"
+								align="end"
+								sideOffset={8}
+								collisionPadding={12}
+								aria-labelledby={mobileSignOutTitleId}
+								class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+							>
+								<Popover.Arrow class="text-border-strong" width={10} height={5} />
+								<SignOutConfirmation
+									titleId={mobileSignOutTitleId}
+									oncancel={() => handleMobileSignOutOpenChange(false)}
+									onsignedout={() => (mobileSignOutOpen = false)}
+								/>
+							</Popover.Content>
+						</Popover.Portal>
+					</Popover.Root>
+				{/if}
+			</div>
+		{/snippet}
+	</PageHeader>
 
 	{#if showHighlightsSection}
 		<section
@@ -810,44 +491,43 @@
 					<div class="flex min-w-0 flex-col gap-0.5">
 						<h2
 							id="profile-highlights-heading"
-							class="flex flex-wrap items-center gap-2 font-heading text-sm font-semibold text-fg-primary"
+							class="flex flex-wrap items-center gap-2 font-heading text-base font-semibold text-fg-primary"
 						>
 							<span>{highlightsTitle}</span>
 						</h2>
-						<p class="text-xs text-fg-secondary">
+						<p class="text-xs text-fg-secondary text-pretty">
 							{highlightsSubtitle}
 						</p>
 					</div>
 				</div>
-				{#if canRestoreDashboardHighlights || showRestoredHighlightsConfirmation}
-					<div class="flex min-w-0 flex-wrap items-center gap-1.5">
-						{#if canRestoreDashboardHighlights}
-							<button
-								type="button"
-								onclick={handleRestoreDashboardHighlights}
-								class="inline-flex min-h-[36px] shrink-0 cursor-pointer items-center gap-1.5 rounded-lg border border-border bg-elevated px-2.5 py-1.5 font-heading text-xs font-semibold text-fg-secondary transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:text-fg-primary active:scale-[0.98] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
-							>
-								<Eye class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-								<span>Show on Live Activity</span>
-							</button>
-						{:else if showRestoredHighlightsConfirmation}
-							<span
-								role="status"
-								class="animate-fade-in inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-success/35 bg-success-soft px-2.5 py-1.5 font-heading text-xs font-semibold text-success"
-							>
-								<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-								<span>Shown on Live Activity</span>
-							</span>
-						{/if}
-					</div>
-				{/if}
+				<div class="flex min-w-0 flex-wrap items-center gap-1.5" aria-live="polite" aria-atomic="true">
+					{#if canRestoreDashboardHighlights}
+						<Button
+							type="button"
+							variant="secondary"
+							size="sm"
+							onclick={handleRestoreDashboardHighlights}
+						>
+							<Eye class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							Show on Live Activity
+						</Button>
+					{:else if showRestoredHighlightsConfirmation}
+						<span
+							role="status"
+							class="animate-fade-in inline-flex min-h-[36px] shrink-0 items-center gap-1.5 rounded-lg border border-success/35 bg-success-soft px-2.5 py-1.5 font-heading text-xs font-semibold text-success"
+						>
+							<Check class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+							<span>Shown on Live Activity</span>
+						</span>
+					{/if}
+				</div>
 			</div>
 
 			<div
 				class={cn(
 					'grid gap-2.5',
 					displayedPatterns.length >= 3
-						? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
+						? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 [&>*:last-child]:sm:col-span-2 [&>*:last-child]:lg:col-span-1'
 						: displayedPatterns.length === 2
 							? 'grid-cols-1 sm:grid-cols-2'
 							: 'grid-cols-1'
@@ -884,661 +564,200 @@
 		/>
 	{/if}
 
-	{#snippet displayAndAnalyticsSection()}
+	{#if hubQueriesLoading}
 		<section
-			aria-labelledby="profile-preferences-heading"
-			class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+			aria-label="Loading profile highlights"
+			aria-busy="true"
+			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 		>
-			<div class="flex flex-col gap-1">
-				<h2 id="profile-preferences-heading" class="font-heading text-base font-semibold text-fg-primary">
-					Display & Analytics
-				</h2>
-				<p class="text-xs text-fg-secondary">
-					Customize timestamp formatting and default dashboard views.
-				</p>
+			<div class="flex items-center gap-3.5">
+				<Skeleton class="h-10 w-10 rounded-lg" />
+				<div class="flex flex-col gap-1.5">
+					<Skeleton class="h-4 w-40" />
+					<Skeleton class="h-3 w-56" />
+				</div>
 			</div>
-
-			<!-- 1-tap launcher for Quick Preferences (Appearance & Motion); kept outside the form so tapping never submits -->
-			<button
-				type="button"
-				aria-haspopup="dialog"
-				onclick={() => preferencesStore.openModal()}
-				class="group flex min-h-[52px] w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-elevated px-3.5 py-2.5 text-left transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
-			>
-				<span class="flex min-w-0 items-center gap-3">
-					<span
-						class="flex h-9 w-9 shrink-0 items-center justify-center rounded-lg bg-surface text-fg-secondary transition-colors motion-reduce:transition-none group-hover:text-fg-primary"
-					>
-						<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
-					</span>
-					<span class="flex min-w-0 flex-col gap-0.5">
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Appearance & Motion
-						</span>
-						<span class="truncate text-xs text-fg-secondary">
-							{appearanceMotionSummary}
-						</span>
-					</span>
+			<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2 lg:grid-cols-3">
+				<Skeleton class="h-24 w-full rounded-lg" />
+				<Skeleton class="h-24 w-full rounded-lg" />
+				<Skeleton class="h-24 w-full rounded-lg" />
+			</div>
+		</section>
+	{:else if hubError}
+		<section
+			role="alert"
+			aria-labelledby="profile-error-heading"
+			class="flex flex-col items-start gap-4 rounded-xl border border-danger/40 bg-danger-soft/45 p-5 sm:p-6"
+		>
+			<div class="flex items-start gap-3.5">
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-danger-soft text-danger"
+				>
+					<AlertTriangle aria-hidden="true" class="h-4.5 w-4.5" />
 				</span>
+				<div class="flex min-w-0 flex-col gap-1">
+					<h2 id="profile-error-heading" class="font-heading text-base font-semibold text-fg-primary">
+						Couldn't load your personal highlights
+					</h2>
+					<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+						{hubError}
+					</p>
+				</div>
+			</div>
+			<Button type="button" variant="outline" size="sm" onclick={retryHubQueries}>
+				<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+				Retry
+			</Button>
+		</section>
+	{:else if showHubEmptyState}
+		{#if authStore.isAdmin && linkedCount === 0}
+			<section
+				aria-labelledby="profile-empty-heading"
+				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
+			>
+				<div class="flex items-start gap-3.5">
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
+					>
+						<Link2 aria-hidden="true" class="h-4.5 w-4.5" />
+					</span>
+					<div class="flex min-w-0 flex-col gap-1">
+						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Link your media server profile
+						</h2>
+						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights, Your Requests, and Year in Review.
+							{:else}
+								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights and Year in Review.
+							{/if}
+						</p>
+					</div>
+				</div>
+
+				{#if mediaLinksError}
+					<div role="alert" class="w-full rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+						{mediaLinksError}
+					</div>
+				{/if}
+
+				<div class="flex flex-wrap items-center gap-2.5">
+					<Button
+						type="button"
+						variant="primary"
+						size="sm"
+						disabled={mediaLinksLoading}
+						onclick={() => void openManageMediaLinks()}
+					>
+						<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
+						{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
+					</Button>
+					<a href="/settings#account" class={buttonVariants({ variant: 'ghost', size: 'sm' })}>
+						Account Settings
+					</a>
+				</div>
+			</section>
+		{:else if authStore.isUnlinkedUser}
+			<section
+				aria-labelledby="profile-empty-heading"
+				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
+			>
+				<div class="flex items-start gap-3.5">
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
+					>
+						<Link2 aria-hidden="true" class="h-4.5 w-4.5" />
+					</span>
+					<div class="flex min-w-0 flex-col gap-1">
+						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Account not linked yet
+						</h2>
+						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Once a server administrator links your Plex, Jellyfin, or Silo profile, your Personal Highlights and Your Requests will appear here.
+							{:else}
+								Once a server administrator links your Plex, Jellyfin, or Silo profile, your Personal Highlights will appear here.
+							{/if}
+						</p>
+					</div>
+				</div>
+			</section>
+		{:else}
+			<section
+				aria-labelledby="profile-empty-heading"
+				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
+			>
+				<div class="flex items-start gap-3.5">
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
+					>
+						<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
+					</span>
+					<div class="flex min-w-0 flex-col gap-1">
+						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Your personal hub is ready
+						</h2>
+						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Personal Highlights and Your Requests will appear here as you watch across your servers.
+							{:else}
+								Personal Highlights will appear here as you watch across your servers.
+							{/if}
+						</p>
+					</div>
+				</div>
+			</section>
+		{/if}
+	{/if}
+
+	{#if showExploreSection}
+		<section aria-label="Explore your activity" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+			<a
+				href="/wrapped"
+				class="group flex min-w-0 items-center gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-elevated/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:p-5 dark:shadow-none"
+			>
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
+				>
+					<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
+				</span>
+				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span class="font-heading text-sm font-semibold text-fg-primary">
+						Year in Review
+					</span>
+					<span class="text-xs text-fg-secondary text-pretty">
+						Explore your {defaultWrappedYear} watch recap across your servers.
+					</span>
+				</div>
 				<ChevronRight
 					aria-hidden="true"
-					class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+					class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none"
 				/>
-			</button>
+			</a>
 
-			<form onsubmit={handleSavePreferences} class="flex flex-col gap-5">
-				{#if preferencesError}
-					<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-						{preferencesError}
-					</div>
-				{/if}
-				{#if preferencesSuccess}
-					<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-						{preferencesSuccess}
-					</div>
-				{/if}
-
-				<!-- Date & Time Format -->
-				<div class="flex flex-col gap-3">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Date & Time Format
-					</span>
-
-					<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-						<div class="flex flex-col gap-1.5">
-							<span class="text-xs font-medium text-fg-secondary">Time Format</span>
-							<SegmentedControl
-								options={TIME_OPTIONS}
-								value={draft.timeFormat}
-								onchange={(next) => {
-									draft.timeFormat = next;
-									markPrefsDirty();
-								}}
-								label="Time format"
-								fullWidth
-							/>
-						</div>
-
-						<div class="flex flex-col gap-1.5">
-							<label for="profile-date-format" class="text-xs font-medium text-fg-secondary">
-								Date Layout
-							</label>
-							<Select
-								id="profile-date-format"
-								ariaLabel="Date layout"
-								size="md"
-								options={DATE_OPTIONS}
-								value={draft.dateFormat ?? 'iso'}
-								onchange={(next) => {
-									draft.dateFormat = next;
-									markPrefsDirty();
-								}}
-								class="h-[38px] text-xs"
-							/>
-						</div>
-					</div>
-
-					<div class="flex flex-col gap-1.5">
-						<label for="profile-timezone" class="text-xs font-medium text-fg-secondary">
-							Timezone
-						</label>
-						<Select
-							id="profile-timezone"
-							ariaLabel="Timezone"
-							size="md"
-							mono
-							options={timeZoneSelectOptions}
-							value={draft.timeZone}
-							onchange={(next) => {
-								draft.timeZone = next;
-								markPrefsDirty();
-							}}
-							class="h-[38px] text-xs"
-						/>
-						<p class="text-xs text-fg-muted">
-							Used for timestamps, analytics charts, scheduled task run times, and highlights; overrides browser detection when set.
-						</p>
-					</div>
-
-					<div class="flex items-center justify-between gap-3 py-0.5">
-						<div class="min-w-0">
-							<p id="profile-relative-ts-label" class="text-xs font-semibold text-fg-primary">
-								Relative Timestamps
-							</p>
-							<p id="profile-relative-ts-desc" class="text-xs text-fg-muted">
-								Show "5m ago" alongside or instead of absolute timestamps.
-							</p>
-						</div>
-						<button
-							type="button"
-							role="switch"
-							aria-checked={draft.relativeTimestamps}
-							aria-labelledby="profile-relative-ts-label"
-							aria-describedby="profile-relative-ts-desc"
-							onclick={() => {
-								draft.relativeTimestamps = !draft.relativeTimestamps;
-								markPrefsDirty();
-							}}
-							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								draft.relativeTimestamps
-									? 'border-switch-on bg-switch-on'
-									: 'border-border-strong bg-subtle'
-							)}
-						>
-							<span
-								class={cn(
-									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									draft.relativeTimestamps ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
-								)}
-							></span>
-						</button>
-					</div>
-
-					<div class="flex items-center justify-between gap-2 rounded-lg bg-elevated px-3.5 py-2.5">
-						<span class="text-xs font-medium text-fg-muted">Preview</span>
-						<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
-							{previewText}
-						</span>
-					</div>
-				</div>
-
-				<!-- Analytics Defaults -->
-				<div class="flex flex-col gap-3 border-t border-border pt-4">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Dashboard Defaults
-					</span>
-
-					<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
-						<div class="flex flex-col gap-1.5">
-							<span class="text-xs font-medium text-fg-secondary">Default Stats Range</span>
-							<SegmentedControl
-								options={RANGE_OPTIONS}
-								value={draft.defaultStatsRange}
-								onchange={(next) => {
-									draft.defaultStatsRange = next;
-									markPrefsDirty();
-								}}
-								label="Default stats range"
-								mono
-								fullWidth
-							/>
-							<p class="text-xs text-fg-muted">
-								Initial time window for Activity Overview charts.
-							</p>
-						</div>
-
-						<div class="flex flex-col gap-1.5">
-							<span class="text-xs font-medium text-fg-secondary">Primary Analytics Metric</span>
-							<SegmentedControl
-								options={ANALYTICS_METRIC_OPTIONS}
-								value={draft.analyticsMetric}
-								onchange={(next) => {
-									draft.analyticsMetric = next;
-									markPrefsDirty();
-								}}
-								label="Primary analytics metric"
-								fullWidth
-							/>
-							<p class="text-xs text-fg-muted">
-								Orders Top Watched, heatmaps, breakdowns, and highlights.
-							</p>
-						</div>
-					</div>
-
-					{#if showDashboardHighlightsControl}
-						<div class="flex items-center justify-between gap-3 py-0.5">
-							<div class="min-w-0">
-								<p id="profile-dashboard-highlights-label" class="text-xs font-semibold text-fg-primary">
-									Show highlights on Live Activity
-								</p>
-								<p id="profile-dashboard-highlights-desc" class="text-xs text-fg-muted">
-									Display timely personal highlights below Recently Watched on Live Activity.
-								</p>
-							</div>
-							<button
-								type="button"
-								role="switch"
-								aria-checked={draft.showDashboardHighlights}
-								aria-labelledby="profile-dashboard-highlights-label"
-								aria-describedby="profile-dashboard-highlights-desc"
-								onclick={() => {
-									draft.showDashboardHighlights = !draft.showDashboardHighlights;
-									markPrefsDirty();
-								}}
-								class={cn(
-									'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-									draft.showDashboardHighlights
-										? 'border-switch-on bg-switch-on'
-										: 'border-border-strong bg-subtle'
-								)}
-							>
-								<span
-									class={cn(
-										'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-										draft.showDashboardHighlights
-											? 'translate-x-5.5 bg-switch-knob-on'
-											: 'translate-x-1 bg-white'
-									)}
-								></span>
-							</button>
-						</div>
-					{/if}
-				</div>
-
-				<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-4">
-					{#if hasPreferenceChanges}
-						<span class="text-xs text-fg-muted">Unsaved changes</span>
-					{:else}
-						<span></span>
-					{/if}
-					<div class="flex items-center gap-2">
-						{#if hasPreferenceChanges}
-							<Button type="button" variant="ghost" size="sm" onclick={resetPreferencesDraft}>
-								Reset
-							</Button>
-						{/if}
-						<Button type="submit" variant="primary" size="md" disabled={savingPreferences || preferencesStore.saving}>
-							{savingPreferences || preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
-						</Button>
-					</div>
-				</div>
-			</form>
-		</section>
-	{/snippet}
-
-	{#if showAccountSections}
-		<div class="grid grid-cols-1 items-start gap-5 xl:grid-cols-2">
-			<div class="flex min-w-0 flex-col gap-5">
-				{#if authStore.principal}
-					<section
-						aria-labelledby="profile-identity-heading"
-						class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-					>
-						<h2 id="profile-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
-							Identity & Account
-						</h2>
-
-						<!-- Calm resting identity row; tapping the avatar reveals the upload dropzone -->
-						<div class="flex min-w-0 items-center gap-3.5">
-							<button
-								type="button"
-								aria-label="Change profile picture"
-								aria-expanded={avatarPanelOpen}
-								onclick={() => {
-									avatarPanelOpen = !avatarPanelOpen;
-									avatarError = null;
-								}}
-								class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-							>
-								<ProxiedImage
-									src={authStore.principal.avatarUrl}
-									alt={principalDisplayLabel}
-									fallbackLabel={principalDisplayLabel}
-									variant="avatar"
-									width={56}
-									height={56}
-									eager
-									class="h-14 w-14 text-base"
-								/>
-								<span
-									aria-hidden="true"
-									class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
-								>
-									<Camera class="h-3 w-3" />
-								</span>
-							</button>
-
-							<div class="flex min-w-0 flex-1 flex-col gap-1">
-								<p class="truncate font-heading text-sm font-semibold text-fg-primary">
-									{principalDisplayLabel}
-								</p>
-								<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
-									{#if authStore.principal.role === 'ADMIN'}
-										<Tag tone="primary">Admin</Tag>
-									{/if}
-									<span class="min-w-0 truncate">
-										{#if isNoAuthPrincipal}
-											No-auth admin
-										{:else}
-											{[
-												`@${authStore.principal.username}`,
-												authStore.principal.authProvider === 'OIDC' ? 'SSO' : 'Local',
-												authStore.principal.email
-											]
-												.filter(Boolean)
-												.join(' · ')}
-										{/if}
-									</span>
-								</div>
-							</div>
-						</div>
-
-						<!-- Expandable Avatar Dropzone -->
-						<div use:smoothResize={{ duration: 200 }}>
-							{#if avatarPanelOpen}
-								<div
-									role="group"
-									aria-label="Profile Avatar"
-									ondragover={handleAvatarDragOver}
-									ondragleave={handleAvatarDragLeave}
-									ondrop={handleAvatarDrop}
-									class={cn(
-										'flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
-										avatarDragOver
-											? 'border-cyan bg-cyan-soft/40'
-											: 'border-border-strong bg-canvas'
-									)}
-								>
-									<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
-									<div class="flex flex-wrap items-center justify-center gap-2">
-										<label
-											class={cn(
-												buttonVariants({ variant: 'outline', size: 'sm' }),
-												'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
-												avatarBusy && 'pointer-events-none opacity-50'
-											)}
-										>
-											<input
-												type="file"
-												accept="image/png,image/jpeg,image/webp"
-												aria-label="Upload Avatar"
-												disabled={avatarBusy}
-												onchange={handleAvatarFileSelected}
-												class="sr-only"
-											/>
-											{avatarBusy ? 'Uploading…' : 'Choose image'}
-										</label>
-										<span class="text-xs text-fg-secondary">or drag and drop here</span>
-									</div>
-									<p class="text-xs text-fg-muted">
-										{#if avatarDragOver}
-											Drop image to upload as your new avatar.
-										{:else}
-											PNG, JPEG, or WebP · up to 512 KiB (larger images are resized automatically)
-										{/if}
-									</p>
-									<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-										{#if authStore.principal.hasCustomAvatar}
-											<Button
-												type="button"
-												variant="ghost"
-												size="sm"
-												disabled={avatarBusy}
-												onclick={() => void handleRemoveAvatar()}
-											>
-												<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-												Remove photo
-											</Button>
-										{/if}
-										<Button
-											type="button"
-											variant="ghost"
-											size="sm"
-											disabled={avatarBusy}
-											onclick={() => (avatarPanelOpen = false)}
-										>
-											Done
-										</Button>
-									</div>
-								</div>
-							{/if}
-						</div>
-
-						{#if avatarError}
-							<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-								{avatarError}
-							</div>
-						{/if}
-						{#if avatarSuccess}
-							<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-								{avatarSuccess}
-							</div>
-						{/if}
-
-						<!-- Display Name Form -->
-						<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
-							<label for="profile-display-name" class="font-heading text-xs font-semibold text-fg-primary">
-								Display name
-							</label>
-							<div class="flex flex-wrap items-center gap-2">
-								<input
-									id="profile-display-name"
-									type="text"
-									maxlength={100}
-									placeholder={authStore.principal.displayName || (isNoAuthPrincipal ? 'Admin' : authStore.principal.username) || 'Display name'}
-									bind:value={profileDisplayName}
-									oninput={() => {
-										displayNameDirty = true;
-										displayNameError = null;
-										displayNameSuccess = null;
-									}}
-									class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-								/>
-								<Button
-									type="submit"
-									variant="outline"
-									size="md"
-									disabled={savingDisplayName || !hasDisplayNameChange}
-								>
-									{savingDisplayName ? 'Saving…' : 'Save'}
-								</Button>
-								{#if authStore.principal.hasCustomDisplayName}
-									<Button
-										type="button"
-										variant="ghost"
-										size="md"
-										disabled={savingDisplayName}
-										onclick={() => void handleClearDisplayName()}
-									>
-										Use server name
-									</Button>
-								{/if}
-							</div>
-							{#if authStore.principal.hasCustomDisplayName}
-								<p class="text-xs text-fg-muted">
-									Shown across Miru instead of your media server name.
-								</p>
-							{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
-								<p class="text-xs text-fg-muted">
-									Using your media server name. Enter a name to override.
-								</p>
-							{/if}
-							{#if displayNameError}
-								<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-									{displayNameError}
-								</div>
-							{/if}
-							{#if displayNameSuccess}
-								<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-									{displayNameSuccess}
-								</div>
-							{/if}
-						</form>
-
-						{#if authStore.isAdmin}
-							{@const linkedCount = authStore.principal.linkedMediaUserIds?.length ?? 0}
-							<div class="flex flex-col gap-2 border-t border-border pt-4">
-								<div class="flex flex-wrap items-center justify-between gap-2">
-									<div class="min-w-0">
-										<p class="font-heading text-xs font-semibold text-fg-primary">
-											Media Server Links
-										</p>
-										<p class="text-xs text-fg-muted">
-											{#if linkedCount > 0}
-												Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights and My Review.
-											{:else}
-												Link your media server profile to unlock Personal Highlights and My Review.
-											{/if}
-										</p>
-									</div>
-									<Button
-										type="button"
-										variant="outline"
-										size="sm"
-										disabled={mediaLinksLoading}
-										onclick={() => void openManageMediaLinks()}
-									>
-										<Link2 class="h-3.5 w-3.5" />
-										{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
-									</Button>
-								</div>
-								{#if mediaLinksError}
-									<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-										{mediaLinksError}
-									</div>
-								{/if}
-							</div>
-						{/if}
-					</section>
-				{/if}
-
-				{#if showSecuritySection}
-				<section
-					aria-labelledby="profile-security-heading"
-					class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+			<a
+				href="/history"
+				class="group flex min-w-0 items-center gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-elevated/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:p-5 dark:shadow-none"
+			>
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-cyan-soft text-cyan-hi"
 				>
-					<div class="flex flex-col gap-1">
-						<h2 id="profile-security-heading" class="font-heading text-base font-semibold text-fg-primary">
-							Security & Session
-						</h2>
-						<p class="text-xs text-fg-secondary">
-							Manage your sign-in credentials and active session.
-						</p>
-					</div>
-
-					{#if canChangePassword}
-						<form onsubmit={handleChangePassword} aria-label="Change Password" class="flex flex-col gap-3">
-							<div class="flex items-center justify-between gap-2">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Change Password
-								</span>
-								<span class="text-xs text-fg-muted">Local account</span>
-							</div>
-
-							{#if passwordError}
-								<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-									{passwordError}
-								</div>
-							{/if}
-							{#if passwordSuccess}
-								<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-									{passwordSuccess}
-								</div>
-							{/if}
-
-							<div class="flex flex-col gap-2.5">
-								<label class="flex flex-col gap-1">
-									<span class="text-xs font-medium text-fg-secondary">Current Password</span>
-									<input
-										type="password"
-										autocomplete="current-password"
-										bind:value={currentPassword}
-										class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-									/>
-								</label>
-								<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
-									<label class="flex flex-col gap-1">
-										<span class="text-xs font-medium text-fg-secondary">New Password</span>
-										<input
-											type="password"
-											autocomplete="new-password"
-											bind:value={newPassword}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										/>
-									</label>
-									<label class="flex flex-col gap-1">
-										<span class="text-xs font-medium text-fg-secondary">Confirm New Password</span>
-										<input
-											type="password"
-											autocomplete="new-password"
-											bind:value={confirmNewPassword}
-											class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
-										/>
-									</label>
-								</div>
-								<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
-									<span class="text-xs text-fg-muted">
-										At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
-									</span>
-									<Button type="submit" variant="outline" size="sm" disabled={passwordSubmitting}>
-										{passwordSubmitting ? 'Updating…' : 'Update Password'}
-									</Button>
-								</div>
-							</div>
-						</form>
-					{:else if isSsoAccount}
-						<div class="flex flex-col gap-2">
-							<div class="flex items-center justify-between gap-2">
-								<span class="font-heading text-xs font-semibold text-fg-primary">
-									Change Password
-								</span>
-								<span class="text-xs text-fg-muted">{ssoProviderName} account</span>
-							</div>
-							<p class="rounded-lg bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary">
-								Password changes are unavailable for {ssoProviderName} accounts; credentials are managed by {ssoProviderName === 'SSO'
-									? 'your SSO provider'
-									: ssoProviderName}.
-							</p>
-						</div>
-					{/if}
-
-					{#if canSignOut}
-					<div
-						bind:this={signOutSectionEl}
-						class={cn('flex flex-col gap-3', (canChangePassword || isSsoAccount) && 'border-t border-border pt-4')}
-					>
-						<div class="flex flex-wrap items-center justify-between gap-3">
-							<div class="min-w-0">
-								<p class="font-heading text-xs font-semibold text-fg-primary">Sign Out</p>
-								<p class="text-xs text-fg-muted">End your current Miru session on this browser.</p>
-							</div>
-							{#if !confirmingSignOut}
-								<Button
-									type="button"
-									variant="destructive"
-									size="sm"
-									data-sign-out
-									onclick={() => void askToSignOut()}
-								>
-									<LogOut class="h-3.5 w-3.5" />
-									Sign Out
-								</Button>
-							{/if}
-						</div>
-
-						<div use:smoothResize={{ duration: 200 }}>
-							{#if confirmingSignOut}
-								<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
-								<div
-									bind:this={signOutBarEl}
-									role="group"
-									aria-labelledby={signOutTitleId}
-									aria-describedby={hasUnsavedChanges ? `${signOutTitleId}-description` : undefined}
-									onkeydown={handleSignOutBarKeydown}
-									class="animate-fade-in rounded-lg bg-elevated p-3.5"
-								>
-									<SignOutConfirmation
-										titleId={signOutTitleId}
-										description={hasUnsavedChanges ? 'Your unsaved changes will be lost.' : undefined}
-										oncancel={() => void cancelSignOut()}
-										onsignedout={() => {
-											confirmingSignOut = false;
-										}}
-									/>
-								</div>
-							{/if}
-						</div>
-					</div>
-					{/if}
-				</section>
-				{/if}
-			</div>
-
-			{@render displayAndAnalyticsSection()}
-		</div>
-	{:else}
-		{@render displayAndAnalyticsSection()}
+					<History aria-hidden="true" class="h-4.5 w-4.5" />
+				</span>
+				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+					<span class="font-heading text-sm font-semibold text-fg-primary">
+						Playback History
+					</span>
+					<span class="text-xs text-fg-secondary text-pretty">
+						Browse your complete watch history and viewing trends.
+					</span>
+				</div>
+				<ChevronRight
+					aria-hidden="true"
+					class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none"
+				/>
+			</a>
+		</section>
 	{/if}
 </div>
 

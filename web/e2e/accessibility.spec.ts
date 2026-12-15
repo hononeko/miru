@@ -14,7 +14,10 @@ const PAGES = [
 	{ path: '/libraries', ready: (page: Page) => page.getByText('Movies').first().waitFor({ state: 'visible' }) },
 	{ path: '/libraries/1', ready: (page: Page) => page.getByRole('heading', { name: /Technical Breakdown/ }).waitFor({ state: 'visible' }) },
 	{ path: '/wrapped', ready: (page: Page) => page.getByRole('heading', { name: /Monthly Activity/ }).waitFor({ state: 'visible' }) },
-	{ path: '/profile', ready: (page: Page) => page.getByRole('heading', { name: 'Display & Analytics' }).waitFor({ state: 'visible' }) },
+	{ path: '/profile', ready: (page: Page) => page.getByRole('heading', { name: 'Link your media server profile' }).waitFor({ state: 'visible' }) },
+	{ path: '/settings', ready: (page: Page) => page.getByRole('heading', { name: 'Appearance & Motion' }).waitFor({ state: 'visible' }) },
+	{ path: '/settings#account', ready: (page: Page) => page.getByRole('heading', { name: 'Identity & Account' }).waitFor({ state: 'visible' }) },
+	{ path: '/settings#security', ready: (page: Page) => page.getByRole('heading', { name: 'Security & Session' }).waitFor({ state: 'visible' }) },
 	{ path: '/admin', ready: (page: Page) => page.locator('main').getByText('Home Plex').first().waitFor({ state: 'visible' }) },
 	{ path: '/admin#api-keys', ready: (page: Page) => page.getByRole('heading', { name: 'API Keys' }).waitFor({ state: 'visible' }) }
 ] as const;

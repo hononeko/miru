@@ -7,10 +7,12 @@
 </script>
 
 <script lang="ts" generics="T extends string">
-	import type { Component } from 'svelte';
-	import { Select as BitsSelect } from 'bits-ui';
+	import { tick, type Component } from 'svelte';
+	import { Popover, Select as BitsSelect } from 'bits-ui';
 	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
+	import Search from '@lucide/svelte/icons/search';
+	import X from '@lucide/svelte/icons/x';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn } from '$lib/utils';
 
@@ -62,6 +64,10 @@
 		displayLabel?: string;
 		/** Hide the trailing chevron icon (useful for tight icon-led mobile toolbars). */
 		hideChevron?: boolean;
+		/** Render a filterable popover listbox for large option sets (e.g. IANA timezones). */
+		searchable?: boolean;
+		/** Placeholder & aria-label for the search input when `searchable` is true. */
+		searchPlaceholder?: string;
 		class?: string;
 		contentClass?: string;
 	};
@@ -84,11 +90,19 @@
 		icon: Icon,
 		displayLabel,
 		hideChevron = false,
+		searchable = false,
+		searchPlaceholder = 'Search options…',
 		class: className = '',
 		contentClass = ''
 	}: Props = $props();
 
+	const listboxId = $derived(`${id ?? 'miru-select'}-listbox`);
 	let open = $state(false);
+	let searchQuery = $state('');
+	let activeIndex = $state(0);
+	let searchInputEl: HTMLInputElement | undefined = $state();
+	let triggerEl: HTMLButtonElement | null = $state(null);
+	let listboxEl: HTMLDivElement | undefined = $state();
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
 
 	function toInternal(v: string): string {
@@ -110,13 +124,214 @@
 		}))
 	);
 
+	const filteredOptions = $derived.by(() => {
+		const q = searchQuery.trim().toLowerCase();
+		if (!q) return options;
+		return options.filter(
+			(opt) => opt.label.toLowerCase().includes(q) || opt.value.toLowerCase().includes(q)
+		);
+	});
+
+	$effect(() => {
+		if (!searchable || !open) return;
+		const count = filteredOptions.length;
+		if (count === 0) {
+			activeIndex = -1;
+		} else if (activeIndex < 0 || activeIndex >= count) {
+			activeIndex = 0;
+		}
+	});
+
 	function handleValueChange(next: string) {
 		const mapped = fromInternal(next);
 		value = mapped;
 		onchange?.(mapped);
 	}
+
+	async function handleSearchableOpenChange(next: boolean) {
+		open = next;
+		if (next) {
+			searchQuery = '';
+			const selectedIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
+			activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
+			await tick();
+			searchInputEl?.focus();
+		}
+	}
+
+	function selectSearchableOption(option: SelectOption<T>) {
+		if (option.disabled) return;
+		value = option.value;
+		onchange?.(option.value);
+		open = false;
+		searchQuery = '';
+		void tick().then(() => triggerEl?.focus());
+	}
+
+	function moveActiveIndex(delta: number) {
+		const list = filteredOptions;
+		if (list.length === 0) return;
+		let idx = activeIndex < 0 ? 0 : activeIndex;
+		for (let step = 0; step < list.length; step++) {
+			idx = (idx + delta + list.length) % list.length;
+			if (!list[idx].disabled) {
+				activeIndex = idx;
+				listboxEl?.children[idx]?.scrollIntoView?.({ block: 'nearest' });
+				return;
+			}
+		}
+	}
+
+	function handleSearchKeydown(e: KeyboardEvent) {
+		if (e.key === 'ArrowDown') {
+			e.preventDefault();
+			moveActiveIndex(1);
+		} else if (e.key === 'ArrowUp') {
+			e.preventDefault();
+			moveActiveIndex(-1);
+		} else if (e.key === 'Enter') {
+			const candidate = filteredOptions[activeIndex];
+			if (candidate && !candidate.disabled) {
+				e.preventDefault();
+				selectSearchableOption(candidate);
+			}
+		}
+	}
 </script>
 
+{#if searchable}
+	<Popover.Root bind:open={() => open, (next) => void handleSearchableOpenChange(next)}>
+		<Popover.Trigger {disabled}>
+			{#snippet child({ props })}
+				<button
+					{...props}
+					bind:this={triggerEl}
+					type="button"
+					role="combobox"
+					{id}
+					{disabled}
+					aria-label={ariaLabel}
+					aria-haspopup="listbox"
+					aria-expanded={open}
+					aria-controls={open ? listboxId : undefined}
+					class={cn(
+						'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+						fullWidth ? 'flex w-full' : 'inline-flex w-auto',
+						SIZE_CLASSES[size],
+						SURFACE_CLASSES[surface],
+						mono && 'font-mono',
+						className
+					)}
+				>
+					<span class={cn('inline-flex min-w-0 items-center gap-1.5', !selectedOption && 'text-fg-muted')}>
+						{#if Icon}
+							<span aria-hidden="true" class="inline-flex shrink-0 text-fg-muted">
+								<Icon class="h-3.5 w-3.5" />
+							</span>
+						{/if}
+						<span class="truncate">{displayLabel ?? selectedOption?.label ?? placeholder}</span>
+					</span>
+					{#if !hideChevron}
+						<ChevronDown
+							aria-hidden="true"
+							class={cn(
+								'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								size === 'sm' && 'h-3.5 w-3.5',
+								open && 'rotate-180 text-fg-primary'
+							)}
+						/>
+					{/if}
+				</button>
+			{/snippet}
+		</Popover.Trigger>
+
+		<Popover.Portal>
+			<Popover.Content
+				side={resolvedSide}
+				align="start"
+				sideOffset={6}
+				collisionPadding={12}
+				avoidCollisions
+				onOpenAutoFocus={(e) => {
+					e.preventDefault();
+					searchInputEl?.focus();
+				}}
+				class={cn(
+					'miru-popover z-[60] overflow-hidden rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none',
+					fullWidth
+						? 'w-[var(--bits-popover-anchor-width)]'
+						: 'min-w-[max(var(--bits-popover-anchor-width),14rem)] max-w-[min(26rem,calc(100vw-1.5rem))]',
+					contentClass
+				)}
+			>
+				<div class="relative mb-1 border-b border-border px-1 pb-1.5 pt-0.5">
+					<Search
+						aria-hidden="true"
+						class="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-fg-muted"
+					/>
+					<input
+						bind:this={searchInputEl}
+						type="search"
+						bind:value={searchQuery}
+						placeholder={searchPlaceholder}
+						aria-label={searchPlaceholder}
+						onkeydown={handleSearchKeydown}
+						class="h-8 w-full rounded-lg border border-input-border bg-canvas pr-7 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					/>
+					{#if searchQuery}
+						<button
+							type="button"
+							aria-label="Clear search"
+							onclick={() => {
+								searchQuery = '';
+								searchInputEl?.focus();
+							}}
+							class="absolute top-1/2 right-2.5 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-fg-muted hover:text-fg-primary"
+						>
+							<X class="h-3 w-3" aria-hidden="true" />
+						</button>
+					{/if}
+				</div>
+
+				<div
+					bind:this={listboxEl}
+					id={listboxId}
+					role="listbox"
+					aria-label={ariaLabel ?? placeholder}
+					class="max-h-60 overflow-y-auto"
+				>
+					{#if filteredOptions.length === 0}
+						<p class="px-2.5 py-4 text-center text-xs text-fg-muted">No matching options.</p>
+					{:else}
+						{#each filteredOptions as option, idx (option.value)}
+							{@const selected = option.value === value}
+							<button
+								type="button"
+								role="option"
+								aria-selected={selected}
+								disabled={option.disabled}
+								onmouseenter={() => (activeIndex = idx)}
+								onclick={() => selectSearchableOption(option)}
+								class={cn(
+									'flex w-full cursor-pointer select-none items-center justify-between gap-2 rounded-lg text-left text-fg-primary outline-none transition-colors disabled:cursor-not-allowed disabled:opacity-50',
+									ITEM_SIZE_CLASSES[size],
+									mono && 'font-mono',
+									idx === activeIndex && 'bg-elevated',
+									selected && 'font-medium text-cyan-hi'
+								)}
+							>
+								<span class="truncate">{option.label}</span>
+								{#if selected}
+									<Check aria-hidden="true" class="h-3.5 w-3.5 shrink-0 text-cyan-hi" />
+								{/if}
+							</button>
+						{/each}
+					{/if}
+				</div>
+			</Popover.Content>
+		</Popover.Portal>
+	</Popover.Root>
+{:else}
 <BitsSelect.Root
 	type="single"
 	bind:open
@@ -198,3 +413,4 @@
 		</BitsSelect.Content>
 	</BitsSelect.Portal>
 </BitsSelect.Root>
+{/if}

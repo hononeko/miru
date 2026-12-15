@@ -496,8 +496,8 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();
 
-			// Permanently toggle off Show highlights on Live Activity in /profile preferences
-			await page.goto(`${miru.baseUrl}/profile`);
+			// Permanently toggle off Show highlights on Live Activity in /settings preferences
+			await page.goto(`${miru.baseUrl}/settings`);
 			const prefsRegion = page.getByRole('region', { name: 'Display & Analytics' });
 			const highlightsSwitch = prefsRegion.getByRole('switch', {
 				name: 'Show highlights on Live Activity'
@@ -512,8 +512,8 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
 			await expect(page.getByTestId('personal-highlights-peek')).toHaveCount(0);
 
-			// Re-enable Show highlights on Live Activity in /profile preferences
-			await page.goto(`${miru.baseUrl}/profile`);
+			// Re-enable Show highlights on Live Activity in /settings preferences
+			await page.goto(`${miru.baseUrl}/settings`);
 			const prefsRegionAgain = page.getByRole('region', { name: 'Display & Analytics' });
 			const highlightsSwitchAgain = prefsRegionAgain.getByRole('switch', {
 				name: 'Show highlights on Live Activity'

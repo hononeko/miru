@@ -8297,6 +8297,19 @@ components:
           type: string
           format: password
 
+    LinkedMediaUserDto:
+      type: object
+      required: [id, serverId, username]
+      properties:
+        id:
+          type: string
+        serverId:
+          type: string
+        username:
+          type: string
+        displayName:
+          type: string
+          nullable: true
     PrincipalResponse:
       type: object
       required: [accountId, username, role, linkedMediaUserIds, authSource]
@@ -8320,6 +8333,11 @@ components:
           type: array
           items:
             type: string
+        linkedMediaUsers:
+          type: array
+          description: Linked media server profiles for this account in deterministic display order.
+          items:
+            $ref: '#/components/schemas/LinkedMediaUserDto'
         authSource:
           $ref: '#/components/schemas/AuthSource'
         authProvider:

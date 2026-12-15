@@ -162,3 +162,57 @@ data class RequestFunnelReportRecord(
             )
     }
 }
+
+/**
+ * Strictly personal filter for the authenticated viewer's `/profile` request follow-through card (MRU-266).
+ */
+data class PersonalRequestFunnelFilter(
+    val accountId: String,
+    val linkedMediaUserIds: Set<String>,
+    val fromMs: Long? = null,
+)
+
+/**
+ * Available Seerr request belonging to the viewer that they have not yet started watching.
+ */
+data class PersonalWaitingRequestRecord(
+    val requestId: Long,
+    val mediaType: ExternalMediaType,
+    val is4k: Boolean,
+    val serverId: String,
+    val ratingKey: String,
+    val sectionKey: String? = null,
+    val title: String,
+    val year: Int? = null,
+    val thumbPath: String? = null,
+    val requestedAtMs: Long,
+    val availableAtMs: Long,
+)
+
+/**
+ * Personal Request-to-Play follow-through aggregation scoped exclusively to one viewer's own requests and plays.
+ */
+data class PersonalRequestFunnelReportRecord(
+    val hasAnyRequests: Boolean,
+    val requestedCount: Int,
+    val availableCount: Int,
+    val watchedByYouCount: Int,
+    val completedByYouCount: Int,
+    val unwatchedAvailableCount: Int,
+    val medianTimeToFirstPlaySec: Long? = null,
+    val waitingCandidates: List<PersonalWaitingRequestRecord> = emptyList(),
+) {
+    companion object {
+        val EMPTY =
+            PersonalRequestFunnelReportRecord(
+                hasAnyRequests = false,
+                requestedCount = 0,
+                availableCount = 0,
+                watchedByYouCount = 0,
+                completedByYouCount = 0,
+                unwatchedAvailableCount = 0,
+                medianTimeToFirstPlaySec = null,
+                waitingCandidates = emptyList(),
+            )
+    }
+}

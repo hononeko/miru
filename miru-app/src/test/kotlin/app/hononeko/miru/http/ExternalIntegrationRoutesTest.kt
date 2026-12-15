@@ -1,7 +1,11 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
+import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.service.PersonalRequestFunnelResult
 import app.hononeko.miru.analytics.service.RequestFunnelRequestersResult
 import app.hononeko.miru.analytics.service.RequestFunnelResult
 import app.hononeko.miru.analytics.service.RequestFunnelService
@@ -19,6 +23,7 @@ import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.SecurityConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
@@ -34,6 +39,7 @@ import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaItemTechRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.UserLibraryAccessRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
@@ -46,6 +52,7 @@ import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.LibraryQueryService
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.ZombieRequestService
 import arrow.core.Either
@@ -57,6 +64,8 @@ import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
+import io.mockk.every
+import io.mockk.mockk
 import io.ktor.client.request.delete
 import io.ktor.client.request.get
 import io.ktor.client.request.header
@@ -180,6 +189,18 @@ class ExternalIntegrationRoutesTest :
                 } else {
                     null
                 }
+            val sectionAccessChecker =
+                MediaSectionAccessChecker(
+                    libraryRepository = libraryRepo,
+                    adapterResolver =
+                        ServerAdapterResolver.single(
+                            mockk<MediaServerAdapter>(relaxed = true).also {
+                                every { it.capabilities } returns MediaServerCapabilities(supportsLibraryAccess = true)
+                            },
+                            "srv-f1",
+                        ),
+                    userRepository = userRepo,
+                )
             val requestFunnelService =
                 if (seerrEnabled) {
                     RequestFunnelService(
@@ -189,6 +210,7 @@ class ExternalIntegrationRoutesTest :
                         userRepository = userRepo,
                         authAccountRepository = accountRepo,
                         statsCache = statsCache,
+                        sectionAccessCheckerProvider = { sectionAccessChecker },
                     )
                 } else {
                     null
@@ -198,6 +220,7 @@ class ExternalIntegrationRoutesTest :
                 handle = handle,
                 appConfig = appConfig,
                 authService = authService,
+                accountRepo = accountRepo,
                 seerrRepo = seerrRepo,
                 serverRepo = serverRepo,
                 userRepo = userRepo,
@@ -276,6 +299,16 @@ class ExternalIntegrationRoutesTest :
                             .shouldBeProblem(HttpStatusCode.Conflict)
                             .detail shouldContain "disabled"
                     }
+                    // Personal request funnel route enforces 401 -> 409 Conflict for both USER and ADMIN when disabled
+                    client.get("/api/v1/stats/request-funnel/me").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/stats/request-funnel/me") { header("X-Api-Key", userKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldContain "disabled"
+                    client
+                        .get("/api/v1/stats/request-funnel/me") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldContain "disabled"
                 }
             }
         }
@@ -899,12 +932,248 @@ class ExternalIntegrationRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/stats/request-funnel/me enforces auth, unlinked fail-closed, personal privacy, and section RBAC") {
+            newAppEnv(seerrEnabled = true).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val viewer = env.authService.createAccount("alice", "Alice-strong-password-1", role = MiruRole.USER).shouldBeRight()
+                val unlinked = env.authService.createAccount("unlinked", "Unlink-strong-password-1", role = MiruRole.USER).shouldBeRight()
+                val adminKey =
+                    env.authService
+                        .createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val aliceKey =
+                    env.authService
+                        .createApiKey(viewer.account.id, "alice-k", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+                val unlinkedKey =
+                    env.authService
+                        .createApiKey(unlinked.account.id, "unlinked-k", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .rawKey
+
+                val nowMs = System.currentTimeMillis()
+                val dayMs = 86_400_000L
+                env.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-f1",
+                            name = "Home Plex",
+                            slug = "home-plex",
+                            serverType = "plex",
+                            machineId = "mach-f1",
+                            baseUrl = "http://plex:32400",
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 2,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "2",
+                            title = "Private Movies",
+                            sectionType = "movie",
+                            itemCount = 1,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-alice",
+                            serverId = "srv-f1",
+                            externalUserId = "ext-alice",
+                            username = "alice",
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-admin",
+                            serverId = "srv-f1",
+                            externalUserId = "ext-admin",
+                            username = "admin",
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.accountRepo.replaceLinkedMediaUserIds(viewer.account.id, setOf("u-alice"), nowMs).shouldBeRight()
+                env.accountRepo.replaceLinkedMediaUserIds(adminLogin.principal.accountId, setOf("u-admin"), nowMs).shouldBeRight()
+                env.libraryRepo
+                    .replaceUserLibraryAccess(
+                        serverId = "srv-f1",
+                        records =
+                            listOf(
+                                UserLibraryAccessRecord(
+                                    serverId = "srv-f1",
+                                    externalUserId = "ext-alice",
+                                    allLibraries = false,
+                                    sectionKeys = setOf("1"),
+                                    updatedAtMs = nowMs,
+                                ),
+                            ),
+                    ).shouldBeRight()
+                env.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-f1",
+                                sectionKey = "1",
+                                ratingKey = "rk-allowed",
+                                mediaType = "movie",
+                                title = "Allowed Film",
+                                year = 2024,
+                                thumbPath = "/library/metadata/rk-allowed/thumb/1",
+                                providerGuid = "tmdb://7001",
+                                addedAtMs = nowMs - 20 * dayMs,
+                                updatedAtMs = nowMs,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-f1",
+                                sectionKey = "2",
+                                ratingKey = "rk-secret",
+                                mediaType = "movie",
+                                title = "Restricted Film",
+                                year = 2025,
+                                providerGuid = "tmdb://7002",
+                                addedAtMs = nowMs - 10 * dayMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                val entityIds =
+                    env.libraryRepo
+                        .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://7001", "tmdb://7002"))
+                        .shouldBeRight()
+                env.seerrService!!
+                    .saveConfig(baseUrl = "http://seerr.local:5055", apiKey = "secret-key", enabled = true)
+                    .shouldBeRight()
+                env.seerrRepo
+                    .upsertBatch(
+                        listOf(
+                            SeerrRequestCacheRecord(
+                                requestId = 301L,
+                                requestStatus = ExternalRequestStatus.APPROVED,
+                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                is4k = false,
+                                mediaType = ExternalMediaType.MOVIE,
+                                tmdbId = 7001L,
+                                mediaEntityId = entityIds.getValue("tmdb://7001"),
+                                miruAccountId = viewer.account.id,
+                                miruUserId = "u-alice",
+                                requestedAtMs = nowMs - 21 * dayMs,
+                                availableAtMs = nowMs - 20 * dayMs,
+                                syncedAtMs = nowMs,
+                            ),
+                            SeerrRequestCacheRecord(
+                                requestId = 302L,
+                                requestStatus = ExternalRequestStatus.APPROVED,
+                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                is4k = false,
+                                mediaType = ExternalMediaType.MOVIE,
+                                tmdbId = 7002L,
+                                mediaEntityId = entityIds.getValue("tmdb://7002"),
+                                miruAccountId = viewer.account.id,
+                                miruUserId = "u-alice",
+                                requestedAtMs = nowMs - 11 * dayMs,
+                                availableAtMs = nowMs - 10 * dayMs,
+                                syncedAtMs = nowMs,
+                            ),
+                            SeerrRequestCacheRecord(
+                                requestId = 303L,
+                                requestStatus = ExternalRequestStatus.APPROVED,
+                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                is4k = true,
+                                mediaType = ExternalMediaType.MOVIE,
+                                tmdbId = 7002L,
+                                mediaEntityId = entityIds.getValue("tmdb://7002"),
+                                miruAccountId = adminLogin.principal.accountId,
+                                miruUserId = "u-admin",
+                                requestedAtMs = nowMs - 8 * dayMs,
+                                availableAtMs = nowMs - 7 * dayMs,
+                                syncedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            authService = env.authService,
+                            libraryQueryService = env.libraryQueryService,
+                            seerrIntegrationService = env.seerrService,
+                            zombieRequestService = env.zombieService,
+                            requestFunnelService = env.requestFunnelService,
+                        )
+                    }
+
+                    // 401 unauthenticated
+                    client.get("/api/v1/stats/request-funnel/me").status shouldBe HttpStatusCode.Unauthorized
+
+                    // 400 invalid range
+                    client
+                        .get("/api/v1/stats/request-funnel/me?range=7d") { header("X-Api-Key", aliceKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+
+                    // Unlinked user fails closed
+                    val unlinkedRes =
+                        client.get("/api/v1/stats/request-funnel/me") { header("X-Api-Key", unlinkedKey) }
+                    unlinkedRes.status shouldBe HttpStatusCode.OK
+                    unlinkedRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val unlinkedBody = MiruJson.decodeFromString<PersonalRequestFunnelResult>(unlinkedRes.bodyAsText())
+                    unlinkedBody.hasAnyRequests shouldBe false
+                    unlinkedBody.requestedCount shouldBe 0
+
+                    // Linked USER gets only their own requests and restricted section is stripped from waitingToWatch
+                    val aliceRes =
+                        client.get("/api/v1/stats/request-funnel/me") { header("X-Api-Key", aliceKey) }
+                    aliceRes.status shouldBe HttpStatusCode.OK
+                    aliceRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val aliceBody = MiruJson.decodeFromString<PersonalRequestFunnelResult>(aliceRes.bodyAsText())
+                    aliceBody.seerrConfigured shouldBe true
+                    aliceBody.hasAnyRequests shouldBe true
+                    aliceBody.range shouldBe "all"
+                    aliceBody.requestedCount shouldBe 2
+                    aliceBody.waitingToWatchTotalCount shouldBe 1
+                    aliceBody.waitingToWatch.map { it.requestId } shouldBe listOf(301L)
+                    aliceBody.waitingToWatch[0].thumbUrl shouldBe
+                        buildThumbUrl("rk-allowed", "/library/metadata/rk-allowed/thumb/1", "srv-f1")
+
+                    // Linked ADMIN gets only their own request (303) and bypasses section restriction
+                    val adminRes =
+                        client.get("/api/v1/stats/request-funnel/me?range=90d") { header("X-Api-Key", adminKey) }
+                    adminRes.status shouldBe HttpStatusCode.OK
+                    val adminBody = MiruJson.decodeFromString<PersonalRequestFunnelResult>(adminRes.bodyAsText())
+                    adminBody.requestedCount shouldBe 1
+                    adminBody.waitingToWatch.map { it.requestId } shouldBe listOf(303L)
+                }
+            }
+        }
     }) {
+    @Suppress("LongParameterList")
     private class TestEnv(
         val dir: java.nio.file.Path,
         val handle: app.hononeko.miru.persistence.DatabaseHandle,
         val appConfig: AppConfig,
         val authService: AuthService,
+        val accountRepo: ExposedAuthAccountRepository,
         val seerrRepo: ExposedSeerrRequestRepository,
         val serverRepo: ExposedMediaServerRepository,
         val userRepo: ExposedUserRepository,

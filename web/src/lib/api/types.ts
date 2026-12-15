@@ -257,6 +257,8 @@ export type TimeToFirstPlayBucketDto = Schemas['TimeToFirstPlayBucketDto'];
 export type RequestFunnelResponse = Schemas['RequestFunnelResponse'];
 export type RequestFunnelRequesterDto = Schemas['RequestFunnelRequesterDto'];
 export type RequestFunnelRequestersResponse = Schemas['RequestFunnelRequestersResponse'];
+export type PersonalWaitingRequestDto = Schemas['PersonalWaitingRequestDto'];
+export type PersonalRequestFunnelResponse = Schemas['PersonalRequestFunnelResponse'];
 
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];

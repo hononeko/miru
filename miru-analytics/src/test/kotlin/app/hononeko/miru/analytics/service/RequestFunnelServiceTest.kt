@@ -5,6 +5,7 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.IntegrationType
@@ -12,6 +13,9 @@ import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.PersonalWaitingRequestRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
@@ -27,6 +31,7 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import arrow.core.Either
 import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeLeft
@@ -79,9 +84,12 @@ private class FunnelFakeIntegrationRepo(
 private class FunnelFakeSeerrRepo(
     var cachedCount: Long = 0L,
     var report: RequestFunnelReportRecord = RequestFunnelReportRecord.EMPTY,
+    var personalReport: PersonalRequestFunnelReportRecord = PersonalRequestFunnelReportRecord.EMPTY,
 ) : SeerrRequestRepository {
     var queryCount: Int = 0
+    var personalQueryCount: Int = 0
     var lastFilter: RequestFunnelFilter? = null
+    var lastPersonalFilter: PersonalRequestFunnelFilter? = null
 
     override suspend fun findAll() = emptyList<SeerrRequestCacheRecord>().right()
 
@@ -101,6 +109,14 @@ private class FunnelFakeSeerrRepo(
         queryCount += 1
         lastFilter = filter
         return report.right()
+    }
+
+    override suspend fun analyzePersonalRequestFunnel(
+        filter: PersonalRequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> {
+        personalQueryCount += 1
+        lastPersonalFilter = filter
+        return personalReport.right()
     }
 }
 
@@ -451,6 +467,169 @@ class RequestFunnelServiceTest :
             cache.invalidateAll()
             service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
             seerrRepo.queryCount shouldBe 6
+
+            cache.close()
+        }
+
+        test("getPersonalRequestFunnel fails closed for unlinked accounts, validates range, and handles unconfigured Seerr") {
+            val seerrRepo = FunnelFakeSeerrRepo()
+            val integrationRepo = FunnelFakeIntegrationRepo(seerrRecord())
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = integrationRepo,
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    clock = { nowMs },
+                )
+
+            // Invalid range still fails with 400 ValidationError even when unlinked
+            service.getPersonalRequestFunnel(VIEWER, rangeRaw = "7d").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            service.getPersonalRequestFunnelEncoded(VIEWER, rangeRaw = "7d").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+
+            // Unlinked caller (both USER and ADMIN) fails closed without hitting DB
+            val unlinkedUserRes = service.getPersonalRequestFunnel(VIEWER).shouldBeRight()
+            unlinkedUserRes.hasAnyRequests shouldBe false
+            unlinkedUserRes.range shouldBe "all"
+            val unlinkedEncoded = service.getPersonalRequestFunnelEncoded(ADMIN).shouldBeRight()
+            unlinkedEncoded.shouldBeInstanceOf<StatsHttpResponse.Direct<PersonalRequestFunnelResult>>()
+            seerrRepo.personalQueryCount shouldBe 0
+
+            // Linked caller when Seerr is unconfigured
+            val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
+            integrationRepo.record = null
+            val unconfigured = service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            unconfigured.seerrConfigured shouldBe false
+            unconfigured.hasAnyRequests shouldBe false
+            seerrRepo.personalQueryCount shouldBe 0
+        }
+
+        test("getPersonalRequestFunnel enforces section RBAC for USER, caps waitingToWatch at 5, and isolates cache per viewer") {
+            val linkedViewer = VIEWER.copy(linkedMediaUserIds = setOf("u-alice"))
+            val linkedAdmin = ADMIN.copy(linkedMediaUserIds = setOf("u-admin"))
+            val waitingItems =
+                (1..7).map { idx ->
+                    PersonalWaitingRequestRecord(
+                        requestId = idx.toLong(),
+                        mediaType = if (idx % 2 == 0) ExternalMediaType.TV else ExternalMediaType.MOVIE,
+                        is4k = idx == 1,
+                        serverId = "srv-1",
+                        ratingKey = "rk-$idx",
+                        sectionKey = if (idx == 2) "sec-restricted" else "sec-allowed",
+                        title = "Title $idx",
+                        year = 2020 + idx,
+                        thumbPath = if (idx == 1) "/library/metadata/rk-1/thumb/99?X-Plex-Token=secret" else null,
+                        requestedAtMs = nowMs - (100 - idx) * dayMs,
+                        availableAtMs = nowMs - (90 - idx) * dayMs,
+                    )
+                }
+            val seerrRepo =
+                FunnelFakeSeerrRepo(
+                    personalReport =
+                        PersonalRequestFunnelReportRecord(
+                            hasAnyRequests = true,
+                            requestedCount = 12,
+                            availableCount = 10,
+                            watchedByYouCount = 3,
+                            completedByYouCount = 2,
+                            unwatchedAvailableCount = 7,
+                            medianTimeToFirstPlaySec = 86_400L,
+                            waitingCandidates = waitingItems,
+                        ),
+                )
+            val checker =
+                mockk<MediaSectionAccessChecker> {
+                    coEvery { canAccessKnownSection(linkedViewer, "srv-1", "sec-allowed") } returns true.right()
+                    coEvery { canAccessKnownSection(linkedViewer, "srv-1", "sec-restricted") } returns false.right()
+                }
+            val cache = StatsResultCache(clock = { nowMs })
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    statsCache = cache,
+                    sectionAccessCheckerProvider = { checker },
+                    clock = { nowMs },
+                )
+
+            // Default range is "all"
+            val userResult = service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            seerrRepo.lastPersonalFilter shouldBe
+                PersonalRequestFunnelFilter(
+                    accountId = linkedViewer.accountId,
+                    linkedMediaUserIds = setOf("u-alice"),
+                    fromMs = null,
+                )
+            userResult.seerrConfigured shouldBe true
+            userResult.seerrEnabled shouldBe true
+            userResult.hasAnyRequests shouldBe true
+            userResult.range shouldBe "all"
+            userResult.pendingCount shouldBe 2
+            userResult.availableRatePercent shouldBe 83.3
+            userResult.watchedByYouRatePercent shouldBe 30.0
+            userResult.completedByYouRatePercent shouldBe 20.0
+            // 7 candidates minus 1 restricted = 6 accessible, capped to 5 in preview
+            userResult.waitingToWatchTotalCount shouldBe 6
+            userResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 3L, 4L, 5L, 6L)
+            userResult.waitingToWatch[0].thumbUrl shouldBe
+                buildThumbUrl("rk-1", "/library/metadata/rk-1/thumb/99?X-Plex-Token=secret", "srv-1")
+            userResult.waitingToWatch[1].thumbUrl.shouldBeNull()
+
+            // Unrelated user playback does NOT evict Alice's cache entry
+            seerrRepo.personalQueryCount shouldBe 1
+            cache.invalidatePlayback(serverId = "srv-1", userId = "u-other", nowMs = nowMs)
+            service.getPersonalRequestFunnelEncoded(linkedViewer).shouldBeRight()
+                .shouldBeInstanceOf<StatsHttpResponse.PreEncoded<PersonalRequestFunnelResult>>()
+            seerrRepo.personalQueryCount shouldBe 1
+
+            // Alice's own playback DOES evict Alice's cache entry
+            cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = nowMs)
+            service.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            seerrRepo.personalQueryCount shouldBe 2
+
+            // ADMIN bypasses section filtering -> sees all 7 accessible (capped at 5)
+            val adminResult = service.getPersonalRequestFunnel(linkedAdmin, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.lastPersonalFilter?.fromMs shouldBe nowMs - 90L * dayMs
+            adminResult.waitingToWatchTotalCount shouldBe 7
+            adminResult.waitingToWatch.map { it.requestId } shouldContainExactly listOf(1L, 2L, 3L, 4L, 5L)
+
+            // Narrowed range with 0 requests preserves hasAnyRequests = true
+            seerrRepo.personalReport = PersonalRequestFunnelReportRecord.EMPTY.copy(hasAnyRequests = true)
+            val emptyWindow = service.getPersonalRequestFunnel(linkedViewer, rangeRaw = "30d").shouldBeRight()
+            emptyWindow.hasAnyRequests shouldBe true
+            emptyWindow.requestedCount shouldBe 0
+            emptyWindow.waitingToWatch shouldBe emptyList()
+
+            // Missing checker fails closed for USER (waitingToWatch empty)
+            val noCheckerService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository =
+                        FunnelFakeSeerrRepo(
+                            personalReport =
+                                PersonalRequestFunnelReportRecord(
+                                    hasAnyRequests = true,
+                                    requestedCount = 1,
+                                    availableCount = 1,
+                                    watchedByYouCount = 0,
+                                    completedByYouCount = 0,
+                                    unwatchedAvailableCount = 1,
+                                    waitingCandidates = waitingItems.take(1),
+                                ),
+                        ),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    sectionAccessCheckerProvider = { null },
+                    clock = { nowMs },
+                )
+            val failClosed = noCheckerService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
+            failClosed.waitingToWatchTotalCount shouldBe 0
+            failClosed.waitingToWatch shouldBe emptyList()
 
             cache.close()
         }

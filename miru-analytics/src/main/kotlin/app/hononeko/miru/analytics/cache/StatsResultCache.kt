@@ -4,6 +4,7 @@ import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.ClientStats
 import app.hononeko.miru.analytics.service.HeatmapStats
 import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.PersonalRequestFunnelResult
 import app.hononeko.miru.analytics.service.RequestFunnelRequestersResult
 import app.hononeko.miru.analytics.service.RequestFunnelResult
 import app.hononeko.miru.analytics.service.TopStatsResult
@@ -224,6 +225,14 @@ sealed class StatsCacheEndpoint<T : Any>(
         isLibraryBacked = true,
         isPlaybackBacked = true,
     )
+
+    object PersonalRequestFunnel : StatsCacheEndpoint<PersonalRequestFunnelResult>(
+        "personal_request_funnel",
+        PersonalRequestFunnelResult::class.java,
+        PersonalRequestFunnelResult.serializer(),
+        isLibraryBacked = true,
+        isPlaybackBacked = true,
+    )
 }
 
 /**
@@ -269,6 +278,7 @@ data class StatsCacheKey<T : Any>(
             StatsCacheEndpoint.Top,
             StatsCacheEndpoint.RequestFunnel,
             StatsCacheEndpoint.RequestFunnelRequesters,
+            StatsCacheEndpoint.PersonalRequestFunnel,
             -> period == "365d" || period == "all" || period == "0d"
             StatsCacheEndpoint.Heatmap -> false
         }

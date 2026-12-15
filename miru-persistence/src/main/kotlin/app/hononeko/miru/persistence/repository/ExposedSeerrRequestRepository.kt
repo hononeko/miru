@@ -9,6 +9,8 @@ import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.MediaSeerrContextRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
@@ -157,6 +159,11 @@ class ExposedSeerrRequestRepository(
 
     override suspend fun findMediaSeerrContext(input: MediaSeerrLookupInput): Either<MiruError.PersistenceError, MediaSeerrContextRecord> =
         mediaContextQueries.findMediaSeerrContext(input)
+
+    override suspend fun analyzePersonalRequestFunnel(
+        filter: PersonalRequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> =
+        funnelQueries.analyzePersonalRequestFunnel(filter)
 }
 
 private fun ResultRow.toSeerrRequestCacheRecord(): SeerrRequestCacheRecord {

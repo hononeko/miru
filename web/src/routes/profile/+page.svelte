@@ -22,6 +22,8 @@
 		AnalyticsMetricPreference,
 		DateFormatPreference,
 		PersonalHighlightsResponse,
+		PersonalRequestFunnelResponse,
+		PersonalWaitingRequestDto,
 		PrincipalResponse,
 		StatsRange,
 		TimeFormatPreference,
@@ -36,6 +38,9 @@
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
 	} from '$components/miru/HighlightPatternCard.svelte';
+	import PersonalRequestsCard, {
+		type PersonalRequestRange
+	} from '$components/miru/PersonalRequestsCard.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
@@ -60,6 +65,7 @@
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -158,6 +164,55 @@
 	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
 	let restoredHighlightsWindowKey = $state<string | null>(null);
 
+	let personalRequestsRange = $state<PersonalRequestRange>('all');
+
+	const personalRequestsQuery = createMiruQuery<PersonalRequestFunnelResponse>(() => {
+		const scopeKey = highlightsScopeKey;
+		const range = personalRequestsRange;
+		const scopePrefix = scopeKey ? `stats:request-funnel-me:${scopeKey}:` : null;
+		return {
+			key: scopeKey ? queryKeys.personalRequestFunnel(scopeKey, range) : null,
+			enabled:
+				!authStore.loading &&
+				scopeKey !== null &&
+				capabilitiesStore.seerrIntegrationEnabled,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
+			keepPreviousData: scopePrefix
+				? (prevKey, nextKey) => prevKey.startsWith(scopePrefix) && nextKey.startsWith(scopePrefix)
+				: false,
+			clearOnError: false,
+			fallbackError: "Couldn't load your Seerr requests.",
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/request-funnel/me', {
+						params: {
+							query: {
+								range
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const personalRequests = $derived(personalRequestsQuery.data);
+
+	function openWaitingRequestMedia(
+		item: PersonalWaitingRequestDto,
+		anchorEl?: HTMLElement | null
+	) {
+		const sid = item.serverId.trim() || null;
+		void mediaDetailsModal.open(item.ratingKey, {
+			...(item.mediaType === 'tv' ? { preferSeries: true } : {}),
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: true,
+			title: item.title,
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: anchorEl ?? null
+		});
+	}
+
 	function openPatternMedia(
 		mediaRef: HighlightPatternCardMediaRef,
 		anchorEl?: HTMLElement | null
@@ -251,6 +306,14 @@
 
 	const showHighlightsSection = $derived(
 		!authStore.isUnlinkedUser && authStore.authenticated && displayedPatterns.length > 0
+	);
+
+	const showPersonalRequestsSection = $derived(
+		!authStore.isUnlinkedUser &&
+			authStore.authenticated &&
+			highlightsScopeKey !== null &&
+			capabilitiesStore.seerrIntegrationEnabled &&
+			Boolean(personalRequests?.seerrConfigured && personalRequests.hasAnyRequests)
 	);
 
 	const highlightsThemeAccent = $derived(
@@ -701,7 +764,14 @@
 		mediaLinksAccount = updated;
 		mediaLinksAccounts = mediaLinksAccounts.map((a) => (a.id === updated.id ? updated : a));
 		await authStore.refreshPrincipal();
-		await invalidateMiruQueries('users:', 'user:', 'history:users:', 'wrapped:', 'highlights:');
+		await invalidateMiruQueries(
+			'users:',
+			'user:',
+			'history:users:',
+			'wrapped:',
+			'highlights:',
+			'stats:request-funnel-me:'
+		);
 	}
 </script>
 
@@ -798,6 +868,20 @@
 				{/each}
 			</div>
 		</section>
+	{/if}
+
+	{#if showPersonalRequestsSection && personalRequests}
+		<PersonalRequestsCard
+			data={personalRequests}
+			range={personalRequestsRange}
+			refreshing={personalRequestsQuery.refreshing}
+			error={personalRequestsQuery.error}
+			onRangeChange={(next) => {
+				personalRequestsRange = next;
+			}}
+			onSelectItem={openWaitingRequestMedia}
+			onRetry={() => void personalRequestsQuery.refetch()}
+		/>
 	{/if}
 
 	{#snippet displayAndAnalyticsSection()}

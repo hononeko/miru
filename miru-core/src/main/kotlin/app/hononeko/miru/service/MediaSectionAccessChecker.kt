@@ -157,6 +157,39 @@ class MediaSectionAccessChecker(
             ensure(allowed) { forbiddenError(ratingKey) }
         }
 
+    /**
+     * Lightweight DB/cache-only section access check (zero upstream media-server HTTP calls).
+     *
+     * `ADMIN` principals always return `true`; `USER` principals fail closed when unlinked,
+     * when no [LibraryRepository] is available, or when their resolved library access does not
+     * permit `(serverId, sectionKey)`.
+     */
+    suspend fun canAccessKnownSection(
+        principal: MiruPrincipal,
+        serverId: String,
+        sectionKey: String?,
+    ): Either<MiruError, Boolean> =
+        either {
+            if (principal.isAdmin()) {
+                return@either true
+            }
+            val repo = libraryRepository ?: return@either false
+            if (principal.linkedMediaUserIds.isEmpty()) {
+                return@either false
+            }
+            val nowMs = clock()
+            val accessKey = principal.linkedMediaUserIds.toSet()
+            val access =
+                getCached(accessCache, accessKey, nowMs)?.value
+                    ?: resolveEffectiveAccess(repo, accessKey).bind().also {
+                        putCached(accessCache, accessKey, it, nowMs)
+                    }
+            if (access.allLibrariesServerIds.isEmpty() && access.allowedSections.isEmpty()) {
+                return@either false
+            }
+            isSectionAccessible(access = access, sectionKey = sectionKey, serverId = serverId).bind()
+        }
+
     suspend fun requireAccessForRatingKey(
         principal: MiruPrincipal,
         ratingKey: String,

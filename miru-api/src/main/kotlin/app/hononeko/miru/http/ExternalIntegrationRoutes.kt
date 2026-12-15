@@ -3,6 +3,7 @@ package app.hononeko.miru.http
 import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
 import app.hononeko.miru.auth.requireMiruPrincipal
 import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.MiruJson
@@ -46,6 +47,9 @@ fun Route.externalIntegrationRoutes(
         )
         registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
         registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+    }
+    requireAuth(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+        registerPersonalRequestFunnelRoute(requestFunnelService = requestFunnelService)
     }
 }
 
@@ -223,6 +227,25 @@ private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunne
                             sortRaw = query["sort"],
                             limit = limit,
                             offset = offset,
+                        ).bind()
+                }
+            call.respondCachedStats(result)
+        }
+    }
+}
+
+private fun Route.registerPersonalRequestFunnelRoute(requestFunnelService: RequestFunnelService?) {
+    route("/api/v1/stats/request-funnel") {
+        get("/me") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    service
+                        .getPersonalRequestFunnelEncoded(
+                            principal = principal,
+                            rangeRaw = call.request.queryParameters["range"],
                         ).bind()
                 }
             call.respondCachedStats(result)

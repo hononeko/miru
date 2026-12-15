@@ -315,6 +315,8 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
                     byKey["GET /api/v1/stats/request-funnel/requesters"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["GET /api/v1/stats/request-funnel/me"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.SEERR_INTEGRATION))
 
                     // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect)
                     byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)

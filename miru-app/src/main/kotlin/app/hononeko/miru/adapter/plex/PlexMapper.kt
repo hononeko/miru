@@ -313,6 +313,10 @@ object PlexMapper {
                                 ratingKey = metadata.grandparentRatingKey?.takeIf { it.isNotBlank() }.orEmpty(),
                                 title = title,
                                 hasThumb = !metadata.grandparentThumb.isNullOrBlank(),
+                                externalGuids =
+                                    listOfNotNull(
+                                        MediaProviderGuid.extractShowGuid(metadata.grandparentGuid, metadata.guid),
+                                    ),
                             )
                         }
                 else -> null
@@ -356,6 +360,7 @@ object PlexMapper {
             technical = mapTechnicalSpecs(primaryMedia, primaryPart),
             series = series,
             season = season,
+            externalGuids = MediaProviderGuid.fromPlexGuids(metadata.guid, metadata.guids?.map { it.id }),
         )
     }
 }
@@ -372,6 +377,7 @@ private fun mapSeriesOverview(series: PlexMetadataDto): SeriesOverviewInfo =
         seasonCount = series.childCount,
         episodeCount = series.leafCount,
         hasThumb = !series.thumb.isNullOrBlank(),
+        externalGuids = MediaProviderGuid.fromPlexGuids(series.guid, series.guids?.map { it.id }),
     )
 
 private fun mapSeasonDetails(

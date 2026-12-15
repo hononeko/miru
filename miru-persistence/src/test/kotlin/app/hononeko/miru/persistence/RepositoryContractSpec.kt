@@ -62,6 +62,7 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
@@ -8809,6 +8810,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                             mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
                             is4k = false,
                             mediaType = ExternalMediaType.TV,
+                            tmdbId = 83867L,
                             mediaEntityId = showGuids["tvdb://92001"],
                             miruUserId = "u-bob",
                             requesterDisplayName = "Bob",
@@ -8898,9 +8900,12 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             anyone.totalZombieCount shouldBe 4
             anyone.totalReclaimableBytes shouldBe 67 * gib
             anyone.items.map { it.requestId } shouldContainExactly listOf(1L, 4L, 5L, 9L)
+            anyone.items.first { it.requestId == 1L }.tmdbId shouldBe 91001L
             val showItem = anyone.items.first { it.requestId == 4L }
             showItem.mediaType shouldBe ExternalMediaType.TV
             showItem.ratingKey shouldBe "rk-show-d"
+            showItem.tmdbId shouldBe null
+            anyone.items.first { it.requestId == 5L }.tmdbId shouldBe 83867L
             showItem.fileSizeBytes shouldBe 15 * gib
             showItem.episodeCount shouldBe 3
             showItem.videoResolution shouldBe "4k"
@@ -9439,6 +9444,271 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             emptyRange.stages.requestedCount shouldBe 0
             emptyRange.medianTimeToFirstPlaySec shouldBe null
             emptyRange.requesters shouldBe emptyList()
+        }
+
+        test("findMediaSeerrContext resolves movie, parent show, non-requested TMDB, and multi-request ordering") {
+            val ctx = ctxProvider()
+            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val nowMs = 1_820_000_000_000L
+
+            ctx.servers.upsert(sampleServer(id = "srv-ctx", machineId = "mach-ctx")).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-ctx",
+                        sectionKey = "1",
+                        title = "Movies",
+                        sectionType = "movie",
+                        itemCount = 2,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-ctx",
+                        sectionKey = "2",
+                        title = "TV",
+                        sectionType = "show",
+                        itemCount = 2,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "u-ctx-alice", serverId = "srv-ctx", externalUserId = "ext-a", username = "alice"))
+                .shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-ctx-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        displayName = "Alice",
+                        role = "USER",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-ctx-alice", setOf("u-ctx-alice"), nowMs).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-ctx",
+                            sectionKey = "1",
+                            ratingKey = "rk-movie-req",
+                            mediaType = "movie",
+                            title = "Requested Movie",
+                            year = 2024,
+                            providerGuid = "tmdb://693134",
+                            externalGuids = listOf("tmdb://693134", "imdb://tt15239678"),
+                            addedAtMs = nowMs - 10_000L,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-ctx",
+                            sectionKey = "1",
+                            ratingKey = "rk-movie-unreq",
+                            mediaType = "movie",
+                            title = "Organic Movie",
+                            year = 1999,
+                            providerGuid = "imdb://tt0137523",
+                            externalGuids = listOf("imdb://tt0137523", "tmdb://550"),
+                            addedAtMs = nowMs - 10_000L,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-ctx",
+                            sectionKey = "2",
+                            ratingKey = "rk-ep-1",
+                            grandparentRatingKey = "rk-show-bb",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            year = 2008,
+                            grandparentProviderGuid = "tmdb://1396",
+                            addedAtMs = nowMs - 10_000L,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val movieEntityId =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://693134"))
+                    .shouldBeRight()["tmdb://693134"]
+                    .shouldNotBeNull()
+            val showEntityId =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("show", listOf("tmdb://1396"))
+                    .shouldBeRight()["tmdb://1396"]
+                    .shouldNotBeNull()
+
+            // Seed multi-request movie (newest 4K, older 1080p, plus declined & failed which MUST be excluded) + TV show request
+            repo
+                .upsertBatch(
+                    listOf(
+                        SeerrRequestCacheRecord(
+                            requestId = 501L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 693134L,
+                            mediaEntityId = movieEntityId,
+                            miruUserId = "u-ctx-alice",
+                            miruAccountId = null, // resolved via auth_account_media_users LEFT JOIN
+                            requesterDisplayName = "Alice",
+                            requestedAtMs = nowMs - 50_000L,
+                            availableAtMs = nowMs - 40_000L,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 502L,
+                            requestStatus = ExternalRequestStatus.COMPLETED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = true,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 693134L,
+                            mediaEntityId = movieEntityId,
+                            requesterDisplayName = "Bob 4K",
+                            requestedAtMs = nowMs - 10_000L,
+                            availableAtMs = nowMs - 5_000L,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 503L,
+                            requestStatus = ExternalRequestStatus.DECLINED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 693134L,
+                            mediaEntityId = movieEntityId,
+                            requesterDisplayName = "Declined User",
+                            requestedAtMs = nowMs - 1_000L,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 504L,
+                            requestStatus = ExternalRequestStatus.FAILED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 693134L,
+                            mediaEntityId = movieEntityId,
+                            requesterDisplayName = "Failed User",
+                            requestedAtMs = nowMs - 500L,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 601L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            tmdbId = 1396L,
+                            mediaEntityId = showEntityId,
+                            miruUserId = "u-ctx-alice",
+                            miruAccountId = "acc-ctx-alice",
+                            requesterDisplayName = "Alice",
+                            requestedAtMs = nowMs - 20_000L,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Request without media_entity_id matched via ratingKey fallback
+                        SeerrRequestCacheRecord(
+                            requestId = 701L,
+                            requestStatus = ExternalRequestStatus.PENDING,
+                            mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 998877L,
+                            ratingKey = "rk-unlinked-movie",
+                            mediaEntityId = null,
+                            requesterDisplayName = "Fallback User",
+                            requestedAtMs = nowMs - 15_000L,
+                            syncedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // 1. Movie with multiple requests -> DESC order, excludes declined/failed, resolves effective accountId via join
+            val movieCtx =
+                repo
+                    .findMediaSeerrContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.MOVIE,
+                            serverId = "srv-ctx",
+                            rootRatingKey = "rk-movie-req",
+                            itemRatingKey = "rk-movie-req",
+                        ),
+                    ).shouldBeRight()
+            movieCtx.mediaEntityId shouldBe movieEntityId
+            movieCtx.tmdbId shouldBe 693134L
+            movieCtx.requests.map { it.requestId } shouldContainExactly listOf(502L, 501L)
+            movieCtx.requests[0].is4k shouldBe true
+            movieCtx.requests[1].miruAccountId shouldBe "acc-ctx-alice"
+
+            // 2. Non-requested movie -> resolves TMDB ID from media_entity_guids with empty requests
+            val unreqCtx =
+                repo
+                    .findMediaSeerrContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.MOVIE,
+                            serverId = "srv-ctx",
+                            rootRatingKey = "rk-movie-unreq",
+                            itemRatingKey = "rk-movie-unreq",
+                        ),
+                    ).shouldBeRight()
+            unreqCtx.tmdbId shouldBe 550L
+            unreqCtx.requests shouldBe emptyList()
+
+            // 3. Episode lookup without rootRatingKey -> resolves parent show entity, show TMDB ID, and show requests
+            val episodeCtx =
+                repo
+                    .findMediaSeerrContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.TV,
+                            serverId = "srv-ctx",
+                            rootRatingKey = null,
+                            itemRatingKey = "rk-ep-1",
+                        ),
+                    ).shouldBeRight()
+            episodeCtx.mediaEntityId shouldBe showEntityId
+            episodeCtx.tmdbId shouldBe 1396L
+            episodeCtx.requests.map { it.requestId } shouldContainExactly listOf(601L)
+
+            // 4. Archived season/episode fallback by unambiguous show title
+            val titleFallbackCtx =
+                repo
+                    .findMediaSeerrContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.TV,
+                            serverId = "srv-ctx",
+                            rootRatingKey = null,
+                            itemRatingKey = "rk-deleted-season",
+                            showTitleFallback = "Breaking Bad",
+                        ),
+                    ).shouldBeRight()
+            titleFallbackCtx.mediaEntityId shouldBe showEntityId
+            titleFallbackCtx.tmdbId shouldBe 1396L
+            titleFallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(601L)
+
+            // 5. Fallback lookup by Seerr rating_key when media_entity_id is null
+            val fallbackCtx =
+                repo
+                    .findMediaSeerrContext(
+                        MediaSeerrLookupInput(
+                            mediaType = ExternalMediaType.MOVIE,
+                            serverId = "srv-ctx",
+                            rootRatingKey = "rk-unlinked-movie",
+                            itemRatingKey = "rk-unlinked-movie",
+                        ),
+                    ).shouldBeRight()
+            fallbackCtx.mediaEntityId shouldBe null
+            fallbackCtx.tmdbId shouldBe 998877L
+            fallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(701L)
         }
     }
 }

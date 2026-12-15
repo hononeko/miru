@@ -73,6 +73,7 @@ data class ZombieRequestItemRecord(
     val mediaEntityId: Long,
     val mediaType: ExternalMediaType,
     val is4k: Boolean,
+    val tmdbId: Long? = null,
     val title: String,
     val year: Int? = null,
     val serverId: String,

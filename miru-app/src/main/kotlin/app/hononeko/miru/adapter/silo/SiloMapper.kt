@@ -321,6 +321,7 @@ object SiloMapper {
             technical = technical,
             series = seriesInfo,
             season = seasonInfo,
+            externalGuids = extractExternalGuids(item),
         )
     }
 
@@ -361,6 +362,7 @@ object SiloMapper {
                     seasonCount = null,
                     episodeCount = null,
                     hasThumb = thumbPath != null,
+                    externalGuids = extractExternalGuids(item),
                 )
 
             MediaType.EPISODE -> {
@@ -380,6 +382,7 @@ object SiloMapper {
                         seasonCount = null,
                         episodeCount = null,
                         hasThumb = sanitizeRelativePath(parentSeries?.posterUrl) != null || thumbPath != null,
+                        externalGuids = parentSeries?.let(::extractExternalGuids).orEmpty(),
                     )
                 } else {
                     null

@@ -285,6 +285,7 @@ object JellyfinMapper {
             technical = mapTechnicalSpecs(primarySource, streams, videoStream, audioStream),
             series = resolveSeriesOverview(mediaType, item, grandparentSeries),
             season = resolveSeasonDetails(mediaType, item, parentSeason),
+            externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds),
         )
     }
 
@@ -494,6 +495,7 @@ private fun mapSeriesOverview(series: JellyfinBaseItemDto): SeriesOverviewInfo =
         seasonCount = series.childCount,
         episodeCount = series.recursiveItemCount,
         hasThumb = series.imageTags?.containsKey("Primary") == true,
+        externalGuids = MediaProviderGuid.fromJellyfinProviderIds(series.providerIds),
     )
 
 private fun mapSeasonDetails(

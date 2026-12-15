@@ -160,6 +160,7 @@ import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.LibrarySyncTrigger
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.MediaUserIdentityCache
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
@@ -429,6 +430,7 @@ internal fun createServerRuntime(
             isLeader = isLeader,
             mediaServerHttpEngine = mediaServerHttpEngine,
             seerrRequestSyncService = integrationRuntime.seerrRequestSyncService,
+            mediaSeerrContextResolver = integrationRuntime.mediaSeerrContextResolver,
         )
     adapterResolverRef.set(coreRuntime.mediaServerRegistry)
     val authRuntime = baseAuthRuntime.withOidc(webhookEmitter = coreRuntime.webhookBundle.rail)
@@ -715,6 +717,7 @@ internal fun createCoreServiceWiring(
     backupS3ConfigRepositoryOverride: BackupS3ConfigRepository? = null,
     mediaServerHttpEngineOverride: SharedMediaServerHttpEngine? = null,
     seerrRequestSyncService: SeerrRequestSyncService? = null,
+    mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
 ): CoreServiceWiring {
     val mediaServerHttpEngine = mediaServerHttpEngineOverride ?: SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
@@ -859,6 +862,7 @@ internal fun createCoreServiceWiring(
             mediaServerRepository = mediaServerRepository,
             userRepository = userRepository,
             authAccountRepository = accountRepository,
+            seerrContextResolver = mediaSeerrContextResolver,
         )
     val tautulliCompatService =
         createTautulliCompatService(
@@ -1153,6 +1157,7 @@ private fun createMediaDetailsService(
     mediaServerRepository: MediaServerRepository,
     userRepository: UserRepository,
     authAccountRepository: AuthAccountRepository?,
+    seerrContextResolver: MediaSeerrContextResolver? = null,
 ): MediaDetailsService =
     MediaDetailsService(
         adapterResolver = adapterResolver,
@@ -1162,6 +1167,7 @@ private fun createMediaDetailsService(
         mediaServerRepository = mediaServerRepository,
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
+        seerrContextResolver = seerrContextResolver,
     )
 
 private fun createPlexOAuthService(

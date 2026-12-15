@@ -14,6 +14,8 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.service.MediaChildrenResult
 import app.hononeko.miru.service.MediaDetailsResult
 import app.hononeko.miru.service.MediaResolveResult
+import app.hononeko.miru.service.MediaSeerrContext
+import app.hononeko.miru.service.MediaSeerrRequestEntry
 import app.hononeko.miru.service.MediaStatsResult
 import app.hononeko.miru.service.MediaStatsUserEntry
 import app.hononeko.miru.service.MediaStatsWindowEntry
@@ -110,6 +112,28 @@ data class MediaRecentPlayDto(
 )
 
 @Serializable
+data class MediaSeerrRequestDto(
+    val requestId: Long,
+    val is4k: Boolean,
+    val requestStatus: String,
+    val mediaStatus: String,
+    val requesterDisplayName: String,
+    val miruUserId: String? = null,
+    val miruAccountId: String? = null,
+    val requesterMatched: Boolean = false,
+    val requestedByViewer: Boolean = false,
+    val requestedAtMs: Long,
+    val availableAtMs: Long? = null,
+)
+
+@Serializable
+data class MediaSeerrContextDto(
+    val seerrUrl: String? = null,
+    val tmdbId: Long? = null,
+    val requests: List<MediaSeerrRequestDto> = emptyList(),
+)
+
+@Serializable
 data class MediaDetailsResponse(
     val serverId: String? = null,
     val serverName: String? = null,
@@ -148,6 +172,7 @@ data class MediaDetailsResponse(
     val recentPlays: List<MediaRecentPlayDto> = emptyList(),
     /** True when the item is no longer on the media server and details were reconstructed from Miru playback history. */
     val removedFromServer: Boolean = false,
+    val seerr: MediaSeerrContextDto? = null,
 )
 
 fun MediaTechnicalSpecs.toDto(): MediaTechnicalSpecsDto =
@@ -254,12 +279,35 @@ fun PlaybackHistoryRecord.toMediaRecentPlayDto(user: UserRecord?): MediaRecentPl
             ),
     )
 
+fun MediaSeerrRequestEntry.toDto(): MediaSeerrRequestDto =
+    MediaSeerrRequestDto(
+        requestId = requestId,
+        is4k = is4k,
+        requestStatus = requestStatus.wireValue,
+        mediaStatus = mediaStatus.wireValue,
+        requesterDisplayName = requesterDisplayName,
+        miruUserId = miruUserId,
+        miruAccountId = miruAccountId,
+        requesterMatched = requesterMatched,
+        requestedByViewer = requestedByViewer,
+        requestedAtMs = requestedAtMs,
+        availableAtMs = availableAtMs,
+    )
+
+fun MediaSeerrContext.toDto(): MediaSeerrContextDto =
+    MediaSeerrContextDto(
+        seerrUrl = seerrUrl,
+        tmdbId = tmdbId,
+        requests = requests.map(MediaSeerrRequestEntry::toDto),
+    )
+
 fun MediaItemDetails.toResponse(
     playSummary: MediaPlaySummary,
     seriesPlaySummary: MediaPlaySummary? = null,
     recentPlays: List<MediaRecentPlayDto> = emptyList(),
     server: MediaServerRecord? = null,
     externalUrl: String? = null,
+    seerr: MediaSeerrContext? = null,
 ): MediaDetailsResponse =
     MediaDetailsResponse(
         serverId = server?.id,
@@ -297,6 +345,7 @@ fun MediaItemDetails.toResponse(
         playSummary = playSummary.toDto(),
         seriesPlaySummary = seriesPlaySummary?.toDto(),
         recentPlays = recentPlays,
+        seerr = seerr?.toDto(),
     )
 
 fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
@@ -308,6 +357,7 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
                 server = server,
                 externalUrl = externalUrl,
+                seerr = seerr,
             )
 
         is MediaDetailsResult.Archived ->
@@ -330,6 +380,7 @@ fun MediaDetailsResult.toResponse(): MediaDetailsResponse =
                 seriesPlaySummary = seriesPlaySummary?.toDto(),
                 recentPlays = recentPlays.map { it.record.toMediaRecentPlayDto(it.user) },
                 removedFromServer = true,
+                seerr = seerr?.toDto(),
             )
     }
 

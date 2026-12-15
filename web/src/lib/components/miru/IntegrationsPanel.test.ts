@@ -10,6 +10,8 @@ function makeConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrConfigRe
 	return {
 		configured: false,
 		baseUrl: null,
+		externalUrl: null,
+		showExternalUrlToViewers: false,
 		enabled: false,
 		hasApiKey: false,
 		encryptionKeyConfigured: true,
@@ -120,7 +122,9 @@ describe('IntegrationsPanel', () => {
 			body: {
 				baseUrl: 'http://seerr.local:5055',
 				apiKey: 'secret-api-key',
-				enabled: true
+				enabled: true,
+				externalUrl: null,
+				showExternalUrlToViewers: false
 			}
 		});
 		expect(keyInput.value).toBe('');
@@ -178,7 +182,9 @@ describe('IntegrationsPanel', () => {
 				body: {
 					baseUrl: 'https://requests.example.com',
 					apiKey: null,
-					enabled: true
+					enabled: true,
+					externalUrl: null,
+					showExternalUrlToViewers: false
 				}
 			});
 		});
@@ -244,6 +250,106 @@ describe('IntegrationsPanel', () => {
 			expect(screen.getByTestId('seerr-form-error').textContent).toContain(
 				'Seerr rejected the provided API key (HTTP 401)'
 			);
+		});
+	});
+
+	it('manages optional externalUrl and viewer-visibility switch with validation and reset-on-clear', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeConfig({
+				configured: true,
+				baseUrl: 'http://seerr-internal:5055',
+				externalUrl: null,
+				showExternalUrlToViewers: false,
+				enabled: true,
+				hasApiKey: true,
+				updatedAtMs: 1_750_000_000_000,
+				cachedRequestCount: 5
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+		const putSpy = vi
+			.spyOn(api, 'PUT')
+			.mockResolvedValueOnce({
+				data: makeConfig({
+					configured: true,
+					baseUrl: 'http://seerr-internal:5055',
+					externalUrl: 'https://requests.example.com',
+					showExternalUrlToViewers: true,
+					enabled: true,
+					hasApiKey: true,
+					updatedAtMs: 1_750_000_100_000,
+					cachedRequestCount: 5
+				}),
+				response: new Response(null, { status: 200 })
+			} as never)
+			.mockResolvedValueOnce({
+				data: makeConfig({
+					configured: true,
+					baseUrl: 'http://seerr-internal:5055',
+					externalUrl: null,
+					showExternalUrlToViewers: false,
+					enabled: true,
+					hasApiKey: true,
+					updatedAtMs: 1_750_000_200_000,
+					cachedRequestCount: 5
+				}),
+				response: new Response(null, { status: 200 })
+			} as never);
+
+		render(IntegrationsPanel);
+
+		const extInput = (await screen.findByLabelText(/External URL/i)) as HTMLInputElement;
+		const viewerSwitch = screen.getByRole('switch', {
+			name: /Show “Open in Seerr” links to non-admin viewers/i
+		}) as HTMLButtonElement;
+
+		// Switch starts disabled and unchecked when externalUrl is empty
+		expect(viewerSwitch.disabled).toBe(true);
+		expect(viewerSwitch.getAttribute('aria-checked')).toBe('false');
+		expect(screen.getByText(/Enable only if all Miru viewers have access to Seerr/i)).toBeTruthy();
+
+		// Invalid externalUrl with query string is rejected client-side
+		await fireEvent.input(extInput, { target: { value: 'https://requests.example.com?foo=bar' } });
+		expect(viewerSwitch.disabled).toBe(false);
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		expect(extInput.getAttribute('aria-invalid')).toBe('true');
+		expect(screen.getByText(/must not contain a query string or fragment/i)).toBeTruthy();
+		expect(putSpy).not.toHaveBeenCalled();
+
+		// Enter valid externalUrl and enable viewer switch -> saves without re-entering API key
+		await fireEvent.input(extInput, { target: { value: 'https://requests.example.com' } });
+		await fireEvent.click(viewerSwitch);
+		expect(viewerSwitch.getAttribute('aria-checked')).toBe('true');
+		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenNthCalledWith(1, '/api/v1/admin/integrations/seerr', {
+				body: {
+					baseUrl: 'http://seerr-internal:5055',
+					apiKey: null,
+					enabled: true,
+					externalUrl: 'https://requests.example.com',
+					showExternalUrlToViewers: true
+				}
+			});
+		});
+
+		// Clearing externalUrl resets & disables viewer switch and persists nulls/false
+		await fireEvent.input(extInput, { target: { value: '' } });
+		expect(viewerSwitch.disabled).toBe(true);
+		expect(viewerSwitch.getAttribute('aria-checked')).toBe('false');
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenNthCalledWith(2, '/api/v1/admin/integrations/seerr', {
+				body: {
+					baseUrl: 'http://seerr-internal:5055',
+					apiKey: null,
+					enabled: true,
+					externalUrl: null,
+					showExternalUrlToViewers: false
+				}
+			});
 		});
 	});
 });

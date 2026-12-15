@@ -294,4 +294,52 @@ describe('ZombieRequestsPanel', () => {
 		expect(await screen.findByText('Dune: Part Two')).toBeTruthy();
 		expect(getSpy).toHaveBeenCalledTimes(2);
 	});
+
+	it('renders safe Open in Seerr deep-links in table and cards views and omits unsafe or missing URLs', async () => {
+		const openModalSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue();
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeReport({
+				items: [
+					makeItem({
+						requestId: 101,
+						title: 'Dune: Part Two',
+						tmdbId: 693134,
+						seerrUrl: 'https://requests.example.com/movie/693134'
+					}),
+					makeItem({
+						requestId: 102,
+						mediaType: 'tv',
+						title: 'Andor',
+						ratingKey: 'rk-andor',
+						tmdbId: 83867,
+						seerrUrl: 'javascript:alert(1)'
+					})
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ZombieRequestsPanel);
+
+		await screen.findByText('Dune: Part Two');
+
+		// Table view: renders safe link for Dune, rejects javascript: URL for Andor
+		const tableSeerrLink = screen.getByRole('link', { name: 'Open in Seerr — Dune: Part Two' });
+		expect(tableSeerrLink.getAttribute('href')).toBe('https://requests.example.com/movie/693134');
+		expect(tableSeerrLink.getAttribute('target')).toBe('_blank');
+		expect(tableSeerrLink.getAttribute('rel')).toBe('noopener noreferrer');
+		expect(screen.queryByRole('link', { name: /Open in Seerr — Andor/i })).toBeNull();
+
+		// Switch to Cards view: renders safe link without nesting inside button, and title button still opens modal
+		const viewGroup = screen.getByRole('radiogroup', { name: 'Zombie requests view' });
+		await fireEvent.click(within(viewGroup).getByRole('radio', { name: 'Cards' }));
+
+		const cardSeerrLink = screen.getByRole('link', { name: 'Open in Seerr — Dune: Part Two' });
+		expect(cardSeerrLink.getAttribute('href')).toBe('https://requests.example.com/movie/693134');
+		expect(cardSeerrLink.closest('button')).toBeNull();
+		expect(screen.queryByRole('link', { name: /Open in Seerr — Andor/i })).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Dune: Part Two' }));
+		expect(openModalSpy).toHaveBeenCalledWith('rk-dune', { serverId: 'srv-plex' });
+	});
 });

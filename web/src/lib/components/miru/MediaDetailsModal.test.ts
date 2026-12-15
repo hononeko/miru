@@ -758,4 +758,137 @@ describe('MediaDetailsModal', () => {
 		await waitFor(() => expect(screen.queryByTestId('media-recent-play-detail-ep-play-1')).toBeNull());
 		openSpy.mockRestore();
 	});
+
+	it('renders Open in Seerr footer link and expandable multi-request provenance for admins', async () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: []
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: '54321',
+			serverId: 'srv-1',
+			seerr: {
+				seerrUrl: 'https://requests.example.com/tv/1396',
+				tmdbId: 1396,
+				requests: [
+					{
+						requestId: 302,
+						is4k: true,
+						requestStatus: 'completed',
+						mediaStatus: 'available',
+						requesterDisplayName: 'Alice',
+						miruUserId: 'u-alice',
+						miruAccountId: 'acc-alice',
+						requesterMatched: true,
+						requestedByViewer: false,
+						requestedAtMs: Date.UTC(2026, 9, 12, 12, 0, 0),
+						availableAtMs: Date.UTC(2026, 9, 12, 14, 0, 0)
+					},
+					{
+						requestId: 301,
+						is4k: false,
+						requestStatus: 'approved',
+						mediaStatus: 'available',
+						requesterDisplayName: 'Guest Bob',
+						miruUserId: null,
+						miruAccountId: null,
+						requesterMatched: false,
+						requestedByViewer: false,
+						requestedAtMs: Date.UTC(2026, 8, 1, 12, 0, 0),
+						availableAtMs: null
+					}
+				]
+			}
+		});
+
+		render(MediaDetailsModal);
+
+		// Footer link
+		const seerrLink = screen.getByRole('link', { name: 'Open in Seerr' });
+		expect(seerrLink.getAttribute('href')).toBe('https://requests.example.com/tv/1396');
+		expect(seerrLink.getAttribute('target')).toBe('_blank');
+		expect(seerrLink.getAttribute('rel')).toBe('noopener noreferrer');
+
+		// Primary provenance line with admin link, 4K tag, and +1 more toggle
+		const provenance = screen.getByTestId('media-details-seerr-provenance');
+		expect(provenance.textContent).toContain('Requested by');
+		expect(provenance.textContent).toContain('4K');
+		const aliceLink = screen.getByRole('link', { name: 'Alice' });
+		expect(aliceLink.getAttribute('href')).toBe('/users/acc-alice');
+
+		expect(screen.queryByTestId('media-details-seerr-extra-requests')).toBeNull();
+		const moreBtn = screen.getByRole('button', { name: '+1 more' });
+		await fireEvent.click(moreBtn);
+
+		const extraList = screen.getByTestId('media-details-seerr-extra-requests');
+		expect(extraList.textContent).toContain('Guest Bob');
+		expect(screen.getByRole('button', { name: 'Show less' })).toBeTruthy();
+
+		// Navigating to another item resets expanded provenance state
+		mediaDetailsModal.data = makeDetails({
+			ratingKey: '99999',
+			serverId: 'srv-1',
+			seerr: {
+				seerrUrl: 'javascript:alert(1)',
+				tmdbId: 550,
+				requests: []
+			}
+		});
+		await tick();
+		expect(screen.queryByRole('link', { name: 'Open in Seerr' })).toBeNull();
+		expect(screen.queryByTestId('media-details-seerr-provenance')).toBeNull();
+	});
+
+	it('renders self-only "Requested by you" provenance without user links for non-admin viewers and keeps Open in Seerr on archived items', () => {
+		authStore.principal = {
+			accountId: 'acc-alice',
+			username: 'alice',
+			role: 'USER',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: ['u-alice']
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			removedFromServer: true,
+			externalUrl: 'https://app.plex.tv/should-hide-on-archived',
+			seerr: {
+				seerrUrl: 'https://requests.example.com/tv/1396',
+				tmdbId: 1396,
+				requests: [
+					{
+						requestId: 302,
+						is4k: false,
+						requestStatus: 'completed',
+						mediaStatus: 'available',
+						requesterDisplayName: 'Alice',
+						miruUserId: null,
+						miruAccountId: null,
+						requesterMatched: true,
+						requestedByViewer: true,
+						requestedAtMs: Date.UTC(2026, 9, 12, 12, 0, 0),
+						availableAtMs: null
+					}
+				]
+			}
+		});
+
+		render(MediaDetailsModal);
+
+		const provenance = screen.getByTestId('media-details-seerr-provenance');
+		expect(provenance.textContent).toContain('Requested by you');
+		expect(provenance.querySelector('a')).toBeNull();
+
+		// Archived items hide Open in Plex but still show Open in Seerr when server provides it
+		expect(screen.queryByRole('link', { name: 'Open in Plex' })).toBeNull();
+		const seerrLink = screen.getByRole('link', { name: 'Open in Seerr' });
+		expect(seerrLink.getAttribute('href')).toBe('https://requests.example.com/tv/1396');
+	});
 });

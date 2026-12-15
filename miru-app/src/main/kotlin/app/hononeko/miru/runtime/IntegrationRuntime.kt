@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.ZombieRequestService
@@ -38,6 +39,7 @@ internal class IntegrationRuntime(
     val seerrRequestSyncService: SeerrRequestSyncService? = null,
     val zombieRequestService: ZombieRequestService? = null,
     val requestFunnelService: RequestFunnelService? = null,
+    val mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
     override val leaderLifecycles: List<LeaderManagedLifecycle> = emptyList(),
     override val cacheInvalidatables: List<CacheInvalidatable> = emptyList(),
     override val closeables: List<AutoCloseable> = emptyList(),
@@ -151,6 +153,18 @@ internal fun createIntegrationRuntime(
         } else {
             null
         }
+    val mediaSeerrContextResolver =
+        if (seerrEnabled && seerrRequestRepository != null) {
+            MediaSeerrContextResolver(
+                externalIntegrationRepository = externalIntegrationRepository,
+                seerrRequestRepository = seerrRequestRepository,
+                userRepository = userRepository,
+                authAccountRepository = authAccountRepository,
+                seerrIntegrationEnabled = true,
+            )
+        } else {
+            null
+        }
 
     return IntegrationRuntime(
         enabledFeatures = enabledFeatures,
@@ -162,6 +176,7 @@ internal fun createIntegrationRuntime(
         seerrRequestSyncService = seerrRequestSyncService,
         zombieRequestService = zombieRequestService,
         requestFunnelService = requestFunnelService,
+        mediaSeerrContextResolver = mediaSeerrContextResolver,
     )
 }
 

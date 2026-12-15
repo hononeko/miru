@@ -265,4 +265,63 @@ class SeerrIntegrationServiceTest :
             service.getConfig().shouldBeRight().configured shouldBe false
             invalidations[0] shouldBe 4
         }
+
+        test("persists, updates, validates, and clears externalUrl and showExternalUrlToViewers without re-entering API key") {
+            val (service, _, _) = newHarness()
+
+            // Reject invalid externalUrl with externalUrl field error
+            val invalidExt =
+                service
+                    .saveConfig(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = "secret-key",
+                        enabled = true,
+                        externalUrl = "https://seerr.example.com?bad=query",
+                        showExternalUrlToViewers = true,
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+            invalidExt.fieldErrors shouldContainKey "externalUrl"
+
+            // Initial save with normalized externalUrl and default viewer flag (false)
+            val created =
+                service
+                    .saveConfig(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = "secret-key",
+                        enabled = true,
+                        externalUrl = "https://requests.example.com/",
+                        showExternalUrlToViewers = false,
+                    ).shouldBeRight()
+            created.externalUrl shouldBe "https://requests.example.com"
+            created.showExternalUrlToViewers shouldBe false
+
+            // Toggle viewer visibility on without re-entering API key
+            val enabledForViewers =
+                service
+                    .saveConfig(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = null,
+                        enabled = true,
+                        externalUrl = "https://requests.example.com",
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            enabledForViewers.hasApiKey shouldBe true
+            enabledForViewers.externalUrl shouldBe "https://requests.example.com"
+            enabledForViewers.showExternalUrlToViewers shouldBe true
+            service.getConfig().shouldBeRight().showExternalUrlToViewers shouldBe true
+
+            // Clearing externalUrl resets showExternalUrlToViewers back to false even if true was sent
+            val cleared =
+                service
+                    .saveConfig(
+                        baseUrl = "http://seerr.local:5055",
+                        apiKey = null,
+                        enabled = true,
+                        externalUrl = "   ",
+                        showExternalUrlToViewers = true,
+                    ).shouldBeRight()
+            cleared.externalUrl shouldBe null
+            cleared.showExternalUrlToViewers shouldBe false
+            cleared.hasApiKey shouldBe true
+        }
     })

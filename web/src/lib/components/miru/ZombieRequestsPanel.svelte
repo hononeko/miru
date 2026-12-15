@@ -5,6 +5,7 @@
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Download from '@lucide/svelte/icons/download';
+	import ExternalLink from '@lucide/svelte/icons/external-link';
 	import HardDrive from '@lucide/svelte/icons/hard-drive';
 	import LayoutGrid from '@lucide/svelte/icons/layout-grid';
 	import Link2 from '@lucide/svelte/icons/link-2';
@@ -43,7 +44,8 @@
 		formatCount,
 		formatDateTime,
 		formatIsoDateInTimeZone,
-		formatResolutionLabel
+		formatResolutionLabel,
+		safeHttpUrl
 	} from '$lib/utils';
 
 	type Props = {
@@ -858,6 +860,7 @@
 											{@const quality = resolveQualityLabel(item)}
 											{@const requestDate = formatRequestDate(item.requestedAtMs)}
 											{@const ageDays = safeDays(item.daysSinceAvailable)}
+											{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
 											<tr class="transition-colors hover:bg-elevated/70">
 												<td class="px-4 py-3 align-top">
 													<div class="flex min-w-0 flex-col gap-1">
@@ -873,15 +876,27 @@
 																<Tag tone={quality.tone} mono>{quality.label}</Tag>
 															{/if}
 														</div>
-														<p class="text-xs text-fg-muted">
+														<p class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted">
 															{#if item.year}
 																<span class="font-mono tabular-nums">{item.year}</span>
-																<span aria-hidden="true"> · </span>
+																<span aria-hidden="true">·</span>
 															{/if}
 															<span>{item.mediaType === 'tv' ? 'TV' : 'Movie'}</span>
 															{#if item.episodeCount != null}
-																<span aria-hidden="true"> · </span>
-																<span class="font-mono tabular-nums">{item.episodeCount.toLocaleString()}</span> {item.episodeCount === 1 ? 'episode' : 'episodes'}
+																<span aria-hidden="true">·</span>
+																<span><span class="font-mono tabular-nums">{item.episodeCount.toLocaleString()}</span> {item.episodeCount === 1 ? 'episode' : 'episodes'}</span>
+															{/if}
+															{#if seerrUrl}
+																<span aria-hidden="true">·</span>
+																<a
+																	href={seerrUrl}
+																	target="_blank"
+																	rel="noopener noreferrer"
+																	class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																>
+																	<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
+																	<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+																</a>
 															{/if}
 														</p>
 														<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-fg-muted md:hidden">
@@ -973,10 +988,9 @@
 								{@const server = resolveServerDisplay(item)}
 								{@const quality = resolveQualityLabel(item)}
 								{@const ageDays = safeDays(item.daysSinceAvailable)}
-								<button
-									type="button"
-									onclick={() => openMediaDetails(item)}
-									class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
+								{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
+								<div
+									class="group relative flex w-full items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
 								>
 									<ProxiedImage
 										src={item.thumbUrl}
@@ -992,9 +1006,13 @@
 									/>
 									<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 										<div class="flex items-start justify-between gap-2">
-											<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											<button
+												type="button"
+												onclick={() => openMediaDetails(item)}
+												class="min-w-0 cursor-pointer truncate rounded-sm text-left font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring after:absolute after:inset-0 after:rounded-xl"
+											>
 												{item.title}
-											</p>
+											</button>
 											<span class="shrink-0 font-mono text-xs font-bold text-fg-primary tabular-nums">
 												{formatBytes(item.fileSizeBytes)}
 											</span>
@@ -1025,16 +1043,29 @@
 											{/if}
 										</div>
 
-										<div class="flex flex-wrap items-center justify-between gap-2 text-xs text-fg-muted">
+										<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-xs text-fg-muted">
 											<span class="truncate">
 												Requested by <span class="font-medium text-fg-secondary">{item.requesterDisplayName}</span>
 											</span>
-											<span class="shrink-0">
-												Available <span class="font-mono tabular-nums">{ageDays.toLocaleString()}</span> {ageDays === 1 ? 'day' : 'days'} ago
-											</span>
+											<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5">
+												<span>
+													Available <span class="font-mono tabular-nums">{ageDays.toLocaleString()}</span> {ageDays === 1 ? 'day' : 'days'} ago
+												</span>
+												{#if seerrUrl}
+													<a
+														href={seerrUrl}
+														target="_blank"
+														rel="noopener noreferrer"
+														class="relative z-10 inline-flex min-h-6 items-center gap-1 rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													>
+														<span>Open in Seerr<span class="sr-only"> — {item.title}</span></span>
+														<ExternalLink class="h-3 w-3 shrink-0" aria-hidden="true" />
+													</a>
+												{/if}
+											</div>
 										</div>
 									</div>
-								</button>
+								</div>
 							{/each}
 						</div>
 					{/if}

@@ -23,6 +23,7 @@ import app.hononeko.miru.service.LibraryExclusionService
 import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.MediaDetailsService
 import app.hononeko.miru.service.MediaSectionAccessChecker
+import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.MediaServerManagementService
 import app.hononeko.miru.service.MediaServerOnboardingService
 import app.hononeko.miru.service.MediaServerStatusService
@@ -220,6 +221,7 @@ internal fun createCoreRuntime(
     isLeader: () -> Boolean,
     mediaServerHttpEngine: SharedMediaServerHttpEngine = SharedMediaServerHttpEngine(),
     seerrRequestSyncService: SeerrRequestSyncService? = null,
+    mediaSeerrContextResolver: MediaSeerrContextResolver? = null,
 ): CoreRuntime {
     val wiring =
         createCoreServiceWiring(
@@ -265,6 +267,7 @@ internal fun createCoreRuntime(
             backupS3ConfigRepositoryOverride = persistenceRuntime.backupS3ConfigRepository,
             mediaServerHttpEngineOverride = mediaServerHttpEngine,
             seerrRequestSyncService = seerrRequestSyncService,
+            mediaSeerrContextResolver = mediaSeerrContextResolver,
         )
     val metricsRuntime =
         createMetricsRuntime(

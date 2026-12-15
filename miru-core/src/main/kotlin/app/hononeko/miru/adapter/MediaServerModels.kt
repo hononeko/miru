@@ -244,6 +244,7 @@ data class SeriesOverviewInfo(
     val seasonCount: Int? = null,
     val episodeCount: Int? = null,
     val hasThumb: Boolean = false,
+    val externalGuids: List<String> = emptyList(),
 )
 
 data class SeasonDetailsInfo(
@@ -286,6 +287,7 @@ data class MediaItemDetails(
     val technical: MediaTechnicalSpecs? = null,
     val series: SeriesOverviewInfo? = null,
     val season: SeasonDetailsInfo? = null,
+    val externalGuids: List<String> = emptyList(),
 )
 
 data class ArtworkData(

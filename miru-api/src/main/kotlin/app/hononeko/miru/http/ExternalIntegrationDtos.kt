@@ -8,6 +8,8 @@ import kotlinx.serialization.Serializable
 data class SeerrConfigResponse(
     val configured: Boolean,
     val baseUrl: String? = null,
+    val externalUrl: String? = null,
+    val showExternalUrlToViewers: Boolean = false,
     val enabled: Boolean,
     val hasApiKey: Boolean,
     val encryptionKeyConfigured: Boolean,
@@ -21,9 +23,13 @@ data class UpsertSeerrConfigRequest(
     val baseUrl: String,
     val apiKey: String? = null,
     val enabled: Boolean = true,
+    val externalUrl: String? = null,
+    val showExternalUrlToViewers: Boolean = false,
 ) {
     override fun toString(): String =
-        "UpsertSeerrConfigRequest(baseUrl=$baseUrl, apiKey=${if (apiKey != null) "***" else "null"}, enabled=$enabled)"
+        "UpsertSeerrConfigRequest(baseUrl=$baseUrl, externalUrl=$externalUrl, " +
+            "showExternalUrlToViewers=$showExternalUrlToViewers, " +
+            "apiKey=${if (apiKey != null) "***" else "null"}, enabled=$enabled)"
 }
 
 @Serializable
@@ -46,6 +52,8 @@ fun SeerrConfigStatus.toDto(): SeerrConfigResponse =
     SeerrConfigResponse(
         configured = configured,
         baseUrl = baseUrl,
+        externalUrl = externalUrl,
+        showExternalUrlToViewers = showExternalUrlToViewers,
         enabled = enabled,
         hasApiKey = hasApiKey,
         encryptionKeyConfigured = encryptionKeyConfigured,

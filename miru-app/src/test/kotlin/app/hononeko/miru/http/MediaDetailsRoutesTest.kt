@@ -2575,4 +2575,256 @@ class MediaDetailsRoutesTest :
                 srv2Called shouldBe false
             }
         }
+
+        test("GET /api/v1/media/{ratingKey} surfaces RBAC-scoped Seerr provenance and externalUrl deep-links only when enabled") {
+            createHarness().use { harness ->
+                seedMediaHistory(harness)
+                val nowMs = FIXED_NOW_MS
+                val externalIntegrationRepo =
+                    app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository(harness.dbHandle)
+                val seerrRepo =
+                    app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository(harness.dbHandle)
+                val accountRepo =
+                    app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository(harness.dbHandle)
+
+                // Seed media_items_cache so Canonical Media Graph resolves movie (12345) & show (54000) -> episode (54321)
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                sectionKey = "1",
+                                ratingKey = "12345",
+                                mediaType = "movie",
+                                title = "Spirited Away",
+                                year = 2001,
+                                providerGuid = "tmdb://129",
+                                addedAtMs = nowMs - 100_000L,
+                                updatedAtMs = nowMs,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                sectionKey = "2",
+                                ratingKey = "54321",
+                                grandparentRatingKey = "54000",
+                                mediaType = "episode",
+                                title = "Ozymandias",
+                                grandparentTitle = "Breaking Bad",
+                                year = 2013,
+                                grandparentProviderGuid = "tmdb://1396",
+                                addedAtMs = nowMs - 100_000L,
+                                updatedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val showEntityId =
+                    harness.libraryRepo
+                        .resolveMediaEntityIdsByExternalGuids("show", listOf("tmdb://1396"))
+                        .shouldBeRight()["tmdb://1396"]
+                        .shouldNotBeNull()
+
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val aliceAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "alice",
+                            password = "Alice-strong-password-1",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-alice"),
+                        ).shouldBeRight()
+                val bobAccount =
+                    harness.authService
+                        .createAccount(
+                            username = "bob",
+                            password = "Bob-strong-password-1",
+                            role = MiruRole.USER,
+                            linkedMediaUserIds = setOf("u-bob"),
+                        ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-1",
+                        listOf(
+                            UserLibraryAccessRecord("srv-1", "101", allLibraries = true, updatedAtMs = nowMs),
+                            UserLibraryAccessRecord("srv-1", "102", allLibraries = true, updatedAtMs = nowMs),
+                        ),
+                    ).shouldBeRight()
+                val aliceLogin = harness.authService.login("alice", "Alice-strong-password-1").shouldBeRight()
+                val bobLogin = harness.authService.login("bob", "Bob-strong-password-1").shouldBeRight()
+
+                seerrRepo
+                    .upsertBatch(
+                        listOf(
+                            app.hononeko.miru.persistence.model.SeerrRequestCacheRecord(
+                                requestId = 801L,
+                                requestStatus = app.hononeko.miru.integration.ExternalRequestStatus.COMPLETED,
+                                mediaStatus = app.hononeko.miru.integration.ExternalMediaAvailabilityStatus.AVAILABLE,
+                                is4k = true,
+                                mediaType = app.hononeko.miru.integration.ExternalMediaType.TV,
+                                tmdbId = 1396L,
+                                mediaEntityId = showEntityId,
+                                miruUserId = "u-alice",
+                                miruAccountId = aliceAccount.account.id,
+                                requesterDisplayName = "Alice Seerr",
+                                requestedAtMs = nowMs - 50_000L,
+                                availableAtMs = nowMs - 40_000L,
+                                syncedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                externalIntegrationRepo
+                    .upsert(
+                        app.hononeko.miru.persistence.model.ExternalIntegrationRecord(
+                            id = "int-seerr-1",
+                            integrationType = app.hononeko.miru.integration.IntegrationType.SEERR,
+                            baseUrl = "http://seerr-internal:5055",
+                            configJson = """{"externalUrl":"https://requests.example.com","showExternalUrlToViewers":false}""",
+                            enabled = true,
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+
+                val resolverEnabled =
+                    app.hononeko.miru.service.MediaSeerrContextResolver(
+                        externalIntegrationRepository = externalIntegrationRepo,
+                        seerrRequestRepository = seerrRepo,
+                        userRepository = harness.userRepo,
+                        authAccountRepository = accountRepo,
+                        seerrIntegrationEnabled = true,
+                    )
+                val plexAdapter =
+                    PlexMediaServerAdapter(
+                        config = PlexConfig(baseUrl = PLEX_SECRET_URL, token = PLEX_SECRET_TOKEN),
+                        httpClient =
+                            createPlexHttpClient(
+                                engine =
+                                    MockEngine { req ->
+                                        val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+                                        when (req.url.encodedPath) {
+                                            "/library/metadata/12345" ->
+                                                respond(PlexFixtures.movieMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                            "/library/metadata/54321" ->
+                                                respond(PlexFixtures.episodeMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                            "/library/metadata/54300" ->
+                                                respond(PlexFixtures.seasonMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                            "/library/metadata/54000" ->
+                                                respond(PlexFixtures.showMetadataDetailsJson, HttpStatusCode.OK, jsonHeaders)
+                                            else -> respond("missing", HttpStatusCode.NotFound)
+                                        }
+                                    },
+                            ),
+                    )
+                val enabledService =
+                    MediaDetailsService(
+                        adapterResolver = ServerAdapterResolver.single(plexAdapter, serverId = "srv-1"),
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                        authAccountRepository = accountRepo,
+                        seerrContextResolver = resolverEnabled,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = enabledService,
+                        )
+                    }
+
+                    // ADMIN on episode 54321 -> resolves parent show TMDB 1396, seerrUrl, and Alice's 4K request
+                    val adminEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/54321?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    adminEp.seerr.shouldNotBeNull().apply {
+                        seerrUrl shouldBe "https://requests.example.com/tv/1396"
+                        tmdbId shouldBe 1396L
+                        requests.size shouldBe 1
+                        requests[0].requestId shouldBe 801L
+                        requests[0].is4k shouldBe true
+                        requests[0].miruAccountId shouldBe aliceAccount.account.id
+                    }
+
+                    // ADMIN on non-requested movie 12345 -> still receives seerrUrl with empty requests
+                    val adminMovie =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/12345?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    adminMovie.seerr.shouldNotBeNull().apply {
+                        seerrUrl shouldBe "https://requests.example.com/movie/129"
+                        requests shouldBe emptyList()
+                    }
+
+                    // USER Alice (showExternalUrlToViewers=false) -> sees own request, seerrUrl is null
+                    val aliceEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/54321?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, aliceLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    aliceEp.seerr.shouldNotBeNull().apply {
+                        seerrUrl.shouldBeNull()
+                        requests.size shouldBe 1
+                        requests[0].requestedByViewer shouldBe true
+                        requests[0].miruAccountId.shouldBeNull()
+                    }
+
+                    // USER Bob (showExternalUrlToViewers=false, not requester) -> seerr is null completely
+                    val bobEpHidden =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/54321?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, bobLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    bobEpHidden.seerr.shouldBeNull()
+
+                    // Enable showExternalUrlToViewers=true -> Bob receives seerrUrl (0 requests), Alice receives both
+                    externalIntegrationRepo
+                        .upsert(
+                            app.hononeko.miru.persistence.model.ExternalIntegrationRecord(
+                                id = "int-seerr-1",
+                                integrationType = app.hononeko.miru.integration.IntegrationType.SEERR,
+                                baseUrl = "http://seerr-internal:5055",
+                                configJson = """{"externalUrl":"https://requests.example.com","showExternalUrlToViewers":true}""",
+                                enabled = true,
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+
+                    val bobEpShown =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/54321?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, bobLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    bobEpShown.seerr.shouldNotBeNull().apply {
+                        seerrUrl shouldBe "https://requests.example.com/tv/1396"
+                        requests shouldBe emptyList()
+                    }
+                    bobAccount.account.id.shouldNotBeNull()
+                }
+
+                // When Seerr feature is disabled (default harness without seerrContextResolver), seerr is always null
+                testApplication {
+                    setupApp(harness)
+                    val disabledEp =
+                        MiruJson.decodeFromString<MediaDetailsResponse>(
+                            client.get("/api/v1/media/54321?serverId=srv-1") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.bodyAsText(),
+                        )
+                    disabledEp.seerr.shouldBeNull()
+                }
+            }
+        }
     })

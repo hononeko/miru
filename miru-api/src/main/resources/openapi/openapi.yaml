@@ -13768,6 +13768,79 @@ components:
             True when the item is no longer present on the media server and details were
             reconstructed from Miru's recorded playback history (live metadata, artwork, and
             technical specs are omitted).
+        seerr:
+          oneOf:
+            - $ref: '#/components/schemas/MediaSeerrContextDto'
+            - type: 'null'
+          description: >-
+            Optional RBAC-scoped Seerr browser deep-link and request provenance. Omitted when
+            Seerr integration is disabled or unconfigured, for non-movie/TV media types, or when
+            no link or visible requests apply to the caller.
+
+    MediaSeerrRequestDto:
+      type: object
+      required:
+        - requestId
+        - is4k
+        - requestStatus
+        - mediaStatus
+        - requesterDisplayName
+        - requesterMatched
+        - requestedByViewer
+        - requestedAtMs
+      properties:
+        requestId:
+          type: integer
+          format: int64
+        is4k:
+          type: boolean
+        requestStatus:
+          type: string
+        mediaStatus:
+          type: string
+        requesterDisplayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        requesterMatched:
+          type: boolean
+          default: false
+        requestedByViewer:
+          type: boolean
+          default: false
+        requestedAtMs:
+          type: integer
+          format: int64
+        availableAtMs:
+          type: integer
+          format: int64
+          nullable: true
+
+    MediaSeerrContextDto:
+      type: object
+      required:
+        - requests
+      properties:
+        seerrUrl:
+          type: string
+          nullable: true
+          description: >-
+            Browser-reachable Seerr title deep-link (`{externalUrl}/movie/{tmdbId}` or
+            `{externalUrl}/tv/{tmdbId}`). Never populated for non-admin callers unless
+            `showExternalUrlToViewers` is explicitly enabled.
+        tmdbId:
+          type: integer
+          format: int64
+          nullable: true
+        requests:
+          type: array
+          default: []
+          items:
+            $ref: '#/components/schemas/MediaSeerrRequestDto'
 
     TerminateStreamRequest:
       type: object
@@ -15185,6 +15258,7 @@ components:
       type: object
       required:
         - configured
+        - showExternalUrlToViewers
         - enabled
         - hasApiKey
         - encryptionKeyConfigured
@@ -15195,6 +15269,14 @@ components:
         baseUrl:
           type: string
           nullable: true
+        externalUrl:
+          type: string
+          nullable: true
+          description: Optional browser-reachable Seerr URL used for "Open in Seerr" deep-links (never falls back to baseUrl).
+        showExternalUrlToViewers:
+          type: boolean
+          default: false
+          description: Whether non-admin viewers may see "Open in Seerr" deep-links when externalUrl is configured.
         enabled:
           type: boolean
         hasApiKey:
@@ -15227,6 +15309,14 @@ components:
         enabled:
           type: boolean
           default: true
+        externalUrl:
+          type: string
+          nullable: true
+          description: Optional browser-reachable Seerr URL (`http://` or `https://`, no credentials/query/fragment). Leave null or empty to clear.
+        showExternalUrlToViewers:
+          type: boolean
+          default: false
+          description: Allow non-admin viewers to see "Open in Seerr" links. Automatically reset to false when externalUrl is blank.
 
     TestSeerrConnectionRequest:
       type: object
@@ -15327,6 +15417,13 @@ components:
           $ref: '#/components/schemas/ZombieRequestMediaType'
         is4k:
           type: boolean
+        tmdbId:
+          type: integer
+          format: int64
+          nullable: true
+        seerrUrl:
+          type: string
+          nullable: true
         title:
           type: string
         year:

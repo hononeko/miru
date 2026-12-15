@@ -82,6 +82,8 @@ private fun Route.registerSeerrAdminRoutes(
                                 baseUrl = request.baseUrl,
                                 apiKey = request.apiKey,
                                 enabled = request.enabled,
+                                externalUrl = request.externalUrl,
+                                showExternalUrlToViewers = request.showExternalUrlToViewers,
                             ).bind()
                             .toDto()
                     }

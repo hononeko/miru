@@ -47,7 +47,7 @@ async function expectAutoFlexBasis(dialog: Locator) {
 }
 
 async function expectInsideViewport(page: Page, dialog: Locator) {
-	const footerButton = dialog.getByRole('button', { name: /^(Close|Save Preferences)$/ }).last();
+	const footerButton = dialog.getByRole('button', { name: /^(Close|Continue)$/ }).last();
 	await expect(footerButton).toBeInViewport({ ratio: 1 });
 	const box = await dialog.boundingBox();
 	const viewport = page.viewportSize();
@@ -81,26 +81,17 @@ test.describe('Modal height across phone, tablet and desktop viewports', () => {
 		test.describe(viewport.name, () => {
 			test.use({ viewport: { width: viewport.width, height: viewport.height } });
 
-			if (viewport.name !== 'phone') {
-				test('user preferences modal shows its content', async ({ page }) => {
-					await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-					const expandSidebar = page.getByRole('button', { name: 'Expand sidebar' });
-					if (await expandSidebar.isVisible()) {
-						await expandSidebar.click();
-					}
-					await page
-						.getByRole('button', { name: 'Quick preferences' })
-						.filter({ visible: true })
-						.first()
-						.click();
+			test('add server modal shows its content', async ({ page }) => {
+				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
+				await page.goto(`${miru.baseUrl}/admin`);
+				await page.getByRole('button', { name: 'Add Server' }).click();
 
-					const dialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-					await expect(dialog).toBeVisible();
-					await expectAutoFlexBasis(dialog);
-					await expectModalUsesAvailableHeight(dialog);
-					await expectInsideViewport(page, dialog);
-				});
-			}
+				const dialog = page.getByRole('dialog', { name: 'Add Media Server' });
+				await expect(dialog).toBeVisible();
+				await expectAutoFlexBasis(dialog);
+				await expectModalUsesAvailableHeight(dialog);
+				await expectInsideViewport(page, dialog);
+			});
 
 			test('media details modal shows its content', async ({ page }) => {
 				await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);

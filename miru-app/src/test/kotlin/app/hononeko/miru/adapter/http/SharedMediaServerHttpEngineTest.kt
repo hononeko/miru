@@ -1,0 +1,206 @@
+package app.hononeko.miru.adapter.http
+
+import io.kotest.assertions.throwables.shouldThrow
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldNotContain
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldEndWith
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.HttpClient
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.client.plugins.HttpTimeout
+import io.ktor.client.request.get
+import io.ktor.client.statement.bodyAsText
+import io.ktor.http.HttpStatusCode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
+import java.io.BufferedReader
+import java.io.InputStreamReader
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.atomic.AtomicInteger
+
+private data class CapturedRawHttpRequest(
+    val requestLine: String,
+    val headers: Map<String, String>,
+)
+
+class SharedMediaServerHttpEngineTest :
+    FunSpec({
+        fun startSingleShotRawHttpServer(
+            responseBody: String = """{"ok":true}""",
+        ): Pair<ServerSocket, () -> CapturedRawHttpRequest> {
+            val server = ServerSocket(0, 1, InetAddress.getLoopbackAddress())
+            server.soTimeout = 5_000
+            val accept = {
+                server.accept().use { socket ->
+                    socket.soTimeout = 5_000
+                    val reader = BufferedReader(InputStreamReader(socket.getInputStream()))
+                    val requestLine = reader.readLine().orEmpty()
+                    val headers = linkedMapOf<String, String>()
+                    while (true) {
+                        val line = reader.readLine() ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            headers[line.substring(0, colon).trim().lowercase()] = line.substring(colon + 1).trim()
+                        }
+                    }
+                    // Simulate Node.js / Seerr behavior: only answer when no Upgrade: h2c header is sent.
+                    val hasUpgrade = "upgrade" in headers || headers["connection"]?.lowercase()?.contains("upgrade") == true
+                    if (!hasUpgrade) {
+                        val payload = responseBody.toByteArray(Charsets.UTF_8)
+                        val headersBlock =
+                            listOf(
+                                "HTTP/1.1 200 OK",
+                                "Content-Type: application/json",
+                                "Content-Length: ${payload.size}",
+                                "Connection: close",
+                            ).joinToString(separator = "\r\n", postfix = "\r\n\r\n")
+                        socket.getOutputStream().write(headersBlock.toByteArray(Charsets.US_ASCII))
+                        socket.getOutputStream().write(payload)
+                        socket.getOutputStream().flush()
+                    }
+                    CapturedRawHttpRequest(requestLine = requestLine, headers = headers)
+                }
+            }
+            return server to accept
+        }
+
+        test("cleartext http:// requests use HTTP/1.1 without deprecated Upgrade: h2c headers (shared and standalone clients)") {
+            val sharedEngine = SharedMediaServerHttpEngine()
+            try {
+                // 1. SharedMediaServerHttpEngine path (used by Seerr, Plex, Jellyfin, Silo, Tracearr)
+                val (sharedServer, acceptShared) = startSingleShotRawHttpServer("""{"pageInfo":{"pages":1}}""")
+                try {
+                    val capturedDeferred = async(Dispatchers.IO) { acceptShared() }
+                    val client =
+                        createHardenedMediaServerHttpClient(engine = sharedEngine.engine) {
+                            install(HttpTimeout) {
+                                requestTimeoutMillis = 5_000
+                                connectTimeoutMillis = 5_000
+                            }
+                        }
+                    try {
+                        val response = client.get("http://127.0.0.1:${sharedServer.localPort}/api/v1/request?take=1&skip=0")
+                        response.status shouldBe HttpStatusCode.OK
+                        response.bodyAsText() shouldBe """{"pageInfo":{"pages":1}}"""
+                    } finally {
+                        client.close()
+                    }
+
+                    val captured = capturedDeferred.await()
+                    captured.requestLine shouldEndWith "HTTP/1.1"
+                    captured.headers.keys shouldNotContain "upgrade"
+                    captured.headers.keys shouldNotContain "http2-settings"
+                    captured.headers["connection"].orEmpty().lowercase() shouldNotContain "upgrade"
+
+                    val schemeEngine = sharedEngine.engine.shouldBeInstanceOf<SchemeAwareJavaHttpEngine>()
+                    schemeEngine.isCleartextInitialized shouldBe true
+                    schemeEngine.isTlsInitialized shouldBe false
+                    schemeEngine.isClosed shouldBe false
+                } finally {
+                    sharedServer.close()
+                }
+
+                // 2. Standalone client path (engine = null) closes its owned engine cleanly
+                val (standaloneServer, acceptStandalone) = startSingleShotRawHttpServer("""{"status":"ok"}""")
+                try {
+                    val capturedDeferred = async(Dispatchers.IO) { acceptStandalone() }
+                    val standaloneClient =
+                        createHardenedMediaServerHttpClient(engine = null) {
+                            install(HttpTimeout) {
+                                requestTimeoutMillis = 5_000
+                                connectTimeoutMillis = 5_000
+                            }
+                        }
+                    val ownedEngine = standaloneClient.engine.shouldBeInstanceOf<SchemeAwareJavaHttpEngine>()
+                    try {
+                        val response = standaloneClient.get("http://127.0.0.1:${standaloneServer.localPort}/api/v1/status")
+                        response.status shouldBe HttpStatusCode.OK
+                        response.bodyAsText() shouldBe """{"status":"ok"}"""
+                    } finally {
+                        standaloneClient.close()
+                    }
+
+                    // Ktor closes managed engines asynchronously in clientJob.invokeOnCompletion
+                    // once in-flight HttpTimeout/request child coroutines finish unwinding.
+                    withTimeout(5_000) { standaloneClient.coroutineContext.job.join() }
+                    ownedEngine.isClosed shouldBe true
+                    val captured = capturedDeferred.await()
+                    captured.requestLine shouldEndWith "HTTP/1.1"
+                    captured.headers.keys shouldNotContain "upgrade"
+                    captured.headers.keys shouldNotContain "http2-settings"
+                } finally {
+                    standaloneServer.close()
+                }
+            } finally {
+                sharedEngine.close()
+                sharedEngine.isClosed shouldBe true
+            }
+        }
+
+        test("SchemeAwareJavaHttpEngine routes http:// to cleartext engine, https:// to TLS engine, initializes lazily, and closes both") {
+            val cleartextCreations = AtomicInteger(0)
+            val tlsCreations = AtomicInteger(0)
+            val cleartextCalls = AtomicInteger(0)
+            val tlsCalls = AtomicInteger(0)
+
+            val schemeEngine =
+                SchemeAwareJavaHttpEngine(
+                    cleartextEngineFactory = {
+                        cleartextCreations.incrementAndGet()
+                        MockEngine {
+                            cleartextCalls.incrementAndGet()
+                            respond(content = "cleartext-ok", status = HttpStatusCode.OK)
+                        }
+                    },
+                    tlsEngineFactory = {
+                        tlsCreations.incrementAndGet()
+                        MockEngine {
+                            tlsCalls.incrementAndGet()
+                            respond(content = "tls-ok", status = HttpStatusCode.OK)
+                        }
+                    },
+                )
+
+            schemeEngine.isCleartextInitialized shouldBe false
+            schemeEngine.isTlsInitialized shouldBe false
+
+            val client = HttpClient(schemeEngine)
+            try {
+                // Cleartext request initializes only the cleartext engine
+                client.get("http://seerr-ui.media:5055/api/v1/status").bodyAsText() shouldBe "cleartext-ok"
+                client.get("http://plex.local:32400/identity").bodyAsText() shouldBe "cleartext-ok"
+                cleartextCreations.get() shouldBe 1
+                cleartextCalls.get() shouldBe 2
+                tlsCreations.get() shouldBe 0
+                schemeEngine.isCleartextInitialized shouldBe true
+                schemeEngine.isTlsInitialized shouldBe false
+
+                // Secure request lazily initializes the TLS (HTTP/2 ALPN) engine
+                client.get("https://seerr.example.com/api/v1/status").bodyAsText() shouldBe "tls-ok"
+                client.get("https://plex.example.com/identity").bodyAsText() shouldBe "tls-ok"
+                tlsCreations.get() shouldBe 1
+                tlsCalls.get() shouldBe 2
+                schemeEngine.isTlsInitialized shouldBe true
+            } finally {
+                client.close()
+            }
+
+            // Closing borrowed HttpClient must not close SchemeAwareJavaHttpEngine
+            schemeEngine.isClosed shouldBe false
+            schemeEngine.close()
+            schemeEngine.isClosed shouldBe true
+            // Idempotent close
+            schemeEngine.close()
+
+            shouldThrow<IllegalStateException> {
+                HttpClient(schemeEngine).get("http://seerr-ui.media:5055/api/v1/status")
+            }
+        }
+    })

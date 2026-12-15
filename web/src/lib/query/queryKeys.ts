@@ -1,6 +1,8 @@
 import type {
 	AnalyticsMetricPreference,
 	HeatmapRange,
+	RequestFunnelRange,
+	RequestFunnelRequesterSort,
 	StaleMediaSort,
 	StatsRange,
 	StorageRoiRange,
@@ -104,6 +106,19 @@ export const queryKeys = {
 		sort: ZombieRequestSort
 	) =>
 		`libraries:zombie-requests:${serverId ?? 'all'}:${unwatchedDays}:${scope}:${requesterId ?? 'all'}:${mediaType ?? 'all'}:${sort}`,
+
+	statsRequestFunnel: (
+		range: RequestFunnelRange,
+		serverId: string | null,
+		mediaType: ZombieRequestMediaType | null
+	) => `stats:request-funnel:${range}:${serverId ?? 'all'}:${mediaType ?? 'all'}`,
+
+	statsRequestFunnelRequesters: (
+		range: RequestFunnelRange,
+		serverId: string | null,
+		mediaType: ZombieRequestMediaType | null,
+		sort: RequestFunnelRequesterSort
+	) => `stats:request-funnel-requesters:${range}:${serverId ?? 'all'}:${mediaType ?? 'all'}:${sort}`,
 
 	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null, bundled = true) =>
 		`libraries:storage-roi:${range}:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,

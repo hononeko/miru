@@ -18,6 +18,7 @@
 	import Server from '@lucide/svelte/icons/server';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
+	import TrendingUp from '@lucide/svelte/icons/trending-up';
 	import Tv from '@lucide/svelte/icons/tv';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -41,6 +42,7 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import RequestFunnelPanel from '$components/miru/RequestFunnelPanel.svelte';
 	import SegmentedBar, { type ShareSegment } from '$components/miru/SegmentedBar.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -85,10 +87,11 @@
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
 	type LibraryViewMode = 'unified' | 'by-server';
-	type LibrariesTab = 'overview' | 'zombie-requests';
+	type LibrariesTab = 'overview' | 'request-funnel' | 'zombie-requests';
 
 	const LIBRARIES_TAB_OPTIONS: ReadonlyArray<SegmentOption<LibrariesTab>> = [
 		{ value: 'overview', label: 'Overview', icon: Layers },
+		{ value: 'request-funnel', label: 'Request Funnel', icon: TrendingUp },
 		{ value: 'zombie-requests', label: 'Zombie Requests', icon: CalendarClock }
 	];
 
@@ -96,33 +99,81 @@
 		if (typeof window === 'undefined') return 'overview';
 		const params = new URLSearchParams(window.location.search);
 		const raw = (params.get('tab') ?? window.location.hash.replace(/^#/, '')).trim().toLowerCase();
-		return raw === 'zombie-requests' || raw === 'hygiene' ? 'zombie-requests' : 'overview';
+		if (raw === 'zombie-requests' || raw === 'hygiene') return 'zombie-requests';
+		if (raw === 'request-funnel' || raw === 'funnel') return 'request-funnel';
+		return 'overview';
+	}
+
+	function readZombieRequesterFromUrl(): string | null {
+		if (typeof window === 'undefined') return null;
+		const params = new URLSearchParams(window.location.search);
+		return params.get('requester')?.trim() || null;
 	}
 
 	let activeTab = $state<LibrariesTab>(readLibrariesTabFromUrl());
+	let zombieRequesterKey = $state<string | null>(readZombieRequesterFromUrl());
+	let zombieRequesterName = $state<string | null>(null);
 	let animateTabPanel = $state(false);
 	const showZombieRequestsTab = $derived(authStore.isAdmin && capabilitiesStore.seerrIntegrationEnabled);
 	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
 
-	function selectLibrariesTab(next: LibrariesTab) {
-		if (next === activeTab) return;
-		animateTabPanel = true;
-		activeTab = next;
+	function syncLibrariesTabUrl(tab: LibrariesTab, requester: string | null) {
 		if (typeof window === 'undefined') return;
 		try {
 			const url = new URL(window.location.href);
-			if (next === 'zombie-requests') {
+			if (tab === 'zombie-requests') {
 				url.searchParams.set('tab', 'zombie-requests');
+				if (requester) {
+					url.searchParams.set('requester', requester);
+				} else {
+					url.searchParams.delete('requester');
+				}
+				url.hash = '';
+			} else if (tab === 'request-funnel') {
+				url.searchParams.set('tab', 'request-funnel');
+				url.searchParams.delete('requester');
 				url.hash = '';
 			} else {
 				url.searchParams.delete('tab');
-				if (url.hash === '#zombie-requests' || url.hash === '#hygiene') {
+				url.searchParams.delete('requester');
+				if (
+					url.hash === '#zombie-requests' ||
+					url.hash === '#hygiene' ||
+					url.hash === '#request-funnel' ||
+					url.hash === '#funnel'
+				) {
 					url.hash = '';
 				}
 			}
 			window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
 		} catch {
 			// Best-effort URL sync
+		}
+	}
+
+	function selectLibrariesTab(next: LibrariesTab) {
+		if (next === activeTab) return;
+		animateTabPanel = true;
+		activeTab = next;
+		syncLibrariesTabUrl(next, next === 'zombie-requests' ? zombieRequesterKey : null);
+	}
+
+	function inspectZombieRequesterFromFunnel(requesterKey: string, displayName?: string) {
+		zombieRequesterKey = requesterKey;
+		zombieRequesterName = displayName?.trim() || null;
+		animateTabPanel = true;
+		activeTab = 'zombie-requests';
+		syncLibrariesTabUrl('zombie-requests', requesterKey);
+	}
+
+	function handleZombieRequesterChange(next: string | null) {
+		const changed = next !== zombieRequesterKey;
+		zombieRequesterKey = next;
+		if (!next || changed) {
+			zombieRequesterName = null;
+		}
+		if (effectiveTab === 'zombie-requests') {
+			syncLibrariesTabUrl('zombie-requests', next);
 		}
 	}
 
@@ -1247,6 +1298,18 @@
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
+	{:else if effectiveTab === 'request-funnel'}
+		<div
+			role="tabpanel"
+			id="libraries-view-panel-request-funnel"
+			aria-labelledby="libraries-view-tab-request-funnel"
+			class={cn(animateTabPanel && 'animate-panel-in')}
+		>
+			<RequestFunnelPanel
+				serverId={selectedServerId}
+				onInspectZombieRequester={inspectZombieRequesterFromFunnel}
+			/>
+		</div>
 	{:else if effectiveTab === 'zombie-requests'}
 		<div
 			role="tabpanel"
@@ -1254,7 +1317,12 @@
 			aria-labelledby="libraries-view-tab-zombie-requests"
 			class={cn(animateTabPanel && 'animate-panel-in')}
 		>
-			<ZombieRequestsPanel serverId={selectedServerId} />
+			<ZombieRequestsPanel
+				serverId={selectedServerId}
+				initialRequesterKey={zombieRequesterKey}
+				initialRequesterName={zombieRequesterName}
+				onRequesterChange={handleZombieRequesterChange}
+			/>
 		</div>
 	{:else}
 		<div

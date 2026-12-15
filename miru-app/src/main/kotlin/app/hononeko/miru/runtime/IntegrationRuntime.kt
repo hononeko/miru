@@ -1,6 +1,8 @@
 package app.hononeko.miru.runtime
 
 import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.MiruFeature
@@ -35,6 +37,7 @@ internal class IntegrationRuntime(
     val seerrIntegrationService: SeerrIntegrationService? = null,
     val seerrRequestSyncService: SeerrRequestSyncService? = null,
     val zombieRequestService: ZombieRequestService? = null,
+    val requestFunnelService: RequestFunnelService? = null,
     override val leaderLifecycles: List<LeaderManagedLifecycle> = emptyList(),
     override val cacheInvalidatables: List<CacheInvalidatable> = emptyList(),
     override val closeables: List<AutoCloseable> = emptyList(),
@@ -49,6 +52,7 @@ internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    statsCache: StatsResultCache? = null,
     onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime =
     createIntegrationRuntime(
@@ -61,6 +65,7 @@ internal fun createIntegrationRuntime(
         authAccountRepository = persistenceRuntime.accountRepository,
         transactionRunner = persistenceRuntime.transactionRunner,
         mediaServerHttpEngine = mediaServerHttpEngine,
+        statsCache = statsCache,
         onCacheInvalidated = onCacheInvalidated,
     )
 
@@ -75,6 +80,7 @@ internal fun createIntegrationRuntime(
     userRepository: UserRepository? = null,
     authAccountRepository: AuthAccountRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    statsCache: StatsResultCache? = null,
     onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime {
     val enabledFeatures = appConfig.enabledFeatures()
@@ -132,6 +138,19 @@ internal fun createIntegrationRuntime(
         } else {
             null
         }
+    val requestFunnelService =
+        if (seerrEnabled && seerrRequestRepository != null) {
+            createRequestFunnelServiceOrNull(
+                externalIntegrationRepository = externalIntegrationRepository,
+                seerrRequestRepository = seerrRequestRepository,
+                mediaServerRepository = mediaServerRepository,
+                userRepository = userRepository,
+                authAccountRepository = authAccountRepository,
+                statsCache = statsCache,
+            )
+        } else {
+            null
+        }
 
     return IntegrationRuntime(
         enabledFeatures = enabledFeatures,
@@ -142,8 +161,31 @@ internal fun createIntegrationRuntime(
         seerrIntegrationService = seerrIntegrationService,
         seerrRequestSyncService = seerrRequestSyncService,
         zombieRequestService = zombieRequestService,
+        requestFunnelService = requestFunnelService,
     )
 }
+
+@Suppress("LongParameterList")
+private fun createRequestFunnelServiceOrNull(
+    externalIntegrationRepository: ExternalIntegrationRepository,
+    seerrRequestRepository: SeerrRequestRepository,
+    mediaServerRepository: MediaServerRepository?,
+    userRepository: UserRepository?,
+    authAccountRepository: AuthAccountRepository?,
+    statsCache: StatsResultCache?,
+): RequestFunnelService? =
+    if (mediaServerRepository != null && userRepository != null && authAccountRepository != null) {
+        RequestFunnelService(
+            externalIntegrationRepository = externalIntegrationRepository,
+            seerrRequestRepository = seerrRequestRepository,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+            statsCache = statsCache,
+        )
+    } else {
+        null
+    }
 
 private fun createZombieRequestServiceOrNull(
     externalIntegrationRepository: ExternalIntegrationRepository,

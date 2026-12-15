@@ -62,7 +62,9 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestScope
 import app.hononeko.miru.persistence.model.ZombieRequestSort
@@ -8968,6 +8970,475 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
                         ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, sort = ZombieRequestSort.AGE_ASC),
                     ).shouldBeRight()
             byAgeAsc.items.map { it.requestId } shouldContainExactly listOf(5L, 4L, 1L, 9L)
+        }
+
+        test("analyzeRequestFunnel computes monotonic stages, negative-delta guards, time-to-play buckets, and requester stats") {
+            val ctx = ctxProvider()
+            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val nowMs = 1_800_000_000_000L
+            val hourMs = 3_600_000L
+            val dayMs = 86_400_000L
+            val gib = 1024L * 1024L * 1024L
+
+            ctx.servers.upsert(sampleServer(id = "srv-f1", machineId = "mach-f1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-f2", machineId = "mach-f2")).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-f1",
+                        sectionKey = "movies",
+                        title = "Movies",
+                        sectionType = "movie",
+                        itemCount = 4,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-f1",
+                        sectionKey = "shows",
+                        title = "Shows",
+                        sectionType = "show",
+                        itemCount = 1,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord(
+                        serverId = "srv-f2",
+                        sectionKey = "movies-2",
+                        title = "Jellyfin Movies",
+                        sectionType = "movie",
+                        itemCount = 1,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+
+            // Linked account acc-alice -> u-alice-1 (srv-f1) + u-alice-2 (srv-f2); u-bob on srv-f1
+            ctx.users
+                .upsert(
+                    UserRecord(
+                        id = "u-alice-1",
+                        serverId = "srv-f1",
+                        externalUserId = "e-a1",
+                        username = "alice",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.users
+                .upsert(
+                    UserRecord(
+                        id = "u-alice-2",
+                        serverId = "srv-f2",
+                        externalUserId = "e-a2",
+                        username = "alice_jf",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.users
+                .upsert(
+                    UserRecord(
+                        id = "u-bob",
+                        serverId = "srv-f1",
+                        externalUserId = "e-bob",
+                        username = "bob",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice-1", "u-alice-2"), nowMs).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "movies",
+                            ratingKey = "rk-fast",
+                            mediaType = "movie",
+                            title = "Fast Movie",
+                            year = 2025,
+                            providerGuid = "tmdb://1001",
+                            addedAtMs = nowMs - 20 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20 * gib, videoResolution = "4k"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "movies",
+                            ratingKey = "rk-reupgrade",
+                            mediaType = "movie",
+                            title = "Re-requested 4K",
+                            year = 2024,
+                            providerGuid = "tmdb://1002",
+                            addedAtMs = nowMs - 15 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 50 * gib, videoResolution = "4k"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "movies",
+                            ratingKey = "rk-slow",
+                            mediaType = "movie",
+                            title = "Slow Burn",
+                            year = 2023,
+                            providerGuid = "tmdb://1003",
+                            addedAtMs = nowMs - 60 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 12 * gib, videoResolution = "1080"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "movies",
+                            ratingKey = "rk-unwatched",
+                            mediaType = "movie",
+                            title = "Never Watched",
+                            year = 2022,
+                            providerGuid = "tmdb://1004",
+                            addedAtMs = nowMs - 50 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 18 * gib, videoResolution = "1080"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-f1",
+                            sectionKey = "shows",
+                            ratingKey = "ep-s1",
+                            grandparentRatingKey = "show-s1",
+                            grandparentTitle = "Space Show",
+                            grandparentProviderGuid = "tmdb://2001",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            year = 2024,
+                            addedAtMs = nowMs - 40 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 5 * gib, videoResolution = "1080"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-f2",
+                            sectionKey = "movies-2",
+                            ratingKey = "jf-fast",
+                            mediaType = "movie",
+                            title = "Fast Movie",
+                            year = 2025,
+                            providerGuid = "tmdb://1001",
+                            addedAtMs = nowMs - 20 * dayMs,
+                            updatedAtMs = nowMs,
+                            tech = MediaItemTechRecord(fileSizeBytes = 10 * gib, videoResolution = "1080"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val movieEntities =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://1001", "tmdb://1002", "tmdb://1003", "tmdb://1004"))
+                    .shouldBeRight()
+            val showEntities =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("show", listOf("tmdb://2001"))
+                    .shouldBeRight()
+
+            val fastEntity = movieEntities.getValue("tmdb://1001")
+            val reupgradeEntity = movieEntities.getValue("tmdb://1002")
+            val slowEntity = movieEntities.getValue("tmdb://1003")
+            val unwatchedEntity = movieEntities.getValue("tmdb://1004")
+            val showEntity = showEntities.getValue("tmdb://2001")
+
+            repo
+                .upsertBatch(
+                    listOf(
+                        // 1: Alice 4K Fast Movie — watched by Alice on linked srv-f2 2 minutes BEFORE Seerr available_at_ms
+                        //    -> negative lag clamps to 0s (< 24h) and is_watched=true (completed)
+                        SeerrRequestCacheRecord(
+                            requestId = 101L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = true,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 1001L,
+                            mediaEntityId = fastEntity,
+                            seerrUserId = 10L,
+                            requesterDisplayName = "Alice",
+                            miruUserId = "u-alice-1",
+                            miruAccountId = "acc-alice",
+                            requestedAtMs = nowMs - 21 * dayMs,
+                            availableAtMs = nowMs - 20 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 2: Alice re-requested 4K — has a PRE-REQUEST play 100d ago (must be ignored!) and a real play 3d after available
+                        //    -> 1-7d bucket, started only (is_watched=false)
+                        SeerrRequestCacheRecord(
+                            requestId = 102L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = true,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 1002L,
+                            mediaEntityId = reupgradeEntity,
+                            seerrUserId = 10L,
+                            requesterDisplayName = "Alice",
+                            miruUserId = "u-alice-1",
+                            miruAccountId = "acc-alice",
+                            requestedAtMs = nowMs - 16 * dayMs,
+                            availableAtMs = nowMs - 15 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 3: Alice pending request (not yet available -> counts in Requested only)
+                        SeerrRequestCacheRecord(
+                            requestId = 103L,
+                            requestStatus = ExternalRequestStatus.PENDING,
+                            mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 9999L,
+                            mediaEntityId = null,
+                            seerrUserId = 10L,
+                            requesterDisplayName = "Alice",
+                            miruUserId = "u-alice-1",
+                            miruAccountId = "acc-alice",
+                            requestedAtMs = nowMs - 5 * dayMs,
+                            availableAtMs = null,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 4: Bob Slow Burn — watched by Bob 35d after available (> 30d bucket), completed
+                        SeerrRequestCacheRecord(
+                            requestId = 104L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 1003L,
+                            mediaEntityId = slowEntity,
+                            seerrUserId = 20L,
+                            requesterDisplayName = "Bob",
+                            miruUserId = "u-bob",
+                            miruAccountId = null,
+                            requestedAtMs = nowMs - 61 * dayMs,
+                            availableAtMs = nowMs - 60 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 5: Bob TV show — watched by Alice (not Bob) 10d after available (8-30d bucket for anyone; never for requester!)
+                        SeerrRequestCacheRecord(
+                            requestId = 105L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            tmdbId = 2001L,
+                            mediaEntityId = showEntity,
+                            seerrUserId = 20L,
+                            requesterDisplayName = "Bob",
+                            miruUserId = "u-bob",
+                            miruAccountId = null,
+                            requestedAtMs = nowMs - 41 * dayMs,
+                            availableAtMs = nowMs - 40 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 6: Unmapped Seerr user — Never Watched movie (available, 0 plays, requesterMatched=false)
+                        SeerrRequestCacheRecord(
+                            requestId = 106L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 1004L,
+                            mediaEntityId = unwatchedEntity,
+                            seerrUserId = 99L,
+                            requesterDisplayName = "External Guest",
+                            miruUserId = null,
+                            miruAccountId = null,
+                            requestedAtMs = nowMs - 51 * dayMs,
+                            availableAtMs = nowMs - 50 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // 7: Declined request — must be excluded completely from funnel
+                        SeerrRequestCacheRecord(
+                            requestId = 107L,
+                            requestStatus = ExternalRequestStatus.DECLINED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 8888L,
+                            mediaEntityId = null,
+                            seerrUserId = 20L,
+                            requesterDisplayName = "Bob",
+                            miruUserId = "u-bob",
+                            miruAccountId = null,
+                            requestedAtMs = nowMs - 10 * dayMs,
+                            availableAtMs = null,
+                            syncedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Seed plays
+            val plays =
+                listOf(
+                    // Fast Movie: Alice watches on linked srv-f2 2 minutes before available_at_ms -> clamps to 0s, completed
+                    sampleHistory(
+                        id = "fp-1",
+                        serverId = "srv-f2",
+                        userId = "u-alice-2",
+                        ratingKey = "jf-fast",
+                        title = "Fast Movie",
+                        mediaType = "movie",
+                        sectionKey = "movies-2",
+                        startedAtMs = nowMs - 20 * dayMs - 120_000L,
+                        stoppedAtMs = nowMs - 20 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://1001"), isWatched = true) },
+                    // Re-requested 4K: old pre-request play 100d ago (MUST BE IGNORED) + new play 3d after available (not completed)
+                    sampleHistory(
+                        id = "fp-2-old",
+                        serverId = "srv-f1",
+                        userId = "u-alice-1",
+                        ratingKey = "rk-reupgrade",
+                        title = "Re-requested 4K",
+                        mediaType = "movie",
+                        sectionKey = "movies",
+                        startedAtMs = nowMs - 100 * dayMs,
+                        stoppedAtMs = nowMs - 100 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://1002"), isWatched = true) },
+                    sampleHistory(
+                        id = "fp-2-new",
+                        serverId = "srv-f1",
+                        userId = "u-alice-1",
+                        ratingKey = "rk-reupgrade",
+                        title = "Re-requested 4K",
+                        mediaType = "movie",
+                        sectionKey = "movies",
+                        startedAtMs = nowMs - 12 * dayMs,
+                        stoppedAtMs = nowMs - 12 * dayMs + 600_000L,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://1002"), isWatched = false) },
+                    // Slow Burn: Bob watches 35d after available -> > 30d bucket, completed
+                    sampleHistory(
+                        id = "fp-3",
+                        serverId = "srv-f1",
+                        userId = "u-bob",
+                        ratingKey = "rk-slow",
+                        title = "Slow Burn",
+                        mediaType = "movie",
+                        sectionKey = "movies",
+                        startedAtMs = nowMs - 25 * dayMs,
+                        stoppedAtMs = nowMs - 25 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://1003"), isWatched = true) },
+                    // Space Show: Alice (not requester Bob!) watches episode 10d after available -> 8-30d for anyone, completed
+                    sampleHistory(
+                        id = "fp-4",
+                        serverId = "srv-f1",
+                        userId = "u-alice-1",
+                        ratingKey = "ep-s1",
+                        title = "Pilot",
+                        grandparentTitle = "Space Show",
+                        mediaType = "episode",
+                        sectionKey = "shows",
+                        startedAtMs = nowMs - 30 * dayMs,
+                        stoppedAtMs = nowMs - 30 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(grandparentProviderGuid = "tmdb://2001"), isWatched = true) },
+                )
+            plays.forEach { ctx.history.insert(it).shouldBeRight() }
+
+            // All-time report across all servers
+            val allReport = repo.analyzeRequestFunnel(RequestFunnelFilter()).shouldBeRight()
+            allReport.stages.requestedCount shouldBe 6
+            allReport.stages.availableCount shouldBe 5
+            allReport.stages.startedByAnyoneCount shouldBe 4
+            allReport.stages.completedByAnyoneCount shouldBe 3
+            allReport.stages.startedByRequesterCount shouldBe 3
+            allReport.stages.completedByRequesterCount shouldBe 2
+            allReport.totalRequestedBytes shouldBe (20 + 50 + 12 + 18 + 5) * gib
+
+            // Any-user deltas (sec): [0, 3d, 10d, 35d] -> median = (3d + 10d)/2 = 6.5d, p90 = 35d
+            allReport.medianTimeToFirstPlaySec shouldBe (3L * 86_400L + 10L * 86_400L) / 2L
+            allReport.p90TimeToFirstPlaySec shouldBe 35L * 86_400L
+            // Requester deltas (sec): [0, 3d, 35d] -> median = 3d, p90 = 35d
+            allReport.requesterMedianTimeToFirstPlaySec shouldBe 3L * 86_400L
+            allReport.requesterP90TimeToFirstPlaySec shouldBe 35L * 86_400L
+
+            allReport.timeToFirstPlayBuckets.associate { it.key to it.count } shouldBe
+                mapOf(
+                    TimeToFirstPlayBucketKey.UNDER_24H to 1,
+                    TimeToFirstPlayBucketKey.ONE_TO_7D to 1,
+                    TimeToFirstPlayBucketKey.EIGHT_TO_30D to 1,
+                    TimeToFirstPlayBucketKey.OVER_30D to 1,
+                    TimeToFirstPlayBucketKey.NEVER_WATCHED to 1,
+                )
+            allReport.requesterTimeToFirstPlayBuckets.associate { it.key to it.count } shouldBe
+                mapOf(
+                    TimeToFirstPlayBucketKey.UNDER_24H to 1,
+                    TimeToFirstPlayBucketKey.ONE_TO_7D to 1,
+                    TimeToFirstPlayBucketKey.EIGHT_TO_30D to 0,
+                    TimeToFirstPlayBucketKey.OVER_30D to 1,
+                    TimeToFirstPlayBucketKey.NEVER_WATCHED to 2,
+                )
+
+            val byRequester = allReport.requesters.associateBy { it.requesterKey }
+            val alice = byRequester.getValue("account:acc-alice")
+            alice.totalRequests shouldBe 3
+            alice.availableCount shouldBe 2
+            alice.watchedByRequesterCount shouldBe 2
+            alice.completedByRequesterCount shouldBe 1
+            alice.watchedByAnyoneCount shouldBe 2
+            alice.unwatchedCount shouldBe 0
+            alice.medianTimeToFirstPlaySec shouldBe (0L + 3L * 86_400L) / 2L
+            alice.totalRequestedBytes shouldBe 70 * gib
+
+            val bob = byRequester.getValue("user:u-bob")
+            bob.totalRequests shouldBe 2
+            bob.availableCount shouldBe 2
+            bob.watchedByRequesterCount shouldBe 1
+            bob.watchedByAnyoneCount shouldBe 2
+            bob.unwatchedCount shouldBe 0
+            bob.requesterMedianTimeToFirstPlaySec shouldBe 35L * 86_400L
+
+            val guest = byRequester.getValue("seerr:99")
+            guest.requesterMatched shouldBe false
+            guest.totalRequests shouldBe 1
+            guest.availableCount shouldBe 1
+            guest.watchedByRequesterCount shouldBe 0
+            guest.watchedByAnyoneCount shouldBe 0
+            guest.unwatchedCount shouldBe 1
+            guest.medianTimeToFirstPlaySec shouldBe null
+
+            // Range filter (30d): only Alice's 3 requests (101, 102, 103) fall in last 30d
+            val last30d = repo.analyzeRequestFunnel(RequestFunnelFilter(fromMs = nowMs - 30 * dayMs)).shouldBeRight()
+            last30d.stages.requestedCount shouldBe 3
+            last30d.stages.availableCount shouldBe 2
+            last30d.stages.startedByAnyoneCount shouldBe 2
+
+            // Media type filter (tv): only Space Show
+            val tvOnly = repo.analyzeRequestFunnel(RequestFunnelFilter(mediaType = ExternalMediaType.TV)).shouldBeRight()
+            tvOnly.stages.requestedCount shouldBe 1
+            tvOnly.stages.availableCount shouldBe 1
+            tvOnly.stages.startedByAnyoneCount shouldBe 1
+            tvOnly.stages.startedByRequesterCount shouldBe 0
+
+            // Server filter (srv-f2): only Fast Movie lives on srv-f2 (10 GiB 1080p) and was watched there
+            val srv2Only = repo.analyzeRequestFunnel(RequestFunnelFilter(serverId = "srv-f2")).shouldBeRight()
+            srv2Only.stages.requestedCount shouldBe 1
+            srv2Only.stages.availableCount shouldBe 1
+            srv2Only.stages.startedByRequesterCount shouldBe 1
+            srv2Only.totalRequestedBytes shouldBe 10 * gib
+
+            // Future range with zero matching requests returns clean empty report
+            val emptyRange = repo.analyzeRequestFunnel(RequestFunnelFilter(fromMs = nowMs + dayMs)).shouldBeRight()
+            emptyRange.stages.requestedCount shouldBe 0
+            emptyRange.medianTimeToFirstPlaySec shouldBe null
+            emptyRange.requesters shouldBe emptyList()
         }
     }
 }

@@ -248,6 +248,13 @@ export type ZombieRequestMediaType = Schemas['ZombieRequestMediaType'];
 export type ZombieRequesterBreakdownResponse = Schemas['ZombieRequesterBreakdownResponse'];
 export type ZombieRequestItemResponse = Schemas['ZombieRequestItemResponse'];
 export type ZombieRequestsResponse = Schemas['ZombieRequestsResponse'];
+export type RequestFunnelRange = Schemas['RequestFunnelRange'];
+export type RequestFunnelRequesterSort = Schemas['RequestFunnelRequesterSort'];
+export type RequestFunnelStagesDto = Schemas['RequestFunnelStagesDto'];
+export type TimeToFirstPlayBucketDto = Schemas['TimeToFirstPlayBucketDto'];
+export type RequestFunnelResponse = Schemas['RequestFunnelResponse'];
+export type RequestFunnelRequesterDto = Schemas['RequestFunnelRequesterDto'];
+export type RequestFunnelRequestersResponse = Schemas['RequestFunnelRequestersResponse'];
 
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];

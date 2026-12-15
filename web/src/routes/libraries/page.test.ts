@@ -1303,9 +1303,12 @@ describe('Libraries page', () => {
 		expect(screen.queryByTestId('bundle-overlap-prompt')).toBeNull();
 	});
 
-	it('hides Zombie Requests tab when Seerr integration capability is disabled and shows it for admins when enabled', async () => {
+	it('hides Seerr tabs when capability is disabled, shows Request Funnel & Zombie Requests for admins, and drills unwatched requesters into Zombie Requests', async () => {
 		const plexMovies = makeLibrary('srv-plex', '1', 'Plex Movies');
-		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((
+			url: string,
+			opts?: { params?: { query?: Record<string, unknown> } }
+		) => {
 			if (url === '/api/v1/libraries/recent') {
 				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
 			}
@@ -1343,19 +1346,108 @@ describe('Libraries page', () => {
 					response: new Response(null, { status: 200 })
 				});
 			}
+			if (url === '/api/v1/stats/request-funnel') {
+				return Promise.resolve({
+					data: {
+						seerrConfigured: true,
+						seerrEnabled: true,
+						cachedRequestCount: 5,
+						range: '90d',
+						mediaType: null,
+						stages: {
+							requestedCount: 5,
+							availableCount: 4,
+							startedByAnyoneCount: 3,
+							completedByAnyoneCount: 2,
+							startedByRequesterCount: 3,
+							completedByRequesterCount: 2,
+							availableRatePercent: 80,
+							watchedByAnyoneRatePercent: 75,
+							completedByAnyoneRatePercent: 50,
+							watchedByRequesterRatePercent: 75,
+							completedByRequesterRatePercent: 50
+						},
+						totalRequestedBytes: 120 * 1024 ** 3,
+						medianTimeToFirstPlaySec: 86_400,
+						p90TimeToFirstPlaySec: 5 * 86_400,
+						requesterMedianTimeToFirstPlaySec: 86_400,
+						requesterP90TimeToFirstPlaySec: 5 * 86_400,
+						timeToFirstPlayBuckets: [
+							{ key: 'under_24h', label: '< 24h', count: 1, sharePercent: 25 },
+							{ key: '1_to_7d', label: '1–7d', count: 2, sharePercent: 50 },
+							{ key: '8_to_30d', label: '8–30d', count: 0, sharePercent: 0 },
+							{ key: 'over_30d', label: '30d+', count: 0, sharePercent: 0 },
+							{ key: 'never_watched', label: 'Never watched', count: 1, sharePercent: 25 }
+						],
+						requesterTimeToFirstPlayBuckets: [
+							{ key: 'under_24h', label: '< 24h', count: 1, sharePercent: 25 },
+							{ key: '1_to_7d', label: '1–7d', count: 2, sharePercent: 50 },
+							{ key: '8_to_30d', label: '8–30d', count: 0, sharePercent: 0 },
+							{ key: 'over_30d', label: '30d+', count: 0, sharePercent: 0 },
+							{ key: 'never_watched', label: 'Never watched', count: 1, sharePercent: 25 }
+						]
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/stats/request-funnel/requesters') {
+				return Promise.resolve({
+					data: {
+						seerrConfigured: true,
+						seerrEnabled: true,
+						cachedRequestCount: 5,
+						range: '90d',
+						mediaType: null,
+						sort: 'requests_desc',
+						totalRequesters: 1,
+						requesters: [
+							{
+								requesterKey: 'account:acc-alice',
+								displayName: 'Alice',
+								miruUserId: 'u-alice',
+								miruAccountId: 'acc-alice',
+								requesterMatched: true,
+								totalRequests: 5,
+								availableCount: 4,
+								watchedByRequesterCount: 3,
+								completedByRequesterCount: 2,
+								watchedByRequesterPercent: 75,
+								watchedByAnyoneCount: 3,
+								completedByAnyoneCount: 2,
+								watchedByAnyonePercent: 75,
+								unwatchedCount: 1,
+								medianTimeToFirstPlaySec: 86_400,
+								requesterMedianTimeToFirstPlaySec: 86_400,
+								totalRequestedBytes: 120 * 1024 ** 3
+							}
+						]
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
 			if (url === '/api/v1/libraries/zombie-requests') {
 				return Promise.resolve({
 					data: {
-						seerrConfigured: false,
-						seerrEnabled: false,
-						cachedRequestCount: 0,
+						seerrConfigured: true,
+						seerrEnabled: true,
+						cachedRequestCount: 5,
 						unwatchedDays: 60,
 						scope: 'anyone',
 						sort: 'size_desc',
 						totalZombieCount: 0,
 						totalReclaimableBytes: 0,
-						requesterBreakdown: [],
-						items: []
+						requesterBreakdown: [
+							{
+								requesterKey: 'account:acc-alice',
+								displayName: 'Alice',
+								miruUserId: 'u-alice',
+								miruAccountId: 'acc-alice',
+								zombieCount: 1,
+								reclaimableBytes: 30 * 1024 ** 3
+							}
+						],
+						items: [],
+						selectedRequesterId: opts?.params?.query?.requesterId ?? null
 					},
 					response: new Response(null, { status: 200 })
 				});
@@ -1366,29 +1458,62 @@ describe('Libraries page', () => {
 			});
 		}) as never);
 
-		// Default: seerrIntegration=false -> tab is completely hidden and endpoint is never called
+		// Default: seerrIntegration=false -> both Seerr tabs are hidden and endpoints are never called
 		render(LibrariesPage);
 		await screen.findByRole('heading', { name: 'Plex Movies' });
+		expect(screen.queryByRole('tab', { name: 'Request Funnel' })).toBeNull();
 		expect(screen.queryByRole('tab', { name: 'Zombie Requests' })).toBeNull();
 		expect(
-			getSpy.mock.calls.some((call) => (call as unknown[])[0] === '/api/v1/libraries/zombie-requests')
+			getSpy.mock.calls.some((call) => {
+				const url = (call as unknown[])[0];
+				return (
+					url === '/api/v1/libraries/zombie-requests' ||
+					url === '/api/v1/stats/request-funnel' ||
+					url === '/api/v1/stats/request-funnel/requesters'
+				);
+			})
 		).toBe(false);
 
-		// Enable Seerr capability -> admin sees tab and can switch into ZombieRequestsPanel
+		// Enable Seerr capability -> admin sees both Request Funnel and Zombie Requests tabs
 		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
 		capabilitiesStore.loaded = true;
 
-		const zombieTab = await screen.findByRole('tab', { name: 'Zombie Requests' });
-		await fireEvent.click(zombieTab);
-		expect(await screen.findByText('Connect Seerr to detect zombie requests')).toBeTruthy();
+		const funnelTab = await screen.findByRole('tab', { name: 'Request Funnel' });
+		expect(screen.getByRole('tab', { name: 'Zombie Requests' })).toBeTruthy();
 
-		// Non-admin user never sees Zombie Requests tab even when capability is enabled
+		// Switch to Request Funnel and drill down on an unwatched requester count -> opens Zombie Requests filtered to that requester
+		await fireEvent.click(funnelTab);
+		expect(await screen.findByRole('region', { name: 'Request funnel summary' })).toBeTruthy();
+		expect(window.location.search).toContain('tab=request-funnel');
+
+		const table = screen.getByRole('table');
+		await fireEvent.click(
+			within(table).getAllByRole('button', {
+				name: /Inspect Alice's 1 unwatched request in Zombie Requests/i
+			})[0]
+		);
+
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/libraries/zombie-requests',
+				expect.objectContaining({
+					params: expect.objectContaining({
+						query: expect.objectContaining({ requesterId: 'account:acc-alice' })
+					})
+				})
+			);
+			expect(window.location.search).toContain('tab=zombie-requests');
+			expect(window.location.search).toContain('requester=account%3Aacc-alice');
+		});
+
+		// Non-admin user never sees either Seerr tab even when capability is enabled
 		authStore.principal = {
 			...authStore.principal!,
 			role: 'USER',
 			linkedMediaUserIds: ['u-1']
 		};
 		await waitFor(() => {
+			expect(screen.queryByRole('tab', { name: 'Request Funnel' })).toBeNull();
 			expect(screen.queryByRole('tab', { name: 'Zombie Requests' })).toBeNull();
 		});
 	});

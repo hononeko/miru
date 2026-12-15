@@ -1,6 +1,10 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.analytics.service.RequestFunnelRequestersResult
+import app.hononeko.miru.analytics.service.RequestFunnelResult
+import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
@@ -163,6 +167,7 @@ class ExternalIntegrationRoutesTest :
                 } else {
                     null
                 }
+            val statsCache = StatsResultCache()
             val zombieService =
                 if (seerrEnabled) {
                     ZombieRequestService(
@@ -171,6 +176,19 @@ class ExternalIntegrationRoutesTest :
                         mediaServerRepository = serverRepo,
                         userRepository = userRepo,
                         authAccountRepository = accountRepo,
+                    )
+                } else {
+                    null
+                }
+            val requestFunnelService =
+                if (seerrEnabled) {
+                    RequestFunnelService(
+                        externalIntegrationRepository = externalIntegrationRepo,
+                        seerrRequestRepository = seerrRepo,
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = accountRepo,
+                        statsCache = statsCache,
                     )
                 } else {
                     null
@@ -187,6 +205,8 @@ class ExternalIntegrationRoutesTest :
                 libraryQueryService = LibraryQueryService(libraryRepository = libraryRepo, mediaServerRepository = serverRepo),
                 seerrService = seerrService,
                 zombieService = zombieService,
+                requestFunnelService = requestFunnelService,
+                statsCache = statsCache,
                 probeRateLimiter = AdminProbeRateLimiter(maxRequestsPerWindow = maxProbesPerWindow, windowMs = 60_000L),
                 client = client,
             )
@@ -211,6 +231,7 @@ class ExternalIntegrationRoutesTest :
                             libraryQueryService = env.libraryQueryService,
                             seerrIntegrationService = env.seerrService,
                             zombieRequestService = env.zombieService,
+                            requestFunnelService = env.requestFunnelService,
                         )
                     }
 
@@ -246,6 +267,15 @@ class ExternalIntegrationRoutesTest :
                         .get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }
                         .shouldBeProblem(HttpStatusCode.Conflict)
                         .detail shouldContain "disabled"
+                    // Request funnel routes enforce 401 -> 403 -> 409 Conflict when disabled
+                    for (path in listOf("/api/v1/stats/request-funnel", "/api/v1/stats/request-funnel/requesters")) {
+                        client.get(path).status shouldBe HttpStatusCode.Unauthorized
+                        client.get(path) { header("X-Api-Key", userKey) }.status shouldBe HttpStatusCode.Forbidden
+                        client
+                            .get(path) { header("X-Api-Key", adminKey) }
+                            .shouldBeProblem(HttpStatusCode.Conflict)
+                            .detail shouldContain "disabled"
+                    }
                 }
             }
         }
@@ -429,6 +459,7 @@ class ExternalIntegrationRoutesTest :
                             libraryQueryService = env.libraryQueryService,
                             seerrIntegrationService = env.seerrService,
                             zombieRequestService = env.zombieService,
+                            requestFunnelService = env.requestFunnelService,
                         )
                     }
 
@@ -546,6 +577,162 @@ class ExternalIntegrationRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/stats/request-funnel and /requesters return unconfigured state, cached populated analytics, and 400 errors") {
+            newAppEnv(seerrEnabled = true).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService
+                        .createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val nowMs = System.currentTimeMillis()
+                val dayMs = 86_400_000L
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            authService = env.authService,
+                            libraryQueryService = env.libraryQueryService,
+                            seerrIntegrationService = env.seerrService,
+                            zombieRequestService = env.zombieService,
+                            requestFunnelService = env.requestFunnelService,
+                        )
+                    }
+
+                    // Before Seerr is configured -> 200 OK with seerrConfigured=false
+                    val unconfRes = client.get("/api/v1/stats/request-funnel") { header("X-Api-Key", adminKey) }
+                    unconfRes.status shouldBe HttpStatusCode.OK
+                    unconfRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    MiruJson.decodeFromString<RequestFunnelResult>(unconfRes.bodyAsText()).seerrConfigured shouldBe false
+
+                    // Configure Seerr and invalidate cache (mirrors production wiring), then seed data
+                    client
+                        .put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"https://requests.example.com","apiKey":"secret-key","enabled":true}""")
+                        }.status shouldBe HttpStatusCode.OK
+                    env.statsCache.invalidateAll()
+
+                    env.serverRepo
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-f-1",
+                                slug = "home-plex",
+                                name = "Home Plex",
+                                serverType = "PLEX",
+                                machineId = "mach-f-1",
+                                baseUrl = "http://plex.local:32400",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    env.userRepo
+                        .upsert(
+                            UserRecord(
+                                id = "u-f-1",
+                                serverId = "srv-f-1",
+                                externalUserId = "ext-f-1",
+                                username = "alice",
+                                displayName = "Alice",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    env.libraryRepo
+                        .upsertSection(
+                            LibrarySectionRecord(
+                                serverId = "srv-f-1",
+                                sectionKey = "1",
+                                title = "Movies",
+                                sectionType = "movie",
+                                itemCount = 1,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    env.libraryRepo
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-f-1",
+                                    sectionKey = "1",
+                                    ratingKey = "rk-arrival",
+                                    mediaType = "movie",
+                                    title = "Arrival",
+                                    year = 2016,
+                                    tech = MediaItemTechRecord(fileSizeBytes = 18_000_000_000L, videoResolution = "1080"),
+                                    providerGuid = "tmdb://329865",
+                                    addedAtMs = nowMs - 20 * dayMs,
+                                    updatedAtMs = nowMs,
+                                ),
+                            ),
+                        ).shouldBeRight()
+                    val entityId =
+                        env.libraryRepo
+                            .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://329865"))
+                            .shouldBeRight()["tmdb://329865"]
+                            .shouldNotBeNull()
+                    env.seerrRepo
+                        .upsertBatch(
+                            listOf(
+                                SeerrRequestCacheRecord(
+                                    requestId = 88L,
+                                    requestStatus = ExternalRequestStatus.APPROVED,
+                                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                    is4k = false,
+                                    mediaType = ExternalMediaType.MOVIE,
+                                    tmdbId = 329865L,
+                                    mediaEntityId = entityId,
+                                    miruUserId = "u-f-1",
+                                    requesterDisplayName = "Alice",
+                                    requestedAtMs = nowMs - 21 * dayMs,
+                                    availableAtMs = nowMs - 20 * dayMs,
+                                    syncedAtMs = nowMs,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    val funnelRes =
+                        client.get("/api/v1/stats/request-funnel?range=90d&serverId=home-plex&mediaType=movie") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    funnelRes.status shouldBe HttpStatusCode.OK
+                    funnelRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val funnel = MiruJson.decodeFromString<RequestFunnelResult>(funnelRes.bodyAsText())
+                    funnel.seerrConfigured shouldBe true
+                    funnel.stages.requestedCount shouldBe 1
+                    funnel.stages.availableCount shouldBe 1
+                    funnel.totalRequestedBytes shouldBe 18_000_000_000L
+
+                    val reqRes =
+                        client.get(
+                            "/api/v1/stats/request-funnel/requesters?range=90d&serverId=home-plex&sort=size_desc&limit=10&offset=0",
+                        ) {
+                            header("X-Api-Key", adminKey)
+                        }
+                    reqRes.status shouldBe HttpStatusCode.OK
+                    reqRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val reqs = MiruJson.decodeFromString<RequestFunnelRequestersResult>(reqRes.bodyAsText())
+                    reqs.totalRequesters shouldBe 1
+                    reqs.requesters[0].displayName shouldBe "Alice"
+                    reqs.requesters[0].unwatchedCount shouldBe 1
+                    reqs.requesters[0].totalRequestedBytes shouldBe 18_000_000_000L
+
+                    // Invalid query parameters -> 400 Bad Request
+                    client
+                        .get("/api/v1/stats/request-funnel?range=7d") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/stats/request-funnel/requesters?limit=abc") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/stats/request-funnel/requesters?sort=nope") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                }
+            }
+        }
     }) {
     private class TestEnv(
         val dir: java.nio.file.Path,
@@ -559,10 +746,13 @@ class ExternalIntegrationRoutesTest :
         val libraryQueryService: LibraryQueryService,
         val seerrService: SeerrIntegrationService?,
         val zombieService: ZombieRequestService?,
+        val requestFunnelService: RequestFunnelService?,
+        val statsCache: StatsResultCache,
         val probeRateLimiter: AdminProbeRateLimiter,
         val client: RouteTestClient,
     ) : AutoCloseable {
         override fun close() {
+            statsCache.close()
             handle.close()
             dir.toFile().deleteRecursively()
         }

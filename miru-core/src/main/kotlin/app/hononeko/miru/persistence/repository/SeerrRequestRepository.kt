@@ -1,13 +1,15 @@
 package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.persistence.model.RequestFunnelFilter
+import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import arrow.core.Either
 
 /**
- * Persistence port for `seerr_requests_cache` (ADR-003 / MRU-263 / MRU-165).
+ * Persistence port for `seerr_requests_cache` (ADR-003 / MRU-263 / MRU-165 / MRU-167).
  */
 interface SeerrRequestRepository {
     suspend fun findAll(): Either<MiruError.PersistenceError, List<SeerrRequestCacheRecord>>
@@ -23,4 +25,6 @@ interface SeerrRequestRepository {
     suspend fun count(): Either<MiruError.PersistenceError, Long>
 
     suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord>
+
+    suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord>
 }

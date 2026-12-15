@@ -1903,6 +1903,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/request-funnel": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summarize Seerr Request-to-Play funnel conversion stages and time-to-first-play distribution (ADMIN only)
+         * @description Cross-references cached Seerr media requests with live synced media items and playback history to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer and the requesting user) along with median/p90 time-to-first-play and distribution buckets. Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+         */
+        get: operations["getRequestFunnel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/stats/request-funnel/requesters": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List per-requester Seerr watch rates, time-to-first-play medians, and requested storage footprint (ADMIN only)
+         * @description Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts, requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and deduplicated disk footprint. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+         */
+        get: operations["getRequestFunnelRequesters"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/storage-roi": {
         parameters: {
             query?: never;
@@ -5410,6 +5450,115 @@ export interface components {
             totalReclaimableBytes: number;
             requesterBreakdown: components["schemas"]["ZombieRequesterBreakdownResponse"][];
             items: components["schemas"]["ZombieRequestItemResponse"][];
+        };
+        /**
+         * @default 90d
+         * @enum {string}
+         */
+        RequestFunnelRange: "30d" | "90d" | "365d" | "all";
+        /**
+         * @default requests_desc
+         * @enum {string}
+         */
+        RequestFunnelRequesterSort: "requests_desc" | "requests_asc" | "requester_watch_rate_desc" | "requester_watch_rate_asc" | "overall_watch_rate_desc" | "overall_watch_rate_asc" | "median_time_asc" | "median_time_desc" | "size_desc" | "size_asc";
+        RequestFunnelStagesDto: {
+            /** Format: int32 */
+            requestedCount: number;
+            /** Format: int32 */
+            availableCount: number;
+            /** Format: int32 */
+            startedByAnyoneCount: number;
+            /** Format: int32 */
+            completedByAnyoneCount: number;
+            /** Format: int32 */
+            startedByRequesterCount: number;
+            /** Format: int32 */
+            completedByRequesterCount: number;
+            /** Format: double */
+            availableRatePercent?: number | null;
+            /** Format: double */
+            watchedByAnyoneRatePercent?: number | null;
+            /** Format: double */
+            completedByAnyoneRatePercent?: number | null;
+            /** Format: double */
+            watchedByRequesterRatePercent?: number | null;
+            /** Format: double */
+            completedByRequesterRatePercent?: number | null;
+        };
+        TimeToFirstPlayBucketDto: {
+            /** @enum {string} */
+            key: "under_24h" | "1_to_7d" | "8_to_30d" | "over_30d" | "never_watched";
+            label: string;
+            /** Format: int32 */
+            count: number;
+            /** Format: double */
+            sharePercent?: number | null;
+        };
+        RequestFunnelResponse: {
+            seerrConfigured: boolean;
+            seerrEnabled: boolean;
+            /** Format: int64 */
+            cachedRequestCount: number;
+            range: components["schemas"]["RequestFunnelRange"];
+            /** @enum {string|null} */
+            mediaType?: "movie" | "tv" | null;
+            stages: components["schemas"]["RequestFunnelStagesDto"];
+            /** Format: int64 */
+            totalRequestedBytes: number;
+            /** Format: int64 */
+            medianTimeToFirstPlaySec?: number | null;
+            /** Format: int64 */
+            p90TimeToFirstPlaySec?: number | null;
+            /** Format: int64 */
+            requesterMedianTimeToFirstPlaySec?: number | null;
+            /** Format: int64 */
+            requesterP90TimeToFirstPlaySec?: number | null;
+            timeToFirstPlayBuckets: components["schemas"]["TimeToFirstPlayBucketDto"][];
+            requesterTimeToFirstPlayBuckets: components["schemas"]["TimeToFirstPlayBucketDto"][];
+        };
+        RequestFunnelRequesterDto: {
+            requesterKey: string;
+            displayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            requesterMatched: boolean;
+            /** Format: int32 */
+            totalRequests: number;
+            /** Format: int32 */
+            availableCount: number;
+            /** Format: int32 */
+            watchedByRequesterCount: number;
+            /** Format: int32 */
+            completedByRequesterCount: number;
+            /** Format: double */
+            watchedByRequesterPercent?: number | null;
+            /** Format: int32 */
+            watchedByAnyoneCount: number;
+            /** Format: int32 */
+            completedByAnyoneCount: number;
+            /** Format: double */
+            watchedByAnyonePercent?: number | null;
+            /** Format: int32 */
+            unwatchedCount: number;
+            /** Format: int64 */
+            medianTimeToFirstPlaySec?: number | null;
+            /** Format: int64 */
+            requesterMedianTimeToFirstPlaySec?: number | null;
+            /** Format: int64 */
+            totalRequestedBytes: number;
+        };
+        RequestFunnelRequestersResponse: {
+            seerrConfigured: boolean;
+            seerrEnabled: boolean;
+            /** Format: int64 */
+            cachedRequestCount: number;
+            range: components["schemas"]["RequestFunnelRange"];
+            /** @enum {string|null} */
+            mediaType?: "movie" | "tv" | null;
+            sort: components["schemas"]["RequestFunnelRequesterSort"];
+            /** Format: int32 */
+            totalRequesters: number;
+            requesters: components["schemas"]["RequestFunnelRequesterDto"][];
         };
     };
     responses: {
@@ -12421,6 +12570,131 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ZombieRequestsResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getRequestFunnel: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["RequestFunnelRange"];
+                /** @description Optional media server UUID or persistent slug */
+                serverId?: string;
+                mediaType?: components["schemas"]["ZombieRequestMediaType"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Request-to-Play funnel summary and time-to-first-play distribution */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestFunnelResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getRequestFunnelRequesters: {
+        parameters: {
+            query?: {
+                range?: components["schemas"]["RequestFunnelRange"];
+                /** @description Optional media server UUID or persistent slug */
+                serverId?: string;
+                mediaType?: components["schemas"]["ZombieRequestMediaType"];
+                sort?: components["schemas"]["RequestFunnelRequesterSort"];
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Paginated requester leaderboard for Seerr Request-to-Play funnel analytics */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RequestFunnelRequestersResponse"];
                 };
             };
             /** @description Invalid query parameter */

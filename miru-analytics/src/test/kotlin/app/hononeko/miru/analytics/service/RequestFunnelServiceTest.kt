@@ -1,0 +1,457 @@
+package app.hononeko.miru.analytics.service
+
+import app.hononeko.miru.analytics.cache.StatsHttpResponse
+import app.hononeko.miru.analytics.cache.StatsResultCache
+import app.hononeko.miru.auth.AuthSource
+import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.integration.IntegrationType
+import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
+import app.hononeko.miru.persistence.model.AuthAccountRecord
+import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.RequestFunnelFilter
+import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
+import app.hononeko.miru.persistence.model.RequestFunnelStagesRecord
+import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
+import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketRecord
+import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
+import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
+import app.hononeko.miru.persistence.repository.SeerrRequestRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import arrow.core.Either
+import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldContainExactly
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.mockk.coEvery
+import io.mockk.mockk
+
+private val ADMIN =
+    MiruPrincipal(
+        accountId = "acc-admin",
+        username = "admin",
+        role = MiruRole.ADMIN,
+        authSource = AuthSource.SESSION_COOKIE,
+    )
+
+private val VIEWER =
+    MiruPrincipal(
+        accountId = "acc-user",
+        username = "viewer",
+        role = MiruRole.USER,
+        authSource = AuthSource.SESSION_COOKIE,
+    )
+
+private class FunnelFakeIntegrationRepo(
+    var record: ExternalIntegrationRecord? = null,
+) : ExternalIntegrationRepository {
+    override suspend fun findAll(): Either<MiruError.PersistenceError, List<ExternalIntegrationRecord>> =
+        listOfNotNull(record).right()
+
+    override suspend fun findById(id: String): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
+        record?.takeIf { it.id == id }.right()
+
+    override suspend fun findByType(type: IntegrationType): Either<MiruError.PersistenceError, ExternalIntegrationRecord?> =
+        record?.takeIf { it.integrationType == type }.right()
+
+    override suspend fun upsert(record: ExternalIntegrationRecord): Either<MiruError.PersistenceError, ExternalIntegrationRecord> {
+        this.record = record
+        return record.right()
+    }
+
+    override suspend fun deleteByType(type: IntegrationType): Either<MiruError.PersistenceError, Boolean> =
+        (record?.integrationType == type).also { if (it) record = null }.right()
+}
+
+private class FunnelFakeSeerrRepo(
+    var cachedCount: Long = 0L,
+    var report: RequestFunnelReportRecord = RequestFunnelReportRecord.EMPTY,
+) : SeerrRequestRepository {
+    var queryCount: Int = 0
+    var lastFilter: RequestFunnelFilter? = null
+
+    override suspend fun findAll() = emptyList<SeerrRequestCacheRecord>().right()
+
+    override suspend fun findByRequestId(requestId: Long) = null.right()
+
+    override suspend fun upsertBatch(records: Collection<SeerrRequestCacheRecord>) = 0.right()
+
+    override suspend fun pruneNotIn(activeRequestIds: Set<Long>) = 0.right()
+
+    override suspend fun deleteAll() = 0.right()
+
+    override suspend fun count() = cachedCount.right()
+
+    override suspend fun findZombieRequests(filter: ZombieRequestFilter) = ZombieRequestReportRecord.EMPTY.right()
+
+    override suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> {
+        queryCount += 1
+        lastFilter = filter
+        return report.right()
+    }
+}
+
+class RequestFunnelServiceTest :
+    FunSpec({
+        val nowMs = 1_800_000_000_000L
+        val dayMs = 86_400_000L
+
+        fun seerrRecord(enabled: Boolean = true) =
+            ExternalIntegrationRecord(
+                id = "int-seerr",
+                integrationType = IntegrationType.SEERR,
+                baseUrl = "http://seerr.local:5055",
+                encryptedSecret = "enc",
+                enabled = enabled,
+                createdAtMs = nowMs - dayMs,
+                updatedAtMs = nowMs,
+            )
+
+        fun serverRepo(servers: List<MediaServerRecord> = emptyList()): MediaServerRepository =
+            mockk<MediaServerRepository>(relaxed = true).also { repo ->
+                coEvery { repo.findAll() } returns servers.right()
+                coEvery { repo.findById(any()) } answers {
+                    val id = firstArg<String>()
+                    servers.firstOrNull { server -> server.id == id }.right()
+                }
+                coEvery { repo.findBySlug(any()) } answers {
+                    val slug = firstArg<String>()
+                    servers.firstOrNull { server -> server.slug == slug }.right()
+                }
+                coEvery { repo.findByIdOrSlug(any()) } answers {
+                    val ref = firstArg<String>()
+                    servers.firstOrNull { server -> server.id == ref || server.slug == ref }.right()
+                }
+            }
+
+        fun userRepo(users: List<UserRecord> = emptyList()): UserRepository =
+            mockk<UserRepository>(relaxed = true).also { repo ->
+                coEvery { repo.findByIds(any()) } answers {
+                    val ids = firstArg<Collection<String>>().toSet()
+                    users.filter { user -> user.id in ids }.right()
+                }
+            }
+
+        fun accountRepo(
+            accounts: List<AuthAccountRecord> = emptyList(),
+            linksByMediaUser: Map<String, String> = emptyMap(),
+        ): AuthAccountRepository =
+            mockk<AuthAccountRepository>(relaxed = true).also { repo ->
+                coEvery { repo.findProfilesByIds(any()) } answers {
+                    val ids = firstArg<Collection<String>>().toSet()
+                    accounts
+                        .filter { acc -> acc.id in ids }
+                        .associate { acc ->
+                            acc.id to
+                                AuthAccountProfileRecord(
+                                    id = acc.id,
+                                    username = acc.username,
+                                    displayName = acc.displayName,
+                                    avatarUpdatedAtMs = acc.avatarUpdatedAtMs,
+                                )
+                        }.right()
+                }
+                coEvery { repo.findAccountIdsByMediaUserIds(any()) } answers {
+                    val ids = firstArg<Collection<String>>().toSet()
+                    linksByMediaUser.filterKeys { mediaId -> mediaId in ids }.right()
+                }
+                coEvery { repo.findLinkedMediaUserIds(any()) } answers {
+                    val accountId = firstArg<String>()
+                    linksByMediaUser.entries
+                        .filter { entry -> entry.value == accountId }
+                        .map { entry -> entry.key }
+                        .toSet()
+                        .right()
+                }
+                coEvery { repo.findAllMediaUserLinks() } returns linksByMediaUser.right()
+            }
+
+        fun sampleReport(): RequestFunnelReportRecord =
+            RequestFunnelReportRecord(
+                stages =
+                    RequestFunnelStagesRecord(
+                        requestedCount = 10,
+                        availableCount = 8,
+                        startedByAnyoneCount = 6,
+                        completedByAnyoneCount = 4,
+                        startedByRequesterCount = 5,
+                        completedByRequesterCount = 3,
+                    ),
+                totalRequestedBytes = 250_000_000_000L,
+                medianTimeToFirstPlaySec = 172_800L,
+                p90TimeToFirstPlaySec = 1_209_600L,
+                requesterMedianTimeToFirstPlaySec = 259_200L,
+                requesterP90TimeToFirstPlaySec = 1_728_000L,
+                timeToFirstPlayBuckets =
+                    listOf(
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.UNDER_24H, 2, 25.0),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.ONE_TO_7D, 2, 25.0),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.EIGHT_TO_30D, 1, 12.5),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.OVER_30D, 1, 12.5),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.NEVER_WATCHED, 2, 25.0),
+                    ),
+                requesterTimeToFirstPlayBuckets =
+                    listOf(
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.UNDER_24H, 1, 12.5),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.ONE_TO_7D, 2, 25.0),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.EIGHT_TO_30D, 1, 12.5),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.OVER_30D, 1, 12.5),
+                        TimeToFirstPlayBucketRecord(TimeToFirstPlayBucketKey.NEVER_WATCHED, 3, 37.5),
+                    ),
+                requesters =
+                    listOf(
+                        RequestFunnelRequesterRecord(
+                            requesterKey = "account:acc-alice",
+                            requesterDisplayName = "Seerr Alice",
+                            miruUserId = "u-alice",
+                            miruAccountId = "acc-alice",
+                            requesterMatched = true,
+                            totalRequests = 5,
+                            availableCount = 4,
+                            watchedByRequesterCount = 4,
+                            completedByRequesterCount = 3,
+                            watchedByAnyoneCount = 4,
+                            completedByAnyoneCount = 3,
+                            unwatchedCount = 0,
+                            medianTimeToFirstPlaySec = 7_200L,
+                            requesterMedianTimeToFirstPlaySec = 7_200L,
+                            totalRequestedBytes = 120_000_000_000L,
+                        ),
+                        RequestFunnelRequesterRecord(
+                            requesterKey = "user:u-bob",
+                            requesterDisplayName = "Seerr Bob",
+                            miruUserId = "u-bob",
+                            miruAccountId = null,
+                            requesterMatched = true,
+                            totalRequests = 3,
+                            availableCount = 3,
+                            watchedByRequesterCount = 1,
+                            completedByRequesterCount = 0,
+                            watchedByAnyoneCount = 2,
+                            completedByAnyoneCount = 1,
+                            unwatchedCount = 1,
+                            medianTimeToFirstPlaySec = 432_000L,
+                            requesterMedianTimeToFirstPlaySec = 432_000L,
+                            totalRequestedBytes = 90_000_000_000L,
+                        ),
+                        RequestFunnelRequesterRecord(
+                            requesterKey = "seerr:77",
+                            requesterDisplayName = "Guest User",
+                            miruUserId = null,
+                            miruAccountId = null,
+                            requesterMatched = false,
+                            totalRequests = 2,
+                            availableCount = 1,
+                            watchedByRequesterCount = 0,
+                            completedByRequesterCount = 0,
+                            watchedByAnyoneCount = 0,
+                            completedByAnyoneCount = 0,
+                            unwatchedCount = 1,
+                            medianTimeToFirstPlaySec = null,
+                            requesterMedianTimeToFirstPlaySec = null,
+                            totalRequestedBytes = 40_000_000_000L,
+                        ),
+                    ),
+            )
+
+        test("rejects non-admin callers and invalid parameters") {
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    clock = { nowMs },
+                )
+
+            service.getRequestFunnel(VIEWER).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+            service.getRequestFunnelRequesters(VIEWER).shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+
+            service.getRequestFunnel(ADMIN, rangeRaw = "7d").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            service.getRequestFunnel(ADMIN, mediaTypeRaw = "music").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            service.getRequestFunnelRequesters(ADMIN, sortRaw = "bogus").shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            service.getRequestFunnelRequesters(ADMIN, limit = 0).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+            service.getRequestFunnelRequesters(ADMIN, offset = -1).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("returns unconfigured state cleanly without scanning requests") {
+            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L)
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(null),
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    clock = { nowMs },
+                )
+
+            val funnel = service.getRequestFunnel(ADMIN, rangeRaw = "30d").shouldBeRight()
+            funnel.seerrConfigured shouldBe false
+            funnel.stages.requestedCount shouldBe 0
+            funnel.stages.availableRatePercent.shouldBeNull()
+            funnel.timeToFirstPlayBuckets.size shouldBe 5
+
+            val requesters = service.getRequestFunnelRequesters(ADMIN).shouldBeRight()
+            requesters.seerrConfigured shouldBe false
+            requesters.totalRequesters shouldBe 0
+            seerrRepo.queryCount shouldBe 0
+        }
+
+        test("computes conversion percentages, enriches requester display names, and sorts with nulls last") {
+            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport())
+            val plexServer =
+                MediaServerRecord(
+                    id = "srv-1",
+                    slug = "home-plex",
+                    name = "Home Plex",
+                    serverType = "PLEX",
+                    machineId = "m-1",
+                    baseUrl = "http://plex:32400",
+                    createdAtMs = 1L,
+                    updatedAtMs = 1L,
+                )
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = serverRepo(listOf(plexServer)),
+                    userRepository =
+                        userRepo(
+                            listOf(
+                                UserRecord(
+                                    id = "u-alice",
+                                    serverId = "srv-1",
+                                    externalUserId = "e-a",
+                                    username = "alice",
+                                    createdAtMs = 1L,
+                                    updatedAtMs = 1L,
+                                ),
+                                UserRecord(
+                                    id = "u-bob",
+                                    serverId = "srv-1",
+                                    externalUserId = "e-b",
+                                    username = "bob",
+                                    alias = "Robert",
+                                    createdAtMs = 1L,
+                                    updatedAtMs = 1L,
+                                ),
+                            ),
+                        ),
+                    authAccountRepository =
+                        accountRepo(
+                            accounts =
+                                listOf(
+                                    AuthAccountRecord(
+                                        id = "acc-alice",
+                                        username = "alice",
+                                        usernameNormalized = "alice",
+                                        displayName = "Alice Prime",
+                                        passwordHash = "h",
+                                        role = "USER",
+                                        createdAtMs = 1L,
+                                        updatedAtMs = 1L,
+                                    ),
+                                ),
+                            linksByMediaUser = mapOf("u-alice" to "acc-alice"),
+                        ),
+                    clock = { nowMs },
+                )
+
+            val funnel =
+                service
+                    .getRequestFunnel(ADMIN, rangeRaw = "90d", serverId = "home-plex", mediaTypeRaw = "movie")
+                    .shouldBeRight()
+            seerrRepo.lastFilter shouldBe
+                RequestFunnelFilter(
+                    fromMs = nowMs - 90L * dayMs,
+                    serverId = "srv-1",
+                    mediaType = ExternalMediaType.MOVIE,
+                )
+            funnel.stages.availableRatePercent shouldBe 80.0
+            funnel.stages.watchedByAnyoneRatePercent shouldBe 75.0
+            funnel.stages.completedByAnyoneRatePercent shouldBe 50.0
+            funnel.stages.watchedByRequesterRatePercent shouldBe 62.5
+            funnel.stages.completedByRequesterRatePercent shouldBe 37.5
+
+            val byReqRateAsc =
+                service.getRequestFunnelRequesters(ADMIN, sortRaw = "requester_watch_rate_asc").shouldBeRight()
+            // Bob (33.3%) -> Alice (100.0%) -> Guest (null always last!)
+            byReqRateAsc.requesters.map { it.displayName } shouldContainExactly listOf("Robert", "Alice Prime", "Guest User")
+            byReqRateAsc.requesters[0].watchedByRequesterPercent shouldBe 33.3
+            byReqRateAsc.requesters[1].watchedByRequesterPercent shouldBe 100.0
+            byReqRateAsc.requesters[2].watchedByRequesterPercent.shouldBeNull()
+
+            val byMedianAsc =
+                service.getRequestFunnelRequesters(ADMIN, sortRaw = "median_time_asc").shouldBeRight()
+            byMedianAsc.requesters.map { it.displayName } shouldContainExactly listOf("Alice Prime", "Robert", "Guest User")
+
+            val bySizeAscPaged =
+                service.getRequestFunnelRequesters(ADMIN, sortRaw = "size_asc", limit = 2, offset = 1).shouldBeRight()
+            bySizeAscPaged.totalRequesters shouldBe 3
+            bySizeAscPaged.requesters.map { it.displayName } shouldContainExactly listOf("Robert", "Alice Prime")
+        }
+
+        test("caches encoded responses in StatsResultCache and invalidates on playback, library, user, and global mutations") {
+            val cache = StatsResultCache(clock = { nowMs })
+            val seerrRepo = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport())
+            val service =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    statsCache = cache,
+                    clock = { nowMs },
+                )
+
+            val first = service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            first.shouldBeInstanceOf<StatsHttpResponse.PreEncoded<RequestFunnelResult>>()
+            seerrRepo.queryCount shouldBe 1
+
+            // Cache hit avoids querying repo
+            service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 1
+
+            // Playback mutation invalidates request funnel
+            cache.invalidatePlayback(serverId = "srv-1", userId = "u-alice", nowMs = nowMs)
+            service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 2
+
+            // Library sync mutation invalidates request funnel
+            cache.invalidateLibrary(serverId = "srv-1", nowMs = nowMs)
+            service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 3
+
+            // User alias mutation invalidates request funnel
+            cache.invalidateUser(userId = "u-alice", serverId = "srv-1", nowMs = nowMs)
+            service.getRequestFunnelEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 4
+
+            // Requesters endpoint caches and invalidates on global Seerr sync / account relink
+            service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 5
+            service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 5
+            cache.invalidateAll()
+            service.getRequestFunnelRequestersEncoded(ADMIN, rangeRaw = "90d").shouldBeRight()
+            seerrRepo.queryCount shouldBe 6
+
+            cache.close()
+        }
+    })

@@ -4,6 +4,8 @@ import app.hononeko.miru.analytics.service.AnalyticsMetric
 import app.hononeko.miru.analytics.service.ClientStats
 import app.hononeko.miru.analytics.service.HeatmapStats
 import app.hononeko.miru.analytics.service.OverviewStats
+import app.hononeko.miru.analytics.service.RequestFunnelRequestersResult
+import app.hononeko.miru.analytics.service.RequestFunnelResult
 import app.hononeko.miru.analytics.service.TopStatsResult
 import app.hononeko.miru.analytics.service.TranscodeCausesStats
 import app.hononeko.miru.analytics.service.UserStats
@@ -131,9 +133,8 @@ sealed class StatsCacheEndpoint<T : Any>(
     private val type: Class<T>,
     private val serializer: KSerializer<T>,
     val isLibraryBacked: Boolean = false,
+    val isPlaybackBacked: Boolean = !isLibraryBacked,
 ) {
-    val isPlaybackBacked: Boolean
-        get() = !isLibraryBacked
 
     internal fun cast(value: Any): T = type.cast(value)
 
@@ -207,6 +208,22 @@ sealed class StatsCacheEndpoint<T : Any>(
         BundleStorageRoiResult.serializer(),
         isLibraryBacked = true,
     )
+
+    object RequestFunnel : StatsCacheEndpoint<RequestFunnelResult>(
+        "request_funnel",
+        RequestFunnelResult::class.java,
+        RequestFunnelResult.serializer(),
+        isLibraryBacked = true,
+        isPlaybackBacked = true,
+    )
+
+    object RequestFunnelRequesters : StatsCacheEndpoint<RequestFunnelRequestersResult>(
+        "request_funnel_requesters",
+        RequestFunnelRequestersResult::class.java,
+        RequestFunnelRequestersResult.serializer(),
+        isLibraryBacked = true,
+        isPlaybackBacked = true,
+    )
 }
 
 /**
@@ -250,6 +267,8 @@ data class StatsCacheKey<T : Any>(
             StatsCacheEndpoint.Clients,
             StatsCacheEndpoint.TranscodeCauses,
             StatsCacheEndpoint.Top,
+            StatsCacheEndpoint.RequestFunnel,
+            StatsCacheEndpoint.RequestFunnelRequesters,
             -> period == "365d" || period == "all" || period == "0d"
             StatsCacheEndpoint.Heatmap -> false
         }

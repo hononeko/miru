@@ -2,6 +2,7 @@ package app.hononeko.miru.persistence.repository
 
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.integration.SeerrDeepLinkUrl
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestItemRecord
@@ -88,6 +89,7 @@ internal class ExposedZombieRequestQueries(
                 r.request_id,
                 r.media_type,
                 r.is_4k,
+                r.tmdb_id,
                 r.rating_key,
                 r.rating_key_4k,
                 r.jellyfin_media_id,
@@ -101,6 +103,7 @@ internal class ExposedZombieRequestQueries(
                 r.available_at_ms,
                 me.title AS entity_title,
                 me.year AS entity_year,
+                me.provider_guid AS entity_provider_guid,
                 me.live_server_id AS entity_live_server_id,
                 me.thumb_path AS entity_thumb_path
             FROM seerr_requests_cache r
@@ -124,11 +127,14 @@ internal class ExposedZombieRequestQueries(
         }.orEmpty()
     }
 
-    private fun ResultSet.toCandidateRequestRow(mediaType: ExternalMediaType): CandidateRequestRow =
-        CandidateRequestRow(
+    private fun ResultSet.toCandidateRequestRow(mediaType: ExternalMediaType): CandidateRequestRow {
+        val rawTmdbId = (getObject("tmdb_id") as? Number)?.toLong()?.takeIf { it > 0L }
+        val fallbackTmdbId = SeerrDeepLinkUrl.extractTmdbIdFromGuid(getString("entity_provider_guid"))
+        return CandidateRequestRow(
             requestId = getLong("request_id"),
             mediaType = mediaType,
             is4k = getBoolean("is_4k"),
+            tmdbId = rawTmdbId ?: fallbackTmdbId,
             ratingKey = getString("rating_key")?.trim()?.takeIf(String::isNotEmpty),
             ratingKey4k = getString("rating_key_4k")?.trim()?.takeIf(String::isNotEmpty),
             jellyfinMediaId = getString("jellyfin_media_id")?.trim()?.takeIf(String::isNotEmpty),
@@ -145,6 +151,7 @@ internal class ExposedZombieRequestQueries(
             entityLiveServerId = getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
             entityThumbPath = getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
         )
+    }
 
     private fun resolveAvailableCandidates(
         candidates: List<CandidateRequestRow>,
@@ -357,6 +364,7 @@ internal class ExposedZombieRequestQueries(
                     mediaEntityId = req.mediaEntityId,
                     mediaType = req.mediaType,
                     is4k = req.is4k,
+                    tmdbId = req.tmdbId,
                     title = req.entityTitle.ifBlank { fp.title ?: fp.ratingKey },
                     year = req.entityYear ?: fp.year,
                     serverId = fp.serverId,
@@ -454,6 +462,7 @@ internal class ExposedZombieRequestQueries(
         val requestId: Long,
         override val mediaType: ExternalMediaType,
         override val is4k: Boolean,
+        val tmdbId: Long?,
         override val ratingKey: String?,
         override val ratingKey4k: String?,
         override val jellyfinMediaId: String?,

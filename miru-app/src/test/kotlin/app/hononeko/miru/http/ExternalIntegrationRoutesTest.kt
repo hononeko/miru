@@ -733,6 +733,172 @@ class ExternalIntegrationRoutesTest :
                 }
             }
         }
+
+        test("PUT Seerr externalUrl & showExternalUrlToViewers persists without re-entering API key and powers zombie request deep-links") {
+            newAppEnv(seerrEnabled = true).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService
+                        .createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+
+                val nowMs = System.currentTimeMillis()
+                val dayMs = 86_400_000L
+                env.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-dl-1",
+                            name = "Home Plex",
+                            slug = "home-plex",
+                            serverType = "plex",
+                            machineId = "mach-dl-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-dl-1",
+                            sectionKey = "1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 1,
+                            updatedAtMs = nowMs,
+                        ),
+                    ).shouldBeRight()
+                env.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-dl-1",
+                                sectionKey = "1",
+                                ratingKey = "rk-dune-dl",
+                                mediaType = "movie",
+                                title = "Dune: Part Two",
+                                year = 2024,
+                                tech = MediaItemTechRecord(fileSizeBytes = 30_000_000_000L, videoResolution = "4k"),
+                                providerGuid = "tmdb://693134",
+                                addedAtMs = nowMs - 90 * dayMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                val entityId =
+                    env.libraryRepo
+                        .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://693134"))
+                        .shouldBeRight()["tmdb://693134"]
+                        .shouldNotBeNull()
+                env.seerrRepo
+                    .upsertBatch(
+                        listOf(
+                            SeerrRequestCacheRecord(
+                                requestId = 901L,
+                                requestStatus = ExternalRequestStatus.APPROVED,
+                                mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                is4k = true,
+                                mediaType = ExternalMediaType.MOVIE,
+                                tmdbId = 693134L,
+                                mediaEntityId = entityId,
+                                requesterDisplayName = "Alice",
+                                requestedAtMs = nowMs - 95 * dayMs,
+                                availableAtMs = nowMs - 90 * dayMs,
+                                syncedAtMs = nowMs,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            authService = env.authService,
+                            seerrIntegrationService = env.seerrService,
+                            zombieRequestService = env.zombieService,
+                            integrationProbeRateLimiter = env.probeRateLimiter,
+                        )
+                    }
+
+                    // Save initial Seerr config without externalUrl -> zombie seerrUrl must be null (no fallback to baseUrl)
+                    val initialSave =
+                        client.put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"http://seerr-internal:5055","apiKey":"secret-key-dl","enabled":true}""")
+                        }
+                    initialSave.status shouldBe HttpStatusCode.OK
+                    val initialDto = MiruJson.decodeFromString<SeerrConfigResponse>(initialSave.bodyAsText())
+                    initialDto.externalUrl shouldBe null
+                    initialDto.showExternalUrlToViewers shouldBe false
+
+                    val noLinkZombies =
+                        MiruJson.decodeFromString<ZombieRequestsResponse>(
+                            client.get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    noLinkZombies.items.size shouldBe 1
+                    noLinkZombies.items[0].tmdbId shouldBe 693134L
+                    noLinkZombies.items[0].seerrUrl shouldBe null
+
+                    // Invalid externalUrl -> 400 Bad Request with fieldErrors.externalUrl
+                    val badExt =
+                        client.put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"baseUrl":"http://seerr-internal:5055","enabled":true,""" +
+                                    """"externalUrl":"https://user:pass@seerr.example.com","showExternalUrlToViewers":true}""",
+                            )
+                        }
+                    badExt.status shouldBe HttpStatusCode.BadRequest
+                    badExt.bodyAsText() shouldContain "externalUrl"
+
+                    // Set explicit externalUrl + showExternalUrlToViewers=true without re-entering apiKey
+                    val withExtRes =
+                        client.put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"baseUrl":"http://seerr-internal:5055","enabled":true,""" +
+                                    """"externalUrl":"https://requests.example.com/","showExternalUrlToViewers":true}""",
+                            )
+                        }
+                    withExtRes.status shouldBe HttpStatusCode.OK
+                    val withExtDto = MiruJson.decodeFromString<SeerrConfigResponse>(withExtRes.bodyAsText())
+                    withExtDto.externalUrl shouldBe "https://requests.example.com"
+                    withExtDto.showExternalUrlToViewers shouldBe true
+                    withExtDto.hasApiKey shouldBe true
+
+                    val linkedZombies =
+                        MiruJson.decodeFromString<ZombieRequestsResponse>(
+                            client.get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    linkedZombies.items[0].seerrUrl shouldBe "https://requests.example.com/movie/693134"
+
+                    // Clearing externalUrl resets showExternalUrlToViewers=false and removes zombie seerrUrl
+                    val clearedRes =
+                        client.put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                """{"baseUrl":"http://seerr-internal:5055","enabled":true,""" +
+                                    """"externalUrl":"","showExternalUrlToViewers":true}""",
+                            )
+                        }
+                    clearedRes.status shouldBe HttpStatusCode.OK
+                    val clearedDto = MiruJson.decodeFromString<SeerrConfigResponse>(clearedRes.bodyAsText())
+                    clearedDto.externalUrl shouldBe null
+                    clearedDto.showExternalUrlToViewers shouldBe false
+
+                    val unlinkedZombies =
+                        MiruJson.decodeFromString<ZombieRequestsResponse>(
+                            client.get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }.bodyAsText(),
+                        )
+                    unlinkedZombies.items[0].seerrUrl shouldBe null
+                }
+            }
+        }
     }) {
     private class TestEnv(
         val dir: java.nio.file.Path,

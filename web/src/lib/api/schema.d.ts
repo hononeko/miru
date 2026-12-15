@@ -4791,6 +4791,34 @@ export interface components {
              * @default false
              */
             removedFromServer: boolean;
+            /** @description Optional RBAC-scoped Seerr browser deep-link and request provenance. Omitted when Seerr integration is disabled or unconfigured, for non-movie/TV media types, or when no link or visible requests apply to the caller. */
+            seerr?: components["schemas"]["MediaSeerrContextDto"] | null;
+        };
+        MediaSeerrRequestDto: {
+            /** Format: int64 */
+            requestId: number;
+            is4k: boolean;
+            requestStatus: string;
+            mediaStatus: string;
+            requesterDisplayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            /** @default false */
+            requesterMatched: boolean;
+            /** @default false */
+            requestedByViewer: boolean;
+            /** Format: int64 */
+            requestedAtMs: number;
+            /** Format: int64 */
+            availableAtMs?: number | null;
+        };
+        MediaSeerrContextDto: {
+            /** @description Browser-reachable Seerr title deep-link (`{externalUrl}/movie/{tmdbId}` or `{externalUrl}/tv/{tmdbId}`). Never populated for non-admin callers unless `showExternalUrlToViewers` is explicitly enabled. */
+            seerrUrl?: string | null;
+            /** Format: int64 */
+            tmdbId?: number | null;
+            /** @default [] */
+            requests: components["schemas"]["MediaSeerrRequestDto"][];
         };
         TerminateStreamRequest: {
             reason?: string | null;
@@ -5352,6 +5380,13 @@ export interface components {
         SeerrConfigResponse: {
             configured: boolean;
             baseUrl?: string | null;
+            /** @description Optional browser-reachable Seerr URL used for "Open in Seerr" deep-links (never falls back to baseUrl). */
+            externalUrl?: string | null;
+            /**
+             * @description Whether non-admin viewers may see "Open in Seerr" deep-links when externalUrl is configured.
+             * @default false
+             */
+            showExternalUrlToViewers: boolean;
             enabled: boolean;
             hasApiKey: boolean;
             encryptionKeyConfigured: boolean;
@@ -5368,6 +5403,13 @@ export interface components {
             apiKey?: string | null;
             /** @default true */
             enabled: boolean;
+            /** @description Optional browser-reachable Seerr URL (`http://` or `https://`, no credentials/query/fragment). Leave null or empty to clear. */
+            externalUrl?: string | null;
+            /**
+             * @description Allow non-admin viewers to see "Open in Seerr" links. Automatically reset to false when externalUrl is blank.
+             * @default false
+             */
+            showExternalUrlToViewers: boolean;
         };
         TestSeerrConnectionRequest: {
             baseUrl?: string | null;
@@ -5406,6 +5448,9 @@ export interface components {
             requestId: number;
             mediaType: components["schemas"]["ZombieRequestMediaType"];
             is4k: boolean;
+            /** Format: int64 */
+            tmdbId?: number | null;
+            seerrUrl?: string | null;
             title: string;
             /** Format: int32 */
             year?: number | null;

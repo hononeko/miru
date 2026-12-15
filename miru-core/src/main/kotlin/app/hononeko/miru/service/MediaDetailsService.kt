@@ -101,6 +101,7 @@ sealed interface MediaDetailsResult {
     val seriesPlaySummary: MediaPlaySummary?
     val recentPlays: List<MediaRecentPlayEntry>
     val removedFromServer: Boolean
+    val seerr: MediaSeerrContext?
 
     data class Live(
         val details: MediaItemDetails,
@@ -109,6 +110,7 @@ sealed interface MediaDetailsResult {
         override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
         val server: MediaServerRecord? = null,
         val externalUrl: String? = null,
+        override val seerr: MediaSeerrContext? = null,
     ) : MediaDetailsResult {
         override val serverId: String? get() = server?.id
         override val ratingKey: String get() = details.ratingKey
@@ -134,6 +136,7 @@ sealed interface MediaDetailsResult {
         override val playSummary: MediaPlaySummary,
         override val seriesPlaySummary: MediaPlaySummary? = null,
         override val recentPlays: List<MediaRecentPlayEntry> = emptyList(),
+        override val seerr: MediaSeerrContext? = null,
     ) : MediaDetailsResult {
         override val removedFromServer: Boolean get() = true
     }
@@ -154,6 +157,7 @@ class MediaDetailsService(
     /** With [authAccountRepository], names who watched last the way the rest of Miru names them. */
     private val userRepository: UserRepository? = null,
     private val authAccountRepository: AuthAccountRepository? = null,
+    private val seerrContextResolver: MediaSeerrContextResolver? = null,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     @Suppress("LongParameterList")
@@ -166,6 +170,7 @@ class MediaDetailsService(
         mediaServerRepository: MediaServerRepository? = null,
         userRepository: UserRepository? = null,
         authAccountRepository: AuthAccountRepository? = null,
+        seerrContextResolver: MediaSeerrContextResolver? = null,
         clock: () -> Long = System::currentTimeMillis,
     ) : this(
         adapterResolver = ServerAdapterResolver.single(mediaServerAdapter),
@@ -175,6 +180,7 @@ class MediaDetailsService(
         mediaServerRepository = mediaServerRepository,
         userRepository = userRepository,
         authAccountRepository = authAccountRepository,
+        seerrContextResolver = seerrContextResolver,
         clock = clock,
     )
     suspend fun getMediaDetails(
@@ -261,6 +267,21 @@ class MediaDetailsService(
                     preloadedAccess = preloadedAccess,
                     serverId = resolvedServerId,
                 ).bind()
+            buildLiveMediaDetailsResult(
+                principal = principal,
+                ratingKey = ratingKey,
+                resolvedServerId = resolvedServerId,
+                details = details,
+            ).bind()
+        }
+
+    private suspend fun buildLiveMediaDetailsResult(
+        principal: MiruPrincipal,
+        ratingKey: String,
+        resolvedServerId: String?,
+        details: MediaItemDetails,
+    ): Either<MiruError, MediaDetailsResult.Live> =
+        either {
             val allowedUserIds = principal.scopedMediaUserIds()
             val matchCriteria = buildMatchCriteria(details = details, fallbackRatingKey = ratingKey)
             val playResult =
@@ -298,6 +319,13 @@ class MediaDetailsService(
                 }
 
             val serverRecord = resolvedServerId?.let { mediaServerRepository?.findById(it)?.getOrNull() }
+            val seerrContext =
+                seerrContextResolver?.resolveForLive(
+                    principal = principal,
+                    serverId = resolvedServerId,
+                    details = details,
+                    fallbackRatingKey = ratingKey,
+                )
             MediaDetailsResult.Live(
                 details = details,
                 playSummary = effectivePlaySummary,
@@ -305,6 +333,7 @@ class MediaDetailsService(
                 recentPlays = recentPlays,
                 server = serverRecord,
                 externalUrl = resolveExternalUrl(serverRecord, details.ratingKey),
+                seerr = seerrContext,
             )
         }
 
@@ -819,6 +848,13 @@ class MediaDetailsService(
                     null
                 }
 
+            val seerrContext =
+                seerrContextResolver?.resolveForArchived(
+                    principal = principal,
+                    latest = latest,
+                    fallbackRatingKey = ratingKey,
+                )
+
             MediaDetailsResult.Archived(
                 serverId = latest.serverId,
                 server = serverRecord,
@@ -836,6 +872,7 @@ class MediaDetailsService(
                 playSummary = playSummary,
                 seriesPlaySummary = seriesPlaySummary,
                 recentPlays = recentPlays,
+                seerr = seerrContext,
             )
         }
 

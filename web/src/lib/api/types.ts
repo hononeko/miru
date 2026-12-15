@@ -236,6 +236,8 @@ export type SeriesOverviewDto = Schemas['SeriesOverviewDto'];
 export type SeasonDetailsDto = Schemas['SeasonDetailsDto'];
 export type MediaPlaySummaryDto = Schemas['MediaPlaySummaryDto'];
 export type MediaRecentPlayDto = Schemas['MediaRecentPlayDto'];
+export type MediaSeerrRequestDto = Schemas['MediaSeerrRequestDto'];
+export type MediaSeerrContextDto = Schemas['MediaSeerrContextDto'];
 export type MediaDetailsResponse = Schemas['MediaDetailsResponse'];
 
 export type SeerrConfigResponse = Schemas['SeerrConfigResponse'];

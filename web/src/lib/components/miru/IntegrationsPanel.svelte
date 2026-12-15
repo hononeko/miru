@@ -29,6 +29,8 @@
 	let { onOpenTasks }: Props = $props();
 
 	let baseUrl = $state('');
+	let externalUrl = $state('');
+	let showExternalUrlToViewers = $state(false);
 	let apiKey = $state('');
 	let enabled = $state(true);
 	let showApiKey = $state(false);
@@ -37,6 +39,7 @@
 	let testing = $state(false);
 	let formError = $state<string | null>(null);
 	let baseUrlError = $state<string | null>(null);
+	let externalUrlError = $state<string | null>(null);
 	let apiKeyError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
 	let noticeSuggestsTasks = $state(false);
@@ -44,6 +47,7 @@
 	let hydratedSignature = $state<string | null>(null);
 
 	let baseUrlInputEl = $state<HTMLInputElement | null>(null);
+	let externalUrlInputEl = $state<HTMLInputElement | null>(null);
 	let apiKeyInputEl = $state<HTMLInputElement | null>(null);
 
 	const seerrQuery = createMiruQuery<SeerrConfigResponse>(() => ({
@@ -59,16 +63,25 @@
 	const loadError = $derived(seerrQuery.error);
 	const encryptionKeyConfigured = $derived(config?.encryptionKeyConfigured ?? true);
 	const hasSavedApiKey = $derived(config?.hasApiKey === true);
+	const hasExternalUrlInput = $derived(externalUrl.trim().length > 0);
 
 	const hasUnsavedChanges = $derived.by(() => {
 		if (!config) return false;
+		const trimmedExternalUrl = externalUrl.trim();
+		const effectiveShowToViewers = trimmedExternalUrl.length > 0 && showExternalUrlToViewers;
 		if (!config.configured) {
-			return baseUrl.trim().length > 0 || apiKey.trim().length > 0;
+			return (
+				baseUrl.trim().length > 0 ||
+				apiKey.trim().length > 0 ||
+				trimmedExternalUrl.length > 0
+			);
 		}
 		return (
 			baseUrl.trim() !== (config.baseUrl ?? '') ||
 			apiKey.trim().length > 0 ||
-			enabled !== config.enabled
+			enabled !== config.enabled ||
+			trimmedExternalUrl !== (config.externalUrl ?? '') ||
+			effectiveShowToViewers !== Boolean(config.externalUrl && config.showExternalUrlToViewers)
 		);
 	});
 
@@ -88,10 +101,12 @@
 	});
 
 	function hydrateFromConfig(next: SeerrConfigResponse, force = false) {
-		const sig = `${next.configured}:${next.baseUrl ?? ''}:${next.enabled}:${next.updatedAtMs ?? ''}`;
+		const sig = `${next.configured}:${next.baseUrl ?? ''}:${next.externalUrl ?? ''}:${next.showExternalUrlToViewers}:${next.enabled}:${next.updatedAtMs ?? ''}`;
 		if (!force && hydratedSignature === sig) return;
 		hydratedSignature = sig;
 		baseUrl = next.baseUrl ?? '';
+		externalUrl = next.externalUrl ?? '';
+		showExternalUrlToViewers = Boolean(next.externalUrl && next.showExternalUrlToViewers);
 		apiKey = '';
 		showApiKey = false;
 		enabled = next.configured ? next.enabled : true;
@@ -103,11 +118,16 @@
 		}
 	});
 
-	function clearFieldFeedback(field: 'baseUrl' | 'apiKey' | 'enabled') {
+	function clearFieldFeedback(
+		field: 'baseUrl' | 'externalUrl' | 'apiKey' | 'enabled' | 'showExternalUrlToViewers'
+	) {
 		if (field === 'baseUrl') baseUrlError = null;
+		if (field === 'externalUrl') externalUrlError = null;
 		if (field === 'apiKey') apiKeyError = null;
 		formError = null;
-		testResult = null;
+		if (field === 'baseUrl' || field === 'apiKey') {
+			testResult = null;
+		}
 	}
 
 	function validateUrl(raw: string): string | null {
@@ -120,18 +140,42 @@
 		return null;
 	}
 
+	function validateExternalUrl(raw: string): string | null {
+		if (!raw) return null;
+		if (!/^https?:\/\/\S+$/i.test(raw)) {
+			return 'External URL must start with http:// or https://.';
+		}
+		if (raw.includes('?') || raw.includes('#')) {
+			return 'External URL must not contain a query string or fragment.';
+		}
+		try {
+			const parsed = new URL(raw);
+			const authority = raw.slice(raw.indexOf('://') + 3).split('/')[0] ?? '';
+			if (!parsed.hostname || parsed.username || parsed.password || authority.includes('@')) {
+				return 'External URL must not contain embedded credentials.';
+			}
+		} catch {
+			return 'External URL must be a valid http:// or https:// URL.';
+		}
+		return null;
+	}
+
 	function applyApiError(err: unknown, fallback: string) {
 		if (err instanceof MiruApiError) {
 			const urlErr = err.fieldErrors?.baseUrl;
+			const extUrlErr = err.fieldErrors?.externalUrl;
 			const keyErr = err.fieldErrors?.apiKey;
 			if (urlErr) baseUrlError = urlErr;
+			if (extUrlErr) externalUrlError = extUrlErr;
 			if (keyErr) apiKeyError = keyErr;
-			if (!urlErr && !keyErr) {
+			if (!urlErr && !extUrlErr && !keyErr) {
 				formError = err.detail;
 			} else if (urlErr) {
 				baseUrlInputEl?.focus();
 			} else if (keyErr) {
 				apiKeyInputEl?.focus();
+			} else if (extUrlErr) {
+				externalUrlInputEl?.focus();
 			}
 			return;
 		}
@@ -198,26 +242,32 @@
 
 		formError = null;
 		baseUrlError = null;
+		externalUrlError = null;
 		apiKeyError = null;
 		notice = null;
 		noticeSuggestsTasks = false;
 		testResult = null;
 
 		const trimmedUrl = baseUrl.trim();
+		const trimmedExternalUrl = externalUrl.trim();
 		const trimmedKey = apiKey.trim();
 		const urlValidation = validateUrl(trimmedUrl);
+		const externalUrlValidation = validateExternalUrl(trimmedExternalUrl);
 		const keyValidation =
 			!hasSavedApiKey && !trimmedKey
 				? 'Enter your Seerr API key from Settings → General → API Key.'
 				: null;
 
-		if (urlValidation || keyValidation) {
+		if (urlValidation || keyValidation || externalUrlValidation) {
 			baseUrlError = urlValidation;
 			apiKeyError = keyValidation;
+			externalUrlError = externalUrlValidation;
 			if (urlValidation) {
 				baseUrlInputEl?.focus();
-			} else {
+			} else if (keyValidation) {
 				apiKeyInputEl?.focus();
+			} else if (externalUrlValidation) {
+				externalUrlInputEl?.focus();
 			}
 			return;
 		}
@@ -234,7 +284,9 @@
 					body: {
 						baseUrl: trimmedUrl,
 						apiKey: trimmedKey || null,
-						enabled
+						enabled,
+						externalUrl: trimmedExternalUrl || null,
+						showExternalUrlToViewers: trimmedExternalUrl ? showExternalUrlToViewers : false
 					}
 				})
 				.then(unwrap);
@@ -254,6 +306,7 @@
 	async function handleRemove(): Promise<string | null> {
 		formError = null;
 		baseUrlError = null;
+		externalUrlError = null;
 		apiKeyError = null;
 		notice = null;
 		noticeSuggestsTasks = false;
@@ -274,6 +327,8 @@
 			} else {
 				hydratedSignature = null;
 				baseUrl = '';
+				externalUrl = '';
+				showExternalUrlToViewers = false;
 				apiKey = '';
 				showApiKey = false;
 				enabled = true;
@@ -428,6 +483,14 @@
 						<Skeleton rounded="lg" class="h-9 w-full" />
 						<Skeleton class="h-3 w-52 opacity-75" />
 					</div>
+				</div>
+				<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+					<div class="flex flex-col gap-2">
+						<Skeleton class="h-3.5 w-36" />
+						<Skeleton rounded="lg" class="h-9 w-full" />
+						<Skeleton class="h-3 w-64 opacity-75" />
+					</div>
+					<Skeleton tone="muted" rounded="lg" class="h-14 w-full" />
 				</div>
 				<div class="flex items-center justify-between border-t border-border pt-3.5">
 					<Skeleton rounded="lg" class="h-8 w-32" />
@@ -614,6 +677,85 @@
 							Copy from Seerr under <span class="font-medium text-fg-secondary">Settings → General → API Key</span>.
 						{/if}
 					</p>
+				</div>
+			</div>
+
+			<div class="flex flex-col gap-3.5 border-t border-border pt-4">
+				<div class="flex flex-col gap-1.5 text-xs">
+					<div class="flex min-h-6 items-center justify-between gap-2">
+						<label for="seerr-external-url-input" class="font-heading font-semibold text-fg-primary">
+							External URL <span class="font-normal text-fg-muted">(optional)</span>
+						</label>
+					</div>
+					<input
+						bind:this={externalUrlInputEl}
+						id="seerr-external-url-input"
+						type="url"
+						bind:value={externalUrl}
+						oninput={() => {
+							if (!externalUrl.trim()) {
+								showExternalUrlToViewers = false;
+							}
+							clearFieldFeedback('externalUrl');
+						}}
+						disabled={saving || testing}
+						autocomplete="url"
+						placeholder="https://requests.example.com"
+						aria-invalid={externalUrlError ? 'true' : undefined}
+						aria-describedby={externalUrlError ? 'seerr-external-url-error seerr-external-url-help' : 'seerr-external-url-help'}
+						class={cn(
+							'h-9 rounded-lg border bg-canvas px-3 font-mono text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring disabled:opacity-60',
+							externalUrlError ? 'border-danger' : 'border-input-border'
+						)}
+					/>
+					{#if externalUrlError}
+						<p id="seerr-external-url-error" role="alert" class="text-xs text-danger">
+							{externalUrlError}
+						</p>
+					{/if}
+					<p id="seerr-external-url-help" class="text-xs text-fg-muted text-pretty">
+						Browser-reachable Seerr URL for “Open in Seerr” links. Leave blank to hide Seerr links and keep internal Base URLs private.
+					</p>
+				</div>
+
+				<div class="flex items-center justify-between gap-3 rounded-lg bg-elevated/60 px-3.5 py-3">
+					<div class="min-w-0">
+						<label
+							for="seerr-show-external-url-to-viewers-switch"
+							id="seerr-show-external-url-to-viewers-label"
+							class={cn(
+								'block font-heading text-xs font-semibold',
+								hasExternalUrlInput ? 'cursor-pointer text-fg-primary' : 'text-fg-secondary'
+							)}
+						>
+							Show “Open in Seerr” links to non-admin viewers
+						</label>
+						<p
+							id="seerr-show-external-url-to-viewers-desc"
+							class="mt-0.5 text-xs text-fg-muted text-pretty"
+						>
+							Enable only if all Miru viewers have access to Seerr.
+							{#if !hasExternalUrlInput}
+								<span> Set an External URL above to enable.</span>
+							{/if}
+						</p>
+					</div>
+					<Switch.Root
+						id="seerr-show-external-url-to-viewers-switch"
+						checked={hasExternalUrlInput && showExternalUrlToViewers}
+						disabled={!hasExternalUrlInput || saving || testing}
+						onCheckedChange={(v) => {
+							showExternalUrlToViewers = v;
+							clearFieldFeedback('showExternalUrlToViewers');
+						}}
+						aria-labelledby="seerr-show-external-url-to-viewers-label"
+						aria-describedby="seerr-show-external-url-to-viewers-desc"
+						class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
+					>
+						<Switch.Thumb
+							class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
+						/>
+					</Switch.Root>
 				</div>
 			</div>
 

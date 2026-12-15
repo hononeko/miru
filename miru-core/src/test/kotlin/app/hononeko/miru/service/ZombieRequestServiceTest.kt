@@ -315,6 +315,7 @@ class ZombieRequestServiceTest :
                                         mediaEntityId = 100L,
                                         mediaType = ExternalMediaType.MOVIE,
                                         is4k = true,
+                                        tmdbId = 438631L,
                                         title = "Dune",
                                         year = 2021,
                                         serverId = server.id,
@@ -337,6 +338,7 @@ class ZombieRequestServiceTest :
                                         mediaEntityId = 101L,
                                         mediaType = ExternalMediaType.TV,
                                         is4k = false,
+                                        tmdbId = 83867L,
                                         title = "Andor",
                                         year = 2022,
                                         serverId = server.id,
@@ -432,9 +434,46 @@ class ZombieRequestServiceTest :
             result.items[0].serverName shouldBe "Home Plex"
             result.items[0].serverType shouldBe "plex"
             result.items[0].daysSinceAvailable shouldBe 90
+            result.items[0].tmdbId shouldBe 438631L
+            // Never falls back to internal baseUrl when externalUrl is unset
+            result.items[0].seerrUrl shouldBe null
             result.items[1].requesterDisplayName shouldBe "Bobby"
             result.items[1].daysSinceAvailable shouldBe 65
+            result.items[1].tmdbId shouldBe 83867L
+            result.items[1].seerrUrl shouldBe null
             result.items[2].requesterDisplayName shouldBe "Unknown requester"
+            result.items[2].tmdbId shouldBe null
+            result.items[2].seerrUrl shouldBe null
             result.requesterBreakdown.map { it.displayName } shouldBe listOf("Alice Unified", "Bobby", "Unknown requester")
+
+            // When explicit externalUrl is configured, builds /movie/{tmdbId} and /tv/{tmdbId} links
+            val serviceWithExternalUrl =
+                ZombieRequestService(
+                    externalIntegrationRepository =
+                        FakeExternalIntegrationRepo(
+                            ExternalIntegrationRecord(
+                                id = "int-1",
+                                integrationType = IntegrationType.SEERR,
+                                baseUrl = "http://seerr-internal:5055",
+                                configJson = """{"externalUrl":"https://requests.example.com/","showExternalUrlToViewers":false}""",
+                                enabled = true,
+                                createdAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ),
+                    seerrRequestRepository = seerrRepo,
+                    mediaServerRepository = stubMediaServerRepo(listOf(server)),
+                    userRepository = stubUserRepo(listOf(userAlice, userBob)),
+                    authAccountRepository =
+                        stubAuthAccountRepo(
+                            profiles = mapOf("acc-alice" to accountAlice),
+                            mediaUserToAccount = mapOf("u-alice" to "acc-alice"),
+                        ),
+                    clock = { FIXED_NOW_MS },
+                )
+            val withLinks = serviceWithExternalUrl.getZombieRequests(principal = ADMIN_PRINCIPAL).shouldBeRight()
+            withLinks.items[0].seerrUrl shouldBe "https://requests.example.com/movie/438631"
+            withLinks.items[1].seerrUrl shouldBe "https://requests.example.com/tv/83867"
+            withLinks.items[2].seerrUrl shouldBe null
         }
     })

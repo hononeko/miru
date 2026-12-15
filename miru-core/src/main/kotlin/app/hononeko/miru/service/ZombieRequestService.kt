@@ -5,6 +5,8 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.IntegrationType
+import app.hononeko.miru.integration.SeerrConfigJson
+import app.hononeko.miru.integration.SeerrDeepLinkUrl
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
 import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
@@ -33,6 +35,8 @@ data class ZombieRequestItem(
     val requestId: Long,
     val mediaType: ExternalMediaType,
     val is4k: Boolean,
+    val tmdbId: Long? = null,
+    val seerrUrl: String? = null,
     val title: String,
     val year: Int?,
     val ratingKey: String,
@@ -143,6 +147,7 @@ class ZombieRequestService(
 
             val serversById = mediaServerRepository.findAll().bind().associateBy { it.id }
             val identityBundle = loadRequesterIdentities(report).bind()
+            val seerrExternalUrl = SeerrConfigJson.parse(integration.configJson).externalUrl
 
             ZombieRequestsResult(
                 seerrConfigured = true,
@@ -179,6 +184,8 @@ class ZombieRequestService(
                             requestId = item.requestId,
                             mediaType = item.mediaType,
                             is4k = item.is4k,
+                            tmdbId = item.tmdbId,
+                            seerrUrl = SeerrDeepLinkUrl.buildTitleUrl(seerrExternalUrl, item.mediaType, item.tmdbId),
                             title = item.title,
                             year = item.year,
                             ratingKey = item.ratingKey,

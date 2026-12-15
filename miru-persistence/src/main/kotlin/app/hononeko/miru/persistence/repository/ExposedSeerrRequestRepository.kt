@@ -7,6 +7,8 @@ import app.hononeko.miru.integration.ExternalRequestStatus
 import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.MediaSeerrContextRecord
+import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
@@ -34,6 +36,7 @@ class ExposedSeerrRequestRepository(
 ) : SeerrRequestRepository {
     private val zombieQueries = ExposedZombieRequestQueries(readDatabase)
     private val funnelQueries = ExposedRequestFunnelQueries(readDatabase)
+    private val mediaContextQueries = ExposedMediaSeerrContextQueries(readDatabase)
 
     constructor(handle: DatabaseHandle) : this(
         database = handle.database,
@@ -151,6 +154,9 @@ class ExposedSeerrRequestRepository(
 
     override suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
         funnelQueries.analyzeRequestFunnel(filter)
+
+    override suspend fun findMediaSeerrContext(input: MediaSeerrLookupInput): Either<MiruError.PersistenceError, MediaSeerrContextRecord> =
+        mediaContextQueries.findMediaSeerrContext(input)
 }
 
 private fun ResultRow.toSeerrRequestCacheRecord(): SeerrRequestCacheRecord {

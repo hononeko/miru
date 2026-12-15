@@ -1,11 +1,14 @@
 package app.hononeko.miru.service
 
+import app.hononeko.miru.adapter.MediaServerExternalUrl
 import app.hononeko.miru.auth.CredentialCrypto
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalIntegrationTestResult
 import app.hononeko.miru.integration.ExternalIntegrationUpsertInput
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.integration.SeerrConfigJson
+import app.hononeko.miru.integration.SeerrConfigSettings
 import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import arrow.core.Either
@@ -17,6 +20,8 @@ import arrow.core.raise.either
 data class SeerrConfigStatus(
     val configured: Boolean,
     val baseUrl: String?,
+    val externalUrl: String? = null,
+    val showExternalUrlToViewers: Boolean = false,
     val enabled: Boolean,
     val hasApiKey: Boolean,
     val encryptionKeyConfigured: Boolean,
@@ -48,10 +53,13 @@ class SeerrIntegrationService(
     suspend fun getConfig(): Either<MiruError, SeerrConfigStatus> =
         either {
             val summary = externalIntegrationService.get(IntegrationType.SEERR).bind()
+            val settings = SeerrConfigJson.parse(summary?.configJson)
             val cachedCount = seerrRequestRepository.count().bind()
             SeerrConfigStatus(
                 configured = summary != null,
                 baseUrl = summary?.baseUrl,
+                externalUrl = settings.externalUrl,
+                showExternalUrlToViewers = settings.showExternalUrlToViewers,
                 enabled = summary?.enabled ?: false,
                 hasApiKey = summary?.hasSecret ?: false,
                 encryptionKeyConfigured = CredentialCrypto.validateKey(encryptionKey).isRight(),
@@ -65,8 +73,22 @@ class SeerrIntegrationService(
         baseUrl: String,
         apiKey: String? = null,
         enabled: Boolean = true,
+        externalUrl: String? = null,
+        showExternalUrlToViewers: Boolean = false,
     ): Either<MiruError, SeerrConfigStatus> =
         either {
+            val validatedExternalUrl = MediaServerExternalUrl.validate(externalUrl).bind()
+            val effectiveShowToViewers = validatedExternalUrl != null && showExternalUrlToViewers
+            val existingSummary = externalIntegrationService.get(IntegrationType.SEERR).bind()
+            val mergedConfigJson =
+                SeerrConfigJson.mergeInto(
+                    existingConfigJson = existingSummary?.configJson,
+                    settings =
+                        SeerrConfigSettings(
+                            externalUrl = validatedExternalUrl,
+                            showExternalUrlToViewers = effectiveShowToViewers,
+                        ),
+                )
             val normalizedApiKey = apiKey?.trim()?.takeIf { it.isNotEmpty() }
             val saved =
                 externalIntegrationService
@@ -77,15 +99,19 @@ class SeerrIntegrationService(
                                 baseUrl = baseUrl,
                                 secret = normalizedApiKey,
                                 enabled = enabled,
+                                configJson = mergedConfigJson,
                             ),
                         requireSecret = true,
                     ).mapLeft(::remapSecretFieldError)
                     .bind()
+            val savedSettings = SeerrConfigJson.parse(saved.configJson)
             val cachedCount = seerrRequestRepository.count().bind()
             onConfigChanged()
             SeerrConfigStatus(
                 configured = true,
                 baseUrl = saved.baseUrl,
+                externalUrl = savedSettings.externalUrl,
+                showExternalUrlToViewers = savedSettings.showExternalUrlToViewers,
                 enabled = saved.enabled,
                 hasApiKey = saved.hasSecret,
                 encryptionKeyConfigured = CredentialCrypto.validateKey(encryptionKey).isRight(),

@@ -23,7 +23,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
-	import type { MediaRecentPlayDto } from '$api/types';
+	import type { MediaRecentPlayDto, MediaSeerrRequestDto } from '$api/types';
 	import { modalDialog } from '$lib/actions/modalDialog';
 	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -49,7 +49,9 @@
 		formatClockMs,
 		formatCodecFlow,
 		formatCount,
+		formatDateTime,
 		formatDurationSec,
+		formatIsoDateInTimeZone,
 		formatPlayerNetwork,
 		formatPlayerPlatformApp,
 		formatStatPercent,
@@ -71,6 +73,7 @@
 	let failedBackdrops = $state<string[]>([]);
 	let loadedBackdropSrc = $state<string | null>(null);
 	let showAllSubtitles = $state(false);
+	let showAllSeerrRequests = $state(false);
 	let expandedPlayId = $state<string | null>(null);
 	let recentPlayTransitionCount = $state(0);
 	let lastResetItemKey: string | null = null;
@@ -186,6 +189,7 @@
 		if (!mediaDetailsModal.isOpen) {
 			lastResetItemKey = null;
 			showAllSubtitles = false;
+			showAllSeerrRequests = false;
 			expandedPlayId = null;
 			recentPlayTransitionCount = 0;
 			stopRecentPlayScrollFollow?.();
@@ -196,6 +200,7 @@
 		lastResetItemKey = itemKey;
 		failedBackdrops = [];
 		showAllSubtitles = false;
+		showAllSeerrRequests = false;
 		expandedPlayId = null;
 		recentPlayTransitionCount = 0;
 		stopRecentPlayScrollFollow?.();
@@ -387,6 +392,31 @@
 	});
 
 	const safeExternalUrl = $derived(isArchived ? null : safeHttpUrl(data?.externalUrl));
+	const safeSeerrUrl = $derived(safeHttpUrl(data?.seerr?.seerrUrl));
+	const seerrRequests = $derived(data?.seerr?.requests ?? []);
+	const primarySeerrRequest = $derived(seerrRequests[0] ?? null);
+	const extraSeerrRequests = $derived(seerrRequests.slice(1));
+
+	function formatSeerrRequestDate(atMs: number | null | undefined): {
+		iso: string;
+		label: string;
+		full: string;
+	} | null {
+		if (typeof atMs !== 'number' || !Number.isFinite(atMs) || atMs <= 0) return null;
+		const prefs = preferencesStore.prefs;
+		const isoDay = formatIsoDateInTimeZone(atMs, prefs.timeZone);
+		return {
+			iso: new Date(atMs).toISOString(),
+			label: formatCalendarDate(isoDay, prefs.dateFormat),
+			full: formatDateTime(atMs, { ...prefs, relativeTimestamps: false })
+		};
+	}
+
+	function seerrRequesterHref(req: MediaSeerrRequestDto): string | null {
+		if (!authStore.isAdmin || !req.requesterMatched) return null;
+		const target = req.miruAccountId ?? req.miruUserId;
+		return target ? `/users/${encodeURIComponent(target)}` : null;
+	}
 
 	const openExternalLabel = $derived.by(() => {
 		const type = data?.serverType?.trim().toLowerCase();
@@ -776,6 +806,91 @@
 							<p class="pt-0.5 text-xs text-fg-muted">
 								{displayGenres.join(' · ')}
 							</p>
+						{/if}
+
+						{#if primarySeerrRequest}
+							{@const primaryDate = formatSeerrRequestDate(primarySeerrRequest.requestedAtMs)}
+							{@const primaryHref = seerrRequesterHref(primarySeerrRequest)}
+							<div
+								data-testid="media-details-seerr-provenance"
+								class="flex flex-col gap-1.5 pt-0.5 text-xs text-fg-secondary"
+							>
+								<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+									<span class="inline-flex items-center gap-1">
+										<span>Requested by</span>
+										{#if !authStore.isAdmin}
+											<span class="font-medium text-fg-primary">you</span>
+										{:else if primaryHref}
+											<a
+												href={primaryHref}
+												onclick={() => mediaDetailsModal.close()}
+												class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+											>{primarySeerrRequest.requesterDisplayName}</a>
+										{:else}
+											<span class="font-medium text-fg-primary">{primarySeerrRequest.requesterDisplayName}</span>
+										{/if}
+									</span>
+									{#if primaryDate}
+										<span class="text-fg-muted" aria-hidden="true">·</span>
+										<time
+											datetime={primaryDate.iso}
+											title={primaryDate.full}
+											class="font-mono text-fg-muted tabular-nums"
+										>{primaryDate.label}</time>
+									{/if}
+									{#if primarySeerrRequest.is4k}
+										<Tag tone="cyan" mono>4K</Tag>
+									{/if}
+									{#if extraSeerrRequests.length > 0}
+										<button
+											type="button"
+											aria-expanded={showAllSeerrRequests}
+											aria-controls="media-details-seerr-extra-requests"
+											onclick={() => (showAllSeerrRequests = !showAllSeerrRequests)}
+											class="inline-flex min-h-6 cursor-pointer items-center rounded-md px-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+										>
+											{showAllSeerrRequests ? 'Show less' : `+${extraSeerrRequests.length} more`}
+										</button>
+									{/if}
+								</div>
+
+								{#if showAllSeerrRequests && extraSeerrRequests.length > 0}
+									<ul
+										id="media-details-seerr-extra-requests"
+										data-testid="media-details-seerr-extra-requests"
+										class="flex flex-col gap-0.5 rounded-lg bg-surface/75 px-2.5 py-1.5 text-xs text-fg-secondary"
+									>
+										{#each extraSeerrRequests as req (req.requestId)}
+											{@const reqDate = formatSeerrRequestDate(req.requestedAtMs)}
+											{@const reqHref = seerrRequesterHref(req)}
+											<li class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5">
+												{#if !authStore.isAdmin}
+													<span class="inline-flex min-h-6 items-center font-medium text-fg-primary">You</span>
+												{:else if reqHref}
+													<a
+														href={reqHref}
+														onclick={() => mediaDetailsModal.close()}
+														class="inline-flex min-h-6 items-center rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													>{req.requesterDisplayName}</a>
+												{:else}
+													<span class="inline-flex min-h-6 items-center font-medium text-fg-primary">{req.requesterDisplayName}</span>
+												{/if}
+												{#if reqDate}
+													<span class="text-fg-muted" aria-hidden="true">·</span>
+													<time
+														datetime={reqDate.iso}
+														title={reqDate.full}
+														class="font-mono text-fg-muted tabular-nums"
+													>{reqDate.label}</time>
+												{/if}
+												{#if req.is4k}
+													<Tag tone="cyan" mono>4K</Tag>
+												{/if}
+											</li>
+										{/each}
+									</ul>
+								{/if}
+							</div>
 						{/if}
 					</div>
 				</div>
@@ -1407,34 +1522,46 @@
 		</div>
 
 		<!-- Footer -->
-		<footer class="flex shrink-0 flex-wrap items-center justify-between gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
-			<div class="flex flex-wrap items-center gap-2">
+		<footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
+			<a
+				href={historyHref}
+				onclick={() => mediaDetailsModal.close()}
+				class={cn(
+					buttonVariants({ variant: 'secondary', size: 'sm' }),
+					'px-2.5 sm:h-9 sm:px-3.5'
+				)}
+			>
+				<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+				Filter in History
+			</a>
+			{#if safeExternalUrl}
 				<a
-					href={historyHref}
-					onclick={() => mediaDetailsModal.close()}
+					href={safeExternalUrl}
+					target="_blank"
+					rel="noopener noreferrer"
 					class={cn(
 						buttonVariants({ variant: 'secondary', size: 'sm' }),
 						'px-2.5 sm:h-9 sm:px-3.5'
 					)}
 				>
-					<History class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
-					Filter in History
+					<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+					{openExternalLabel}
 				</a>
-				{#if safeExternalUrl}
-					<a
-						href={safeExternalUrl}
-						target="_blank"
-						rel="noopener noreferrer"
-						class={cn(
-							buttonVariants({ variant: 'secondary', size: 'sm' }),
-							'px-2.5 sm:h-9 sm:px-3.5'
-						)}
-					>
-						<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
-						{openExternalLabel}
-					</a>
-				{/if}
-			</div>
+			{/if}
+			{#if safeSeerrUrl}
+				<a
+					href={safeSeerrUrl}
+					target="_blank"
+					rel="noopener noreferrer"
+					class={cn(
+						buttonVariants({ variant: 'secondary', size: 'sm' }),
+						'px-2.5 sm:h-9 sm:px-3.5'
+					)}
+				>
+					<ExternalLink class="h-3.5 w-3.5 text-cyan-hi" aria-hidden="true" />
+					Open in Seerr
+				</a>
+			{/if}
 			<Button
 				variant="ghost"
 				size="sm"

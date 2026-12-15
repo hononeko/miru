@@ -42,7 +42,8 @@ describe('IntegrationsPanel', () => {
 		authStore.principal = null;
 	});
 
-	it('renders unconfigured state, validates required inputs, tests connection, and saves settings', async () => {
+	it('renders unconfigured state, validates field-level inputs, tests connection, and saves settings', async () => {
+		const onOpenTasks = vi.fn();
 		vi.spyOn(api, 'GET').mockResolvedValue({
 			data: makeConfig(),
 			response: new Response(null, { status: 200 })
@@ -64,25 +65,44 @@ describe('IntegrationsPanel', () => {
 			response: new Response(null, { status: 200 })
 		} as never);
 
-		render(IntegrationsPanel);
+		render(IntegrationsPanel, { props: { onOpenTasks } });
 
 		expect(await screen.findByText('Not configured')).toBeTruthy();
 
-		// Empty submit shows validation error
+		// Header shortcut jumps to Tasks tab
+		await fireEvent.click(screen.getByRole('button', { name: 'Manage schedule in Tasks' }));
+		expect(onOpenTasks).toHaveBeenCalledTimes(1);
+
+		// Empty submit marks fields invalid inline instead of submitting
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
-		expect(screen.getByTestId('seerr-form-error').textContent).toContain('Seerr base URL is required');
+		const urlInput = screen.getByLabelText('Base URL') as HTMLInputElement;
+		const keyInput = screen.getByLabelText('API Key') as HTMLInputElement;
+		expect(urlInput.getAttribute('aria-invalid')).toBe('true');
+		expect(keyInput.getAttribute('aria-invalid')).toBe('true');
+		expect(screen.getByText(/Enter your Seerr base URL/i)).toBeTruthy();
+		expect(screen.getByText(/Enter your Seerr API key/i)).toBeTruthy();
 		expect(putSpy).not.toHaveBeenCalled();
 
-		// Fill URL and API key
-		const urlInput = screen.getByLabelText(/Base URL/i) as HTMLInputElement;
-		const keyInput = screen.getByLabelText(/API Key/i) as HTMLInputElement;
-		await fireEvent.input(urlInput, { target: { value: 'http://seerr.local:5055' } });
+		// Invalid URL scheme caught client-side
+		await fireEvent.input(urlInput, { target: { value: 'seerr.local:5055' } });
 		await fireEvent.input(keyInput, { target: { value: 'secret-api-key' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		expect(screen.getByText(/must start with http:\/\/ or https:\/\//i)).toBeTruthy();
 
-		// Test connection
+		// Reveal/hide toggle appears only for typed key
+		const revealBtn = screen.getByRole('button', { name: 'Show API key' });
+		await fireEvent.click(revealBtn);
+		expect(keyInput.type).toBe('text');
+		await fireEvent.click(screen.getByRole('button', { name: 'Hide API key' }));
+		expect(keyInput.type).toBe('password');
+
+		// Valid URL + Test connection reminds user to save unpersisted settings
+		await fireEvent.input(urlInput, { target: { value: 'http://seerr.local:5055' } });
 		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
 		await waitFor(() => {
-			expect(screen.getByTestId('seerr-test-result').textContent).toContain('Connected to Seerr v2.5.1');
+			const banner = screen.getByTestId('seerr-test-result');
+			expect(banner.textContent).toContain('Connected to Seerr v2.5.1');
+			expect(banner.textContent).toContain('save settings to apply');
 		});
 		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr/test', {
 			body: {
@@ -94,7 +114,7 @@ describe('IntegrationsPanel', () => {
 		// Save settings
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		await waitFor(() => {
-			expect(screen.getByTestId('seerr-notice').textContent).toContain('Saved Seerr integration settings');
+			expect(screen.getByTestId('seerr-notice').textContent).toContain('Seerr settings saved');
 		});
 		expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
 			body: {
@@ -103,12 +123,12 @@ describe('IntegrationsPanel', () => {
 				enabled: true
 			}
 		});
-		// API key input clears after save and placeholder indicates stored key
 		expect(keyInput.value).toBe('');
 		expect(screen.getByText('Enabled')).toBeTruthy();
+		expect(screen.getByText('Saved')).toBeTruthy();
 	});
 
-	it('updates existing settings without re-entering API key and removes integration with confirmation', async () => {
+	it('updates existing settings without re-entering API key and removes integration with consequence copy', async () => {
 		const getSpy = vi
 			.spyOn(api, 'GET')
 			.mockResolvedValueOnce({
@@ -145,11 +165,13 @@ describe('IntegrationsPanel', () => {
 		render(IntegrationsPanel);
 
 		expect(await screen.findByText('42 cached requests')).toBeTruthy();
-		const urlInput = screen.getByLabelText(/Base URL/i) as HTMLInputElement;
+		const urlInput = screen.getByLabelText('Base URL') as HTMLInputElement;
 		expect(urlInput.value).toBe('http://seerr.local:5055');
 
-		// Change URL without typing a new API key -> sends apiKey: null
+		// Change URL without typing a new API key -> shows unsaved tag and sends apiKey: null
 		await fireEvent.input(urlInput, { target: { value: 'https://requests.example.com' } });
+		expect(screen.getByText('Unsaved changes')).toBeTruthy();
+
 		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
@@ -161,9 +183,10 @@ describe('IntegrationsPanel', () => {
 			});
 		});
 
-		// Remove integration via ConfirmDestructiveButton
+		// Remove integration via ConfirmDestructiveButton naming exact cached request count
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr integration' }));
-		await fireEvent.click(await screen.findByRole('button', { name: 'Remove Seerr' }));
+		expect(await screen.findByText(/clears 42 cached requests from Miru/i)).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr' }));
 
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
@@ -171,9 +194,26 @@ describe('IntegrationsPanel', () => {
 			});
 		});
 		await waitFor(() => {
-			expect(screen.getByTestId('seerr-notice').textContent).toContain('Removed Seerr integration settings');
+			expect(screen.getByTestId('seerr-notice').textContent).toContain(
+				'Seerr integration removed and cached requests cleared.'
+			);
 		});
 		expect(getSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows recovery state on initial load failure without rendering an unhydrated form', async () => {
+		vi.spyOn(api, 'GET').mockRejectedValue(
+			new MiruApiError(500, {
+				title: 'Internal Server Error',
+				detail: 'Database unavailable'
+			})
+		);
+
+		render(IntegrationsPanel);
+
+		expect(await screen.findByText("Couldn't load Seerr settings")).toBeTruthy();
+		expect(screen.getByText('Database unavailable')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Save Settings' })).toBeNull();
 	});
 
 	it('shows encryption key warning and surfaces API test errors cleanly', async () => {
@@ -196,8 +236,8 @@ describe('IntegrationsPanel', () => {
 		const saveBtn = screen.getByRole('button', { name: 'Save Settings' }) as HTMLButtonElement;
 		expect(saveBtn.disabled).toBe(true);
 
-		await fireEvent.input(screen.getByLabelText(/Base URL/i), { target: { value: 'http://seerr.local:5055' } });
-		await fireEvent.input(screen.getByLabelText(/API Key/i), { target: { value: 'bad-key' } });
+		await fireEvent.input(screen.getByLabelText('Base URL'), { target: { value: 'http://seerr.local:5055' } });
+		await fireEvent.input(screen.getByLabelText('API Key'), { target: { value: 'bad-key' } });
 		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
 
 		await waitFor(() => {

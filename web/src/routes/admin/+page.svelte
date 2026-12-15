@@ -1308,7 +1308,9 @@
 <div class="flex flex-col gap-5">
 	<PageHeader
 		title="Admin"
-		subtitle="Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports"
+		subtitle={capabilitiesStore.seerrIntegrationEnabled
+			? 'Manage media servers, API keys, guardrails, webhooks, integrations, tasks, backups, and imports'
+			: 'Manage media servers, API keys, guardrails, webhooks, tasks, backups, and imports'}
 	/>
 
 	{#if error}
@@ -2373,7 +2375,7 @@
 				: 'hidden'}
 		>
 			<!-- External Integrations -->
-			<IntegrationsPanelComponent />
+			<IntegrationsPanelComponent onOpenTasks={() => selectSection('tasks')} />
 		</div>
 	{/if}
 

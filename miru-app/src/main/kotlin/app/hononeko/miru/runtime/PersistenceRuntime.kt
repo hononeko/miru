@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.ApiKeyRepository
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.BackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.BackupSettingsRepository
+import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.CachingAuthAccountLinksRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.CachingLibraryExclusionRepository
@@ -27,6 +28,7 @@ import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
+import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryBundleRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
@@ -81,6 +83,7 @@ internal class PersistenceRuntime(
     val telemetryStateRepository: ExposedTelemetryStateRepository,
     val backupSettingsRepository: BackupSettingsRepository,
     val backupS3ConfigRepository: BackupS3ConfigRepository,
+    val externalIntegrationRepository: ExternalIntegrationRepository,
     val identityCache: MediaUserIdentityCache,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
@@ -214,6 +217,7 @@ internal fun createPersistenceRuntime(
     val telemetryStateRepository = ExposedTelemetryStateRepository(databaseHandle)
     val backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle)
     val backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle)
+    val externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle)
 
     return PersistenceRuntime(
         databaseHandle = databaseHandle,
@@ -239,6 +243,7 @@ internal fun createPersistenceRuntime(
         telemetryStateRepository = telemetryStateRepository,
         backupSettingsRepository = backupSettingsRepository,
         backupS3ConfigRepository = backupS3ConfigRepository,
+        externalIntegrationRepository = externalIntegrationRepository,
         identityCache = identityCache,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,

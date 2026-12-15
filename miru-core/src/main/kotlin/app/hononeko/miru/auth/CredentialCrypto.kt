@@ -47,6 +47,10 @@ enum class CredentialPurpose(
         hkdfInfo = "miru:credential:v2:backup_s3_config.encrypted_secret_access_key",
         aadPrefix = "backup_s3_config:encrypted_secret_access_key",
     ),
+    EXTERNAL_INTEGRATION_SECRET(
+        hkdfInfo = "miru:credential:v2:external_integrations.encrypted_secret",
+        aadPrefix = "external_integrations:encrypted_secret",
+    ),
 }
 
 /**

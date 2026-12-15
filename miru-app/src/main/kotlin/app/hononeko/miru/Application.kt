@@ -133,6 +133,7 @@ import app.hononeko.miru.runtime.AnalyticsRuntime
 import app.hononeko.miru.runtime.AuthRuntime
 import app.hononeko.miru.runtime.CoreRuntime
 import app.hononeko.miru.runtime.ImportRuntime
+import app.hononeko.miru.runtime.IntegrationRuntime
 import app.hononeko.miru.runtime.PersistenceRuntime
 import app.hononeko.miru.runtime.RuntimeBundle
 import app.hononeko.miru.runtime.buildLeaderManagedShutdownTasks
@@ -141,6 +142,7 @@ import app.hononeko.miru.runtime.createAnalyticsStatsCache
 import app.hononeko.miru.runtime.createAuthRuntime
 import app.hononeko.miru.runtime.createCoreRuntime
 import app.hononeko.miru.runtime.createImportRuntime
+import app.hononeko.miru.runtime.createIntegrationRuntime
 import app.hononeko.miru.runtime.createPersistenceRuntime
 import app.hononeko.miru.runtime.invalidateRuntimeCaches
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
@@ -303,10 +305,11 @@ internal data class ServerRuntime(
     val coreRuntime: CoreRuntime,
     val analyticsRuntime: AnalyticsRuntime,
     val importRuntime: ImportRuntime,
+    val integrationRuntime: IntegrationRuntime,
     val leaderElectionCoordinator: LeaderElectionCoordinator?,
 ) {
     val bundles: List<RuntimeBundle>
-        get() = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
+        get() = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime)
 
     val wiring: CoreServiceWiring
         get() = coreRuntime.wiring
@@ -424,9 +427,15 @@ internal fun createServerRuntime(
             webhookEmitter = coreRuntime.webhookBundle.rail,
             onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
         )
+    val integrationRuntime =
+        createIntegrationRuntime(
+            appConfig = appConfig,
+            persistenceRuntime = persistenceRuntime,
+            mediaServerHttpEngine = coreRuntime.mediaServerHttpEngine,
+        )
 
     val bundles: List<RuntimeBundle> =
-        listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime)
+        listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime)
     val applicationRef = AtomicReference<Application?>(null)
     val leaderElectionCoordinator =
         createLeaderElectionCoordinator(
@@ -460,6 +469,7 @@ internal fun createServerRuntime(
         coreRuntime = coreRuntime,
         analyticsRuntime = analyticsRuntime,
         importRuntime = importRuntime,
+        integrationRuntime = integrationRuntime,
         leaderElectionCoordinator = leaderElectionCoordinator,
     )
 }

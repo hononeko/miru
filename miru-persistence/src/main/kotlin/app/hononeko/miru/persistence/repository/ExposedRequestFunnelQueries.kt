@@ -604,9 +604,9 @@ internal class ExposedRequestFunnelQueries(
 
         deltasSec.sort()
         waitingCandidates.sortWith(
-            compareBy<PersonalWaitingRequestRecord> { it.availableAtMs }
-                .thenBy { it.requestedAtMs }
-                .thenBy { it.requestId },
+            compareByDescending<PersonalWaitingRequestRecord> { it.availableAtMs }
+                .thenByDescending { it.requestedAtMs }
+                .thenByDescending { it.requestId },
         )
 
         return PersonalRequestFunnelReportRecord(

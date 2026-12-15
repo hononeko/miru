@@ -242,7 +242,7 @@
 						</div>
 						{#if data.waitingToWatchTotalCount > data.waitingToWatch.length}
 							<span class="text-xs text-fg-secondary">
-								Showing {data.waitingToWatch.length} oldest
+								Showing {data.waitingToWatch.length} most recent
 							</span>
 						{/if}
 					</div>

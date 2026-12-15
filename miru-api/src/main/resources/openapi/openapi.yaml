@@ -6774,7 +6774,7 @@ paths:
       summary: Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
       description: >-
         Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you,
-        completed by you, median time from availability to first play) and up to 5 oldest available unwatched
+        completed by you, median time from availability to first play) and up to 5 most recent available unwatched
         requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for
         unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true`
         (`409 Conflict` when disabled).

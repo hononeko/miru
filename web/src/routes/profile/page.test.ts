@@ -2,10 +2,16 @@ import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-li
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { goto } from '$app/navigation';
 import { api } from '$api/client';
-import type { PersonalHighlightsResponse, PrincipalResponse, WrappedPatternDto } from '$api/types';
+import type {
+	PersonalHighlightsResponse,
+	PersonalRequestFunnelResponse,
+	PrincipalResponse,
+	WrappedPatternDto
+} from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -29,6 +35,43 @@ function makeHighlightsResponse(
 		yearInReviewYear: 2025,
 		patterns: [],
 		computedAtMs: Date.now(),
+		...overrides
+	};
+}
+
+function makePersonalRequestsResponse(
+	overrides: Partial<PersonalRequestFunnelResponse> = {}
+): PersonalRequestFunnelResponse {
+	return {
+		seerrConfigured: true,
+		seerrEnabled: true,
+		hasAnyRequests: true,
+		range: 'all',
+		requestedCount: 6,
+		availableCount: 5,
+		pendingCount: 1,
+		watchedByYouCount: 3,
+		completedByYouCount: 2,
+		unwatchedAvailableCount: 2,
+		availableRatePercent: 83.3,
+		watchedByYouRatePercent: 60.0,
+		completedByYouRatePercent: 40.0,
+		medianTimeToFirstPlaySec: 3_600,
+		waitingToWatchTotalCount: 2,
+		waitingToWatch: [
+			{
+				requestId: 501,
+				mediaType: 'tv',
+				title: 'Andor',
+				year: 2022,
+				is4k: false,
+				serverId: 'srv-plex',
+				ratingKey: 'rk-andor',
+				thumbUrl: '/api/v1/media/rk-andor/thumb?serverId=srv-plex',
+				requestedAtMs: Date.now() - 25 * 86_400_000,
+				availableAtMs: Date.now() - 20 * 86_400_000
+			}
+		],
 		...overrides
 	};
 }
@@ -102,6 +145,7 @@ describe('Profile page (/profile)', () => {
 		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
 		authStore.principal = { ...linkedUserPrincipal };
+		capabilitiesStore.reset();
 		preferencesStore.closeModal();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
@@ -120,6 +164,7 @@ describe('Profile page (/profile)', () => {
 		authStore.oidcEnabled = false;
 		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
+		capabilitiesStore.reset();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
@@ -878,5 +923,141 @@ describe('Profile page (/profile)', () => {
 		expect(preferencesStore.prefs.showDashboardHighlights).toBe(true);
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 		expect(within(regionWhileOff).queryByRole('button', { name: 'Show on Live Activity' })).toBeNull();
+	});
+
+	it('renders Your Requests card below Highlights when Seerr is enabled, keeps mounted on empty 90d range, and opens MediaDetailsModal', async () => {
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.loaded = true;
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				slug: 'home-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED',
+				capabilities: {
+					supportsLibraries: true,
+					supportsLibraryAccess: true,
+					supportsUserRoster: true,
+					supportsTermination: true,
+					supportsRealtime: true,
+					supportsDeepLinks: true,
+					supportsMediaChildren: true,
+					supportedMediaTypes: ['movie', 'show']
+				}
+			}
+		];
+
+		const openModalSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string, opts?: { params?: { query?: { range?: string } } }) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: samplePatterns }));
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				const range = opts?.params?.query?.range ?? 'all';
+				if (range === '90d') {
+					return ok(
+						makePersonalRequestsResponse({
+							range: '90d',
+							hasAnyRequests: true,
+							requestedCount: 0,
+							availableCount: 0,
+							pendingCount: 0,
+							watchedByYouCount: 0,
+							completedByYouCount: 0,
+							unwatchedAvailableCount: 0,
+							availableRatePercent: null,
+							watchedByYouRatePercent: null,
+							completedByYouRatePercent: null,
+							medianTimeToFirstPlaySec: null,
+							waitingToWatchTotalCount: 0,
+							waitingToWatch: []
+						})
+					);
+				}
+				return ok(makePersonalRequestsResponse());
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		render(ProfilePage);
+
+		const highlightsRegion = await screen.findByRole('region', { name: /Highlights & Patterns/ });
+		const requestsRegion = await screen.findByRole('region', { name: 'Your Requests' });
+		const identityRegion = screen.getByRole('region', { name: 'Identity & Account' });
+
+		// Placement: below Highlights & Patterns and above Identity & Account
+		expect(
+			highlightsRegion.compareDocumentPosition(requestsRegion) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+		expect(
+			requestsRegion.compareDocumentPosition(identityRegion) & Node.DOCUMENT_POSITION_FOLLOWING
+		).toBeTruthy();
+
+		// Clicking a waiting TV show opens MediaDetailsModal with preferSeries: true
+		const andorBtn = within(requestsRegion).getByRole('button', { name: /Andor/ });
+		await fireEvent.click(andorBtn);
+		expect(openModalSpy).toHaveBeenCalledWith(
+			'rk-andor',
+			expect.objectContaining({
+				preferSeries: true,
+				serverId: 'srv-plex',
+				mediaAvailable: true,
+				title: 'Andor',
+				serverName: 'Home Plex',
+				anchorEl: andorBtn
+			})
+		);
+
+		// Switching to 90d with 0 requests keeps card mounted and shows quiet empty message
+		await fireEvent.click(within(requestsRegion).getByRole('radio', { name: '90d' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/stats/request-funnel/me',
+				expect.objectContaining({ params: { query: { range: '90d' } } })
+			);
+		});
+		expect(await within(requestsRegion).findByText('No requests in the last 90 days.')).toBeTruthy();
+	});
+
+	it('hides Your Requests card when Seerr feature is disabled, unconfigured, unlinked, or user has 0 all-time requests', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/request-funnel/me') {
+				return ok(makePersonalRequestsResponse({ hasAnyRequests: false, requestedCount: 0, waitingToWatch: [] }));
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		// 1) Feature flag disabled -> never calls /api/v1/stats/request-funnel/me
+		capabilitiesStore.features = { seerrIntegration: false, tautulliCompatApi: false };
+		render(ProfilePage);
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', expect.anything());
+		});
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/request-funnel/me', expect.anything());
+		expect(screen.queryByRole('region', { name: 'Your Requests' })).toBeNull();
+
+		// 2) Feature flag enabled but 0 all-time requests -> card collapses completely
+		cleanup();
+		clearRouteCache();
+		getSpy.mockClear();
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		render(ProfilePage);
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/request-funnel/me', expect.anything());
+		});
+		expect(screen.queryByRole('region', { name: 'Your Requests' })).toBeNull();
+
+		// 3) Unlinked user -> never calls /api/v1/stats/request-funnel/me
+		cleanup();
+		clearRouteCache();
+		getSpy.mockClear();
+		authStore.principal = { ...linkedUserPrincipal, linkedMediaUserIds: [] };
+		render(ProfilePage);
+		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/request-funnel/me', expect.anything());
+		expect(screen.queryByRole('region', { name: 'Your Requests' })).toBeNull();
 	});
 });

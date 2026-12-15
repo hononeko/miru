@@ -63,6 +63,7 @@ import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaSeerrLookupInput
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
@@ -9709,6 +9710,343 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             fallbackCtx.mediaEntityId shouldBe null
             fallbackCtx.tmdbId shouldBe 998877L
             fallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(701L)
+        }
+
+        test("analyzePersonalRequestFunnel scopes strictly to caller plays, preserves hasAnyRequests, and orders waiting oldest-first") {
+            val ctx = ctxProvider()
+            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val nowMs = 1_850_000_000_000L
+            val dayMs = 86_400_000L
+            val hourMs = 3_600_000L
+
+            ctx.servers
+                .upsert(
+                    MediaServerRecord(
+                        id = "srv-pf1",
+                        name = "Plex Home",
+                        serverType = "plex",
+                        machineId = "mach-pf1",
+                        baseUrl = "http://plex-pf1:32400",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.users
+                .upsert(
+                    UserRecord(
+                        id = "u-pf-alice",
+                        serverId = "srv-pf1",
+                        externalUserId = "ext-alice",
+                        username = "alice",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.users
+                .upsert(
+                    UserRecord(
+                        id = "u-pf-bob",
+                        serverId = "srv-pf1",
+                        externalUserId = "ext-bob",
+                        username = "bob",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-pf-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-pf-alice", setOf("u-pf-alice"), nowMs).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-pf1",
+                            sectionKey = "sec-movies",
+                            ratingKey = "rk-pf-watched",
+                            mediaType = "movie",
+                            title = "Watched Film",
+                            year = 2024,
+                            thumbPath = "/library/metadata/rk-pf-watched/thumb/10",
+                            providerGuid = "tmdb://5001",
+                            addedAtMs = nowMs - 20 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-pf1",
+                            sectionKey = "sec-movies",
+                            ratingKey = "rk-pf-wait-old",
+                            mediaType = "movie",
+                            title = "Older Waiting Film",
+                            year = 2023,
+                            thumbPath = "/library/metadata/rk-pf-wait-old/thumb/11",
+                            providerGuid = "tmdb://5002",
+                            addedAtMs = nowMs - 150 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-pf1",
+                            sectionKey = "sec-shows",
+                            ratingKey = "ep-pf-show",
+                            grandparentRatingKey = "show-pf-1",
+                            grandparentTitle = "Waiting Show",
+                            grandparentProviderGuid = "tmdb://5003",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            year = 2025,
+                            thumbPath = "/library/metadata/show-pf-1/thumb/12",
+                            addedAtMs = nowMs - 10 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-pf1",
+                            sectionKey = "sec-shows",
+                            ratingKey = "ep-pf-watched-show",
+                            grandparentRatingKey = "show-pf-2",
+                            grandparentTitle = "Watched Show",
+                            grandparentProviderGuid = "tmdb://5004",
+                            mediaType = "episode",
+                            title = "Episode 1",
+                            year = 2024,
+                            addedAtMs = nowMs - 30 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val movieIds =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://5001", "tmdb://5002"))
+                    .shouldBeRight()
+            val showIds =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("show", listOf("tmdb://5003", "tmdb://5004"))
+                    .shouldBeRight()
+
+            repo
+                .upsertBatch(
+                    listOf(
+                        // Alice watched & completed 2 days after available
+                        SeerrRequestCacheRecord(
+                            requestId = 201L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 5001L,
+                            mediaEntityId = movieIds.getValue("tmdb://5001"),
+                            miruAccountId = "acc-pf-alice",
+                            miruUserId = null,
+                            requestedAtMs = nowMs - 22 * dayMs,
+                            availableAtMs = nowMs - 20 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Alice older waiting movie (150d ago; Bob watched it, Alice has NOT -> still waiting for Alice!)
+                        SeerrRequestCacheRecord(
+                            requestId = 202L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = true,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 5002L,
+                            mediaEntityId = movieIds.getValue("tmdb://5002"),
+                            miruUserId = "u-pf-alice",
+                            miruAccountId = null,
+                            requestedAtMs = nowMs - 155 * dayMs,
+                            availableAtMs = nowMs - 150 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Alice newer waiting TV show (10d ago -> appears AFTER 202)
+                        SeerrRequestCacheRecord(
+                            requestId = 203L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            tmdbId = 5003L,
+                            mediaEntityId = showIds.getValue("tmdb://5003"),
+                            miruAccountId = "acc-pf-alice",
+                            miruUserId = "u-pf-alice",
+                            requestedAtMs = nowMs - 12 * dayMs,
+                            availableAtMs = nowMs - 10 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Alice watched show episode 4 days after available (started, not completed)
+                        SeerrRequestCacheRecord(
+                            requestId = 204L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            tmdbId = 5004L,
+                            mediaEntityId = showIds.getValue("tmdb://5004"),
+                            miruAccountId = "acc-pf-alice",
+                            requestedAtMs = nowMs - 32 * dayMs,
+                            availableAtMs = nowMs - 30 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Alice pending request
+                        SeerrRequestCacheRecord(
+                            requestId = 205L,
+                            requestStatus = ExternalRequestStatus.PENDING,
+                            mediaStatus = ExternalMediaAvailabilityStatus.PENDING,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 5099L,
+                            mediaEntityId = null,
+                            miruAccountId = "acc-pf-alice",
+                            requestedAtMs = nowMs - 5 * dayMs,
+                            availableAtMs = null,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Alice declined request -> excluded
+                        SeerrRequestCacheRecord(
+                            requestId = 206L,
+                            requestStatus = ExternalRequestStatus.DECLINED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.UNKNOWN,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 5098L,
+                            mediaEntityId = null,
+                            miruAccountId = "acc-pf-alice",
+                            requestedAtMs = nowMs - 4 * dayMs,
+                            availableAtMs = null,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Bob's request -> excluded from Alice's personal funnel
+                        SeerrRequestCacheRecord(
+                            requestId = 207L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            tmdbId = 5001L,
+                            mediaEntityId = movieIds.getValue("tmdb://5001"),
+                            miruUserId = "u-pf-bob",
+                            requestedAtMs = nowMs - 10 * dayMs,
+                            availableAtMs = nowMs - 9 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val plays =
+                listOf(
+                    // Alice completes Watched Film 2d after available
+                    sampleHistory(
+                        id = "pf-play-1",
+                        serverId = "srv-pf1",
+                        userId = "u-pf-alice",
+                        ratingKey = "rk-pf-watched",
+                        title = "Watched Film",
+                        mediaType = "movie",
+                        sectionKey = "sec-movies",
+                        startedAtMs = nowMs - 18 * dayMs,
+                        stoppedAtMs = nowMs - 18 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://5001"), isWatched = true) },
+                    // Bob watches Older Waiting Film -> MUST NOT count for Alice!
+                    sampleHistory(
+                        id = "pf-play-2",
+                        serverId = "srv-pf1",
+                        userId = "u-pf-bob",
+                        ratingKey = "rk-pf-wait-old",
+                        title = "Older Waiting Film",
+                        mediaType = "movie",
+                        sectionKey = "sec-movies",
+                        startedAtMs = nowMs - 140 * dayMs,
+                        stoppedAtMs = nowMs - 140 * dayMs + hourMs,
+                    ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://5002"), isWatched = true) },
+                    // Alice starts Watched Show episode 4d after available (not completed)
+                    sampleHistory(
+                        id = "pf-play-3",
+                        serverId = "srv-pf1",
+                        userId = "u-pf-alice",
+                        ratingKey = "ep-pf-watched-show",
+                        title = "Episode 1",
+                        grandparentTitle = "Watched Show",
+                        mediaType = "episode",
+                        sectionKey = "sec-shows",
+                        startedAtMs = nowMs - 26 * dayMs,
+                        stoppedAtMs = nowMs - 26 * dayMs + 600_000L,
+                    ).let {
+                        it.copy(
+                            media = it.media.copy(grandparentProviderGuid = "tmdb://5004"),
+                            isWatched = false,
+                        )
+                    },
+                )
+            for (play in plays) {
+                ctx.history.insert(play).shouldBeRight()
+            }
+
+            // All-time report for Alice
+            val allTime =
+                repo
+                    .analyzePersonalRequestFunnel(
+                        PersonalRequestFunnelFilter(
+                            accountId = "acc-pf-alice",
+                            linkedMediaUserIds = setOf("u-pf-alice"),
+                        ),
+                    ).shouldBeRight()
+            allTime.hasAnyRequests shouldBe true
+            allTime.requestedCount shouldBe 5
+            allTime.availableCount shouldBe 4
+            allTime.watchedByYouCount shouldBe 2
+            allTime.completedByYouCount shouldBe 1
+            allTime.unwatchedAvailableCount shouldBe 2
+            allTime.medianTimeToFirstPlaySec shouldBe (2L * 86_400L + 4L * 86_400L) / 2L
+            allTime.waitingCandidates.map { it.requestId } shouldBe listOf(202L, 203L)
+            allTime.waitingCandidates[0].sectionKey shouldBe "sec-movies"
+            allTime.waitingCandidates[0].is4k shouldBe true
+            allTime.waitingCandidates[0].title shouldBe "Older Waiting Film"
+            allTime.waitingCandidates[1].sectionKey shouldBe "sec-shows"
+            allTime.waitingCandidates[1].mediaType shouldBe ExternalMediaType.TV
+
+            // Narrowed 90d range excludes request 202 (155d ago) while keeping 201, 203, 204, 205
+            val last90d =
+                repo
+                    .analyzePersonalRequestFunnel(
+                        PersonalRequestFunnelFilter(
+                            accountId = "acc-pf-alice",
+                            linkedMediaUserIds = setOf("u-pf-alice"),
+                            fromMs = nowMs - 90 * dayMs,
+                        ),
+                    ).shouldBeRight()
+            last90d.hasAnyRequests shouldBe true
+            last90d.requestedCount shouldBe 4
+            last90d.waitingCandidates.map { it.requestId } shouldBe listOf(203L)
+
+            // Narrowed range with 0 matching requests preserves hasAnyRequests = true
+            val emptyWindow =
+                repo
+                    .analyzePersonalRequestFunnel(
+                        PersonalRequestFunnelFilter(
+                            accountId = "acc-pf-alice",
+                            linkedMediaUserIds = setOf("u-pf-alice"),
+                            fromMs = nowMs - 1 * dayMs,
+                        ),
+                    ).shouldBeRight()
+            emptyWindow.hasAnyRequests shouldBe true
+            emptyWindow.requestedCount shouldBe 0
+            emptyWindow.waitingCandidates shouldBe emptyList()
+
+            // Blank filter returns EMPTY
+            val blank =
+                repo
+                    .analyzePersonalRequestFunnel(PersonalRequestFunnelFilter(accountId = "", linkedMediaUserIds = emptySet()))
+                    .shouldBeRight()
+            blank.hasAnyRequests shouldBe false
+            blank.requestedCount shouldBe 0
         }
     }
 }

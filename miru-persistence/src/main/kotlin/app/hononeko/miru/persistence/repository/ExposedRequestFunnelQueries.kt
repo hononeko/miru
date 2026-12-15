@@ -4,6 +4,9 @@ import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.persistence.exposedReadQuery
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelReportRecord
+import app.hononeko.miru.persistence.model.PersonalWaitingRequestRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
@@ -79,6 +82,82 @@ internal class ExposedRequestFunnelQueries(
 
             val evaluated = evaluateRequests(scopedRequests, footprintsByEntity, normalizedServerId, isPostgres)
             aggregateFunnelReport(evaluated)
+        }
+
+    suspend fun analyzePersonalRequestFunnel(
+        filter: PersonalRequestFunnelFilter,
+    ): Either<MiruError.PersistenceError, PersonalRequestFunnelReportRecord> =
+        readDatabase.exposedReadQuery("seerr_analyze_personal_request_funnel") {
+            val accountId = filter.accountId.trim()
+            val linkedUserIds =
+                filter.linkedMediaUserIds
+                    .mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+            if (accountId.isEmpty() && linkedUserIds.isEmpty()) {
+                return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
+            }
+
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            val isPostgres = isPostgresJdbc(jdbc)
+            val allPersonalRequests = loadPersonalFunnelRequests(accountId, linkedUserIds)
+            if (allPersonalRequests.isEmpty()) {
+                return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY
+            }
+
+            val inRange =
+                filter.fromMs?.let { fromMs ->
+                    allPersonalRequests.filter { it.requestedAtMs >= fromMs }
+                } ?: allPersonalRequests
+            if (inRange.isEmpty()) {
+                return@exposedReadQuery PersonalRequestFunnelReportRecord.EMPTY.copy(hasAnyRequests = true)
+            }
+
+            val movieEntityIds =
+                inRange
+                    .asSequence()
+                    .filter { it.mediaType == ExternalMediaType.MOVIE }
+                    .mapNotNull { it.mediaEntityId }
+                    .distinct()
+                    .toList()
+            val showEntityIds =
+                inRange
+                    .asSequence()
+                    .filter { it.mediaType == ExternalMediaType.TV }
+                    .mapNotNull { it.mediaEntityId }
+                    .distinct()
+                    .toList()
+            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, serverId = null, isPostgres = isPostgres)
+
+            val availableCandidates = ArrayList<PersonalAvailableRequestContext>()
+            for (req in inRange) {
+                val fp =
+                    req.mediaEntityId?.let { entityId ->
+                        selectSeerrFootprintForRequest(req, footprintsByEntity[entityId].orEmpty())
+                    }
+                if (isRequestAvailable(req.mediaStatus, fp)) {
+                    val effectiveAvailableAtMs = req.availableAtMs ?: fp?.minAddedAtMs ?: req.requestedAtMs
+                    val floorMs = minOf(req.requestedAtMs, effectiveAvailableAtMs)
+                    availableCandidates +=
+                        PersonalAvailableRequestContext(
+                            request = req,
+                            footprint = fp,
+                            effectiveAvailableAtMs = effectiveAvailableAtMs,
+                            playWindowFloorMs = floorMs,
+                        )
+                }
+            }
+
+            val outcomesByRequestId =
+                if (linkedUserIds.isEmpty() || availableCandidates.isEmpty()) {
+                    emptyMap()
+                } else {
+                    loadPersonalPlayOutcomes(availableCandidates, linkedUserIds, isPostgres)
+                }
+
+            aggregatePersonalFunnelReport(
+                requestedCount = inRange.size,
+                availableCandidates = availableCandidates,
+                outcomesByRequestId = outcomesByRequestId,
+            )
         }
 
     private fun JdbcTransaction.loadFunnelRequests(filter: RequestFunnelFilter): List<FunnelRequestRow> {
@@ -200,7 +279,7 @@ internal class ExposedRequestFunnelQueries(
                     selectSeerrFootprintForRequest(req, footprintsByEntity[entityId].orEmpty())
                 }
             selectedFootprints[req.requestId] = fp
-            val isAvailable = isRequestAvailable(req, fp)
+            val isAvailable = isRequestAvailable(req.mediaStatus, fp)
             if (isAvailable) {
                 val effectiveAvailableAtMs = req.availableAtMs ?: fp?.minAddedAtMs ?: req.requestedAtMs
                 val floorMs = minOf(req.requestedAtMs, effectiveAvailableAtMs)
@@ -248,12 +327,12 @@ internal class ExposedRequestFunnelQueries(
     }
 
     private fun isRequestAvailable(
-        req: FunnelRequestRow,
+        mediaStatus: ExternalMediaAvailabilityStatus,
         footprint: SeerrLiveMediaFootprint?,
     ): Boolean =
         footprint != null ||
-            req.mediaStatus == ExternalMediaAvailabilityStatus.AVAILABLE ||
-            req.mediaStatus == ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
+            mediaStatus == ExternalMediaAvailabilityStatus.AVAILABLE ||
+            mediaStatus == ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
 
     private fun JdbcTransaction.loadPlayOutcomes(
         available: List<AvailableRequestContext>,
@@ -342,14 +421,218 @@ internal class ExposedRequestFunnelQueries(
         return result
     }
 
+    private fun JdbcTransaction.loadPersonalFunnelRequests(
+        accountId: String,
+        linkedUserIds: Set<String>,
+    ): List<PersonalFunnelRequestRow> {
+        val byRequestId = LinkedHashMap<Long, PersonalFunnelRequestRow>()
+        val userChunks: List<List<String>> =
+            if (linkedUserIds.isEmpty()) {
+                listOf(emptyList())
+            } else {
+                linkedUserIds.toList().chunked(SEERR_QUERY_CHUNK_SIZE)
+            }
+        for (userChunk in userChunks) {
+            val args = ArrayList<Pair<IColumnType<*>, Any?>>(userChunk.size + 1)
+            val ownerConditions = ArrayList<String>(2)
+            if (accountId.isNotEmpty()) {
+                args += TextColumnType() to accountId
+                ownerConditions += "r.miru_account_id = ?"
+            }
+            if (userChunk.isNotEmpty()) {
+                val placeholders = userChunk.joinToString(",") { "?" }
+                userChunk.forEach { args += TextColumnType() to it }
+                ownerConditions += "r.miru_user_id IN ($placeholders)"
+            }
+            if (ownerConditions.isEmpty()) continue
+            val sql =
+                """
+                SELECT
+                    r.request_id,
+                    r.media_status,
+                    r.media_type,
+                    r.is_4k,
+                    r.rating_key,
+                    r.rating_key_4k,
+                    r.jellyfin_media_id,
+                    r.jellyfin_media_id_4k,
+                    r.media_entity_id,
+                    r.requested_at_ms,
+                    r.available_at_ms,
+                    me.live_server_id AS entity_live_server_id,
+                    me.title AS entity_title,
+                    me.year AS entity_year,
+                    me.thumb_path AS entity_thumb_path
+                FROM seerr_requests_cache r
+                LEFT JOIN media_entities me ON me.id = r.media_entity_id
+                WHERE r.request_status NOT IN ('declined', 'failed')
+                  AND (${ownerConditions.joinToString(" OR ")})
+                ORDER BY r.request_id ASC
+                """.trimIndent()
+            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                while (rs.next()) {
+                    val mediaType = ExternalMediaType.parse(rs.getString("media_type")) ?: continue
+                    val row = rs.toPersonalFunnelRequestRow(mediaType)
+                    byRequestId.putIfAbsent(row.requestId, row)
+                }
+            }
+        }
+        return byRequestId.values.sortedBy { it.requestId }
+    }
+
+    private fun ResultSet.toPersonalFunnelRequestRow(mediaType: ExternalMediaType): PersonalFunnelRequestRow =
+        PersonalFunnelRequestRow(
+            requestId = getLong("request_id"),
+            mediaStatus = ExternalMediaAvailabilityStatus.parse(getString("media_status")),
+            mediaType = mediaType,
+            is4k = getBoolean("is_4k"),
+            ratingKey = getString("rating_key")?.trim()?.takeIf(String::isNotEmpty),
+            ratingKey4k = getString("rating_key_4k")?.trim()?.takeIf(String::isNotEmpty),
+            jellyfinMediaId = getString("jellyfin_media_id")?.trim()?.takeIf(String::isNotEmpty),
+            jellyfinMediaId4k = getString("jellyfin_media_id_4k")?.trim()?.takeIf(String::isNotEmpty),
+            mediaEntityId = (getObject("media_entity_id") as? Number)?.toLong(),
+            requestedAtMs = getLong("requested_at_ms"),
+            availableAtMs = (getObject("available_at_ms") as? Number)?.toLong(),
+            entityLiveServerId = getString("entity_live_server_id")?.trim()?.takeIf(String::isNotEmpty),
+            entityTitle = getString("entity_title")?.trim()?.takeIf(String::isNotEmpty),
+            entityYear = (getObject("entity_year") as? Number)?.toInt()?.takeIf { it > 0 },
+            entityThumbPath = getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
+        )
+
+    private fun JdbcTransaction.loadPersonalPlayOutcomes(
+        available: List<PersonalAvailableRequestContext>,
+        linkedUserIds: Set<String>,
+        isPostgres: Boolean,
+    ): Map<Long, PersonalPlayOutcome> {
+        val withEntity = available.filter { it.request.mediaEntityId != null }
+        if (withEntity.isEmpty() || linkedUserIds.isEmpty()) return emptyMap()
+
+        val rootEntityIds = withEntity.mapNotNullTo(LinkedHashSet()) { it.request.mediaEntityId }
+        val childToRoot = loadSeerrChildEntityToRootMap(rootEntityIds)
+        val rootToAllEntities = HashMap<Long, MutableSet<Long>>(rootEntityIds.size)
+        for (rootId in rootEntityIds) {
+            rootToAllEntities[rootId] = linkedSetOf(rootId)
+        }
+        for ((childId, rootId) in childToRoot) {
+            rootToAllEntities.getOrPut(rootId) { linkedSetOf(rootId) } += childId
+        }
+
+        val minFloorByRoot = HashMap<Long, Long>(rootEntityIds.size)
+        for (ctx in withEntity) {
+            val rootId = ctx.request.mediaEntityId ?: continue
+            val prev = minFloorByRoot[rootId]
+            minFloorByRoot[rootId] = if (prev == null) ctx.playWindowFloorMs else minOf(prev, ctx.playWindowFloorMs)
+        }
+
+        val allQueryEntityIds = rootToAllEntities.values.flatten().distinct()
+        val statsByRootAndUser =
+            loadGroupedPlayOutcomeStats(
+                allQueryEntityIds = allQueryEntityIds,
+                childToRoot = childToRoot,
+                minFloorByRoot = minFloorByRoot,
+                normalizedServerId = null,
+                isPostgres = isPostgres,
+                restrictedUserIds = linkedUserIds,
+            )
+        val exactCache = HashMap<Triple<Long, String, Long>, UserWindowPlaySummary?>()
+
+        val result = HashMap<Long, PersonalPlayOutcome>(withEntity.size)
+        for (ctx in withEntity) {
+            val rootId = ctx.request.mediaEntityId ?: continue
+            val userStats = statsByRootAndUser[rootId].orEmpty()
+            if (userStats.isEmpty()) continue
+            var firstStart: Long? = null
+            var completed = false
+            for ((userId, bucket) in userStats) {
+                if (userId !in linkedUserIds) continue
+                val summary =
+                    resolveWindowPlaySummary(
+                        rootId = rootId,
+                        entityIds = rootToAllEntities[rootId].orEmpty(),
+                        userId = userId,
+                        floorMs = ctx.playWindowFloorMs,
+                        bucket = bucket,
+                        normalizedServerId = null,
+                        isPostgres = isPostgres,
+                        exactCache = exactCache,
+                    ) ?: continue
+                firstStart = if (firstStart == null) summary.firstStartedAtMs else minOf(firstStart, summary.firstStartedAtMs)
+                if (summary.anyCompleted) completed = true
+            }
+            if (firstStart != null) {
+                result[ctx.request.requestId] = PersonalPlayOutcome(firstPlayStartMs = firstStart, completed = completed)
+            }
+        }
+        return result
+    }
+
+    private fun aggregatePersonalFunnelReport(
+        requestedCount: Int,
+        availableCandidates: List<PersonalAvailableRequestContext>,
+        outcomesByRequestId: Map<Long, PersonalPlayOutcome>,
+    ): PersonalRequestFunnelReportRecord {
+        var watchedByYouCount = 0
+        var completedByYouCount = 0
+        val deltasSec = ArrayList<Long>()
+        val waitingCandidates = ArrayList<PersonalWaitingRequestRecord>()
+
+        for (ctx in availableCandidates) {
+            val outcome = outcomesByRequestId[ctx.request.requestId]
+            if (outcome != null) {
+                watchedByYouCount += 1
+                if (outcome.completed) completedByYouCount += 1
+                deltasSec += (outcome.firstPlayStartMs - ctx.effectiveAvailableAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND
+            } else {
+                val fp = ctx.footprint ?: continue
+                val req = ctx.request
+                waitingCandidates +=
+                    PersonalWaitingRequestRecord(
+                        requestId = req.requestId,
+                        mediaType = req.mediaType,
+                        is4k = req.is4k,
+                        serverId = fp.serverId,
+                        ratingKey = fp.ratingKey,
+                        sectionKey = fp.sectionKey,
+                        title = req.entityTitle?.takeIf(String::isNotBlank) ?: fp.title ?: fp.ratingKey,
+                        year = req.entityYear ?: fp.year,
+                        thumbPath = fp.thumbPath ?: req.entityThumbPath,
+                        requestedAtMs = req.requestedAtMs,
+                        availableAtMs = ctx.effectiveAvailableAtMs,
+                    )
+            }
+        }
+
+        deltasSec.sort()
+        waitingCandidates.sortWith(
+            compareBy<PersonalWaitingRequestRecord> { it.availableAtMs }
+                .thenBy { it.requestedAtMs }
+                .thenBy { it.requestId },
+        )
+
+        return PersonalRequestFunnelReportRecord(
+            hasAnyRequests = true,
+            requestedCount = requestedCount,
+            availableCount = availableCandidates.size,
+            watchedByYouCount = watchedByYouCount,
+            completedByYouCount = completedByYouCount,
+            unwatchedAvailableCount = availableCandidates.size - watchedByYouCount,
+            medianTimeToFirstPlaySec = computeMedian(deltasSec),
+            waitingCandidates = waitingCandidates,
+        )
+    }
+
     private fun JdbcTransaction.loadGroupedPlayOutcomeStats(
         allQueryEntityIds: List<Long>,
         childToRoot: Map<Long, Long>,
         minFloorByRoot: Map<Long, Long>,
         normalizedServerId: String?,
         isPostgres: Boolean,
+        restrictedUserIds: Set<String>? = null,
     ): Map<Long, Map<String, UserPlayOutcomeBucket>> {
+        if (restrictedUserIds != null && restrictedUserIds.isEmpty()) return emptyMap()
         val trueLiteral = if (isPostgres) "TRUE" else "1"
+        val userChunks: List<List<String>?> =
+            restrictedUserIds?.toList()?.chunked(SEERR_QUERY_CHUNK_SIZE) ?: listOf(null)
         val result = HashMap<Long, MutableMap<String, UserPlayOutcomeBucket>>()
         for (chunk in allQueryEntityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
             val chunkMinFloor =
@@ -358,55 +641,64 @@ internal class ExposedRequestFunnelQueries(
                     minFloorByRoot[rootId] ?: 0L
                 } ?: 0L
             val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 2)
-            chunk.forEach { args += LongColumnType() to it }
-            args += LongColumnType() to chunkMinFloor
-            val serverClause =
-                normalizedServerId?.let {
-                    args += TextColumnType() to it
-                    "AND ph.server_id = ?"
-                }.orEmpty()
-            val sql =
-                """
-                SELECT
-                    hmd.media_entity_id,
-                    ph.user_id,
-                    MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
-                    MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
-                    MIN(ph.started_at_ms) AS min_started_at_ms,
-                    MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
-                FROM history_media_dim hmd
-                JOIN playback_history ph ON ph.media_dim_id = hmd.id
-                WHERE hmd.media_entity_id IN ($placeholders)
-                  AND ph.stopped_at_ms >= ?
-                  $serverClause
-                GROUP BY hmd.media_entity_id, ph.user_id
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    val rawEntityId = rs.getLong("media_entity_id")
-                    val rootId = childToRoot[rawEntityId] ?: rawEntityId
-                    val userId = rs.getString("user_id")
-                    val incoming =
-                        UserPlayOutcomeBucket(
-                            minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
-                            maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
-                            minStartedAtMs = rs.getLong("min_started_at_ms"),
-                            anyCompleted = rs.getInt("any_completed") > 0,
-                        )
-                    val userMap = result.getOrPut(rootId) { HashMap() }
-                    val existing = userMap[userId]
-                    userMap[userId] =
-                        if (existing == null) {
-                            incoming
-                        } else {
+            for (userChunk in userChunks) {
+                val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + (userChunk?.size ?: 0) + 2)
+                chunk.forEach { args += LongColumnType() to it }
+                args += LongColumnType() to chunkMinFloor
+                val userClause =
+                    userChunk?.let { users ->
+                        val userPlaceholders = users.joinToString(",") { "?" }
+                        users.forEach { args += TextColumnType() to it }
+                        "AND ph.user_id IN ($userPlaceholders)"
+                    }.orEmpty()
+                val serverClause =
+                    normalizedServerId?.let {
+                        args += TextColumnType() to it
+                        "AND ph.server_id = ?"
+                    }.orEmpty()
+                val sql =
+                    """
+                    SELECT
+                        hmd.media_entity_id,
+                        ph.user_id,
+                        MIN(ph.stopped_at_ms) AS min_stopped_at_ms,
+                        MAX(ph.stopped_at_ms) AS max_stopped_at_ms,
+                        MIN(ph.started_at_ms) AS min_started_at_ms,
+                        MAX(CASE WHEN ph.is_watched = $trueLiteral THEN 1 ELSE 0 END) AS any_completed
+                    FROM history_media_dim hmd
+                    JOIN playback_history ph ON ph.media_dim_id = hmd.id
+                    WHERE hmd.media_entity_id IN ($placeholders)
+                      AND ph.stopped_at_ms >= ?
+                      $userClause
+                      $serverClause
+                    GROUP BY hmd.media_entity_id, ph.user_id
+                    """.trimIndent()
+                exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
+                    while (rs.next()) {
+                        val rawEntityId = rs.getLong("media_entity_id")
+                        val rootId = childToRoot[rawEntityId] ?: rawEntityId
+                        val userId = rs.getString("user_id")
+                        val incoming =
                             UserPlayOutcomeBucket(
-                                minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
-                                maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
-                                minStartedAtMs = minOf(existing.minStartedAtMs, incoming.minStartedAtMs),
-                                anyCompleted = existing.anyCompleted || incoming.anyCompleted,
+                                minStoppedAtMs = rs.getLong("min_stopped_at_ms"),
+                                maxStoppedAtMs = rs.getLong("max_stopped_at_ms"),
+                                minStartedAtMs = rs.getLong("min_started_at_ms"),
+                                anyCompleted = rs.getInt("any_completed") > 0,
                             )
-                        }
+                        val userMap = result.getOrPut(rootId) { HashMap() }
+                        val existing = userMap[userId]
+                        userMap[userId] =
+                            if (existing == null) {
+                                incoming
+                            } else {
+                                UserPlayOutcomeBucket(
+                                    minStoppedAtMs = minOf(existing.minStoppedAtMs, incoming.minStoppedAtMs),
+                                    maxStoppedAtMs = maxOf(existing.maxStoppedAtMs, incoming.maxStoppedAtMs),
+                                    minStartedAtMs = minOf(existing.minStartedAtMs, incoming.minStartedAtMs),
+                                    anyCompleted = existing.anyCompleted || incoming.anyCompleted,
+                                )
+                            }
+                    }
                 }
             }
         }
@@ -685,5 +977,35 @@ internal class ExposedRequestFunnelQueries(
         val startedByRequester: Boolean,
         val completedByRequester: Boolean,
         val timeToFirstPlayRequesterMs: Long?,
+    )
+
+    private data class PersonalFunnelRequestRow(
+        val requestId: Long,
+        val mediaStatus: ExternalMediaAvailabilityStatus,
+        override val mediaType: ExternalMediaType,
+        override val is4k: Boolean,
+        override val ratingKey: String?,
+        override val ratingKey4k: String?,
+        override val jellyfinMediaId: String?,
+        override val jellyfinMediaId4k: String?,
+        val mediaEntityId: Long?,
+        val requestedAtMs: Long,
+        val availableAtMs: Long?,
+        override val entityLiveServerId: String?,
+        val entityTitle: String?,
+        val entityYear: Int?,
+        val entityThumbPath: String?,
+    ) : SeerrMediaRequestDescriptor
+
+    private data class PersonalAvailableRequestContext(
+        val request: PersonalFunnelRequestRow,
+        val footprint: SeerrLiveMediaFootprint?,
+        val effectiveAvailableAtMs: Long,
+        val playWindowFloorMs: Long,
+    )
+
+    private data class PersonalPlayOutcome(
+        val firstPlayStartMs: Long,
+        val completed: Boolean,
     )
 }

@@ -412,12 +412,14 @@ internal fun createServerRuntime(
             adapterResolverProvider = { adapterResolverRef.get() },
         )
     val mediaServerHttpEngine = SharedMediaServerHttpEngine()
+    val sectionAccessCheckerRef = AtomicReference<MediaSectionAccessChecker?>(null)
     val integrationRuntime =
         createIntegrationRuntime(
             appConfig = appConfig,
             persistenceRuntime = persistenceRuntime,
             mediaServerHttpEngine = mediaServerHttpEngine,
             statsCache = statsCache,
+            sectionAccessCheckerProvider = { sectionAccessCheckerRef.get() },
             onCacheInvalidated = { statsCache.invalidateAll() },
         )
     val coreRuntime =
@@ -433,6 +435,7 @@ internal fun createServerRuntime(
             mediaSeerrContextResolver = integrationRuntime.mediaSeerrContextResolver,
         )
     adapterResolverRef.set(coreRuntime.mediaServerRegistry)
+    sectionAccessCheckerRef.set(coreRuntime.sectionAccessChecker)
     val authRuntime = baseAuthRuntime.withOidc(webhookEmitter = coreRuntime.webhookBundle.rail)
     authRuntime.attachProfileAutoImporter(
         artworkProxyService = coreRuntime.artworkProxyService,

@@ -120,6 +120,9 @@ export const queryKeys = {
 		sort: RequestFunnelRequesterSort
 	) => `stats:request-funnel-requesters:${range}:${serverId ?? 'all'}:${mediaType ?? 'all'}:${sort}`,
 
+	personalRequestFunnel: (scopeKey: string, range: RequestFunnelRange) =>
+		`stats:request-funnel-me:${scopeKey}:${range}`,
+
 	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null, bundled = true) =>
 		`libraries:storage-roi:${range}:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,
 

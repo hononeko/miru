@@ -1943,6 +1943,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/stats/request-funnel/me": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
+         * @description Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you, completed by you, median time from availability to first play) and up to 5 oldest available unwatched requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+         */
+        get: operations["getPersonalRequestFunnel"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/storage-roi": {
         parameters: {
             query?: never;
@@ -5604,6 +5624,52 @@ export interface components {
             /** Format: int32 */
             totalRequesters: number;
             requesters: components["schemas"]["RequestFunnelRequesterDto"][];
+        };
+        PersonalWaitingRequestDto: {
+            /** Format: int64 */
+            requestId: number;
+            /** @enum {string} */
+            mediaType: "movie" | "tv";
+            title: string;
+            /** Format: int32 */
+            year?: number | null;
+            is4k: boolean;
+            serverId: string;
+            ratingKey: string;
+            thumbUrl?: string | null;
+            /** Format: int64 */
+            requestedAtMs: number;
+            /** Format: int64 */
+            availableAtMs: number;
+        };
+        PersonalRequestFunnelResponse: {
+            seerrConfigured: boolean;
+            seerrEnabled: boolean;
+            hasAnyRequests: boolean;
+            range: components["schemas"]["RequestFunnelRange"];
+            /** Format: int32 */
+            requestedCount: number;
+            /** Format: int32 */
+            availableCount: number;
+            /** Format: int32 */
+            pendingCount: number;
+            /** Format: int32 */
+            watchedByYouCount: number;
+            /** Format: int32 */
+            completedByYouCount: number;
+            /** Format: int32 */
+            unwatchedAvailableCount: number;
+            /** Format: double */
+            availableRatePercent?: number | null;
+            /** Format: double */
+            watchedByYouRatePercent?: number | null;
+            /** Format: double */
+            completedByYouRatePercent?: number | null;
+            /** Format: int64 */
+            medianTimeToFirstPlaySec?: number | null;
+            /** Format: int32 */
+            waitingToWatchTotalCount: number;
+            waitingToWatch: components["schemas"]["PersonalWaitingRequestDto"][];
         };
     };
     responses: {
@@ -12762,6 +12828,56 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getPersonalRequestFunnel: {
+        parameters: {
+            query?: {
+                /** @description Optional request date range window (defaults to `all`) */
+                range?: components["schemas"]["RequestFunnelRange"];
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Strictly personal Seerr request follow-through summary */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalRequestFunnelResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -6767,6 +6767,54 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/stats/request-funnel/me:
+    get:
+      tags: [Stats]
+      operationId: getPersonalRequestFunnel
+      summary: Summarize the authenticated viewer's personal Seerr request follow-through and waiting-to-watch list
+      description: >-
+        Returns strictly personal Seerr request follow-through metrics (requested, available, watched by you,
+        completed by you, median time from availability to first play) and up to 5 oldest available unwatched
+        requests belonging solely to the authenticated viewer's linked account/media profiles. Fails closed for
+        unlinked accounts and omits library sections the caller cannot access. Requires `ENABLE_SEERR_INTEGRATION=true`
+        (`409 Conflict` when disabled).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          description: Optional request date range window (defaults to `all`)
+          schema:
+            $ref: '#/components/schemas/RequestFunnelRange'
+      responses:
+        '200':
+          description: Strictly personal Seerr request follow-through summary
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PersonalRequestFunnelResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/libraries/storage-roi:
     get:
       tags: [Libraries]
@@ -15779,3 +15827,109 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/RequestFunnelRequesterDto'
+
+    PersonalWaitingRequestDto:
+      type: object
+      required:
+        - requestId
+        - mediaType
+        - title
+        - is4k
+        - serverId
+        - ratingKey
+        - requestedAtMs
+        - availableAtMs
+      properties:
+        requestId:
+          type: integer
+          format: int64
+        mediaType:
+          type: string
+          enum: [movie, tv]
+        title:
+          type: string
+        year:
+          type: integer
+          format: int32
+          nullable: true
+        is4k:
+          type: boolean
+        serverId:
+          type: string
+        ratingKey:
+          type: string
+        thumbUrl:
+          type: string
+          nullable: true
+        requestedAtMs:
+          type: integer
+          format: int64
+        availableAtMs:
+          type: integer
+          format: int64
+
+    PersonalRequestFunnelResponse:
+      type: object
+      required:
+        - seerrConfigured
+        - seerrEnabled
+        - hasAnyRequests
+        - range
+        - requestedCount
+        - availableCount
+        - pendingCount
+        - watchedByYouCount
+        - completedByYouCount
+        - unwatchedAvailableCount
+        - waitingToWatchTotalCount
+        - waitingToWatch
+      properties:
+        seerrConfigured:
+          type: boolean
+        seerrEnabled:
+          type: boolean
+        hasAnyRequests:
+          type: boolean
+        range:
+          $ref: '#/components/schemas/RequestFunnelRange'
+        requestedCount:
+          type: integer
+          format: int32
+        availableCount:
+          type: integer
+          format: int32
+        pendingCount:
+          type: integer
+          format: int32
+        watchedByYouCount:
+          type: integer
+          format: int32
+        completedByYouCount:
+          type: integer
+          format: int32
+        unwatchedAvailableCount:
+          type: integer
+          format: int32
+        availableRatePercent:
+          type: number
+          format: double
+          nullable: true
+        watchedByYouRatePercent:
+          type: number
+          format: double
+          nullable: true
+        completedByYouRatePercent:
+          type: number
+          format: double
+          nullable: true
+        medianTimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        waitingToWatchTotalCount:
+          type: integer
+          format: int32
+        waitingToWatch:
+          type: array
+          items:
+            $ref: '#/components/schemas/PersonalWaitingRequestDto'

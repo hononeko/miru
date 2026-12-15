@@ -16,6 +16,7 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.MediaSeerrContextResolver
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.SeerrRequestSyncService
@@ -55,6 +56,7 @@ internal fun createIntegrationRuntime(
     persistenceRuntime: PersistenceRuntime,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     statsCache: StatsResultCache? = null,
+    sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime =
     createIntegrationRuntime(
@@ -68,6 +70,7 @@ internal fun createIntegrationRuntime(
         transactionRunner = persistenceRuntime.transactionRunner,
         mediaServerHttpEngine = mediaServerHttpEngine,
         statsCache = statsCache,
+        sectionAccessCheckerProvider = sectionAccessCheckerProvider,
         onCacheInvalidated = onCacheInvalidated,
     )
 
@@ -83,6 +86,7 @@ internal fun createIntegrationRuntime(
     authAccountRepository: AuthAccountRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
     statsCache: StatsResultCache? = null,
+    sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime {
     val enabledFeatures = appConfig.enabledFeatures()
@@ -149,6 +153,7 @@ internal fun createIntegrationRuntime(
                 userRepository = userRepository,
                 authAccountRepository = authAccountRepository,
                 statsCache = statsCache,
+                sectionAccessCheckerProvider = sectionAccessCheckerProvider,
             )
         } else {
             null
@@ -188,6 +193,7 @@ private fun createRequestFunnelServiceOrNull(
     userRepository: UserRepository?,
     authAccountRepository: AuthAccountRepository?,
     statsCache: StatsResultCache?,
+    sectionAccessCheckerProvider: () -> MediaSectionAccessChecker?,
 ): RequestFunnelService? =
     if (mediaServerRepository != null && userRepository != null && authAccountRepository != null) {
         RequestFunnelService(
@@ -197,6 +203,7 @@ private fun createRequestFunnelServiceOrNull(
             userRepository = userRepository,
             authAccountRepository = authAccountRepository,
             statsCache = statsCache,
+            sectionAccessCheckerProvider = sectionAccessCheckerProvider,
         )
     } else {
         null

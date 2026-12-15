@@ -7,11 +7,14 @@ import app.hononeko.miru.analytics.cache.StatsCacheKey
 import app.hononeko.miru.analytics.cache.StatsHttpResponse
 import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.auth.MiruPrincipal
+import app.hononeko.miru.domain.buildThumbUrl
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.domain.normalizedDisplayName
 import app.hononeko.miru.integration.ExternalMediaType
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
+import app.hononeko.miru.persistence.model.PersonalRequestFunnelFilter
+import app.hononeko.miru.persistence.model.PersonalWaitingRequestRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelRange
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
@@ -23,6 +26,7 @@ import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
+import app.hononeko.miru.service.MediaSectionAccessChecker
 import app.hononeko.miru.service.ResolvedMediaUserIdentity
 import app.hononeko.miru.service.ViewerIdentityResolver
 import app.hononeko.miru.service.resolveOptionalServerId
@@ -120,9 +124,71 @@ data class RequestFunnelRequestersResult(
     val requesters: List<RequestFunnelRequesterItem>,
 )
 
+@Serializable
+data class PersonalWaitingRequestItem(
+    val requestId: Long,
+    val mediaType: String,
+    val title: String,
+    val year: Int? = null,
+    val is4k: Boolean,
+    val serverId: String,
+    val ratingKey: String,
+    val thumbUrl: String? = null,
+    val requestedAtMs: Long,
+    val availableAtMs: Long,
+)
+
+@Serializable
+data class PersonalRequestFunnelResult(
+    val seerrConfigured: Boolean,
+    val seerrEnabled: Boolean,
+    val hasAnyRequests: Boolean,
+    val range: String,
+    val requestedCount: Int,
+    val availableCount: Int,
+    val pendingCount: Int,
+    val watchedByYouCount: Int,
+    val completedByYouCount: Int,
+    val unwatchedAvailableCount: Int,
+    val availableRatePercent: Double? = null,
+    val watchedByYouRatePercent: Double? = null,
+    val completedByYouRatePercent: Double? = null,
+    val medianTimeToFirstPlaySec: Long? = null,
+    val waitingToWatchTotalCount: Int,
+    val waitingToWatch: List<PersonalWaitingRequestItem> = emptyList(),
+) {
+    companion object {
+        fun empty(
+            range: RequestFunnelRange = RequestFunnelRange.ALL,
+            seerrConfigured: Boolean = false,
+            seerrEnabled: Boolean = false,
+            hasAnyRequests: Boolean = false,
+        ): PersonalRequestFunnelResult =
+            PersonalRequestFunnelResult(
+                seerrConfigured = seerrConfigured,
+                seerrEnabled = seerrEnabled,
+                hasAnyRequests = hasAnyRequests,
+                range = range.wireValue,
+                requestedCount = 0,
+                availableCount = 0,
+                pendingCount = 0,
+                watchedByYouCount = 0,
+                completedByYouCount = 0,
+                unwatchedAvailableCount = 0,
+                availableRatePercent = null,
+                watchedByYouRatePercent = null,
+                completedByYouRatePercent = null,
+                medianTimeToFirstPlaySec = null,
+                waitingToWatchTotalCount = 0,
+                waitingToWatch = emptyList(),
+            )
+    }
+}
+
 /**
- * Admin-only service computing Seerr Request-to-Play funnel stages, time-to-first-play distributions,
- * and per-requester watch/completion leaderboards backed by [StatsResultCache] (MRU-167).
+ * Service computing Seerr Request-to-Play funnel stages, time-to-first-play distributions,
+ * admin requester leaderboards (MRU-167), and strictly personal viewer follow-through reports
+ * (MRU-266) backed by [StatsResultCache].
  */
 @Suppress("LongParameterList", "TooManyFunctions")
 class RequestFunnelService(
@@ -134,6 +200,7 @@ class RequestFunnelService(
     private val statsCache: StatsResultCache? = null,
     private val readBulkhead: AnalyticsReadBulkhead? = statsCache?.readBulkhead,
     private val analyticsTelemetry: AnalyticsQueryTelemetry? = statsCache?.analyticsTelemetry,
+    private val sectionAccessCheckerProvider: () -> MediaSectionAccessChecker? = { null },
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
     suspend fun getRequestFunnel(
@@ -239,6 +306,144 @@ class RequestFunnelService(
                 }
             }.bind()
         }
+
+    suspend fun getPersonalRequestFunnel(
+        principal: MiruPrincipal,
+        rangeRaw: String? = null,
+    ): Either<MiruError, PersonalRequestFunnelResult> =
+        either {
+            val range = validatePersonalRange(rangeRaw).bind()
+            if (principal.linkedMediaUserIds.isEmpty()) {
+                return@either PersonalRequestFunnelResult.empty(range = range)
+            }
+            val nowMs = clock()
+            val cache = statsCache?.takeIf { it.enabled }
+            val generation = cache?.currentGeneration()
+            measureFunnel("personal_request_funnel", range.wireValue) {
+                if (cache == null || generation == null) {
+                    runGuarded("personal_request_funnel") { computePersonalFunnel(principal, range, nowMs) }
+                } else {
+                    val key = personalFunnelCacheKey(generation, principal, range, nowMs)
+                    cache.getOrCompute(key, nowMs = nowMs) { computePersonalFunnel(principal, range, nowMs) }
+                }
+            }.bind()
+        }
+
+    suspend fun getPersonalRequestFunnelEncoded(
+        principal: MiruPrincipal,
+        rangeRaw: String? = null,
+    ): Either<MiruError, StatsHttpResponse<PersonalRequestFunnelResult>> =
+        either {
+            val range = validatePersonalRange(rangeRaw).bind()
+            if (principal.linkedMediaUserIds.isEmpty()) {
+                return@either StatsHttpResponse.Direct(PersonalRequestFunnelResult.empty(range = range))
+            }
+            val nowMs = clock()
+            val cache = statsCache?.takeIf { it.enabled }
+            val generation = cache?.currentGeneration()
+            measureFunnel("personal_request_funnel", range.wireValue) {
+                if (cache == null || generation == null) {
+                    runGuarded("personal_request_funnel") { computePersonalFunnel(principal, range, nowMs) }
+                        .map { StatsHttpResponse.Direct(it) }
+                } else {
+                    val key = personalFunnelCacheKey(generation, principal, range, nowMs)
+                    cache.getOrComputeEncoded(key, nowMs = nowMs) { computePersonalFunnel(principal, range, nowMs) }
+                }
+            }.bind()
+        }
+
+    private suspend fun computePersonalFunnel(
+        principal: MiruPrincipal,
+        range: RequestFunnelRange,
+        nowMs: Long,
+    ): Either<MiruError, PersonalRequestFunnelResult> =
+        either {
+            val integration = externalIntegrationRepository.findByType(IntegrationType.SEERR).bind()
+                ?: return@either PersonalRequestFunnelResult.empty(
+                    range = range,
+                    seerrConfigured = false,
+                    seerrEnabled = false,
+                    hasAnyRequests = false,
+                )
+
+            val fromMs = range.days?.let { days -> nowMs - days.toLong() * MILLIS_PER_DAY }
+            val report =
+                seerrRequestRepository
+                    .analyzePersonalRequestFunnel(
+                        PersonalRequestFunnelFilter(
+                            accountId = principal.accountId,
+                            linkedMediaUserIds = principal.linkedMediaUserIds.toSet(),
+                            fromMs = fromMs,
+                        ),
+                    ).bind()
+
+            if (!report.hasAnyRequests || report.requestedCount == 0) {
+                return@either PersonalRequestFunnelResult.empty(
+                    range = range,
+                    seerrConfigured = true,
+                    seerrEnabled = integration.enabled,
+                    hasAnyRequests = report.hasAnyRequests,
+                )
+            }
+
+            val accessibleWaiting = filterAccessibleWaitingCandidates(principal, report.waitingCandidates)
+            val previewItems =
+                accessibleWaiting
+                    .take(DEFAULT_PERSONAL_WAITING_LIMIT)
+                    .map { candidate ->
+                        PersonalWaitingRequestItem(
+                            requestId = candidate.requestId,
+                            mediaType = candidate.mediaType.wireValue,
+                            title = candidate.title,
+                            year = candidate.year,
+                            is4k = candidate.is4k,
+                            serverId = candidate.serverId,
+                            ratingKey = candidate.ratingKey,
+                            thumbUrl = candidate.thumbPath?.let { path -> buildThumbUrl(candidate.ratingKey, path, candidate.serverId) },
+                            requestedAtMs = candidate.requestedAtMs,
+                            availableAtMs = candidate.availableAtMs,
+                        )
+                    }
+
+            PersonalRequestFunnelResult(
+                seerrConfigured = true,
+                seerrEnabled = integration.enabled,
+                hasAnyRequests = true,
+                range = range.wireValue,
+                requestedCount = report.requestedCount,
+                availableCount = report.availableCount,
+                pendingCount = (report.requestedCount - report.availableCount).coerceAtLeast(0),
+                watchedByYouCount = report.watchedByYouCount,
+                completedByYouCount = report.completedByYouCount,
+                unwatchedAvailableCount = report.unwatchedAvailableCount,
+                availableRatePercent = ratePercent(report.availableCount, report.requestedCount),
+                watchedByYouRatePercent = ratePercent(report.watchedByYouCount, report.availableCount),
+                completedByYouRatePercent = ratePercent(report.completedByYouCount, report.availableCount),
+                medianTimeToFirstPlaySec = report.medianTimeToFirstPlaySec,
+                waitingToWatchTotalCount = accessibleWaiting.size,
+                waitingToWatch = previewItems,
+            )
+        }
+
+    private suspend fun filterAccessibleWaitingCandidates(
+        principal: MiruPrincipal,
+        candidates: List<PersonalWaitingRequestRecord>,
+    ): List<PersonalWaitingRequestRecord> {
+        if (candidates.isEmpty() || principal.isAdmin()) return candidates
+        val checker = sectionAccessCheckerProvider() ?: return emptyList()
+        val allowedBySection = HashMap<Pair<String, String?>, Boolean>()
+        return candidates.filter { candidate ->
+            val key = candidate.serverId to candidate.sectionKey
+            allowedBySection.getOrPut(key) {
+                checker
+                    .canAccessKnownSection(
+                        principal = principal,
+                        serverId = candidate.serverId,
+                        sectionKey = candidate.sectionKey,
+                    ).fold(ifLeft = { false }, ifRight = { it })
+            }
+        }
+    }
 
     private suspend fun computeFunnel(
         params: ValidatedFunnelParams,
@@ -479,6 +684,21 @@ class RequestFunnelService(
             ?: UNKNOWN_REQUESTER_LABEL
     }
 
+    private fun validatePersonalRange(rangeRaw: String?): Either<MiruError.ValidationError, RequestFunnelRange> =
+        either {
+            if (rangeRaw.isNullOrBlank()) {
+                DEFAULT_PERSONAL_RANGE
+            } else {
+                RequestFunnelRange.parse(rangeRaw)
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Invalid range parameter",
+                            fieldErrors = mapOf("range" to "must be one of 30d, 90d, 365d, all"),
+                        ),
+                    )
+            }
+        }
+
     private fun validateFunnelParams(
         rangeRaw: String?,
         mediaTypeRaw: String?,
@@ -556,6 +776,24 @@ class RequestFunnelService(
                 offset = offset,
             )
         }
+
+    private fun personalFunnelCacheKey(
+        generation: Long,
+        principal: MiruPrincipal,
+        range: RequestFunnelRange,
+        nowMs: Long,
+    ): StatsCacheKey<PersonalRequestFunnelResult> =
+        StatsCacheKey(
+            generation = generation,
+            endpoint = StatsCacheEndpoint.PersonalRequestFunnel,
+            serverId = null,
+            scopedUserIds = principal.linkedMediaUserIds.toSet(),
+            viewerId = principal.accountId,
+            period = range.wireValue,
+            metric = AnalyticsMetric.PLAYS,
+            utcDay = if (range == RequestFunnelRange.ALL) null else nowMs / MILLIS_PER_DAY,
+            variant = if (principal.isAdmin()) "admin" else "user",
+        )
 
     private fun funnelCacheKey(
         generation: Long,
@@ -641,6 +879,8 @@ class RequestFunnelService(
 
     companion object {
         val DEFAULT_RANGE: RequestFunnelRange = RequestFunnelRange.DAYS_90
+        val DEFAULT_PERSONAL_RANGE: RequestFunnelRange = RequestFunnelRange.ALL
+        const val DEFAULT_PERSONAL_WAITING_LIMIT = 5
         const val DEFAULT_LIMIT = 50
         const val MAX_LIMIT = 500
         private const val MILLIS_PER_DAY = 86_400_000L

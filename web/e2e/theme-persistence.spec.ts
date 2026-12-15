@@ -1,4 +1,4 @@
-import { expect, test } from '@playwright/test';
+import { expect, test, type Page } from '@playwright/test';
 import { startMockPlexServer, type MockPlexServer } from './helpers/mock-plex';
 import {
 	E2E_ADMIN_PASSWORD,
@@ -45,13 +45,14 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
 			await expect(page.locator('html')).not.toHaveClass(/\bdark\b/);
 
-			// Open Quick Preferences modal -> Light is selected, and link leads to /profile
-			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			const prefsDialog = page.getByRole('dialog');
-			await expect(prefsDialog.getByRole('heading', { name: 'Quick Preferences' })).toBeVisible();
-			await expect(prefsDialog.getByRole('radio', { name: 'Light' })).toBeChecked();
-			await prefsDialog.getByRole('button', { name: 'Cancel' }).click();
-			await expect(prefsDialog).toBeHidden();
+			// Navigate to /settings via sidebar Settings link -> Light is selected under Color Theme
+			await page.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(page).toHaveURL(/\/settings(?:$|\?|#)/);
+			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
+			const colorThemeGroup = page.getByRole('radiogroup', { name: 'Color theme' });
+			await expect(colorThemeGroup.getByRole('radio', { name: 'Light' })).toBeChecked();
+			await page.getByRole('link', { name: 'Profile' }).first().click();
+			await expect(page).toHaveURL(/\/profile(?:$|\?|#)/);
 		} finally {
 			await context.close();
 		}
@@ -64,16 +65,19 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 			await loginViaUi(freshPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
 			await expect(freshPage.locator('html')).not.toHaveClass(/\bdark\b/);
 
-			// Change to Dark via Quick Preferences modal and verify reload keeps dark
-			await freshPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			const prefsDialog = freshPage.getByRole('dialog');
-			await prefsDialog.getByRole('radio', { name: 'Dark' }).click();
-			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
-			await expect(prefsDialog).toBeHidden();
+			// Change to Dark via /settings (instant-save Appearance & Motion) and verify reload keeps dark
+			await freshPage.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(freshPage.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
+			const saveDark = freshPage.waitForResponse(
+				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
+			);
+			await freshPage.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Dark' }).click();
+			await saveDark;
 			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
 
 			await freshPage.reload();
-			await expect(freshPage.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
+			await expect(freshPage.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
+			await expect(freshPage.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Dark' })).toBeChecked();
 			await expect(freshPage.locator('html')).toHaveClass(/\bdark\b/);
 		} finally {
 			await freshContext.close();
@@ -83,68 +87,67 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 	test('honors in-app Reduced and Full motion preferences for Tailwind motion-reduce utilities and modals', async ({
 		browser
 	}) => {
+		async function readSettingsTransitions(targetPage: Page) {
+			return targetPage.evaluate(() => ({
+				indicatorTransition: getComputedStyle(
+					document.querySelector('[aria-label="Animations"] [data-testid="segmented-indicator"]') as HTMLElement
+				).transitionProperty,
+				saveBtnTransition: getComputedStyle(
+					document.querySelector('button[type="submit"]') as HTMLElement
+				).transitionProperty
+			}));
+		}
+
+		async function readAdminModalAnimation(targetPage: Page) {
+			await targetPage.goto(`${miru.baseUrl}/admin`);
+			await targetPage.getByRole('button', { name: 'Add Server' }).click();
+			const dialog = targetPage.getByRole('dialog', { name: 'Add Media Server' });
+			await expect(dialog).toBeVisible();
+			const dialogAnimation = await dialog.evaluate((el) => getComputedStyle(el).animationName);
+			await dialog.getByRole('button', { name: 'Cancel' }).click();
+			await expect(dialog).toBeHidden();
+			return dialogAnimation;
+		}
+
 		const normalContext = await browser.newContext({ colorScheme: 'dark', reducedMotion: 'no-preference' });
 		const page = await normalContext.newPage();
 
 		try {
 			await loginViaUi(page, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			const prefsDialog = page.getByRole('dialog');
-			await expect(prefsDialog).toBeVisible();
+			await page.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
 
-			// Under normal motion, dialog and controls animate
+			// Under normal motion, controls and modals animate
 			await expect
-				.poll(() =>
-					prefsDialog.evaluate((el) => ({
-						dialogAnimation: getComputedStyle(el).animationName,
-						indicatorTransition: getComputedStyle(
-							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
-						).transitionProperty,
-						saveBtnTransition: getComputedStyle(
-							el.querySelector('button[type="submit"]') as HTMLElement
-						).transitionProperty
-					}))
-				)
+				.poll(() => readSettingsTransitions(page))
 				.toMatchObject({
-					dialogAnimation: expect.not.stringMatching(/^none$/),
 					indicatorTransition: 'transform, width, height',
 					saveBtnTransition: expect.not.stringMatching(/^none$/)
 				});
+			expect(await readAdminModalAnimation(page)).not.toMatch(/^none$/);
 
-			// Switch to Reduced -> data-motion="reduced" immediately disables Tailwind motion-reduce transitions and modal animation
+			// Switch to Reduced on /settings -> instant-saves and disables Tailwind motion-reduce transitions and modal animation
+			await page.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
 			const saveReduced = page.waitForResponse(
 				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
 			);
-			await prefsDialog.getByRole('radio', { name: 'Reduced' }).click();
+			await page.getByRole('radiogroup', { name: 'Animations' }).getByRole('radio', { name: 'Reduced' }).click();
 			await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
-			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
 			await saveReduced;
-			await expect(prefsDialog).toBeHidden();
 
 			// Reload and verify data-motion="reduced" persists and suppresses both modal and motion-reduce:* CSS
 			await page.reload();
-			await expect(page.getByRole('heading', { name: 'Live Activity' })).toBeVisible();
+			await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
 			await expect(page.locator('html')).toHaveAttribute('data-motion', 'reduced');
 
-			await page.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			await expect(prefsDialog).toBeVisible();
 			await expect
-				.poll(() =>
-					prefsDialog.evaluate((el) => ({
-						dialogAnimation: getComputedStyle(el).animationName,
-						indicatorTransition: getComputedStyle(
-							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
-						).transitionProperty,
-						saveBtnTransition: getComputedStyle(
-							el.querySelector('button[type="submit"]') as HTMLElement
-						).transitionProperty
-					}))
-				)
+				.poll(() => readSettingsTransitions(page))
 				.toEqual({
-					dialogAnimation: 'none',
 					indicatorTransition: 'none',
 					saveBtnTransition: 'none'
 				});
+			expect(await readAdminModalAnimation(page)).toBe('none');
 		} finally {
 			await normalContext.close();
 		}
@@ -155,45 +158,34 @@ test.describe('Theme toggle persistence across reload and fresh sign-in', () => 
 
 		try {
 			await loginViaUi(reducedOsPage, miru.baseUrl, E2E_ADMIN_USERNAME, E2E_ADMIN_PASSWORD);
-			await reducedOsPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			const prefsDialog = reducedOsPage.getByRole('dialog');
-			await expect(prefsDialog).toBeVisible();
+			await reducedOsPage.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(reducedOsPage.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
 
 			const saveFull = reducedOsPage.waitForResponse(
 				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
 			);
-			await prefsDialog.getByRole('radio', { name: 'Full' }).click();
+			await reducedOsPage.getByRole('radiogroup', { name: 'Animations' }).getByRole('radio', { name: 'Full' }).click();
 			await expect(reducedOsPage.locator('html')).toHaveAttribute('data-motion', 'full');
-			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
 			await saveFull;
-			await expect(prefsDialog).toBeHidden();
 
-			await reducedOsPage.locator('aside').first().getByRole('button', { name: 'Quick preferences' }).click();
-			await expect(prefsDialog).toBeVisible();
 			await expect
-				.poll(() =>
-					prefsDialog.evaluate((el) => ({
-						dialogAnimation: getComputedStyle(el).animationName,
-						indicatorTransition: getComputedStyle(
-							el.querySelector('[data-testid="segmented-indicator"]') as HTMLElement
-						).transitionProperty,
-						saveBtnTransition: getComputedStyle(
-							el.querySelector('button[type="submit"]') as HTMLElement
-						).transitionProperty
-					}))
-				)
+				.poll(() => readSettingsTransitions(reducedOsPage))
 				.toMatchObject({
-					dialogAnimation: expect.not.stringMatching(/^none$/),
 					indicatorTransition: 'transform, width, height',
 					saveBtnTransition: expect.not.stringMatching(/^none$/)
 				});
+			expect(await readAdminModalAnimation(reducedOsPage)).not.toMatch(/^none$/);
 
 			// Restore default 'system' preference
+			await reducedOsPage.locator('aside').first().getByRole('link', { name: 'Settings' }).click();
+			await expect(reducedOsPage.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
 			const saveSystem = reducedOsPage.waitForResponse(
 				(resp) => resp.url().includes('/api/v1/auth/me/preferences') && resp.request().method() === 'PUT' && resp.ok()
 			);
-			await prefsDialog.getByRole('radio', { name: 'System', exact: true }).last().click();
-			await prefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
+			await reducedOsPage
+				.getByRole('radiogroup', { name: 'Animations' })
+				.getByRole('radio', { name: 'System', exact: true })
+				.click();
 			await saveSystem;
 		} finally {
 			await reducedOsContext.close();

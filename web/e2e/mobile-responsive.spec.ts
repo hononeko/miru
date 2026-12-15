@@ -146,9 +146,10 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
 		await expect(profileLink).toHaveAttribute('aria-current', 'page');
 		await expect(profileLink).toHaveAttribute('data-active', 'true');
-		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
-		await expect(page.getByText(`@${E2E_ADMIN_USERNAME}`)).toBeVisible();
-		await expect(page.getByRole('region', { name: 'Identity & Account' })).toContainText('Admin');
+		const profileHeader = page.getByTestId('page-header');
+		await expect(profileHeader).toContainText(`@${E2E_ADMIN_USERNAME}`);
+		await expect(profileHeader).toContainText('Admin');
+		await expect(profileHeader.getByRole('link', { name: 'Settings' })).toHaveAttribute('href', '/settings');
 		const profileHasOverflow = await page.evaluate(
 			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
 		);
@@ -169,49 +170,60 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 		);
 		expect(wrappedHasOverflow).toBe(false);
 
-		// Return to Profile page to test Appearance & Motion launcher, Display & Analytics persistence, and sign-out
+		// Return to Profile page, open Settings, test instant-save Appearance & Motion, Display & Analytics persistence, and sign-out
 		await profileLink.click();
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		await page.getByTestId('page-header').getByRole('link', { name: 'Settings' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
+		await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+		await expect(profileLink).toHaveAttribute('data-active', 'true');
+		await expect(page.getByTestId('page-header').getByRole('link', { name: 'Profile' })).toHaveAttribute(
+			'href',
+			'/profile'
+		);
+		const settingsHasOverflow = await page.evaluate(
+			() => document.documentElement.scrollWidth > document.documentElement.clientWidth
+		);
+		expect(settingsHasOverflow).toBe(false);
+
+		const appearanceSection = page.getByRole('region', { name: 'Appearance & Motion' });
 		const prefsSection = page.getByRole('region', { name: 'Display & Analytics' });
 
-		// Launch Quick Preferences via the 1-tap Appearance & Motion row, change Theme to Light, and save
-		await prefsSection.getByRole('button', { name: /Appearance & Motion/ }).click();
-		const quickPrefsDialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-		await expect(quickPrefsDialog).toBeVisible();
-		await expect(quickPrefsDialog.getByRole('link', { name: /Open full Profile & account settings/ })).toHaveCount(0);
-		await quickPrefsDialog.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
-		await quickPrefsDialog.getByRole('button', { name: 'Save Preferences' }).click();
-		await expect(quickPrefsDialog).toBeHidden();
-
+		// Change Theme to Light in Appearance & Motion -> applies and saves immediately
+		await appearanceSection.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' }).click();
+		await expect(appearanceSection.getByRole('status')).toContainText('Saved');
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
-		await expect(prefsSection.getByRole('button', { name: /Appearance & Motion/ })).toContainText('Light');
 
-		// Update Time Format to 12-hour on /profile, save, and verify both preferences persist across reload without clobbering
+		// Update Time Format to 12-hour in Display & Analytics, save, and verify both preferences persist across reload without clobbering
 		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
 		await prefsSection.getByRole('button', { name: 'Save Preferences' }).click();
 		await expect(prefsSection.getByRole('status')).toContainText('Preferences saved');
 
 		await page.reload();
-		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
 		await expect
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
+		const reloadedAppearance = page.getByRole('region', { name: 'Appearance & Motion' });
+		await expect(
+			reloadedAppearance.getByRole('radiogroup', { name: 'Color theme' }).getByRole('radio', { name: 'Light' })
+		).toHaveAttribute('aria-checked', 'true');
 		const reloadedPrefs = page.getByRole('region', { name: 'Display & Analytics' });
-		await expect(reloadedPrefs.getByRole('button', { name: /Appearance & Motion/ })).toContainText('Light');
 		await expect(
 			reloadedPrefs.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' })
 		).toHaveAttribute('aria-checked', 'true');
 
-		// Sign out from Profile page Security & Session section, which asks first
+		// Switch to Security tab and sign out from Security & Session section, which asks first
+		await page.getByRole('tab', { name: 'Security' }).tap();
 		const securitySection = page.getByRole('region', { name: 'Security & Session' });
 		const signOut = securitySection.getByRole('button', { name: 'Sign Out' });
 		const confirmation = securitySection.getByRole('group', { name: 'Sign out of Miru?' });
 		await signOut.tap();
 		await confirmation.getByRole('button', { name: 'Cancel' }).tap();
 		await expect(confirmation).toBeHidden();
-		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings#security`);
 
 		await signOut.tap();
 		await confirmation.getByRole('button', { name: 'Sign Out' }).tap();

@@ -1,8 +1,5 @@
 <script lang="ts" module>
 	let cachedManageSheet: typeof import('$components/ui/Sheet.svelte').default | null = null;
-	let cachedUserPreferencesModal:
-		| typeof import('$components/miru/UserPreferencesModal.svelte').default
-		| null = null;
 	let cachedMediaDetailsModal:
 		| typeof import('$components/miru/MediaDetailsModal.svelte').default
 		| null = null;
@@ -100,7 +97,6 @@
 	let collapsedStatusOpen = $state(false);
 	let manageSheetOpen = $state(false);
 	let ManageSheetComponent = $state.raw(cachedManageSheet);
-	let UserPreferencesModalComponent = $state.raw(cachedUserPreferencesModal);
 	let MediaDetailsModalComponent = $state.raw(cachedMediaDetailsModal);
 	let MediaUnavailablePopoverComponent = $state.raw(cachedMediaUnavailablePopover);
 	let desktopCollapsed = $state(readDesktopCollapsed());
@@ -110,15 +106,6 @@
 			void import('$components/ui/Sheet.svelte').then((mod) => {
 				cachedManageSheet = mod.default;
 				ManageSheetComponent = mod.default;
-			});
-		}
-	});
-
-	$effect(() => {
-		if (preferencesStore.modalOpen && !UserPreferencesModalComponent) {
-			void import('$components/miru/UserPreferencesModal.svelte').then((mod) => {
-				cachedUserPreferencesModal = mod.default;
-				UserPreferencesModalComponent = mod.default;
 			});
 		}
 	});
@@ -202,7 +189,7 @@
 		const onKeyDown = (event: KeyboardEvent) => {
 			if (event.defaultPrevented) return;
 			if (event.key === 'Escape' && isTabletOverlay) {
-				if (signOutOpen || preferencesStore.modalOpen || hasOpenDialog()) return;
+				if (signOutOpen || hasOpenDialog()) return;
 				event.preventDefault();
 				void closeTabletDrawer({ restoreFocus: true });
 				return;
@@ -354,8 +341,9 @@
 		isActive('/users', page.url.pathname) || isActive('/admin', page.url.pathname)
 	);
 	const profileRouteActive = $derived(isActive('/profile', page.url.pathname));
+	const settingsRouteActive = $derived(isActive('/settings', page.url.pathname));
 	const wrappedRouteActive = $derived(isActive('/wrapped', page.url.pathname));
-	const mobileProfileActive = $derived(profileRouteActive);
+	const mobileProfileActive = $derived(profileRouteActive || settingsRouteActive);
 
 	let lastPathname = page.url.pathname;
 	$effect(() => {
@@ -550,13 +538,6 @@
 		if (isTabletOverlay) {
 			void closeTabletDrawer({ restoreFocus: false });
 		}
-	}
-
-	function handleQuickPreferencesClick() {
-		if (isTabletOverlay) {
-			tabletExpanded = false;
-		}
-		preferencesStore.openModal();
 	}
 </script>
 
@@ -867,15 +848,21 @@
 					</Popover.Portal>
 				</Popover.Root>
 
-				<button
-					type="button"
-					onclick={handleQuickPreferencesClick}
-					aria-label="Quick preferences"
-					title="Quick preferences"
-					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+				<a
+					href="/settings"
+					onclick={handleNavLinkClick}
+					aria-current={settingsRouteActive ? 'page' : undefined}
+					aria-label="Settings"
+					title="Settings"
+					class={cn(
+						'inline-flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+						settingsRouteActive
+							? 'bg-primary-soft text-primary-text'
+							: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+					)}
 				>
 					<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
-				</button>
+				</a>
 
 				<button
 					type="button"
@@ -886,9 +873,9 @@
 				>
 					{#key themeStore.resolved}
 						{#if themeStore.resolved === 'dark'}
-							<Sun class="animate-icon-pop h-4 w-4" />
+							<Sun aria-hidden="true" class="animate-icon-pop h-4 w-4" />
 						{:else}
-							<Moon class="animate-icon-pop h-4 w-4" />
+							<Moon aria-hidden="true" class="animate-icon-pop h-4 w-4" />
 						{/if}
 					{/key}
 				</button>
@@ -915,6 +902,36 @@
 						class="h-9 w-9 text-xs"
 					/>
 				</a>
+
+				{#if authStore.authMode !== 'none' && authStore.authenticated}
+					<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>
+						<Popover.Trigger
+							type="button"
+							aria-label="Sign out"
+							title="Sign out"
+							class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+						>
+							<LogOut aria-hidden="true" class="h-4 w-4" />
+						</Popover.Trigger>
+						<Popover.Portal>
+							<Popover.Content
+								side="right"
+								align="end"
+								sideOffset={10}
+								collisionPadding={12}
+								aria-labelledby={signOutTitleId}
+								class="miru-popover z-50 w-60 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+							>
+								<Popover.Arrow class="text-border-strong" width={10} height={5} />
+								<SignOutConfirmation
+									titleId={signOutTitleId}
+									oncancel={() => handleSignOutOpenChange(false)}
+									onsignedout={() => (signOutOpen = false)}
+								/>
+							</Popover.Content>
+						</Popover.Portal>
+					</Popover.Root>
+				{/if}
 			</div>
 		{:else}
 			<div class="animate-fade-in flex min-w-[239px] flex-col gap-2.5 px-3.5 motion-reduce:animate-none">
@@ -1016,21 +1033,27 @@
 						<span class="sr-only">Profile</span>
 					</a>
 					<div class="flex items-center gap-1 border-t border-border p-1">
-						<button
-							type="button"
-							onclick={handleQuickPreferencesClick}
-							aria-label="Quick preferences"
-							title="Quick preferences"
-							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+						<a
+							href="/settings"
+							onclick={handleNavLinkClick}
+							aria-current={settingsRouteActive ? 'page' : undefined}
+							title="Settings"
+							class={cn(
+								'inline-flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 font-heading text-xs font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								settingsRouteActive
+									? 'bg-primary-soft font-semibold text-primary-text'
+									: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
+							)}
 						>
-							<SlidersHorizontal aria-hidden="true" class="h-4 w-4" />
-						</button>
+							<SlidersHorizontal aria-hidden="true" class="h-3.5 w-3.5 shrink-0" />
+							<span class="truncate">Settings</span>
+						</a>
 						<button
 							type="button"
 							onclick={() => void preferencesStore.toggleTheme()}
 							aria-label="Toggle color theme"
 							title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-							class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							{#key themeStore.resolved}
 								{#if themeStore.resolved === 'dark'}
@@ -1046,7 +1069,7 @@
 									type="button"
 									aria-label="Sign out"
 									title="Sign out"
-									class="inline-flex h-8 flex-1 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
 									<LogOut aria-hidden="true" class="h-4 w-4" />
 								</Popover.Trigger>
@@ -1235,7 +1258,7 @@
 			{/if}
 			<a
 				href="/profile"
-				aria-current={profileRouteActive ? 'page' : undefined}
+				aria-current={profileRouteActive ? 'page' : settingsRouteActive ? 'true' : undefined}
 				title={authStore.principal ? principalLabel : 'Profile'}
 				data-testid="mobile-profile-link"
 				data-active={mobileProfileActive ? 'true' : 'false'}
@@ -1399,9 +1422,6 @@
 	</ManageSheetComponent>
 {/if}
 
-{#if UserPreferencesModalComponent}
-	<UserPreferencesModalComponent />
-{/if}
 {#if MediaDetailsModalComponent}
 	<MediaDetailsModalComponent />
 {/if}

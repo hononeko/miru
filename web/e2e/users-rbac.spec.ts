@@ -160,12 +160,15 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await expect(page.locator('table thead th', { hasText: /^User$/i })).toHaveCount(0);
 		await expect(page.getByRole('group', { name: 'Filter by media server' })).toHaveCount(0);
 		await expect(page.locator('table tbody')).not.toContainText(/\bbob\b/);
-		// Scoped USER can visit /profile and sees highlights preference (no Year in Review link on Profile)
+		// Scoped USER can visit /profile (Personal Hub with linked server chip & year-round Year in Review) and /settings
 		await page.goto(`${miru.baseUrl}/profile`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
-		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
+		await expect(page.getByTestId('page-header')).toContainText('@scoped_alice');
+		await expect(page.getByRole('list', { name: 'Linked media server profiles' })).toContainText('Alice Admin');
+		await expect(page.getByRole('region', { name: 'Explore your activity' }).getByRole('link', { name: /Year in Review/ })).toHaveAttribute('href', '/wrapped');
+		await page.getByTestId('page-header').getByRole('link', { name: 'Settings' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
 		await expect(page.getByRole('switch', { name: 'Show highlights on Live Activity' })).toBeVisible();
-		await expect(page.locator('main').getByRole('link', { name: /Years? in Review/ })).toHaveCount(0);
 	});
 
 	test('unlinked USER sees clear unlinked empty state across Live, History, and Libraries', async ({ page }) => {
@@ -194,13 +197,19 @@ test.describe('Users & RBAC isolation (ADMIN vs scoped USER vs unlinked USER)', 
 		await nav.getByRole('link', { name: 'Libraries' }).click();
 		await expect(page.getByText('No media user linked to your account')).toBeVisible();
 
-		// Unlinked USER can still access /profile to manage identity, preferences, and sign-out, with Year in Review hidden
+		// Unlinked USER can still access /profile and /settings to manage identity, preferences, and sign-out, with Year in Review hidden
 		await page.goto(`${miru.baseUrl}/profile`);
 		await expect(page).toHaveURL(`${miru.baseUrl}/profile`);
-		await expect(page.getByRole('heading', { name: 'Profile', exact: true })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Identity & Account' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Display & Analytics' })).toBeVisible();
-		await expect(page.getByRole('heading', { name: 'Security & Session' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Account not linked yet' })).toBeVisible();
 		await expect(page.locator('main').getByRole('link', { name: /Years? in Review/ })).toHaveCount(0);
+
+		await page.getByTestId('page-header').getByRole('link', { name: 'Settings' }).click();
+		await expect(page).toHaveURL(`${miru.baseUrl}/settings`);
+		await expect(page.getByRole('heading', { name: 'Appearance & Motion' })).toBeVisible();
+		await expect(page.getByRole('heading', { name: 'Display & Analytics' })).toBeVisible();
+		await page.getByRole('tab', { name: 'Account' }).click();
+		await expect(page.getByRole('heading', { name: 'Identity & Account' })).toBeVisible();
+		await page.getByRole('tab', { name: 'Security' }).click();
+		await expect(page.getByRole('heading', { name: 'Security & Session' })).toBeVisible();
 	});
 });

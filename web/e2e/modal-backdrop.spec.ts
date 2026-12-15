@@ -64,24 +64,6 @@ const MODALS: ModalCase[] = [
 		}
 	},
 	{
-		name: 'user preferences dialog',
-		skipOnPhone: true,
-		open: async (page) => {
-			const expandSidebar = page.getByRole('button', { name: 'Expand sidebar' });
-			if (await expandSidebar.isVisible()) {
-				await expandSidebar.click();
-			}
-			await page
-				.getByRole('button', { name: 'Quick preferences' })
-				.filter({ visible: true })
-				.first()
-				.click();
-			const dialog = page.locator('dialog[aria-labelledby="user-preferences-title"]');
-			await expect(dialog).toBeVisible();
-			return dialog;
-		}
-	},
-	{
 		name: 'play details sheet',
 		open: async (page) => {
 			const mobileDetails = page.getByRole('button', { name: 'Details', exact: true }).first();
@@ -97,7 +79,7 @@ const MODALS: ModalCase[] = [
 	}
 ];
 
-const openPlayDetails = MODALS[2].open;
+const openPlayDetails = MODALS[1].open;
 
 /** Opens media details from the play details sheet, which makes way for it. */
 async function openMediaDetailsFromSheet(page: Page): Promise<Locator> {
@@ -303,33 +285,6 @@ test.describe('Modals block the page behind them', () => {
 				await expect(page.getByLabel('Search playback history')).not.toHaveValue('');
 			});
 
-			if (device.name !== 'phone touch') {
-				test('quick preferences dialog: dismissing via Escape or backdrop reverts unsaved preview changes', async ({
-					page,
-					backdropEnv
-				}) => {
-					await openHistory(page, backdropEnv);
-					const dialog = await MODALS[1].open(page);
-					const press = (locator: Locator) => (device.hasTouch ? locator.tap() : locator.click());
-					const initialDark = await page.evaluate(() => document.documentElement.classList.contains('dark'));
-					const alternateTheme = initialDark ? 'Light' : 'Dark';
-
-					await press(dialog.getByRole('radio', { name: alternateTheme }));
-					await expect(dialog.getByText('Unsaved changes')).toBeVisible();
-					await expect
-						.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
-						.toBe(!initialDark);
-
-					// Escape closes the dialog and reverts the live theme preview
-					await page.keyboard.press('Escape');
-					await expect(dialog).not.toBeVisible();
-					await expect
-						.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
-						.toBe(initialDark);
-					await expect(page).toHaveURL(`${backdropEnv.miru.baseUrl}/history`);
-				});
-			}
-
 			test('a dialog stays usable while the body ignores pointer events, as it does under a bits-ui dialog', async ({
 				page,
 				backdropEnv
@@ -355,7 +310,7 @@ test.describe('Modals block the page behind them', () => {
 				test.skip(!device.hasTouch || browserName !== 'chromium', 'Touch input is sent over CDP');
 				await openHistory(page, backdropEnv);
 
-				for (const modal of MODALS.slice(0, 2)) {
+				for (const modal of MODALS.slice(0, 1)) {
 					if (modal.skipOnPhone && device.name === 'phone touch') continue;
 					const dialog = await modal.open(page);
 					const box = (await dialog.boundingBox())!;

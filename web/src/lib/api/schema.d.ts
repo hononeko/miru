@@ -2376,6 +2376,12 @@ export interface components {
             /** Format: password */
             password: string;
         };
+        LinkedMediaUserDto: {
+            id: string;
+            serverId: string;
+            username: string;
+            displayName?: string | null;
+        };
         PrincipalResponse: {
             accountId: string;
             username: string;
@@ -2384,6 +2390,8 @@ export interface components {
             email?: string | null;
             role: components["schemas"]["MiruRole"];
             linkedMediaUserIds: string[];
+            /** @description Linked media server profiles for this account in deterministic display order. */
+            linkedMediaUsers?: components["schemas"]["LinkedMediaUserDto"][];
             authSource: components["schemas"]["AuthSource"];
             /**
              * @description Account provider (`LOCAL`, `OIDC`, or `UNCLAIMED`).

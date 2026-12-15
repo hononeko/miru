@@ -7,6 +7,10 @@
 		icon?: Component<{ class?: string }>;
 		/** Longer description, shown as a tooltip */
 		title?: string;
+		/** Optional subtle indicator dot (e.g. unsaved changes inside a tab panel) */
+		dot?: boolean;
+		/** Screen-reader label appended when `dot` is true */
+		dotLabel?: string;
 		disabled?: boolean;
 	};
 </script>
@@ -35,6 +39,10 @@
 		mono?: boolean;
 		/** Stretch to the container's width with equal segments, as in forms */
 		fullWidth?: boolean;
+		/** Control height density ('md' aligns to 36px form inputs/selects) */
+		size?: 'sm' | 'md';
+		/** Track background/border treatment ('canvas' matches sunken form controls) */
+		surface?: 'surface' | 'canvas';
 		/** Use "tablist" when the control switches distinct tab panels */
 		role?: 'radiogroup' | 'tablist';
 		/** When role="tablist", sets id="{idPrefix}-tab-{value}" and aria-controls="{idPrefix}-panel-{value}" */
@@ -49,6 +57,8 @@
 		label,
 		mono = false,
 		fullWidth = false,
+		size = 'sm',
+		surface = 'surface',
 		role = 'radiogroup',
 		idPrefix,
 		class: className = ''
@@ -289,7 +299,8 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
+				size === 'md' ? 'min-h-[30px]' : 'min-h-8 sm:min-h-7',
 				indicator
 					? 'transition-[color,transform]'
 					: 'transition-[background-color,border-color,color,transform]',
@@ -305,9 +316,18 @@
 			)}
 		>
 			{#if Icon}
-				<Icon class="h-3.5 w-3.5 shrink-0" />
+				<span aria-hidden="true" class="inline-flex shrink-0">
+					<Icon class="h-3.5 w-3.5 shrink-0" />
+				</span>
 			{/if}
 			{option.label}
+			{#if option.dot}
+				<span
+					aria-hidden="true"
+					class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"
+				></span>
+				<span class="sr-only">{option.dotLabel ?? '(unsaved changes)'}</span>
+			{/if}
 		</button>
 	{/each}
 {/snippet}
@@ -318,7 +338,8 @@
 		{role}
 		aria-label={label}
 		class={cn(
-			'relative grid w-full items-center gap-0.5 rounded-lg border border-border bg-surface p-0.5',
+			'relative grid w-full items-center gap-0.5 rounded-lg border p-0.5',
+			surface === 'canvas' ? 'border-input-border bg-canvas' : 'border-border bg-surface',
 			className
 		)}
 		style:grid-template-columns={`repeat(${Math.max(1, options.length)}, minmax(0, 1fr))`}
@@ -328,7 +349,8 @@
 {:else}
 	<div
 		class={cn(
-			'relative inline-flex max-w-full overflow-hidden rounded-lg border border-border bg-surface',
+			'relative inline-flex max-w-full overflow-hidden rounded-lg border',
+			surface === 'canvas' ? 'border-input-border bg-canvas' : 'border-border bg-surface',
 			className
 		)}
 	>

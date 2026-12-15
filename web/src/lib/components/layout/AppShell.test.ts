@@ -1178,7 +1178,6 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		streamsStore.status = 'offline';
 		streamsStore.streams = [];
 		streamsStore.serverName = null;
-		preferencesStore.closeModal();
 		authStore.principal = null;
 		(page as unknown as { url: URL }).url = new URL('http://localhost/');
 	});
@@ -1444,36 +1443,67 @@ describe('AppShell collapsible sidebar (desktop & tablet)', () => {
 		expect(window.localStorage.getItem('miru-sidebar-collapsed')).toBe('false');
 	});
 
-	it('links the collapsed rail avatar to /profile with active styling and opens Quick Preferences from both expanded and collapsed sidebar states', async () => {
+	it('links sidebar footer Settings to /settings, collapsed avatar to /profile, and highlights active states across desktop and mobile', async () => {
 		createViewportController(1280);
 		render(AppShell);
 
 		const sidebar = screen.getByTestId('app-sidebar');
-		const quickPrefsBtn = within(sidebar).getByRole('button', { name: 'Quick preferences' });
-		expect(quickPrefsBtn.getAttribute('title')).toBe('Quick preferences');
-		await fireEvent.click(quickPrefsBtn);
-		expect(preferencesStore.modalOpen).toBe(true);
-		preferencesStore.closeModal();
+		const settingsLink = within(sidebar).getByRole('link', { name: 'Settings' });
+		expect(settingsLink.getAttribute('href')).toBe('/settings');
+		expect(settingsLink.getAttribute('title')).toBe('Settings');
+		expect(settingsLink.textContent?.trim()).toBe('Settings');
+		expect(settingsLink.getAttribute('aria-current')).toBeNull();
+		expect(within(sidebar).queryByRole('button', { name: /Quick preferences/i })).toBeNull();
 
-		// Collapsed icon rail exposes Quick Preferences directly above the Theme toggle and links avatar to /profile
+		// Active styling on /settings in expanded sidebar and mobile bottom-nav Profile slot
+		cleanup();
+		(page as unknown as { url: URL }).url = new URL('http://localhost/settings');
+		render(AppShell);
+
+		const activeSidebar = screen.getByTestId('app-sidebar');
+		const activeSettingsLink = within(activeSidebar).getByRole('link', { name: 'Settings' });
+		expect(activeSettingsLink.getAttribute('aria-current')).toBe('page');
+		expect(activeSettingsLink.className).toContain('bg-primary-soft');
+		expect(activeSettingsLink.className).toContain('text-primary-text');
+
+		const mobileProfileOnSettings = screen.getByTestId('mobile-profile-link');
+		expect(mobileProfileOnSettings.getAttribute('aria-current')).toBe('true');
+		expect(mobileProfileOnSettings.getAttribute('data-active')).toBe('true');
+
+		// Collapsed icon rail exposes Settings link directly above Theme toggle, Profile avatar, and Sign Out popover
 		cleanup();
 		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
 		(page as unknown as { url: URL }).url = new URL('http://localhost/profile');
 		render(AppShell);
 
 		const collapsedSidebar = screen.getByTestId('app-sidebar');
-		const collapsedQuickPrefs = within(collapsedSidebar).getByRole('button', { name: 'Quick preferences' });
+		const collapsedSettingsLink = within(collapsedSidebar).getByRole('link', { name: 'Settings' });
 		const collapsedThemeToggle = within(collapsedSidebar).getByRole('button', { name: 'Toggle color theme' });
-		expect(collapsedQuickPrefs.getAttribute('title')).toBe('Quick preferences');
-		expect(collapsedQuickPrefs.nextElementSibling).toBe(collapsedThemeToggle);
-		await fireEvent.click(collapsedQuickPrefs);
-		expect(preferencesStore.modalOpen).toBe(true);
-		preferencesStore.closeModal();
+		expect(collapsedSettingsLink.getAttribute('href')).toBe('/settings');
+		expect(collapsedSettingsLink.getAttribute('title')).toBe('Settings');
+		expect(collapsedSettingsLink.nextElementSibling).toBe(collapsedThemeToggle);
+		expect(collapsedSettingsLink.getAttribute('aria-current')).toBeNull();
 
 		const avatarLink = within(collapsedSidebar).getByRole('link', { name: 'Profile' });
 		expect(avatarLink.getAttribute('href')).toBe('/profile');
 		expect(avatarLink.getAttribute('title')).toBe('Sergiu — Profile');
 		expect(avatarLink.getAttribute('aria-current')).toBe('page');
 		expect(avatarLink.className).toContain('ring-primary');
+
+		const collapsedSignOutBtn = within(collapsedSidebar).getByRole('button', { name: 'Sign out' });
+		await fireEvent.click(collapsedSignOutBtn);
+		expect(await screen.findByRole('dialog', { name: 'Sign out of Miru?' })).toBeTruthy();
+
+		// Collapsed icon rail highlights Settings link when on /settings
+		cleanup();
+		window.localStorage.setItem('miru-sidebar-collapsed', 'true');
+		(page as unknown as { url: URL }).url = new URL('http://localhost/settings');
+		render(AppShell);
+
+		const collapsedOnSettings = screen.getByTestId('app-sidebar');
+		const collapsedActiveSettings = within(collapsedOnSettings).getByRole('link', { name: 'Settings' });
+		expect(collapsedActiveSettings.getAttribute('aria-current')).toBe('page');
+		expect(collapsedActiveSettings.className).toContain('bg-primary-soft');
+		expect(collapsedActiveSettings.className).toContain('text-primary-text');
 	});
 });

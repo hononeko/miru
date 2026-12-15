@@ -388,11 +388,29 @@ class AccountProfileRoutesTest :
 
                     // Before any profile of its own, the account shows its linked servers' best name,
                     // while its avatar remains null until uploaded or imported.
+                    val expectedLinkedProfiles =
+                        listOf(
+                            LinkedMediaUserDto(
+                                id = "u-jelly",
+                                serverId = "srv-jelly",
+                                username = "elena",
+                                displayName = "elena",
+                            ),
+                            LinkedMediaUserDto(
+                                id = "u-plex",
+                                serverId = "srv-plex",
+                                username = "elena",
+                                displayName = "Elena P",
+                            ),
+                        )
                     val initial = me()
                     initial.displayName shouldBe "Elena P"
                     initial.hasCustomDisplayName shouldBe false
                     initial.avatarUrl.shouldBeNull()
                     initial.hasCustomAvatar shouldBe false
+                    initial.linkedMediaUsers shouldBe expectedLinkedProfiles
+                    client.get("/api/v1/auth/me") { header("X-Api-Key", seeded.adminKey) }.principal().linkedMediaUsers shouldBe
+                        emptyList()
 
                     patchProfile("{}").status shouldBe HttpStatusCode.BadRequest
                     patchProfile("""{"displayName":"   "}""").fieldErrors() shouldContainKey "displayName"
@@ -412,7 +430,9 @@ class AccountProfileRoutesTest :
                     val named = patchProfile("""{"displayName":"  Elena K  "}""").principal()
                     named.displayName shouldBe "Elena K"
                     named.hasCustomDisplayName shouldBe true
+                    named.linkedMediaUsers shouldBe expectedLinkedProfiles
                     me().displayName shouldBe "Elena K"
+                    me().linkedMediaUsers shouldBe expectedLinkedProfiles
 
                     // Uploads are checked by their bytes and size, not the declared type alone
                     putAvatar(png(marker = 9).copyOf(4)).fieldErrors() shouldContainKey "avatar"

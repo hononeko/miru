@@ -2,6 +2,7 @@ package app.hononeko.miru.auth
 
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.config.OidcConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.http.respondError
@@ -44,26 +45,35 @@ enum class AuthCapability {
 }
 
 /**
- * Inspectable authentication and capability policy attached to every guarded API route subtree.
+ * Inspectable authentication, auth-mode capability, and optional feature policy attached to every
+ * guarded API route subtree.
  */
 data class RouteAuthPolicy(
     val access: AuthAccess,
     val capabilities: Set<AuthCapability> = emptySet(),
+    val features: Set<MiruFeature> = emptySet(),
 ) {
-    fun describe(): String =
-        if (capabilities.isEmpty()) {
+    fun describe(): String {
+        val qualifiers =
+            buildList {
+                capabilities.forEach { add(it.name) }
+                features.forEach { add("feature:${it.name}") }
+            }
+        return if (qualifiers.isEmpty()) {
             access.name
         } else {
-            "${access.name}[${capabilities.joinToString(",") { it.name }}]"
+            "${access.name}[${qualifiers.joinToString(",")}]"
         }
+    }
 }
 
 /**
- * Application-scoped authentication context registered once via [installMiruAuth].
+ * Application-scoped authentication and feature-gate context registered once via [installMiruAuth].
  */
 data class MiruAuthContext(
     val authService: AuthService,
     val authConfig: AuthConfig,
+    val enabledFeatures: Set<MiruFeature> = emptySet(),
 ) {
     val authMode: AuthMode
         get() = authConfig.mode
@@ -74,18 +84,29 @@ data class MiruAuthContext(
             AuthCapability.LOCAL_LOGIN -> authConfig.localLoginEnabled
             AuthCapability.OIDC -> authConfig.oidcEnabled
         }
+
+    fun isFeatureEnabled(feature: MiruFeature): Boolean = feature in enabledFeatures
 }
 
 fun Application.installMiruAuth(
     authService: AuthService,
     authConfig: AuthConfig,
+    enabledFeatures: Set<MiruFeature> = emptySet(),
 ) {
-    attributes.put(MiruAuthContextKey, MiruAuthContext(authService = authService, authConfig = authConfig))
+    attributes.put(
+        MiruAuthContextKey,
+        MiruAuthContext(
+            authService = authService,
+            authConfig = authConfig,
+            enabledFeatures = enabledFeatures,
+        ),
+    )
 }
 
 /**
  * Lightweight test helper for isolated route tests that mount individual route modules without booting [miruModule].
  */
+@Suppress("LongParameterList")
 fun Application.installMiruAuthForTests(
     authService: AuthService,
     authMode: AuthMode = AuthMode.LOCAL,
@@ -97,8 +118,13 @@ fun Application.installMiruAuthForTests(
             allowLocalLogin = allowLocalLogin,
             oidc = OidcConfig(enabled = oidcEnabled),
         ),
+    enabledFeatures: Set<MiruFeature> = emptySet(),
 ) {
-    installMiruAuth(authService = authService, authConfig = authConfig)
+    installMiruAuth(
+        authService = authService,
+        authConfig = authConfig,
+        enabledFeatures = enabledFeatures,
+    )
 }
 
 fun Application.miruAuthContextOrNull(): MiruAuthContext? =
@@ -186,6 +212,13 @@ private val MiruAuthPlugin =
                     return@onCall
                 }
             }
+
+            for (feature in policy.features) {
+                if (!authContext.isFeatureEnabled(feature)) {
+                    onError(call, featureDisabledError(feature))
+                    return@onCall
+                }
+            }
         }
     }
 
@@ -202,45 +235,50 @@ internal class AuthPolicyRouteSelector(
 
 /**
  * Marks a route subtree as explicitly public (no authentication required), optionally enforcing
- * auth-mode [capabilities] (such as [AuthCapability.LOCAL_LOGIN] or [AuthCapability.OIDC]).
+ * auth-mode [capabilities] (such as [AuthCapability.LOCAL_LOGIN] or [AuthCapability.OIDC]) and
+ * optional [features].
  */
 fun Route.publicApi(
     vararg capabilities: AuthCapability,
+    features: Set<MiruFeature> = emptySet(),
     onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
     build: Route.() -> Unit,
 ): Route =
     applyAuthPolicy(
-        policy = RouteAuthPolicy(access = AuthAccess.PUBLIC, capabilities = capabilities.toSet()),
+        policy = RouteAuthPolicy(access = AuthAccess.PUBLIC, capabilities = capabilities.toSet(), features = features),
         onError = onError,
         build = build,
     )
 
 /**
  * Requires an authenticated Miru principal (`USER` or `ADMIN`) via API key, Bearer token, or session cookie
- * (or the synthetic admin principal when `AUTH_MODE=none`), optionally enforcing auth-mode [capabilities].
+ * (or the synthetic admin principal when `AUTH_MODE=none`), optionally enforcing auth-mode [capabilities]
+ * and optional [features].
  */
 fun Route.requireAuth(
     vararg capabilities: AuthCapability,
+    features: Set<MiruFeature> = emptySet(),
     onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
     build: Route.() -> Unit,
 ): Route =
     applyAuthPolicy(
-        policy = RouteAuthPolicy(access = AuthAccess.AUTHENTICATED, capabilities = capabilities.toSet()),
+        policy = RouteAuthPolicy(access = AuthAccess.AUTHENTICATED, capabilities = capabilities.toSet(), features = features),
         onError = onError,
         build = build,
     )
 
 /**
  * Requires an authenticated `ADMIN` principal (or the synthetic admin principal when `AUTH_MODE=none`),
- * optionally enforcing auth-mode [capabilities].
+ * optionally enforcing auth-mode [capabilities] and optional [features].
  */
 fun Route.requireAdmin(
     vararg capabilities: AuthCapability,
+    features: Set<MiruFeature> = emptySet(),
     onError: (suspend (ApplicationCall, MiruError) -> Unit)? = null,
     build: Route.() -> Unit,
 ): Route =
     applyAuthPolicy(
-        policy = RouteAuthPolicy(access = AuthAccess.ADMIN, capabilities = capabilities.toSet()),
+        policy = RouteAuthPolicy(access = AuthAccess.ADMIN, capabilities = capabilities.toSet(), features = features),
         requireAdminRole = true,
         onError = onError,
         build = build,
@@ -248,12 +286,14 @@ fun Route.requireAdmin(
 
 /**
  * Requires an API key (never session cookies or Bearer tokens) extracted from optional [queryParam] or the
- * `X-Api-Key` header, enforcing [role] (defaults to [MiruRole.ADMIN]) and optional auth-mode [capabilities].
+ * `X-Api-Key` header, enforcing [role] (defaults to [MiruRole.ADMIN]), optional auth-mode [capabilities],
+ * and optional [features].
  */
 @Suppress("LongParameterList")
 fun Route.requireApiKey(
     role: MiruRole = MiruRole.ADMIN,
     vararg capabilities: AuthCapability,
+    features: Set<MiruFeature> = emptySet(),
     queryParam: String? = null,
     missingKeyMessage: String =
         if (queryParam != null) {
@@ -268,7 +308,7 @@ fun Route.requireApiKey(
 ): Route {
     val access = if (role == MiruRole.ADMIN) AuthAccess.API_KEY_ADMIN else AuthAccess.AUTHENTICATED
     return applyAuthPolicy(
-        policy = RouteAuthPolicy(access = access, capabilities = capabilities.toSet()),
+        policy = RouteAuthPolicy(access = access, capabilities = capabilities.toSet(), features = features),
         apiKeyOnly = true,
         apiKeyQueryParam = queryParam,
         missingApiKeyMessage = missingKeyMessage,
@@ -295,7 +335,7 @@ private fun Route.applyAuthPolicy(
     val policyRoute = createChild(AuthPolicyRouteSelector(policy))
     policyRoute.attributes.put(RouteAuthPolicyKey, policy)
 
-    if (policy.access != AuthAccess.PUBLIC || policy.capabilities.isNotEmpty()) {
+    if (policy.access != AuthAccess.PUBLIC || policy.capabilities.isNotEmpty() || policy.features.isNotEmpty()) {
         val authContext = application.requireMiruAuthContext()
         policyRoute.install(MiruAuthPlugin) {
             this.policy = policy
@@ -408,4 +448,10 @@ private fun capabilityDisabledError(capability: AuthCapability): MiruError.Confl
         AuthCapability.AUTH_ENABLED -> MiruError.Conflict("Authentication is disabled")
         AuthCapability.LOCAL_LOGIN -> MiruError.Conflict("Local authentication is disabled")
         AuthCapability.OIDC -> MiruError.Conflict("OIDC authentication is disabled")
+    }
+
+private fun featureDisabledError(feature: MiruFeature): MiruError.Conflict =
+    when (feature) {
+        MiruFeature.TAUTULLI_COMPAT -> MiruError.Conflict("${feature.displayName} is disabled")
+        MiruFeature.SEERR_INTEGRATION -> MiruError.Conflict("${feature.displayName} is disabled")
     }

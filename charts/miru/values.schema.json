@@ -520,6 +520,17 @@
         "enabled": { "type": "boolean" }
       }
     },
+    "integrations": {
+      "type": "object",
+      "properties": {
+        "seerr": {
+          "type": "object",
+          "properties": {
+            "enabled": { "type": "boolean" }
+          }
+        }
+      }
+    },
     "updateCheck": {
       "type": "object",
       "properties": {

@@ -70,7 +70,11 @@ class AuthRuntime internal constructor(
         get() = listOfNotNull(oidcClient)
 
     fun installAuth(application: Application) {
-        application.installMiruAuth(authService = authService, authConfig = appConfig.auth)
+        application.installMiruAuth(
+            authService = authService,
+            authConfig = appConfig.auth,
+            enabledFeatures = appConfig.enabledFeatures(),
+        )
     }
 
     fun withOidc(webhookEmitter: WebhookEmitter): AuthRuntime {

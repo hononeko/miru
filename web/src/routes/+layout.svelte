@@ -11,6 +11,7 @@
 	import { clearRouteCache } from '$lib/routeCache';
 	import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
@@ -54,6 +55,7 @@
 
 		if (authStore.setupRequired && authStore.localEnabled) {
 			clearRouteCache();
+			capabilitiesStore.reset();
 			mediaDetailsModal.reset();
 			preferencesStore.clearLoadedAccount();
 			clearDismissedHighlightsWindowKey();
@@ -67,6 +69,7 @@
 
 		if (!authStore.authenticated) {
 			clearRouteCache();
+			capabilitiesStore.reset();
 			mediaDetailsModal.reset();
 			preferencesStore.clearLoadedAccount();
 			clearDismissedHighlightsWindowKey();
@@ -84,6 +87,9 @@
 		const accountKey = authStore.principal?.accountId ?? 'default';
 		if (preferencesStore.loadedAccountId !== accountKey) {
 			void preferencesStore.loadForAccount(accountKey);
+		}
+		if (!capabilitiesStore.loaded) {
+			void capabilitiesStore.refresh();
 		}
 		if (!authStore.isUnlinkedUser) {
 			if (!serversStore.loaded) void serversStore.refresh();

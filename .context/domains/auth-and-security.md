@@ -6,11 +6,11 @@ encryption. Security threat model: `docs/security.md`. Route inventory: `http-ap
 ## Auth Modes & Principal Resolution
 
 `miru-api/src/main/kotlin/app/hononeko/miru/auth/AuthMiddleware.kt` registers the application-scoped
-`MiruAuthContext` once via `Application.installMiruAuth(authService, config.auth)` (with
+`MiruAuthContext` once via `Application.installMiruAuth(authService, config.auth, config.enabledFeatures())` (with
 `installMiruAuthForTests(...)` for isolated route tests) and installs route-scoped `MiruAuthPlugin`
 via declarative wrappers: `publicApi(...)`, `requireAuth(...)`, `requireAdmin(...)`, and
 `requireApiKey(...)` (`AuthAccess`: `PUBLIC`, `AUTHENTICATED`, `ADMIN`, `API_KEY_ADMIN`;
-`AuthCapability`: `AUTH_ENABLED`, `LOCAL_LOGIN`, `OIDC`). Capability preconditions return RFC 7807
+`AuthCapability`: `AUTH_ENABLED`, `LOCAL_LOGIN`, `OIDC`; optional `features: Set<MiruFeature>`). Auth and role checks run before capability and feature preconditions, which return RFC 7807
 `409 Conflict` centrally (with `onError` hooks for OIDC callback HTML redirects and Tautulli `/api/v2`
 envelopes). `miru-api/src/main/kotlin/app/hononeko/miru/auth/RouteAuthPolicyAudit.kt` runs
 `verifyApiRouteAuthPolicies(application)` at `miruModule` setup so every leaf HTTP and SSE handler

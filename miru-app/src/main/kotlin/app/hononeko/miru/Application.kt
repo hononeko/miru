@@ -2185,6 +2185,8 @@ internal class LazyCloseableHttpClient(
 
 internal fun resolveAppVersion(): String =
     resolveAppVersion(
+        systemPropertyVersion = System.getProperty("miru.version"),
+        buildVersion = System.getenv("MIRU_BUILD_VERSION"),
         envVersion = System.getenv("MIRU_VERSION"),
         manifestVersion = object {}::class.java.`package`?.implementationVersion,
     )
@@ -2192,7 +2194,11 @@ internal fun resolveAppVersion(): String =
 internal fun resolveAppVersion(
     envVersion: String?,
     manifestVersion: String?,
+    buildVersion: String? = null,
+    systemPropertyVersion: String? = null,
 ): String =
-    envVersion?.trim()?.takeIf { it.isNotEmpty() }
+    systemPropertyVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: buildVersion?.trim()?.takeIf { it.isNotEmpty() }
+        ?: envVersion?.trim()?.takeIf { it.isNotEmpty() }
         ?: manifestVersion?.trim()?.takeIf { it.isNotEmpty() }
         ?: "dev"

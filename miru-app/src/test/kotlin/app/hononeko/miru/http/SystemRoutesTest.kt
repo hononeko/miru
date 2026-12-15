@@ -194,8 +194,24 @@ class SystemRoutesTest :
             realtime.stopped.get() shouldBe 1
         }
 
-        test("resolveAppVersion prioritizes MIRU_VERSION, then manifest implementation version, then dev") {
-            resolveAppVersion(envVersion = " 1.2.3 ", manifestVersion = "0.9.0") shouldBe "1.2.3"
+        test("resolveAppVersion prioritizes miru.version, then MIRU_BUILD_VERSION, then MIRU_VERSION, then manifest, then dev") {
+            resolveAppVersion(
+                systemPropertyVersion = " 3.0.0 ",
+                buildVersion = "2.6.1",
+                envVersion = "2.2.1",
+                manifestVersion = "0.9.0",
+            ) shouldBe "3.0.0"
+            resolveAppVersion(
+                systemPropertyVersion = "   ",
+                buildVersion = " 2.6.1 ",
+                envVersion = "2.2.1",
+                manifestVersion = "0.9.0",
+            ) shouldBe "2.6.1"
+            resolveAppVersion(
+                buildVersion = "   ",
+                envVersion = " 1.2.3 ",
+                manifestVersion = "0.9.0",
+            ) shouldBe "1.2.3"
             resolveAppVersion(envVersion = "   ", manifestVersion = " 0.9.0 ") shouldBe "0.9.0"
             resolveAppVersion(envVersion = null, manifestVersion = "0.9.0") shouldBe "0.9.0"
             resolveAppVersion(envVersion = null, manifestVersion = "  ") shouldBe "dev"

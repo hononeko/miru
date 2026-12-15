@@ -227,7 +227,7 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(sheetDialog).not.toBeVisible();
 
 		// Open Media Details Modal by clicking the media title button inside the row
-		await desktopRows.first().getByRole('button', { name: 'Akira' }).click();
+		await desktopRows.first().getByRole('button', { name: 'Akira', exact: true }).click();
 		const mediaDialog = page.locator('dialog.media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog).toBeFocused();
@@ -323,7 +323,7 @@ test.describe('Music plays across Live, History, Codecs & Year in Review', () =>
 		await expect(sheetDialog).not.toBeVisible();
 
 		// 4. Media Details Modal uses Artist / Listen Time / Last played for music tracks
-		await featherRow.getByRole('button', { name: 'Feather' }).click();
+		await featherRow.getByRole('button', { name: 'Feather', exact: true }).click();
 		const mediaDialog = page.locator('dialog.media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog.getByRole('heading', { name: 'Feather' })).toBeVisible();

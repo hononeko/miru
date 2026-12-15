@@ -371,7 +371,7 @@
 					: 'Search title, show, artist… or decision:transcode'}
 				aria-label="Search playback history"
 				aria-keyshortcuts="/"
-				title="Press / to focus · Shorthand: decision:, type:, cause:, player:, platform:"
+				title={`Press / to focus · Shorthand: ${showUserFilter ? 'user:, ' : ''}type:, decision:, cause:, player:, platform:`}
 				class={cn(
 					'h-9 w-full rounded-lg border border-input-border bg-surface pl-9 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
 					searchInput ? 'pr-9' : 'pr-3 sm:pr-10'
@@ -478,7 +478,7 @@
 									<span>User</span>
 								</span>
 								{#if userIds.length > 1}
-									<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+									<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 										{userIds.length}
 									</span>
 								{:else if userIds.length === 1}
@@ -496,7 +496,7 @@
 								<span>Media Type</span>
 							</span>
 							{#if mediaTypes.length > 1}
-								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 									{mediaTypes.length}
 								</span>
 							{:else if mediaTypes.length === 1}
@@ -513,7 +513,7 @@
 								<span>Stream Decision</span>
 							</span>
 							{#if decisions.length > 1}
-								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 									{decisions.length}
 								</span>
 							{:else if decisions.length === 1}
@@ -532,7 +532,7 @@
 								<span>Transcode Cause</span>
 							</span>
 							{#if transcodeCauses.length > 1}
-								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 									{transcodeCauses.length}
 								</span>
 							{:else if transcodeCauses.length === 1}
@@ -549,7 +549,7 @@
 								<span>Player</span>
 							</span>
 							{#if playerFilters.length > 1}
-								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 									{playerFilters.length}
 								</span>
 							{:else if playerFilters.length === 1}
@@ -566,7 +566,7 @@
 								<span>Platform</span>
 							</span>
 							{#if platformFilters.length > 1}
-								<span class="inline-flex h-4 min-w-4 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-[11px] font-semibold text-cyan-hi tabular-nums">
+								<span class="inline-flex h-5 min-w-5 items-center justify-center rounded bg-cyan-soft px-1 font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 									{platformFilters.length}
 								</span>
 							{:else if platformFilters.length === 1}
@@ -638,7 +638,7 @@
 					class="w-9 shrink-0 px-0 sm:w-auto sm:px-3"
 					onclick={handleClearAll}
 					aria-label="Clear filters"
-					title="Clear the search and all filters"
+					title="Clear search and all filters"
 				>
 					<X class="h-3.5 w-3.5" />
 					<span class="hidden sm:inline">Clear filters</span>
@@ -668,7 +668,7 @@
 					<button
 						type="button"
 						onclick={onClearTimeWindow}
-						aria-label="Remove the time filter"
+						aria-label="Remove time filter"
 						class="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						<X class="h-3 w-3" aria-hidden="true" />

@@ -187,7 +187,7 @@ describe('TranscodeCausesPanel', () => {
 		});
 
 		expect(screen.getByText('Zero video transcodes')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: 'Inspect All Conversions' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'View All Conversions' }));
 		expect(onchangeScope).toHaveBeenCalledWith('all_conversions');
 	});
 

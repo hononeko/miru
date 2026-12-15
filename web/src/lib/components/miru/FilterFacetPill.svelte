@@ -111,7 +111,7 @@
 			</span>
 			{#if selectedLabels.length > 1}
 				<span
-					class="inline-flex h-4 shrink-0 items-center rounded bg-cyan/20 px-1 font-mono text-[11px] font-semibold leading-none text-cyan-hi tabular-nums"
+					class="inline-flex h-5 shrink-0 items-center rounded bg-cyan/20 px-1 font-mono text-xs font-semibold leading-none text-cyan-hi tabular-nums"
 				>
 					+{selectedLabels.length - 1}
 				</span>

@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import type { HistoryDetailResponse } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
@@ -82,7 +83,7 @@
 			type="button"
 			onclick={triggerOpenMedia}
 			aria-label={`View media details for ${titles.primary}`}
-			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] motion-reduce:transition-none motion-reduce:hover:scale-100"
+			class="shrink-0 cursor-pointer rounded-lg transition-transform hover:scale-[1.02] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:hover:scale-100"
 		>
 			<ProxiedImage
 				src={detail.media.thumbUrl}
@@ -102,7 +103,7 @@
 			<button
 				type="button"
 				onclick={triggerOpenMedia}
-				class="cursor-pointer text-left hover:underline"
+				class="cursor-pointer rounded-sm text-left hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
 				<h3 class="font-display text-xl font-bold leading-tight text-fg-primary">
 					{titles.primary}
@@ -123,7 +124,10 @@
 				{/if}
 				{#if userLabel}
 					{#if authStore.isAdmin && !detail.userDeactivated}
-						<a href={`/users/${encodeURIComponent(detail.userId)}`}>
+						<a
+							href={`/users/${encodeURIComponent(detail.userId)}`}
+							class="inline-flex rounded-md transition-opacity hover:opacity-85 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
 							<Tag tone="neutral">{userLabel}</Tag>
 						</a>
 					{:else}
@@ -134,9 +138,10 @@
 				<button
 					type="button"
 					onclick={triggerOpenMedia}
-					class="inline-flex min-h-6 cursor-pointer items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
-					Media info →
+					<span>Media info</span>
+					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 				</button>
 			</div>
 		</div>
@@ -200,27 +205,27 @@
 			</div>
 			{#if containerSummary}
 				<div class="flex items-center justify-between gap-2">
-					<dt class="text-fg-muted">Container</dt>
-					<dd class="font-mono text-xs text-fg-primary">{containerSummary}</dd>
+					<dt class="shrink-0 text-fg-muted">Container</dt>
+					<dd class="text-right font-mono text-xs text-fg-primary">{containerSummary}</dd>
 				</div>
 			{/if}
 			{#if subtitleSummary}
 				<div class="flex items-center justify-between gap-2">
-					<dt class="text-fg-muted">Subtitles</dt>
-					<dd class="text-xs font-medium text-fg-primary">{subtitleSummary}</dd>
+					<dt class="shrink-0 text-fg-muted">Subtitles</dt>
+					<dd class="text-right text-xs font-medium text-fg-primary">{subtitleSummary}</dd>
 				</div>
 			{/if}
 			{#if !isTrack || decision.kind === 'hw_transcode'}
 				<div class="flex items-center justify-between gap-2">
-					<dt class="text-fg-muted">Hardware Accel</dt>
-					<dd class="text-xs font-medium text-fg-primary">
+					<dt class="shrink-0 text-fg-muted">Hardware Accel</dt>
+					<dd class="text-right text-xs font-medium text-fg-primary">
 						{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
 					</dd>
 				</div>
 			{/if}
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Bandwidth</dt>
-				<dd class="font-mono text-xs text-fg-primary tabular-nums">
+				<dt class="shrink-0 text-fg-muted">Bandwidth</dt>
+				<dd class="text-right font-mono text-xs text-fg-primary tabular-nums">
 					{detail.streamTech.bandwidthKbps ? formatBandwidthKbps(detail.streamTech.bandwidthKbps) : '—'}
 				</dd>
 			</div>
@@ -234,18 +239,18 @@
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Player</dt>
-				<dd class="text-xs font-medium text-fg-primary">{detail.player.playerName || '—'}</dd>
+				<dt class="shrink-0 text-fg-muted">Player</dt>
+				<dd class="text-right text-xs font-medium text-fg-primary">{detail.player.playerName || '—'}</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Platform / App</dt>
-				<dd class="text-xs text-fg-secondary">
+				<dt class="shrink-0 text-fg-muted">Platform / App</dt>
+				<dd class="text-right text-xs text-fg-secondary">
 					{formatPlayerPlatformApp(detail.player)}
 				</dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Network</dt>
-				<dd class="font-mono text-xs text-fg-primary">
+				<dt class="shrink-0 text-fg-muted">Network</dt>
+				<dd class="text-right font-mono text-xs text-fg-primary">
 					{formatPlayerNetwork(detail.player)}
 				</dd>
 			</div>
@@ -259,16 +264,16 @@
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Started</dt>
-				<dd class="font-mono text-xs text-fg-secondary"><Timestamp at={detail.startedAtMs} absolute /></dd>
+				<dt class="shrink-0 text-fg-muted">Started</dt>
+				<dd class="text-right font-mono text-xs text-fg-secondary"><Timestamp at={detail.startedAtMs} absolute /></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">Stopped</dt>
-				<dd class="font-mono text-xs text-fg-secondary"><Timestamp at={detail.stoppedAtMs} absolute /></dd>
+				<dt class="shrink-0 text-fg-muted">Stopped</dt>
+				<dd class="text-right font-mono text-xs text-fg-secondary"><Timestamp at={detail.stoppedAtMs} absolute /></dd>
 			</div>
 			<div class="flex items-center justify-between gap-2">
-				<dt class="text-fg-muted">{isTrack ? 'Played / Paused' : 'Watched / Paused'}</dt>
-				<dd class="font-mono text-xs text-fg-primary tabular-nums">
+				<dt class="shrink-0 text-fg-muted">{isTrack ? 'Played / Paused' : 'Watched / Paused'}</dt>
+				<dd class="text-right font-mono text-xs text-fg-primary tabular-nums">
 					{formatDurationSec(detail.watchedDurationSec)} / {formatDurationSec(detail.pausedDurationSec)}
 				</dd>
 			</div>

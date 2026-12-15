@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -257,7 +258,7 @@
 					aria-pressed={byViewer}
 					onclick={onToggleByViewer}
 					class={cn(
-						'inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+						'inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 						byViewer
 							? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 							: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -275,17 +276,19 @@
 					: formatCount(peakDay.playCount, 'play', 'plays')}
 			{@const peakDateShort = formatActivityBucketShort(peakDay, granularity, dateFormat)}
 			<div class="flex items-center justify-between gap-2 text-xs">
-				{#if !peakInCurrentWindow}
+				{#if !peakInCurrentWindow || selectedDay?.date !== peakDay.date}
 					<button
 						type="button"
 						onclick={jumpToPeak}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 font-mono text-xs font-medium text-cyan-hi tabular-nums hover:underline"
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
-						Peak: {peakText} ({peakDateShort})
+						<span>Peak:</span>
+						<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
 					</button>
 				{:else}
-					<span class="font-mono text-xs text-fg-secondary tabular-nums">
-						Peak: {peakText} ({peakDateShort})
+					<span class="inline-flex items-center gap-1 text-xs text-fg-secondary">
+						<span>Peak:</span>
+						<span class="font-mono tabular-nums">{peakText} ({peakDateShort})</span>
 					</span>
 				{/if}
 			</div>
@@ -305,7 +308,7 @@
 					aria-pressed={active}
 					onclick={() => onToggleHighlightViewer(entry.label)}
 					class={cn(
-						'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+						'inline-flex min-h-7 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 						active
 							? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 							: highlightedViewer !== null
@@ -348,7 +351,7 @@
 					disabled={!canPrev}
 					onclick={() => stepWindow(-WINDOW_SIZE)}
 					aria-label={`Previous ${WINDOW_SIZE} ${windowUnitPlural}`}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronLeft class="h-4 w-4" />
 				</button>
@@ -360,7 +363,7 @@
 					disabled={!canNext}
 					onclick={() => stepWindow(WINDOW_SIZE)}
 					aria-label={`Next ${WINDOW_SIZE} ${windowUnitPlural}`}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronRight class="h-4 w-4" />
 				</button>
@@ -561,7 +564,7 @@
 											anchorEl: e.currentTarget
 										});
 									}}
-									class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 py-1.5 text-left transition-colors hover:text-cyan-hi"
+									class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1.5 text-left transition-colors hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
 									<div class="min-w-0">
 										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
@@ -581,9 +584,10 @@
 						<div class="border-t border-border/70 pt-1.5">
 							<a
 								href={bucketHistoryHref(selectedDay)}
-								class="inline-flex min-h-6 items-center font-heading text-xs font-semibold text-cyan-hi hover:underline"
+								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
-								View plays in log →
+								<span>View plays in log</span>
+								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
 							</a>
 						</div>
 					{/if}

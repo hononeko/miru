@@ -36,6 +36,7 @@
 		subtitle?: string;
 		lists: ItemList[];
 		total: number;
+		unit: [string, string];
 		/** Draws each list as one stacked bar instead of a bar per row. */
 		stacked?: boolean;
 		emptyLabel: string;
@@ -129,6 +130,7 @@
 				tabLabel: 'Players',
 				title: 'Top Players & Apps',
 				...singleList(clientStats?.players ?? []),
+				unit: ['player', 'players'],
 				emptyLabel: 'No plays in this range'
 			},
 			{
@@ -136,6 +138,7 @@
 				tabLabel: 'Platforms',
 				title: 'Platforms & OS',
 				...singleList(clientStats?.platforms ?? []),
+				unit: ['platform', 'platforms'],
 				emptyLabel: 'No plays in this range'
 			},
 			{
@@ -147,6 +150,7 @@
 					{ label: 'Audio', items: audioCodecs }
 				].filter((list) => list.items.length > 0),
 				total: videoCodecs.length + audioCodecs.length,
+				unit: ['codec', 'codecs'],
 				stacked: true,
 				emptyLabel: 'No plays in this range'
 			}
@@ -213,7 +217,7 @@
 						</p>
 					{/if}
 					{#if group.stacked}
-						<SegmentedBar segments={codecSegments(list.items)} />
+						<SegmentedBar segments={codecSegments(list.items)} monoLabels />
 					{:else}
 						<div class="flex flex-col gap-1">
 							{#each list.items as item, idx (item.name)}
@@ -224,7 +228,7 @@
 									aria-haspopup="dialog"
 									onclick={(e) => toggleRowPopover(group.id, item, e.currentTarget, e)}
 									class={cn(
-										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:active:scale-100',
+										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
 										isOpen ? 'bg-elevated' : 'hover:bg-elevated/65'
 									)}
 								>
@@ -293,7 +297,14 @@
 					{#if loading && !clientStats}
 						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
 					{:else}
-						<span class="font-mono text-xs text-fg-muted tabular-nums">{activeGroup.total}</span>
+						<span
+							title={formatCount(activeGroup.total, activeGroup.unit[0], activeGroup.unit[1])}
+							class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
+						>
+							{!activeGroup.stacked && activeGroup.total > MAX_ROWS
+								? `Top ${MAX_ROWS} of ${activeGroup.total}`
+								: activeGroup.total}
+						</span>
 					{/if}
 				</div>
 
@@ -318,7 +329,12 @@
 					{#if loading && !clientStats}
 						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
 					{:else}
-						<span class="font-mono text-xs text-fg-muted tabular-nums">{group.total}</span>
+						<span
+							title={formatCount(group.total, group.unit[0], group.unit[1])}
+							class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
+						>
+							{!group.stacked && group.total > MAX_ROWS ? `Top ${MAX_ROWS} of ${group.total}` : group.total}
+						</span>
 					{/if}
 				</div>
 

@@ -66,7 +66,7 @@ describe('ViewingHeatmap', () => {
 		const { onchangeRange } = renderHeatmap('7d');
 
 		expect(screen.getByText('Viewing Heatmap (7d)')).toBeTruthy();
-		expect(screen.getByText('Peak Fri 11-20 21:00 UTC')).toBeTruthy();
+		expect(screen.getByRole('button', { name: /Peak Fri 11-20 21:00 UTC/ })).toBeTruthy();
 		expect(rowLabels()).toEqual([
 			'Tue 11-24',
 			'Mon 11-23',
@@ -156,7 +156,7 @@ describe('ViewingHeatmap', () => {
 
 	it('names the metric that shades the cells and a missing heatmap', () => {
 		renderHeatmap('7d', { metric: 'duration' });
-		expect(screen.getByText(/intensity by playback duration/i)).toBeTruthy();
+		expect(screen.getByText(/Shaded by watch time/i)).toBeTruthy();
 		cleanup();
 
 		const readout = () => screen.getByTestId('heatmap-cell-readout').textContent?.trim();
@@ -309,14 +309,14 @@ describe('ViewingHeatmap cell popover', () => {
 
 		await fireEvent.click(emptyCell());
 		const content = await screen.findByTestId('heatmap-cell-popover');
-		expect(within(content).getByText('No plays stopped in this hour.')).toBeTruthy();
+		expect(within(content).getByText('No plays recorded in this hour.')).toBeTruthy();
 		expect(within(content).queryByRole('link')).toBeNull();
 		expect(getSpy).not.toHaveBeenCalled();
 
 		await fireEvent.click(peakCell());
 		await waitFor(() =>
 			expect(within(screen.getByTestId('heatmap-cell-popover')).getByRole('alert').textContent).toContain(
-				'Could not load the plays in this hour.'
+				'Couldn’t load plays for this hour.'
 			)
 		);
 		// No server filter on the dashboard means none on the request
@@ -352,7 +352,7 @@ describe('ViewingHeatmap cell popover', () => {
 		answerFirst(historyPage([historyItem('late', { title: 'Late answer' })], 8));
 
 		const content = await screen.findByTestId('heatmap-cell-popover');
-		await waitFor(() => expect(within(content).getByText('No plays stopped in this hour.')).toBeTruthy());
+		await waitFor(() => expect(within(content).getByText('No plays recorded in this hour.')).toBeTruthy());
 		expect(within(content).queryByText('Late answer')).toBeNull();
 	});
 });
@@ -432,7 +432,7 @@ describe('ViewingHeatmap mobile / compact view', () => {
 
 		// Switching to an empty hour in the same block shows empty copy without fetching
 		await fireEvent.click(within(sheet).getByRole('radio', { name: /20:00/ }));
-		expect(within(sheet).getByText('No plays stopped in this hour.')).toBeTruthy();
+		expect(within(sheet).getByText('No plays recorded in this hour.')).toBeTruthy();
 	});
 
 	it('paginates 30d into 7-day weeks on compact viewports without rendering a 30-row wall', async () => {
@@ -510,7 +510,7 @@ describe('ViewingHeatmap mobile / compact view', () => {
 			})
 		);
 
-		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log ↓' });
+		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log' });
 		await fireEvent.click(filterLink);
 		expect(onInspectHour).toHaveBeenCalledWith({
 			from: '2026-11-20T23:00:00.000Z',
@@ -571,7 +571,7 @@ describe('ViewingHeatmap mobile / compact view', () => {
 			});
 
 			// Subtitle uses newest day's standard time label (CET / GMT+1), NOT stale 30-day-old CEST / GMT+2
-			expect(screen.getByText(/^(CET|GMT\+1) · intensity by play count$/)).toBeTruthy();
+			expect(screen.getByText(/^(CET|GMT\+1) · Shaded by play count$/)).toBeTruthy();
 			// October cell still keeps its own CEST / GMT+2 label
 			expect(
 				screen.getByRole('button', { name: /Mon 2026-10-12 20:00–20:59 (CEST|GMT\+2): 2 plays/ })

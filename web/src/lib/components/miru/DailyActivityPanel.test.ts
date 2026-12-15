@@ -160,7 +160,7 @@ describe('DailyActivityPanel', () => {
 		expect(nextBtn.disabled).toBe(false);
 	});
 
-	it('shows a "View plays in log →" link when a day has plays but empty media breakdown (365d/all)', async () => {
+	it('shows a "View plays in log" link when a day has plays but empty media breakdown (365d/all)', async () => {
 		render(DailyActivityPanel, {
 			props: {
 				playsPerDay: [
@@ -180,13 +180,13 @@ describe('DailyActivityPanel', () => {
 		});
 
 		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
-		const link = await screen.findByRole('link', { name: 'View plays in log →' });
+		const link = await screen.findByRole('link', { name: 'View plays in log' });
 		expect(link.getAttribute('href')).toBe(
 			'/history?from=2026-11-28T00%3A00%3A00.000Z&to=2026-11-28T23%3A59%3A59.999Z&serverId=srv-plex&userId=u-1'
 		);
 	});
 
-	it('uses timezone-adjusted UTC day bounds in "View plays in log →" on desktop and mobile', async () => {
+	it('uses timezone-adjusted UTC day bounds in "View plays in log" on desktop and mobile', async () => {
 		const playsPerDay: DailyPlayStatDto[] = [
 			{
 				date: '2026-11-28',
@@ -211,7 +211,7 @@ describe('DailyActivityPanel', () => {
 			}
 		});
 		await fireEvent.click(screen.getByRole('button', { name: /Peak: 3 plays/ }));
-		const desktopLink = await screen.findByRole('link', { name: 'View plays in log →' });
+		const desktopLink = await screen.findByRole('link', { name: 'View plays in log' });
 		expect(desktopLink.getAttribute('href')).toBe(expectedHref);
 
 		// Mobile
@@ -228,7 +228,7 @@ describe('DailyActivityPanel', () => {
 			}
 		});
 		const mobileDetail = screen.getByTestId('daily-mobile-detail');
-		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log →' });
+		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log' });
 		expect(mobileLink.getAttribute('href')).toBe(expectedHref);
 	});
 
@@ -325,7 +325,7 @@ describe('DailyActivityPanel', () => {
 		expect(screen.queryByRole('button', { name: 'By viewer' })).toBeNull();
 		// Peak badge formats the month and opens its detail popover with a full-month history link
 		await fireEvent.click(screen.getByRole('button', { name: /Peak: 42 plays \(Jan 2026\)/ }));
-		const desktopLink = await screen.findByRole('link', { name: 'View plays in log →' });
+		const desktopLink = await screen.findByRole('link', { name: 'View plays in log' });
 		const expectedHref =
 			`/history?from=${encodeURIComponent('2026-01-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-01-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`;
 		expect(desktopLink.getAttribute('href')).toBe(expectedHref);
@@ -345,7 +345,7 @@ describe('DailyActivityPanel', () => {
 		});
 		expect(screen.getByRole('heading', { name: 'Plays Per Month (all)' })).toBeTruthy();
 		const mobileDetail = screen.getByTestId('daily-mobile-detail');
-		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log →' });
+		const mobileLink = within(mobileDetail).getByRole('link', { name: 'View plays in log' });
 		expect(mobileLink.getAttribute('href')).toBe(
 			`/history?from=${encodeURIComponent('2026-03-01T00:00:00.000Z')}&to=${encodeURIComponent('2026-03-31T23:59:59.999Z')}&serverId=srv-plex&userId=u-1`
 		);

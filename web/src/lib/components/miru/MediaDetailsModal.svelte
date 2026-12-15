@@ -1258,42 +1258,42 @@
 										>
 											<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
 												<div class="flex flex-col gap-1.5">
-													<h4 class="font-heading text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Stream
 													</h4>
 													<dl class="flex flex-col gap-1">
 														{#if !playIsTrack || videoSummary !== '—'}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-muted">Video</dt>
+																<dt class="text-fg-secondary">Video</dt>
 																<dd class="text-right font-mono text-fg-primary">{videoSummary}</dd>
 															</div>
 														{/if}
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Audio</dt>
+															<dt class="text-fg-secondary">Audio</dt>
 															<dd class="text-right font-mono text-fg-primary">{audioSummary}</dd>
 														</div>
 														{#if containerSummary}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-muted">Container</dt>
+																<dt class="text-fg-secondary">Container</dt>
 																<dd class="text-right font-mono text-fg-primary">{containerSummary}</dd>
 															</div>
 														{/if}
 														{#if subtitleSummary}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-muted">Subtitles</dt>
+																<dt class="text-fg-secondary">Subtitles</dt>
 																<dd class="text-right font-medium text-fg-primary">{subtitleSummary}</dd>
 															</div>
 														{/if}
 														{#if !playIsTrack || decision.kind === 'hw_transcode'}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-muted">Hardware Accel</dt>
+																<dt class="text-fg-secondary">Hardware Accel</dt>
 																<dd class="text-right font-medium text-fg-primary">
 																	{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
 																</dd>
 															</div>
 														{/if}
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Bandwidth</dt>
+															<dt class="text-fg-secondary">Bandwidth</dt>
 															<dd class="text-right font-mono text-fg-primary tabular-nums">
 																{play.streamTech.bandwidthKbps
 																	? formatBandwidthKbps(play.streamTech.bandwidthKbps)
@@ -1304,24 +1304,24 @@
 												</div>
 
 												<div class="flex flex-col gap-1.5">
-													<h4 class="font-heading text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Player & Network
 													</h4>
 													<dl class="flex flex-col gap-1">
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Player</dt>
+															<dt class="text-fg-secondary">Player</dt>
 															<dd class="text-right font-medium text-fg-primary">
 																{play.player.playerName || '—'}
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Platform / App</dt>
+															<dt class="text-fg-secondary">Platform / App</dt>
 															<dd class="text-right text-fg-secondary">
 																{formatPlayerPlatformApp(play.player)}
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Network</dt>
+															<dt class="text-fg-secondary">Network</dt>
 															<dd class="text-right font-mono text-fg-primary">
 																{formatPlayerNetwork(play.player)}
 															</dd>
@@ -1330,24 +1330,24 @@
 												</div>
 
 												<div class="flex flex-col gap-1.5">
-													<h4 class="font-heading text-[11px] font-semibold tracking-wide text-fg-muted uppercase">
+													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Session Timing
 													</h4>
 													<dl class="flex flex-col gap-1">
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Started</dt>
+															<dt class="text-fg-secondary">Started</dt>
 															<dd class="text-right font-mono text-fg-secondary">
 																<Timestamp at={play.startedAtMs} absolute />
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">Stopped</dt>
+															<dt class="text-fg-secondary">Stopped</dt>
 															<dd class="text-right font-mono text-fg-secondary">
 																<Timestamp at={play.stoppedAtMs} absolute />
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-muted">
+															<dt class="text-fg-secondary">
 																{playIsTrack ? 'Played / Paused' : 'Watched / Paused'}
 															</dt>
 															<dd class="text-right font-mono text-fg-primary tabular-nums">
@@ -1356,7 +1356,7 @@
 														</div>
 														{#if play.durationMs > 0}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-muted">Progress</dt>
+																<dt class="text-fg-secondary">Progress</dt>
 																<dd class="text-right font-mono text-fg-secondary tabular-nums">
 																	{formatClockMs(play.viewOffsetMs)} / {formatClockMs(play.durationMs)}
 																</dd>

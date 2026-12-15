@@ -16,9 +16,11 @@
 
 	type Props = {
 		segments: ShareSegment[];
+		/** Render segment names in monospace (for codec/format codes, not prose labels). */
+		monoLabels?: boolean;
 	};
 
-	let { segments }: Props = $props();
+	let { segments, monoLabels = false }: Props = $props();
 
 	let hoveredName = $state<string | null>(null);
 	let openSegment = $state<ShareSegment | null>(null);
@@ -84,7 +86,7 @@
 			}}
 			onclick={(e) => toggleSegment(segment, e.currentTarget, e)}
 			class={cn(
-				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 font-mono text-xs tabular-nums transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:active:scale-100',
+				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 				isOpen
 					? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 					: 'border-transparent text-fg-secondary hover:border-border hover:bg-elevated hover:text-fg-primary',
@@ -92,7 +94,12 @@
 			)}
 		>
 			<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', segment.colorClass)}></span>
-			<span>{segment.name} {formatStatPercent(segment.percent, 0)}</span>
+			{#if monoLabels}
+				<span class="font-mono tabular-nums">{segment.name} {formatStatPercent(segment.percent, 0)}</span>
+			{:else}
+				<span>{segment.name}</span>
+				<span class="font-mono tabular-nums">{formatStatPercent(segment.percent, 0)}</span>
+			{/if}
 		</button>
 	{/each}
 </div>

@@ -1327,6 +1327,7 @@ class AppConfigLoaderTest :
                     "JDK_JAVA_OPTIONS",
                     "MALLOC_ARENA_MAX",
                     "MALLOC_TRIM_THRESHOLD_",
+                    "MIRU_BUILD_VERSION",
                     "MIRU_VERSION",
                 )
             val docsVars =
@@ -1337,6 +1338,7 @@ class AppConfigLoaderTest :
             withClue("docs/environment-variables.md must document every AppConfig and logback env var") {
                 (docsVars - containerOnlyDocVars) shouldBe expectedVars
             }
+            docsText shouldContain "`MIRU_BUILD_VERSION`"
             docsText shouldContain "`MIRU_VERSION`"
             docsText shouldContain "`PORT`"
 

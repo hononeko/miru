@@ -315,7 +315,7 @@ jobs:
           FROM release-candidate
           ARG VERSION
           LABEL org.opencontainers.image.version="${VERSION}"
-          ENV MIRU_VERSION="${VERSION}"
+          ENV MIRU_BUILD_VERSION="${VERSION}"
           EOF
           echo "digest=$(jq -r '."containerimage.digest"' "$RUNNER_TEMP/release.json")" >> "$GITHUB_OUTPUT"
 
@@ -334,7 +334,7 @@ jobs:
           fi
           if ! jq -en --argjson release "$release" --arg version "$VERSION" \
             'all($release[].config; .Labels["org.opencontainers.image.version"] == $version
-              and any(.Env[]; . == "MIRU_VERSION=" + $version))'; then
+              and any(.Env[]; . == "MIRU_BUILD_VERSION=" + $version))'; then
             echo "::error::$IMAGE@$DIGEST does not report $VERSION"
             exit 1
           fi

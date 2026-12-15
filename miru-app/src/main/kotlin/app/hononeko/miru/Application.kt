@@ -20,6 +20,7 @@ import app.hononeko.miru.artwork.ImageTranscoder
 import app.hononeko.miru.artwork.NativeImageTranscoder
 import app.hononeko.miru.artwork.NoOpImageTranscoder
 import app.hononeko.miru.artwork.TieredArtworkCache
+import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.AuthRateLimiter
 import app.hononeko.miru.auth.AuthService
 import app.hononeko.miru.auth.EmailMediaUserLinker
@@ -39,7 +40,6 @@ import app.hononeko.miru.config.BackupDirResolution
 import app.hononeko.miru.config.ConfigSource
 import app.hononeko.miru.config.DatabaseConfig
 import app.hononeko.miru.config.resolveBackupDir
-import app.hononeko.miru.config.resolveTautulliImportStagingDir
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.NamedReadinessCheck
 import app.hononeko.miru.health.ReadinessService
@@ -52,6 +52,7 @@ import app.hononeko.miru.http.adminImportRoutes
 import app.hononeko.miru.http.artworkRoutes
 import app.hononeko.miru.http.authRoutes
 import app.hononeko.miru.http.backupRoutes
+import app.hononeko.miru.http.externalIntegrationRoutes
 import app.hononeko.miru.http.createDedicatedMetricsServer
 import app.hononeko.miru.http.findPayloadTooLargeCause
 import app.hononeko.miru.http.healthRoutes
@@ -145,6 +146,7 @@ import app.hononeko.miru.runtime.createImportRuntime
 import app.hononeko.miru.runtime.createIntegrationRuntime
 import app.hononeko.miru.runtime.createPersistenceRuntime
 import app.hononeko.miru.runtime.invalidateRuntimeCaches
+import app.hononeko.miru.runtime.resolveEffectiveImportRuntime
 import app.hononeko.miru.runtime.startLeaderManagedLifecycles
 import app.hononeko.miru.scheduler.ScheduledJobService
 import app.hononeko.miru.scheduler.createBuiltInScheduledJobDefinitions
@@ -164,6 +166,8 @@ import app.hononeko.miru.service.MediaServerStatusService
 import app.hononeko.miru.service.MediaUserSyncService
 import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.service.createTelemetryHttpClient
@@ -404,6 +408,14 @@ internal fun createServerRuntime(
             statsCache = statsCache,
             adapterResolverProvider = { adapterResolverRef.get() },
         )
+    val mediaServerHttpEngine = SharedMediaServerHttpEngine()
+    val integrationRuntime =
+        createIntegrationRuntime(
+            appConfig = appConfig,
+            persistenceRuntime = persistenceRuntime,
+            mediaServerHttpEngine = mediaServerHttpEngine,
+            onCacheInvalidated = { statsCache.invalidateAll() },
+        )
     val coreRuntime =
         createCoreRuntime(
             appConfig = appConfig,
@@ -412,6 +424,8 @@ internal fun createServerRuntime(
             authRuntime = baseAuthRuntime,
             analyticsRuntime = analyticsRuntime,
             isLeader = isLeader,
+            mediaServerHttpEngine = mediaServerHttpEngine,
+            seerrRequestSyncService = integrationRuntime.seerrRequestSyncService,
         )
     adapterResolverRef.set(coreRuntime.mediaServerRegistry)
     val authRuntime = baseAuthRuntime.withOidc(webhookEmitter = coreRuntime.webhookBundle.rail)
@@ -426,12 +440,6 @@ internal fun createServerRuntime(
             mediaServerHttpEngine = coreRuntime.mediaServerHttpEngine,
             webhookEmitter = coreRuntime.webhookBundle.rail,
             onAccountProfileChanged = { authRuntime.authService.invalidateAccount(it) },
-        )
-    val integrationRuntime =
-        createIntegrationRuntime(
-            appConfig = appConfig,
-            persistenceRuntime = persistenceRuntime,
-            mediaServerHttpEngine = coreRuntime.mediaServerHttpEngine,
         )
 
     val bundles: List<RuntimeBundle> =
@@ -458,6 +466,7 @@ internal fun createServerRuntime(
             coreRuntime = coreRuntime,
             analyticsRuntime = analyticsRuntime,
             importRuntime = importRuntime,
+            integrationRuntime = integrationRuntime,
             bundles = bundles,
             leaderElectionCoordinator = leaderElectionCoordinator,
             onApplicationCreated = { applicationRef.set(it) },
@@ -483,7 +492,9 @@ internal fun buildMainServer(
     coreRuntime: CoreRuntime,
     analyticsRuntime: AnalyticsRuntime,
     importRuntime: ImportRuntime,
-    bundles: List<RuntimeBundle> = listOf(coreRuntime, authRuntime, analyticsRuntime, importRuntime, persistenceRuntime),
+    integrationRuntime: IntegrationRuntime? = null,
+    bundles: List<RuntimeBundle> =
+        listOfNotNull(coreRuntime, authRuntime, analyticsRuntime, importRuntime, integrationRuntime, persistenceRuntime),
     leaderElectionCoordinator: LeaderElectionCoordinator? = null,
     onApplicationCreated: (Application) -> Unit = {},
 ): EmbeddedServer<NettyApplicationEngine, NettyApplicationEngine.Configuration> {
@@ -541,6 +552,8 @@ internal fun buildMainServer(
             releaseCheckService = coreRuntime.releaseCheckService,
             scheduledJobService = coreRuntime.scheduledJobService,
             databaseBackupService = coreRuntime.databaseBackupService,
+            seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
+            integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
         )
     }
 }
@@ -695,8 +708,10 @@ internal fun createCoreServiceWiring(
     telemetryStateRepositoryOverride: ExposedTelemetryStateRepository? = null,
     backupSettingsRepositoryOverride: BackupSettingsRepository? = null,
     backupS3ConfigRepositoryOverride: BackupS3ConfigRepository? = null,
+    mediaServerHttpEngineOverride: SharedMediaServerHttpEngine? = null,
+    seerrRequestSyncService: SeerrRequestSyncService? = null,
 ): CoreServiceWiring {
-    val mediaServerHttpEngine = SharedMediaServerHttpEngine()
+    val mediaServerHttpEngine = mediaServerHttpEngineOverride ?: SharedMediaServerHttpEngine()
     val jellyfinQuickConnectHttpClient =
         LazyCloseableHttpClient { createJellyfinHttpClient(engine = mediaServerHttpEngine.engine) }
     val jellyfinQuickConnectClient = JellyfinQuickConnectClient({ jellyfinQuickConnectHttpClient.client }, appVersion)
@@ -902,6 +917,7 @@ internal fun createCoreServiceWiring(
             excludedSectionsProvider = excludedSectionsProvider,
             sessionCleanupScopeOverride = sessionCleanupScopeOverride,
             sessionCleanupServiceOverride = sessionCleanupServiceOverride,
+            seerrRequestSyncService = seerrRequestSyncService,
         ) {
             emailLinker.relinkAll().onLeft { error ->
                 logger.warn("Linking SSO accounts by email after the user sync failed: {}", error.message)
@@ -1490,6 +1506,7 @@ internal fun createSyncServices(
     excludedSectionsProvider: suspend (String) -> Set<String> = { emptySet() },
     sessionCleanupScopeOverride: CoroutineScope? = null,
     sessionCleanupServiceOverride: SessionCleanupService? = null,
+    seerrRequestSyncService: SeerrRequestSyncService? = null,
     afterUserSync: suspend () -> Unit = {},
 ): SyncServices {
     val webhookEmitter: WebhookEmitter = webhookRail ?: WebhookEmitter.Noop
@@ -1585,6 +1602,7 @@ internal fun createSyncServices(
                         libraryRepository = libraryRepository,
                         webhookTargetRepository = webhookTargetRepository,
                         webhookEmitter = webhookEmitter,
+                        seerrRequestSyncService = seerrRequestSyncService,
                     ),
                 scope = scheduledJobScope,
             )
@@ -1765,32 +1783,16 @@ fun Application.miruModule(
     releaseCheckService: ReleaseCheckService? = null,
     scheduledJobService: ScheduledJobService? = null,
     databaseBackupService: DatabaseBackupService? = null,
+    seerrIntegrationService: SeerrIntegrationService? = null,
+    integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
-    val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
-    val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
-    val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
-    val effectiveTautulliJobManager =
-        providedTautulliJobManager
-            ?: resolvedTautulliImporterService?.let { service ->
-                TautulliImportJobManager(
-                    tautulliImporterService = service,
-                    stagingDir = resolveTautulliImportStagingDir(config),
-                    maxUncompressedBytes = config.tautulliImport.maxUploadBytes,
-                    watchedThresholdPercent = config.session.watchedThresholdPercent,
-                )
-            }
-    if (providedTautulliJobManager == null && effectiveTautulliJobManager != null) {
-        monitor.subscribe(ApplicationStopping) {
-            runBlocking {
-                effectiveTautulliJobManager.stop()
-            }
-        }
-    }
     val effectiveImportRuntime =
-        AdminImportRuntime(
-            tautulliImporterService = resolvedTautulliImporterService,
-            tautulliImportJobManager = effectiveTautulliJobManager,
-            tracearrImportJobManager = resolvedTracearrJobManager,
+        resolveEffectiveImportRuntime(
+            config = config,
+            importRuntime = importRuntime,
+            tautulliImporterService = tautulliImporterService,
+            tautulliImportJobManager = tautulliImportJobManager,
+            tracearrImportJobManager = tracearrImportJobManager,
         )
     ensureSseShutdownJob()
     if (realtime != null) {
@@ -1882,6 +1884,8 @@ fun Application.miruModule(
                 releaseCheckService = releaseCheckService,
                 scheduledJobService = scheduledJobService,
                 databaseBackupService = databaseBackupService,
+                seerrIntegrationService = seerrIntegrationService,
+                integrationProbeRateLimiter = integrationProbeRateLimiter,
             )
         }
         if (metricsService != null && config.metrics.enabled && config.metrics.port == config.server.port) {
@@ -1927,6 +1931,8 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     releaseCheckService: ReleaseCheckService? = null,
     scheduledJobService: ScheduledJobService? = null,
     databaseBackupService: DatabaseBackupService? = null,
+    seerrIntegrationService: SeerrIntegrationService? = null,
+    integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     authRoutes(
         authService = authService,
@@ -2036,6 +2042,11 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             leadershipState = leadershipState,
         )
     }
+    externalIntegrationRoutes(
+        seerrIntegrationService = seerrIntegrationService,
+        probeRateLimiter = integrationProbeRateLimiter,
+        leadershipState = leadershipState,
+    )
 }
 
 private fun Application.installResponseCompression() {

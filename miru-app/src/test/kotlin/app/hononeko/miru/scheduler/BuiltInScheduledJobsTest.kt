@@ -22,12 +22,19 @@ import app.hononeko.miru.persistence.model.WebhookServerScope
 import app.hononeko.miru.persistence.model.WebhookTargetRecord
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
+import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.persistence.repository.ExposedWebhookTargetRepository
+import app.hononeko.miru.integration.ExternalIntegrationTestResult
+import app.hononeko.miru.integration.ExternalMediaRequestPage
+import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.service.createTelemetryHttpClient
@@ -622,5 +629,57 @@ class BuiltInScheduledJobsTest :
             highlights.defaultCron shouldBe "15 5 * * *"
             highlights.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Refreshed 1 personal highlights snapshot"
             highlightsCalls shouldBe 1
+        }
+
+        test("registers seerr_requests_sync only when SeerrRequestSyncService is provided") {
+            val disabledDefs =
+                createBuiltInScheduledJobDefinitions(
+                    sessionCleanupService = null,
+                    mediaServerRegistry = null,
+                    seerrRequestSyncService = null,
+                )
+            disabledDefs.map { it.id } shouldNotContain BuiltInScheduledJobs.SEERR_REQUESTS_SYNC
+
+            val dir = Files.createTempDirectory("miru-seerr-job-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            try {
+                val syncService =
+                    SeerrRequestSyncService(
+                        externalIntegrationService =
+                            ExternalIntegrationService(
+                                repository = ExposedExternalIntegrationRepository(handle),
+                                encryptionKey = null,
+                                validateSsrfDns = false,
+                            ),
+                        mediaRequestClient =
+                            object : MediaRequestClientPort {
+                                override suspend fun testConnection(baseUrl: String, apiKey: String) =
+                                    Either.Right(ExternalIntegrationTestResult(ok = true))
+
+                                override suspend fun fetchRequestsPage(baseUrl: String, apiKey: String, take: Int, skip: Int) =
+                                    Either.Right(ExternalMediaRequestPage(1, 1, 0, emptyList()))
+                            },
+                        seerrRequestRepository = ExposedSeerrRequestRepository(handle),
+                        libraryRepository = ExposedLibraryRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        authAccountRepository = ExposedAuthAccountRepository(handle),
+                    )
+                val enabledDefs =
+                    createBuiltInScheduledJobDefinitions(
+                        sessionCleanupService = null,
+                        mediaServerRegistry = null,
+                        seerrRequestSyncService = syncService,
+                    )
+                val job = enabledDefs.single { it.id == BuiltInScheduledJobs.SEERR_REQUESTS_SYNC }
+                job.category shouldBe "sync"
+                job.defaultCron shouldBe "30 * * * *"
+                job.defaultEnabled shouldBe true
+                job.defaultRunOnStartup shouldBe false
+                job.supportsManualRun shouldBe true
+                job.execute(ScheduledJobTriggerType.MANUAL).shouldBeRight() shouldBe "Seerr integration is not configured"
+            } finally {
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
         }
     })

@@ -55,10 +55,14 @@ import app.hononeko.miru.persistence.model.MovieTargetLookup
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
 import app.hononeko.miru.persistence.model.PlaybackWriteEnricher
 import app.hononeko.miru.persistence.model.PlayerRecord
+import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
+import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.integration.ExternalRequestStatus
 import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
+import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.TelemetryStateRecord
@@ -112,6 +116,7 @@ import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupS3ConfigRepository
 import app.hononeko.miru.persistence.repository.ExposedBackupSettingsRepository
 import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedStreamTerminationAuditRepository
@@ -215,6 +220,8 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
                     stmt.executeUpdate("DELETE FROM scheduled_job_runs")
                     stmt.executeUpdate("DELETE FROM scheduled_jobs")
                     stmt.executeUpdate("DELETE FROM release_check_state")
+                    stmt.executeUpdate("DELETE FROM seerr_requests_cache")
+                    stmt.executeUpdate("DELETE FROM external_integrations")
                 }
             }
             ctx = ContractContext(handle)
@@ -264,6 +271,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         releaseCheckStatePersistenceTests { ctx }
         telemetryStatePersistenceTests { ctx }
         backupSettingsPersistenceTests { ctx }
+        seerrRequestPersistenceTests { ctx }
         librarySectionPlaySummaryTests { ctx }
         normalizedPlatformAndRollupSummaryTests { ctx }
         historyDimensionWriteAndRollbackTests { ctx }
@@ -8326,6 +8334,156 @@ private fun FunSpecRootScope.backupSettingsPersistenceTests(ctxProvider: () -> C
             repo.deleteByType(IntegrationType.SEERR).shouldBeRight() shouldBe false
             repo.findByType(IntegrationType.SEERR).shouldBeRight().shouldBeNull()
             repo.findAll().shouldBeRight().shouldBeEmpty()
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("SeerrRequestRepository") {
+        test("supports batch upsert, prune, FK ON DELETE SET NULL, and batch Media Graph lookups across SQLite and PostgreSQL") {
+            val ctx = ctxProvider()
+            val repo = ExposedSeerrRequestRepository(ctx.handle)
+
+            repo.findAll().shouldBeRight().shouldBeEmpty()
+            repo.count().shouldBeRight() shouldBe 0L
+            repo.upsertBatch(emptyList()).shouldBeRight() shouldBe 0
+
+            // Seed server, user, auth account, and cached movie/show items to populate media_entities
+            ctx.servers.upsert(sampleServer(id = "srv-seerr")).shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "u-req", serverId = "srv-seerr", externalUserId = "ext-req", username = "requester"))
+                .shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-req",
+                        username = "requester",
+                        usernameNormalized = "requester",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = 1_000L,
+                        updatedAtMs = 1_000L,
+                    ),
+                ).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-seerr", "1", "Movies", "movie", updatedAtMs = 1_000L)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-seerr", "2", "TV Shows", "show", updatedAtMs = 1_000L)).shouldBeRight()
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-seerr",
+                            ratingKey = "rk-movie-1",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "The Matrix",
+                            year = 1999,
+                            providerGuid = "tmdb://603",
+                            externalGuids = listOf("tmdb://603", "imdb://tt0133093"),
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-seerr",
+                            ratingKey = "ep-bb-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Pilot",
+                            grandparentTitle = "Breaking Bad",
+                            grandparentRatingKey = "rk-show-bb",
+                            grandparentProviderGuid = "tvdb://81189",
+                            year = 2008,
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Verify batch Media Graph resolution by external GUID and rating key
+            val movieGuidMap =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://603", "tmdb://999999"))
+                    .shouldBeRight()
+            val movieEntityId = movieGuidMap["tmdb://603"].shouldNotBeNull()
+            movieGuidMap.containsKey("tmdb://999999") shouldBe false
+
+            val showGuidMap =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids("show", listOf("tvdb://81189"))
+                    .shouldBeRight()
+            val showEntityId = showGuidMap["tvdb://81189"].shouldNotBeNull()
+
+            ctx.library
+                .resolveMediaEntityIdsByRatingKeys("movie", listOf("rk-movie-1", "missing"))
+                .shouldBeRight() shouldBe mapOf("rk-movie-1" to movieEntityId)
+            ctx.library
+                .resolveMediaEntityIdsByRatingKeys("show", listOf("rk-show-bb"))
+                .shouldBeRight() shouldBe mapOf("rk-show-bb" to showEntityId)
+
+            val rec1 =
+                SeerrRequestCacheRecord(
+                    requestId = 101L,
+                    requestStatus = ExternalRequestStatus.APPROVED,
+                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                    is4k = false,
+                    mediaType = ExternalMediaType.MOVIE,
+                    tmdbId = 603L,
+                    ratingKey = "rk-movie-1",
+                    mediaEntityId = movieEntityId,
+                    seerrUserId = 7L,
+                    requesterPlexId = "ext-req",
+                    requesterEmail = "req@example.com",
+                    requesterDisplayName = "Requester",
+                    miruUserId = "u-req",
+                    miruAccountId = "acc-req",
+                    requestedAtMs = 10_000L,
+                    availableAtMs = 12_000L,
+                    syncedAtMs = 20_000L,
+                )
+            val rec2 =
+                SeerrRequestCacheRecord(
+                    requestId = 102L,
+                    requestStatus = ExternalRequestStatus.PENDING,
+                    mediaStatus = ExternalMediaAvailabilityStatus.PROCESSING,
+                    is4k = true,
+                    mediaType = ExternalMediaType.TV,
+                    tvdbId = 81189L,
+                    mediaEntityId = showEntityId,
+                    requestedAtMs = 15_000L,
+                    availableAtMs = null,
+                    syncedAtMs = 20_000L,
+                )
+
+            repo.upsertBatch(listOf(rec1, rec2)).shouldBeRight() shouldBe 2
+            repo.count().shouldBeRight() shouldBe 2L
+            repo.findByRequestId(101L).shouldBeRight() shouldBe rec1
+            repo.findAll().shouldBeRight().map { it.requestId } shouldContainExactly listOf(102L, 101L)
+
+            // Idempotent update in place
+            val updated1 = rec1.copy(mediaStatus = ExternalMediaAvailabilityStatus.DELETED, syncedAtMs = 30_000L)
+            repo.upsertBatch(listOf(updated1)).shouldBeRight() shouldBe 1
+            repo.findByRequestId(101L).shouldBeRight() shouldBe updated1
+
+            // FK ON DELETE SET NULL: deleting account and media server nulls miru_account_id & miru_user_id without deleting cache row
+            ctx.authAccounts.delete("acc-req").shouldBeRight() shouldBe true
+            ctx.servers.delete("srv-seerr").shouldBeRight() shouldBe true
+            val afterFkDelete = repo.findByRequestId(101L).shouldBeRight().shouldNotBeNull()
+            afterFkDelete.miruAccountId.shouldBeNull()
+            afterFkDelete.miruUserId.shouldBeNull()
+            afterFkDelete.mediaEntityId shouldBe movieEntityId
+
+            // Prune stale request IDs
+            repo.pruneNotIn(setOf(101L)).shouldBeRight() shouldBe 1
+            repo.findAll().shouldBeRight().map { it.requestId } shouldContainExactly listOf(101L)
+
+            // Empty active set prunes everything
+            repo.pruneNotIn(emptySet()).shouldBeRight() shouldBe 1
+            repo.count().shouldBeRight() shouldBe 0L
+
+            // deleteAll
+            repo.upsertBatch(listOf(rec2.copy(mediaEntityId = null))).shouldBeRight() shouldBe 1
+            repo.deleteAll().shouldBeRight() shouldBe 1
+            repo.count().shouldBeRight() shouldBe 0L
         }
     }
 }

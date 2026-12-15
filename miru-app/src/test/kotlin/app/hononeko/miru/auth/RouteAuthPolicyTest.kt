@@ -301,6 +301,14 @@ class RouteAuthPolicyTest :
                     byKey["POST /api/v1/streams/{sessionId}/terminate"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/libraries/sync"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
                     byKey["POST /api/v1/admin/imports/tautulli/uploads"]?.policy shouldBe RouteAuthPolicy(AuthAccess.ADMIN)
+                    byKey["GET /api/v1/admin/integrations/seerr"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["PUT /api/v1/admin/integrations/seerr"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["DELETE /api/v1/admin/integrations/seerr"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    byKey["POST /api/v1/admin/integrations/seerr/test"]?.policy shouldBe
+                        RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
 
                     // Per-server Tautulli routes (API-key-only v2 endpoint + public Seerr deep-link redirect)
                     byKey["GET /tautulli/{serverRef}/api/v2"]?.policy shouldBe RouteAuthPolicy(AuthAccess.API_KEY_ADMIN)

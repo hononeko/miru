@@ -37,6 +37,7 @@ import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ExposedReleaseCheckStateRepository
 import app.hononeko.miru.persistence.repository.ExposedScheduledJobRepository
+import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.repository.ExposedTelemetryStateRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
@@ -47,6 +48,7 @@ import app.hononeko.miru.persistence.repository.LibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.ScheduledJobRepository
+import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserPreferencesRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.MediaUserIdentityCache
@@ -84,6 +86,7 @@ internal class PersistenceRuntime(
     val backupSettingsRepository: BackupSettingsRepository,
     val backupS3ConfigRepository: BackupS3ConfigRepository,
     val externalIntegrationRepository: ExternalIntegrationRepository,
+    val seerrRequestRepository: SeerrRequestRepository,
     val identityCache: MediaUserIdentityCache,
     private val exposedLibraryRepository: ExposedLibraryRepository,
     private val cachingLibraryExclusionRepository: CachingLibraryExclusionRepository,
@@ -218,6 +221,7 @@ internal fun createPersistenceRuntime(
     val backupSettingsRepository = ExposedBackupSettingsRepository(databaseHandle)
     val backupS3ConfigRepository = ExposedBackupS3ConfigRepository(databaseHandle)
     val externalIntegrationRepository = ExposedExternalIntegrationRepository(databaseHandle)
+    val seerrRequestRepository = ExposedSeerrRequestRepository(databaseHandle)
 
     return PersistenceRuntime(
         databaseHandle = databaseHandle,
@@ -244,6 +248,7 @@ internal fun createPersistenceRuntime(
         backupSettingsRepository = backupSettingsRepository,
         backupS3ConfigRepository = backupS3ConfigRepository,
         externalIntegrationRepository = externalIntegrationRepository,
+        seerrRequestRepository = seerrRequestRepository,
         identityCache = identityCache,
         exposedLibraryRepository = exposedLibraryRepository,
         cachingLibraryExclusionRepository = cachingLibraryExclusionRepository,

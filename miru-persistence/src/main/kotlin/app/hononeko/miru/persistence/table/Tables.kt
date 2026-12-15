@@ -565,6 +565,33 @@ object ExternalIntegrationsTable : Table("external_integrations") {
     override val primaryKey = PrimaryKey(id)
 }
 
+object SeerrRequestsCacheTable : Table("seerr_requests_cache") {
+    val requestId = long("request_id")
+    val requestStatus = text("request_status")
+    val mediaStatus = text("media_status")
+    val is4k = bool("is_4k").default(false)
+    val mediaType = text("media_type")
+    val tmdbId = long("tmdb_id").nullable()
+    val tvdbId = long("tvdb_id").nullable()
+    val ratingKey = text("rating_key").nullable()
+    val ratingKey4k = text("rating_key_4k").nullable()
+    val jellyfinMediaId = text("jellyfin_media_id").nullable()
+    val jellyfinMediaId4k = text("jellyfin_media_id_4k").nullable()
+    val mediaEntityId = long("media_entity_id").references(MediaEntitiesTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val seerrUserId = long("seerr_user_id").nullable()
+    val requesterPlexId = text("requester_plex_id").nullable()
+    val requesterJellyfinUserId = text("requester_jellyfin_user_id").nullable()
+    val requesterEmail = text("requester_email").nullable()
+    val requesterDisplayName = text("requester_display_name").nullable()
+    val miruUserId = text("miru_user_id").references(UsersTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val miruAccountId = text("miru_account_id").references(AuthAccountsTable.id, onDelete = ReferenceOption.SET_NULL).nullable()
+    val requestedAtMs = long("requested_at_ms")
+    val availableAtMs = long("available_at_ms").nullable()
+    val syncedAtMs = long("synced_at_ms")
+
+    override val primaryKey = PrimaryKey(requestId)
+}
+
 object LibraryBundlesTable : Table("library_bundles") {
     val id = text("id")
     val name = text("name")

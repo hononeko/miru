@@ -1,0 +1,275 @@
+package app.hononeko.miru.integration.seerr
+
+import app.hononeko.miru.domain.error.MiruError
+import app.hononeko.miru.integration.ExternalMediaAvailabilityStatus
+import app.hononeko.miru.integration.ExternalMediaType
+import app.hononeko.miru.integration.ExternalRequestStatus
+import app.hononeko.miru.integration.http.ExternalIntegrationHttpClientConfig
+import io.kotest.assertions.arrow.core.shouldBeLeft
+import io.kotest.assertions.arrow.core.shouldBeRight
+import io.kotest.core.spec.style.FunSpec
+import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldNotContain
+import io.kotest.matchers.types.shouldBeInstanceOf
+import io.ktor.client.engine.mock.MockEngine
+import io.ktor.client.engine.mock.respond
+import io.ktor.http.ContentType
+import io.ktor.http.HttpHeaders
+import io.ktor.http.HttpStatusCode
+import io.ktor.http.headersOf
+import java.util.concurrent.atomic.AtomicInteger
+
+class KtorSeerrClientTest :
+    FunSpec({
+        test("testConnection verifies authenticated request endpoint and enriches version from status") {
+            val seenPaths = mutableListOf<String>()
+            val seenKeys = mutableListOf<String?>()
+            val engine =
+                MockEngine { request ->
+                    seenPaths += request.url.encodedPathAndQuery
+                    seenKeys += request.headers["X-Api-Key"]
+                    when (request.url.encodedPath) {
+                        "/api/v1/request" ->
+                            respond(
+                                content = """{"pageInfo":{"pages":1,"pageSize":1,"results":0,"page":1},"results":[]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        "/api/v1/status" ->
+                            respond(
+                                content = """{"version":"2.5.1","commitTag":"abc123"}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        else -> respond("", HttpStatusCode.NotFound)
+                    }
+                }
+            val client =
+                KtorSeerrClient(
+                    engineProvider = { engine },
+                    validateSsrfDns = false,
+                )
+
+            val res = client.testConnection("http://seerr.local:5055/", "my-seerr-api-key").shouldBeRight()
+            res.ok shouldBe true
+            res.version shouldBe "2.5.1"
+            res.message shouldBe "Connected to Seerr v2.5.1"
+            seenPaths shouldBe listOf("/api/v1/request?take=1&skip=0", "/api/v1/status")
+            seenKeys shouldBe listOf("my-seerr-api-key", "my-seerr-api-key")
+        }
+
+        test("testConnection succeeds without version when /status fails, and maps 401/403/500/HTML/blank key cleanly") {
+            val statusFailEngine =
+                MockEngine { request ->
+                    when (request.url.encodedPath) {
+                        "/api/v1/request" ->
+                            respond(
+                                content = """{"pageInfo":{"pages":0,"pageSize":1,"results":0,"page":1},"results":[]}""",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        else -> respond("boom", HttpStatusCode.InternalServerError)
+                    }
+                }
+            val okNoVersion =
+                KtorSeerrClient(engineProvider = { statusFailEngine }, validateSsrfDns = false)
+                    .testConnection("http://seerr.local:5055", "key-1")
+                    .shouldBeRight()
+            okNoVersion.ok shouldBe true
+            okNoVersion.version shouldBe null
+            okNoVersion.message shouldBe "Connected to Seerr"
+
+            // 401 -> UpstreamAuthError
+            val unauthClient =
+                KtorSeerrClient(
+                    engineProvider = { MockEngine { respond("Unauthorized", HttpStatusCode.Unauthorized) } },
+                    validateSsrfDns = false,
+                )
+            unauthClient
+                .testConnection("http://seerr.local:5055", "bad-key")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+
+            // 403 -> UpstreamAuthError
+            val forbiddenClient =
+                KtorSeerrClient(
+                    engineProvider = { MockEngine { respond("Forbidden", HttpStatusCode.Forbidden) } },
+                    validateSsrfDns = false,
+                )
+            forbiddenClient
+                .testConnection("http://seerr.local:5055", "bad-key")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+
+            // HTML 200 (e.g. reverse proxy login page) -> UpstreamUnavailable with secret redacted
+            val htmlClient =
+                KtorSeerrClient(
+                    engineProvider = {
+                        MockEngine {
+                            respond(
+                                content = "<html><body>Sign in super-secret-key</body></html>",
+                                status = HttpStatusCode.OK,
+                                headers = headersOf(HttpHeaders.ContentType, ContentType.Text.Html.toString()),
+                            )
+                        }
+                    },
+                    validateSsrfDns = false,
+                )
+            val htmlErr =
+                htmlClient
+                    .testConnection("http://seerr.local:5055", "super-secret-key")
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            htmlErr.message shouldNotContain "super-secret-key"
+
+            // Blank API key -> ValidationError
+            unauthClient
+                .testConnection("http://seerr.local:5055", "   ")
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
+        }
+
+        test("fetchRequestsPage maps Overseerr/Jellyseerr/4K fields, handles 429 retry, and skips malformed items") {
+            val attempts = AtomicInteger(0)
+            val waited = mutableListOf<Long>()
+            val payload =
+                """
+                {
+                  "pageInfo": { "pages": 2, "pageSize": 50, "results": 3, "page": 1 },
+                  "results": [
+                    {
+                      "id": 10,
+                      "status": 2,
+                      "type": "movie",
+                      "is4k": false,
+                      "createdAt": "2026-01-10T12:00:00.000Z",
+                      "updatedAt": "2026-01-10T13:00:00.000Z",
+                      "media": {
+                        "id": 500,
+                        "mediaType": "movie",
+                        "tmdbId": 603,
+                        "status": 5,
+                        "status4k": 1,
+                        "ratingKey": "rk-matrix",
+                        "mediaAddedAt": "2026-01-11T08:00:00.000Z"
+                      },
+                      "requestedBy": {
+                        "id": 7,
+                        "email": "alice@example.com",
+                        "plexUsername": "alice_plex",
+                        "plexId": 987654
+                      }
+                    },
+                    {
+                      "id": 11,
+                      "status": 5,
+                      "type": "tv",
+                      "is4k": true,
+                      "createdAt": "2026-02-01T10:00:00+02:00",
+                      "media": {
+                        "id": 501,
+                        "mediaType": "tv",
+                        "tmdbId": 1396,
+                        "tvdbId": 81189,
+                        "status": 2,
+                        "status4k": 4,
+                        "jellyfinMediaId4k": "jf-bb-4k",
+                        "updatedAt": "2026-02-02T10:00:00.000Z"
+                      },
+                      "requestedBy": {
+                        "id": 8,
+                        "displayName": "Bob",
+                        "plexId": "112233",
+                        "jellyfinUserId": "a1b2c3d4-e5f6-4708-8901-23456789abcd"
+                      }
+                    },
+                    {
+                      "id": 12,
+                      "status": 1,
+                      "type": "unknown_type"
+                    }
+                  ]
+                }
+                """.trimIndent()
+
+            val engine =
+                MockEngine {
+                    if (attempts.incrementAndGet() == 1) {
+                        respond(
+                            content = "",
+                            status = HttpStatusCode.TooManyRequests,
+                            headers = headersOf(HttpHeaders.RetryAfter, "2"),
+                        )
+                    } else {
+                        respond(
+                            content = payload,
+                            status = HttpStatusCode.OK,
+                            headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                        )
+                    }
+                }
+            val client =
+                KtorSeerrClient(
+                    engineProvider = { engine },
+                    validateSsrfDns = false,
+                    httpConfig = ExternalIntegrationHttpClientConfig(maxRateLimitRetries = 2),
+                    delayFn = { ms -> waited += ms },
+                )
+
+            val page = client.fetchRequestsPage("http://seerr.local:5055", "api-key-123", take = 50, skip = 0).shouldBeRight()
+            attempts.get() shouldBe 2
+            waited shouldBe listOf(2_000L)
+            page.page shouldBe 1
+            page.totalPages shouldBe 2
+            page.totalResults shouldBe 3
+            page.results shouldHaveSize 2
+
+            val movie = page.results[0]
+            movie.requestId shouldBe 10L
+            movie.status shouldBe ExternalRequestStatus.APPROVED
+            movie.mediaStatus shouldBe ExternalMediaAvailabilityStatus.AVAILABLE
+            movie.is4k shouldBe false
+            movie.mediaType shouldBe ExternalMediaType.MOVIE
+            movie.tmdbId shouldBe 603L
+            movie.ratingKey shouldBe "rk-matrix"
+            movie.requester.externalUserId shouldBe 7L
+            movie.requester.plexId shouldBe "987654"
+            movie.requester.email shouldBe "alice@example.com"
+            movie.requester.displayName shouldBe "alice_plex"
+            movie.requestedAtMs shouldBe 1_768_046_400_000L
+            movie.availableAtMs shouldBe 1_768_118_400_000L
+
+            val tv = page.results[1]
+            tv.requestId shouldBe 11L
+            tv.status shouldBe ExternalRequestStatus.COMPLETED
+            tv.mediaStatus shouldBe ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
+            tv.is4k shouldBe true
+            tv.mediaType shouldBe ExternalMediaType.TV
+            tv.tmdbId shouldBe 1396L
+            tv.tvdbId shouldBe 81189L
+            tv.jellyfinMediaId4k shouldBe "jf-bb-4k"
+            tv.requester.plexId shouldBe "112233"
+            tv.requester.jellyfinUserId shouldBe "a1b2c3d4-e5f6-4708-8901-23456789abcd"
+            tv.requester.displayName shouldBe "Bob"
+            // Falls back to media.updatedAt when mediaAddedAt is absent and status is PARTIALLY_AVAILABLE
+            tv.availableAtMs shouldBe 1_770_026_400_000L
+        }
+
+        test("maps all Seerr request and media status codes deterministically") {
+            mapSeerrRequestStatus(1) shouldBe ExternalRequestStatus.PENDING
+            mapSeerrRequestStatus(2) shouldBe ExternalRequestStatus.APPROVED
+            mapSeerrRequestStatus(3) shouldBe ExternalRequestStatus.DECLINED
+            mapSeerrRequestStatus(4) shouldBe ExternalRequestStatus.FAILED
+            mapSeerrRequestStatus(5) shouldBe ExternalRequestStatus.COMPLETED
+            mapSeerrRequestStatus(99) shouldBe ExternalRequestStatus.UNKNOWN
+
+            mapSeerrMediaStatus(1) shouldBe ExternalMediaAvailabilityStatus.UNKNOWN
+            mapSeerrMediaStatus(2) shouldBe ExternalMediaAvailabilityStatus.PENDING
+            mapSeerrMediaStatus(3) shouldBe ExternalMediaAvailabilityStatus.PROCESSING
+            mapSeerrMediaStatus(4) shouldBe ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE
+            mapSeerrMediaStatus(5) shouldBe ExternalMediaAvailabilityStatus.AVAILABLE
+            mapSeerrMediaStatus(6) shouldBe ExternalMediaAvailabilityStatus.DELETED
+            mapSeerrMediaStatus(99) shouldBe ExternalMediaAvailabilityStatus.UNKNOWN
+        }
+    })

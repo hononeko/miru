@@ -5,6 +5,9 @@
 		| typeof import('$components/miru/ScheduledTasksPanel.svelte').default
 		| null = null;
 	let cachedBackupsPanel: typeof import('$components/miru/BackupsPanel.svelte').default | null = null;
+	let cachedIntegrationsPanel:
+		| typeof import('$components/miru/IntegrationsPanel.svelte').default
+		| null = null;
 </script>
 
 <script lang="ts">
@@ -22,6 +25,7 @@
 	import KeyRound from '@lucide/svelte/icons/key-round';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Pencil from '@lucide/svelte/icons/pencil';
+	import Plug from '@lucide/svelte/icons/plug';
 	import Plus from '@lucide/svelte/icons/plus';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
@@ -89,6 +93,7 @@
 	import TautulliImportPanel from '$components/miru/TautulliImportPanel.svelte';
 	import TracearrImportPanel from '$components/miru/TracearrImportPanel.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -110,11 +115,12 @@
 		| 'api-keys'
 		| 'guardrails'
 		| 'webhooks'
+		| 'integrations'
 		| 'tasks'
 		| 'backups'
 		| 'import';
 
-	const ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
+	const BASE_ADMIN_SECTIONS: ReadonlyArray<SegmentOption<AdminSectionId>> = [
 		{ value: 'servers', label: 'Servers', icon: Server },
 		{ value: 'api-keys', label: 'API Keys', icon: KeyRound },
 		{ value: 'guardrails', label: 'Guardrails', icon: ShieldAlert },
@@ -124,7 +130,26 @@
 		{ value: 'import', label: 'Import', icon: Upload }
 	];
 
-	const VALID_SECTIONS = new Set<AdminSectionId>(ADMIN_SECTIONS.map((section) => section.value));
+	const INTEGRATIONS_SECTION_OPTION: SegmentOption<AdminSectionId> = {
+		value: 'integrations',
+		label: 'Integrations',
+		icon: Plug
+	};
+
+	const VALID_SECTIONS = new Set<AdminSectionId>([
+		...BASE_ADMIN_SECTIONS.map((section) => section.value),
+		'integrations'
+	]);
+
+	const adminSections = $derived<ReadonlyArray<SegmentOption<AdminSectionId>>>(
+		capabilitiesStore.seerrIntegrationEnabled
+			? [
+					...BASE_ADMIN_SECTIONS.slice(0, 4),
+					INTEGRATIONS_SECTION_OPTION,
+					...BASE_ADMIN_SECTIONS.slice(4)
+				]
+			: BASE_ADMIN_SECTIONS
+	);
 
 	function isLegacyAccountsUrl(): boolean {
 		if (typeof window === 'undefined') return false;
@@ -155,10 +180,14 @@
 	let animateTabPanel = $state(false);
 	let guardrailsMounted = $state(initialSection === 'guardrails');
 	let webhooksMounted = $state(initialSection === 'webhooks');
+	let integrationsMounted = $state(
+		initialSection === 'integrations' && capabilitiesStore.seerrIntegrationEnabled
+	);
 	let tasksMounted = $state(initialSection === 'tasks');
 	let backupsMounted = $state(initialSection === 'backups');
 	let AddServerModalComponent = $state.raw(cachedAddServerModal);
 	let WebhooksPanelComponent = $state.raw(cachedWebhooksPanel);
+	let IntegrationsPanelComponent = $state.raw(cachedIntegrationsPanel);
 	let ScheduledTasksPanelComponent = $state.raw(cachedScheduledTasksPanel);
 	let BackupsPanelComponent = $state.raw(cachedBackupsPanel);
 
@@ -167,10 +196,34 @@
 			guardrailsMounted = true;
 		} else if (activeSection === 'webhooks') {
 			webhooksMounted = true;
+		} else if (activeSection === 'integrations') {
+			if (capabilitiesStore.seerrIntegrationEnabled) {
+				integrationsMounted = true;
+			} else if (capabilitiesStore.loaded) {
+				activeSection = 'servers';
+				if (typeof window !== 'undefined') {
+					window.history.replaceState(window.history.state, '', `${window.location.pathname}#servers`);
+				}
+			}
 		} else if (activeSection === 'tasks') {
 			tasksMounted = true;
 		} else if (activeSection === 'backups') {
 			backupsMounted = true;
+		}
+	});
+
+	$effect(() => {
+		if (!capabilitiesStore.seerrIntegrationEnabled && integrationsMounted) {
+			integrationsMounted = false;
+		}
+	});
+
+	$effect(() => {
+		if (integrationsMounted && !IntegrationsPanelComponent) {
+			void import('$components/miru/IntegrationsPanel.svelte').then((mod) => {
+				cachedIntegrationsPanel = mod.default;
+				IntegrationsPanelComponent = mod.default;
+			});
 		}
 	});
 
@@ -219,6 +272,12 @@
 			guardrailsMounted = true;
 		} else if (section === 'webhooks') {
 			webhooksMounted = true;
+		} else if (section === 'integrations') {
+			if (!capabilitiesStore.seerrIntegrationEnabled) {
+				activeSection = 'servers';
+				return;
+			}
+			integrationsMounted = true;
 		} else if (section === 'tasks') {
 			tasksMounted = true;
 		} else if (section === 'backups') {
@@ -1263,13 +1322,13 @@
 			role="tablist"
 			idPrefix="admin"
 			label="Admin sections"
-			options={ADMIN_SECTIONS}
+			options={adminSections}
 			value={activeSection}
 			onchange={selectSection}
 		/>
 	</div>
 
-	{#if activeSection !== 'webhooks' && activeSection !== 'tasks' && activeSection !== 'backups'}
+	{#if activeSection !== 'webhooks' && activeSection !== 'integrations' && activeSection !== 'tasks' && activeSection !== 'backups'}
 	{#key activeSection}
 	<div
 		role="tabpanel"
@@ -2298,6 +2357,23 @@
 		>
 			<!-- Outbound Webhooks -->
 			<WebhooksPanelComponent servers={adminServers} />
+		</div>
+	{/if}
+
+	{#if capabilitiesStore.seerrIntegrationEnabled && integrationsMounted && IntegrationsPanelComponent}
+		<div
+			role="tabpanel"
+			id="admin-panel-integrations"
+			aria-labelledby="admin-tab-integrations"
+			hidden={activeSection !== 'integrations'}
+			class={activeSection === 'integrations'
+				? animateTabPanel
+					? 'animate-panel-in flex flex-col gap-5'
+					: 'flex flex-col gap-5'
+				: 'hidden'}
+		>
+			<!-- External Integrations -->
+			<IntegrationsPanelComponent />
 		</div>
 	{/if}
 

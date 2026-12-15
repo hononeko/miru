@@ -327,10 +327,13 @@ class RuntimeBundlesTest :
                 runtime.analyticsRuntime.wrappedStatsService shouldBe runtime.analyticsRuntime.services.wrapped
                 runtime.importRuntime.adminImportRuntime.hasAnyRoutes.shouldBeTrue()
                 runtime.integrationRuntime.seerrEnabled shouldBe false
+                runtime.integrationRuntime.seerrClient shouldBe null
+                runtime.integrationRuntime.seerrIntegrationService shouldBe null
+                runtime.integrationRuntime.seerrRequestSyncService shouldBe null
                 runtime.integrationRuntime.leaderLifecycles shouldBe emptyList()
                 runtime.integrationRuntime.closeables shouldBe emptyList()
 
-                // Verify enabled integration flag propagates into IntegrationRuntime
+                // Verify enabled integration flag propagates into IntegrationRuntime and instantiates Seerr services
                 val enabledIntegrationRuntime =
                     createIntegrationRuntime(
                         appConfig = config.copy(integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true))),
@@ -338,6 +341,9 @@ class RuntimeBundlesTest :
                         mediaServerHttpEngine = runtime.coreRuntime.mediaServerHttpEngine,
                     )
                 enabledIntegrationRuntime.seerrEnabled shouldBe true
+                enabledIntegrationRuntime.seerrClient.shouldNotBeNull()
+                enabledIntegrationRuntime.seerrIntegrationService.shouldNotBeNull()
+                enabledIntegrationRuntime.seerrRequestSyncService.shouldNotBeNull()
 
                 // Verify bundle-wide cache invalidation exercises all 6 bundles cleanly
                 runtime.statsCache.managedRefreshScope?.isActive shouldBe true

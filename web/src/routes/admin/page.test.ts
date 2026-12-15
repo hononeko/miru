@@ -13,6 +13,7 @@ import type {
 import { goto } from '$app/navigation';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import AdminPage from './+page.svelte';
 
@@ -2103,5 +2104,83 @@ describe('Admin console System Status release update badge & sheet', () => {
 		const noneDialog = await waitFor(() => screen.getByRole('dialog'));
 		expect(within(noneDialog).getByText('Authentication is disabled')).toBeTruthy();
 		expect(within(noneDialog).getByText(/AUTH_MODE=none/)).toBeTruthy();
+	});
+
+	it('hides the Integrations tab when Seerr integration is disabled and shows it when enabled', async () => {
+		const originalHash = window.location.hash;
+		try {
+			capabilitiesStore.reset();
+			capabilitiesStore.loaded = true;
+			window.history.replaceState(null, '', '/admin#integrations');
+
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/api-keys') {
+					return { data: { apiKeys: [] }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/servers') {
+					return {
+						data: {
+							servers: [],
+							maxServers: 4,
+							activeCount: 0,
+							encryptionKeyConfigured: true,
+							tautulliCompatEnabled: false
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/api/v1/admin/guardrails') {
+					return { data: { rules: makeRules() }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/system/update') {
+					return { data: { currentVersion: '2.0.0', updateAvailable: false }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/api/v1/admin/integrations/seerr') {
+					return {
+						data: {
+							configured: false,
+							baseUrl: null,
+							enabled: false,
+							hasApiKey: false,
+							encryptionKeyConfigured: true,
+							createdAtMs: null,
+							updatedAtMs: null,
+							cachedRequestCount: 0
+						},
+						response: new Response(null, { status: 200 })
+					};
+				}
+				if (url === '/healthz') {
+					return { data: { status: 'ok', service: 'miru', version: '2.0.0' }, response: new Response(null, { status: 200 }) };
+				}
+				if (url === '/readyz') {
+					return { data: { status: 'ready', checks: [] }, response: new Response(null, { status: 200 }) };
+				}
+				return { data: {}, response: new Response(null, { status: 200 }) };
+			}) as unknown as typeof api.GET);
+
+			// Disabled by default -> no Integrations tab, #integrations falls back to Servers
+			render(AdminPage);
+			await waitFor(() => {
+				expect(screen.getByRole('tab', { name: 'Servers' })).toBeTruthy();
+			});
+			expect(screen.queryByRole('tab', { name: 'Integrations' })).toBeNull();
+			await waitFor(() => {
+				expect(window.location.hash).toBe('#servers');
+			});
+			cleanup();
+
+			// Enabled via capabilities -> Integrations tab renders and loads IntegrationsPanel
+			capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+			capabilitiesStore.loaded = true;
+			render(AdminPage);
+			const integrationsTab = await screen.findByRole('tab', { name: 'Integrations' });
+			expect(integrationsTab).toBeTruthy();
+			await fireEvent.click(integrationsTab);
+			expect(await screen.findByTestId('seerr-integration-panel')).toBeTruthy();
+		} finally {
+			capabilitiesStore.reset();
+			window.history.replaceState(null, '', `/admin${originalHash}`);
+		}
 	});
 });

@@ -238,6 +238,11 @@ export type MediaPlaySummaryDto = Schemas['MediaPlaySummaryDto'];
 export type MediaRecentPlayDto = Schemas['MediaRecentPlayDto'];
 export type MediaDetailsResponse = Schemas['MediaDetailsResponse'];
 
+export type SeerrConfigResponse = Schemas['SeerrConfigResponse'];
+export type UpsertSeerrConfigRequest = Schemas['UpsertSeerrConfigRequest'];
+export type TestSeerrConnectionRequest = Schemas['TestSeerrConnectionRequest'];
+export type ExternalIntegrationTestResponse = Schemas['ExternalIntegrationTestResponse'];
+
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];
 export type TimeFormatPreference = UserPreferencesResponse['timeFormat'];

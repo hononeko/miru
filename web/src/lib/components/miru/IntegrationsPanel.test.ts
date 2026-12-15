@@ -1,0 +1,209 @@
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { api, MiruApiError } from '$api/client';
+import type { SeerrConfigResponse } from '$api/types';
+import { clearRouteCache } from '$lib/routeCache';
+import { authStore } from '$stores/auth.svelte';
+import IntegrationsPanel from './IntegrationsPanel.svelte';
+
+function makeConfig(overrides: Partial<SeerrConfigResponse> = {}): SeerrConfigResponse {
+	return {
+		configured: false,
+		baseUrl: null,
+		enabled: false,
+		hasApiKey: false,
+		encryptionKeyConfigured: true,
+		createdAtMs: null,
+		updatedAtMs: null,
+		cachedRequestCount: 0,
+		...overrides
+	};
+}
+
+describe('IntegrationsPanel', () => {
+	beforeEach(() => {
+		clearRouteCache();
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		cleanup();
+		vi.restoreAllMocks();
+		clearRouteCache();
+		authStore.principal = null;
+	});
+
+	it('renders unconfigured state, validates required inputs, tests connection, and saves settings', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeConfig(),
+			response: new Response(null, { status: 200 })
+		} as never);
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+			data: { ok: true, version: '2.5.1', message: 'Connected to Seerr v2.5.1' },
+			response: new Response(null, { status: 200 })
+		} as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: makeConfig({
+				configured: true,
+				baseUrl: 'http://seerr.local:5055',
+				enabled: true,
+				hasApiKey: true,
+				createdAtMs: 1_750_000_000_000,
+				updatedAtMs: 1_750_000_000_000,
+				cachedRequestCount: 0
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(IntegrationsPanel);
+
+		expect(await screen.findByText('Not configured')).toBeTruthy();
+
+		// Empty submit shows validation error
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		expect(screen.getByTestId('seerr-form-error').textContent).toContain('Seerr base URL is required');
+		expect(putSpy).not.toHaveBeenCalled();
+
+		// Fill URL and API key
+		const urlInput = screen.getByLabelText(/Base URL/i) as HTMLInputElement;
+		const keyInput = screen.getByLabelText(/API Key/i) as HTMLInputElement;
+		await fireEvent.input(urlInput, { target: { value: 'http://seerr.local:5055' } });
+		await fireEvent.input(keyInput, { target: { value: 'secret-api-key' } });
+
+		// Test connection
+		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
+		await waitFor(() => {
+			expect(screen.getByTestId('seerr-test-result').textContent).toContain('Connected to Seerr v2.5.1');
+		});
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr/test', {
+			body: {
+				baseUrl: 'http://seerr.local:5055',
+				apiKey: 'secret-api-key'
+			}
+		});
+
+		// Save settings
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		await waitFor(() => {
+			expect(screen.getByTestId('seerr-notice').textContent).toContain('Saved Seerr integration settings');
+		});
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
+			body: {
+				baseUrl: 'http://seerr.local:5055',
+				apiKey: 'secret-api-key',
+				enabled: true
+			}
+		});
+		// API key input clears after save and placeholder indicates stored key
+		expect(keyInput.value).toBe('');
+		expect(screen.getByText('Enabled')).toBeTruthy();
+	});
+
+	it('updates existing settings without re-entering API key and removes integration with confirmation', async () => {
+		const getSpy = vi
+			.spyOn(api, 'GET')
+			.mockResolvedValueOnce({
+				data: makeConfig({
+					configured: true,
+					baseUrl: 'http://seerr.local:5055',
+					enabled: true,
+					hasApiKey: true,
+					updatedAtMs: 1_750_000_000_000,
+					cachedRequestCount: 42
+				}),
+				response: new Response(null, { status: 200 })
+			} as never)
+			.mockResolvedValueOnce({
+				data: makeConfig(),
+				response: new Response(null, { status: 200 })
+			} as never);
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: makeConfig({
+				configured: true,
+				baseUrl: 'https://requests.example.com',
+				enabled: true,
+				hasApiKey: true,
+				updatedAtMs: 1_750_000_100_000,
+				cachedRequestCount: 42
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValue({
+			data: undefined,
+			response: new Response(null, { status: 204 })
+		} as never);
+
+		render(IntegrationsPanel);
+
+		expect(await screen.findByText('42 cached requests')).toBeTruthy();
+		const urlInput = screen.getByLabelText(/Base URL/i) as HTMLInputElement;
+		expect(urlInput.value).toBe('http://seerr.local:5055');
+
+		// Change URL without typing a new API key -> sends apiKey: null
+		await fireEvent.input(urlInput, { target: { value: 'https://requests.example.com' } });
+		await fireEvent.click(screen.getByRole('button', { name: 'Save Settings' }));
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
+				body: {
+					baseUrl: 'https://requests.example.com',
+					apiKey: null,
+					enabled: true
+				}
+			});
+		});
+
+		// Remove integration via ConfirmDestructiveButton
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr integration' }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Remove Seerr' }));
+
+		await waitFor(() => {
+			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
+				params: { query: { clearCache: true } }
+			});
+		});
+		await waitFor(() => {
+			expect(screen.getByTestId('seerr-notice').textContent).toContain('Removed Seerr integration settings');
+		});
+		expect(getSpy).toHaveBeenCalledTimes(2);
+	});
+
+	it('shows encryption key warning and surfaces API test errors cleanly', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue({
+			data: makeConfig({ encryptionKeyConfigured: false }),
+			response: new Response(null, { status: 200 })
+		} as never);
+		vi.spyOn(api, 'POST').mockRejectedValue(
+			new MiruApiError(502, {
+				type: 'https://miru.hononeko.app/errors/upstream-auth',
+				title: 'Bad Gateway',
+				status: 502,
+				detail: 'Seerr rejected the provided API key (HTTP 401)'
+			})
+		);
+
+		render(IntegrationsPanel);
+
+		expect(await screen.findByTestId('seerr-encryption-key-warning')).toBeTruthy();
+		const saveBtn = screen.getByRole('button', { name: 'Save Settings' }) as HTMLButtonElement;
+		expect(saveBtn.disabled).toBe(true);
+
+		await fireEvent.input(screen.getByLabelText(/Base URL/i), { target: { value: 'http://seerr.local:5055' } });
+		await fireEvent.input(screen.getByLabelText(/API Key/i), { target: { value: 'bad-key' } });
+		await fireEvent.click(screen.getByRole('button', { name: /Test Connection/i }));
+
+		await waitFor(() => {
+			expect(screen.getByTestId('seerr-form-error').textContent).toContain(
+				'Seerr rejected the provided API key (HTTP 401)'
+			);
+		});
+	});
+});

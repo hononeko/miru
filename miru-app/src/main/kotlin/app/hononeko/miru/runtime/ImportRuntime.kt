@@ -22,6 +22,9 @@ import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.webhook.WebhookEmitter
+import io.ktor.server.application.Application
+import io.ktor.server.application.ApplicationStopping
+import kotlinx.coroutines.runBlocking
 import org.slf4j.LoggerFactory
 
 private val importRuntimeLogger = LoggerFactory.getLogger("app.hononeko.miru.runtime.ImportRuntime")
@@ -158,5 +161,39 @@ internal fun createImportRuntime(
         tautulliImportJobManager = tautulliImportJobManager,
         tracearrImporterService = tracearrImporterService,
         tracearrImportJobManager = tracearrImportJobManager,
+    )
+}
+
+internal fun Application.resolveEffectiveImportRuntime(
+    config: AppConfig,
+    importRuntime: AdminImportRuntime?,
+    tautulliImporterService: TautulliImporterService?,
+    tautulliImportJobManager: TautulliImportJobManager?,
+    tracearrImportJobManager: TracearrImportJobManager?,
+): AdminImportRuntime {
+    val resolvedTautulliImporterService = importRuntime?.tautulliImporterService ?: tautulliImporterService
+    val providedTautulliJobManager = importRuntime?.tautulliImportJobManager ?: tautulliImportJobManager
+    val resolvedTracearrJobManager = importRuntime?.tracearrImportJobManager ?: tracearrImportJobManager
+    val effectiveTautulliJobManager =
+        providedTautulliJobManager
+            ?: resolvedTautulliImporterService?.let { service ->
+                TautulliImportJobManager(
+                    tautulliImporterService = service,
+                    stagingDir = resolveTautulliImportStagingDir(config),
+                    maxUncompressedBytes = config.tautulliImport.maxUploadBytes,
+                    watchedThresholdPercent = config.session.watchedThresholdPercent,
+                )
+            }
+    if (providedTautulliJobManager == null && effectiveTautulliJobManager != null) {
+        monitor.subscribe(ApplicationStopping) {
+            runBlocking {
+                effectiveTautulliJobManager.stop()
+            }
+        }
+    }
+    return AdminImportRuntime(
+        tautulliImporterService = resolvedTautulliImporterService,
+        tautulliImportJobManager = effectiveTautulliJobManager,
+        tracearrImportJobManager = resolvedTracearrJobManager,
     )
 }

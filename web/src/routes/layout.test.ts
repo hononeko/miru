@@ -4,6 +4,7 @@ import { goto } from '$app/navigation';
 import { consumePendingAuthRedirect, savePendingAuthRedirect } from '$lib/authRedirect';
 import { HIGHLIGHTS_DISMISSED_STORAGE_KEY } from '$lib/wrappedHighlights';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -31,6 +32,7 @@ describe('Root layout auth redirect preservation', () => {
 		authStore.principal = null;
 
 		vi.spyOn(authStore, 'init').mockResolvedValue(undefined);
+		vi.spyOn(capabilitiesStore, 'refresh').mockResolvedValue(undefined);
 		vi.spyOn(preferencesStore, 'loadForAccount').mockResolvedValue(DEFAULT_USER_PREFERENCES);
 		vi.spyOn(serversStore, 'refresh').mockResolvedValue(undefined);
 		vi.spyOn(serversStore, 'startPolling').mockImplementation(() => {});
@@ -43,6 +45,7 @@ describe('Root layout auth redirect preservation', () => {
 		vi.restoreAllMocks();
 		cleanup();
 		sessionStorage.clear();
+		capabilitiesStore.reset();
 		serversStore.reset();
 		authStore.principal = null;
 		authStore.loading = true;
@@ -192,7 +195,9 @@ describe('Root layout auth redirect preservation', () => {
 		expect(serversStore.servers).toHaveLength(0);
 	});
 
-	it('resets mediaDetailsModal, preferencesStore, and dismissed highlights on unauthenticated transitions', async () => {
+	it('resets capabilitiesStore, mediaDetailsModal, preferencesStore, and dismissed highlights on unauthenticated transitions', async () => {
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: true };
+		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.ratingKey = 'rk-leaked';
 		mediaDetailsModal.serverId = 'srv-1';
@@ -207,6 +212,8 @@ describe('Root layout auth redirect preservation', () => {
 		await waitFor(() => {
 			expect(goto).toHaveBeenCalledWith('/login');
 		});
+		expect(capabilitiesStore.loaded).toBe(false);
+		expect(capabilitiesStore.seerrIntegrationEnabled).toBe(false);
 		expect(mediaDetailsModal.isOpen).toBe(false);
 		expect(mediaDetailsModal.ratingKey).toBeNull();
 		expect(mediaDetailsModal.serverId).toBeNull();
@@ -217,9 +224,11 @@ describe('Root layout auth redirect preservation', () => {
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 	});
 
-	it('resets mediaDetailsModal, preferencesStore, and dismissed highlights on setupRequired transition', async () => {
+	it('resets capabilitiesStore, mediaDetailsModal, preferencesStore, and dismissed highlights on setupRequired transition', async () => {
 		authStore.setupRequired = true;
 		authStore.localEnabled = true;
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: true };
+		capabilitiesStore.loaded = true;
 		mediaDetailsModal.isOpen = true;
 		mediaDetailsModal.ratingKey = 'rk-setup';
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Berlin' };
@@ -232,10 +241,31 @@ describe('Root layout auth redirect preservation', () => {
 		await waitFor(() => {
 			expect(goto).toHaveBeenCalledWith('/setup');
 		});
+		expect(capabilitiesStore.loaded).toBe(false);
+		expect(capabilitiesStore.seerrIntegrationEnabled).toBe(false);
 		expect(mediaDetailsModal.isOpen).toBe(false);
 		expect(mediaDetailsModal.ratingKey).toBeNull();
 		expect(preferencesStore.prefs).toEqual(DEFAULT_USER_PREFERENCES);
 		expect(localStorage.getItem('miru-user-preferences')).toBeNull();
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+	});
+
+	it('bootstraps capabilitiesStore for authenticated users', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		pageState.url = new URL('http://localhost/');
+		render(RootLayout);
+
+		await waitFor(() => {
+			expect(capabilitiesStore.refresh).toHaveBeenCalledTimes(1);
+		});
 	});
 });

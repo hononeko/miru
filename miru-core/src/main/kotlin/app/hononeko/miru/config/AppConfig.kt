@@ -337,8 +337,23 @@ data class GuardrailsConfig(
     }
 }
 
+enum class MiruFeature(
+    val displayName: String,
+) {
+    TAUTULLI_COMPAT("Tautulli compatibility API"),
+    SEERR_INTEGRATION("Seerr integration"),
+}
+
 data class TautulliCompatConfig(
     val enabled: Boolean = false,
+)
+
+data class SeerrIntegrationConfig(
+    val enabled: Boolean = false,
+)
+
+data class IntegrationsConfig(
+    val seerr: SeerrIntegrationConfig = SeerrIntegrationConfig(),
 )
 
 data class UpdateCheckConfig(
@@ -512,6 +527,7 @@ data class AppConfig(
     val security: SecurityConfig = SecurityConfig(),
     val guardrails: GuardrailsConfig = GuardrailsConfig(),
     val tautulliCompat: TautulliCompatConfig = TautulliCompatConfig(),
+    val integrations: IntegrationsConfig = IntegrationsConfig(),
     val metrics: MetricsConfig = MetricsConfig(),
     val statsCache: StatsCacheConfig = StatsCacheConfig(),
     val analytics: AnalyticsConfig = AnalyticsConfig(),
@@ -521,7 +537,13 @@ data class AppConfig(
     val leaderElection: LeaderElectionConfig = LeaderElectionConfig(),
     val updateCheck: UpdateCheckConfig = UpdateCheckConfig(),
     val telemetry: TelemetryConfig = TelemetryConfig(),
-)
+) {
+    fun enabledFeatures(): Set<MiruFeature> =
+        buildSet {
+            if (tautulliCompat.enabled) add(MiruFeature.TAUTULLI_COMPAT)
+            if (integrations.seerr.enabled) add(MiruFeature.SEERR_INTEGRATION)
+        }
+}
 
 private val stagingDirLogger = LoggerFactory.getLogger("app.hononeko.miru.config.TautulliImportStaging")
 
@@ -825,6 +847,7 @@ object AppConfigLoader {
             val auth = parseAuthConfig(get, errors)
             val guardrails = parseGuardrailsConfig(get, errors)
             val tautulliCompat = parseTautulliCompatConfig(get, errors)
+            val integrations = parseIntegrationsConfig(get, errors)
             val metrics = parseMetricsConfig(get, errors)
             val statsCache = parseStatsCacheConfig(get, errors)
             val analytics = parseAnalyticsConfig(get, errors)
@@ -851,6 +874,7 @@ object AppConfigLoader {
                 security = security,
                 guardrails = guardrails,
                 tautulliCompat = tautulliCompat,
+                integrations = integrations,
                 metrics = metrics,
                 statsCache = statsCache,
                 analytics = analytics,
@@ -1063,6 +1087,23 @@ object AppConfigLoader {
             errors["ENABLE_TAUTULLI_COMPAT_API"] = "must be 'true' or 'false'"
         }
         return TautulliCompatConfig(enabled = enabled ?: false)
+    }
+
+    private fun parseIntegrationsConfig(
+        get: (String, String, String?) -> String?,
+        errors: MutableMap<String, String>,
+    ): IntegrationsConfig {
+        val seerrEnabled =
+            parseBooleanFlag(
+                envKey = "ENABLE_SEERR_INTEGRATION",
+                hoconPath = "miru.integrations.seerr.enabled",
+                default = false,
+                get = get,
+                errors = errors,
+            )
+        return IntegrationsConfig(
+            seerr = SeerrIntegrationConfig(enabled = seerrEnabled),
+        )
     }
 
     private fun parseUpdateCheckConfig(

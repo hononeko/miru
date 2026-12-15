@@ -79,6 +79,7 @@ import app.hononeko.miru.http.serverRoutes
 import app.hononeko.miru.http.staticWebRoutes
 import app.hononeko.miru.http.streamControlRoutes
 import app.hononeko.miru.http.streamsAndUsersRoutes
+import app.hononeko.miru.http.systemCapabilitiesRoutes
 import app.hononeko.miru.http.systemUpdateRoutes
 import app.hononeko.miru.http.tautulliCompatRoutes
 import app.hononeko.miru.http.webhookRoutes
@@ -1830,7 +1831,7 @@ fun Application.miruModule(
     if (authRuntime != null) {
         authRuntime.installAuth(this)
     } else if (authService != null) {
-        installMiruAuth(authService = authService, authConfig = config.auth)
+        installMiruAuth(authService = authService, authConfig = config.auth, enabledFeatures = config.enabledFeatures())
     }
 
     routing {
@@ -2008,6 +2009,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
             appVersion = appVersion,
         )
     }
+    systemCapabilitiesRoutes(enabledFeatures = config.enabledFeatures())
     if (releaseCheckService != null) {
         systemUpdateRoutes(releaseCheckService = releaseCheckService)
     }

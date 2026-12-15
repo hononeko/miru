@@ -78,6 +78,13 @@ data:
   RESUME_MERGE_WINDOW_SECONDS: {{ .Values.session.resumeMergeWindowSeconds | int | quote }}
   WATCHED_THRESHOLD_PERCENT: {{ .Values.session.watchedThresholdPercent | int | quote }}
   ENABLE_TAUTULLI_COMPAT_API: {{ .Values.tautulliCompat.enabled | quote }}
+  {{- with .Values.integrations }}
+  {{- with .seerr }}
+  {{- if not (kindIs "invalid" .enabled) }}
+  ENABLE_SEERR_INTEGRATION: {{ .enabled | quote }}
+  {{- end }}
+  {{- end }}
+  {{- end }}
   UPDATE_CHECK_ENABLED: {{ .Values.updateCheck.enabled | quote }}
   {{- if not (kindIs "invalid" .Values.telemetry) }}
   TELEMETRY_ENABLED: {{ .Values.telemetry.enabled | quote }}

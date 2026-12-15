@@ -980,6 +980,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/system/capabilities": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Discover enabled optional features and integrations
+         * @description Returns non-sensitive boot-time feature flags so the web app and external API clients can discover optional capabilities before calling feature-gated endpoints (which return 409 Conflict when disabled). Connection details and credentials remain restricted to admin endpoints.
+         */
+        get: operations["getSystemCapabilities"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/system/update": {
         parameters: {
             query?: never;
@@ -2158,6 +2178,15 @@ export interface components {
             htmlUrl: string;
             /** Format: int64 */
             publishedAtMs?: number | null;
+        };
+        SystemFeatureFlagsDto: {
+            /** @description True when `ENABLE_SEERR_INTEGRATION=true`. */
+            seerrIntegration: boolean;
+            /** @description True when `ENABLE_TAUTULLI_COMPAT_API=true`. */
+            tautulliCompatApi: boolean;
+        };
+        SystemCapabilitiesResponse: {
+            features: components["schemas"]["SystemFeatureFlagsDto"];
         };
         SystemUpdateStatusResponse: {
             /** @example 1.6.0 */
@@ -8754,6 +8783,37 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MediaServersResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getSystemCapabilities: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Enabled optional feature flags */
+            200: {
+                headers: {
+                    /** @description Always `no-store` so browsers do not cache stale capability flags across restarts. */
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SystemCapabilitiesResponse"];
                 };
             };
             /** @description Authentication required */

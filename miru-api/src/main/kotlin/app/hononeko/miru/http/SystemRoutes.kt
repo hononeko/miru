@@ -2,6 +2,8 @@ package app.hononeko.miru.http
 
 import app.hononeko.miru.auth.publicApi
 import app.hononeko.miru.auth.requireAdmin
+import app.hononeko.miru.auth.requireAuth
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.HealthResponse
 import app.hononeko.miru.health.ReadinessService
@@ -59,6 +61,16 @@ fun Route.openApiRoutes(specResourcePath: String = "openapi/openapi.yaml") {
                 contentType = yamlContentType,
                 status = HttpStatusCode.OK,
             )
+        }
+    }
+}
+
+fun Route.systemCapabilitiesRoutes(enabledFeatures: Set<MiruFeature>) {
+    val response = enabledFeatures.toSystemCapabilitiesResponse()
+    requireAuth {
+        get("/api/v1/system/capabilities") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            call.respond(HttpStatusCode.OK, response)
         }
     }
 }

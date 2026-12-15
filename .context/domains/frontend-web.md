@@ -24,7 +24,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 
 | Route | File | Access | Purpose & Key Stores/Components |
 |---|---|---|---|
-| Shell | `web/src/routes/+layout.svelte` | All | Bootstraps `authStore`, `preferencesStore`, `serversStore`, `streamsStore`; auth redirect guard; mounts `AppShell` |
+| Shell | `web/src/routes/+layout.svelte` | All | Bootstraps `authStore`, `capabilitiesStore`, `preferencesStore`, `serversStore`, `streamsStore`; auth redirect guard; mounts `AppShell` |
 | Dashboard | `web/src/routes/+page.svelte` | Auth | Live streams (`streamsStore` SSE), `LiveSummaryCard`, `RecentlyWatchedPanel` (last 6 plays with posters), `PersonalHighlightsPeek` (quiet per-window dismissible 1–3 card strip), `TerminateStreamSheet`, `ServerFilterBar` |
 | History | `web/src/routes/history/+page.svelte` | Auth | `HistoryAnalyticsSection` (`Overview metrics`, `DailyActivityPanel`, `TopWatchedPanel`, `ClientsCodecsPanel`, `TranscodeCausesPanel`, `ViewingHeatmap`) followed by `#playback-log` searchable/filterable/sortable paginated playback log (incl. heatmap hour, transcode-cause/player/platform drill-down chips & `?media=` deep-links), `PlayRow`, `PlayDetailContent` drawer |
 | Media link | `web/src/routes/info/+page.svelte` | Auth | Validates Seerr/Tautulli `?rating_key=` deep-link and redirects to `/history?media=...` |
@@ -44,6 +44,7 @@ Defined in `web/vite.config.ts` (`tsconfig` in `web/tsconfig.json`):
 | Store File | Responsibility |
 |---|---|
 | `web/src/lib/stores/auth.svelte.ts` | Auth provider discovery, current `principal`, login/setup/logout state |
+| `web/src/lib/stores/capabilities.svelte.ts` | Authenticated `/api/v1/system/capabilities` optional feature-flag discovery (`seerrIntegration`, `tautulliCompatApi`), fail-closed defaults & logout reset |
 | `web/src/lib/stores/streams.svelte.ts` | `EventSource` client for `/api/v1/streams/events` with stall detection, backoff, live `streams` state & `server_status` listener dispatch |
 | `web/src/lib/stores/servers.svelte.ts` | Live SSE `server_status` updates (`applyServers`) + 30s visibility-aware `/api/v1/servers` fallback poll; tracks `configuredServers` & `hasMultipleServers` |
 | `web/src/lib/stores/preferences.svelte.ts` | Syncs user preferences (`/api/v1/auth/me/preferences`) with `localStorage` cache and drives `themeStore` |

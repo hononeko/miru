@@ -4,6 +4,8 @@ type Schemas = components['schemas'];
 
 export type HealthResponse = Schemas['HealthResponse'];
 export type ReadinessResponse = Schemas['ReadinessResponse'];
+export type SystemFeatureFlagsDto = Schemas['SystemFeatureFlagsDto'];
+export type SystemCapabilitiesResponse = Schemas['SystemCapabilitiesResponse'];
 export type ReleaseInfoDto = Schemas['ReleaseInfoDto'];
 export type SystemUpdateStatusResponse = Schemas['SystemUpdateStatusResponse'];
 export type ProblemDetails = Schemas['ProblemDetails'];

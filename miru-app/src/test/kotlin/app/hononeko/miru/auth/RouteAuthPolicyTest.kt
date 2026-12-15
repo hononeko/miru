@@ -5,8 +5,11 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.IntegrationsConfig
 import app.hononeko.miru.config.MetricsConfig
+import app.hononeko.miru.config.MiruFeature
 import app.hononeko.miru.config.OidcConfig
+import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
 import app.hononeko.miru.config.TautulliCompatConfig
@@ -272,6 +275,7 @@ class RouteAuthPolicyTest :
                         RouteAuthPolicy(AuthAccess.PUBLIC, setOf(AuthCapability.OIDC))
 
                     // Authenticated routes (including SSE and LOCAL_LOGIN-gated password route)
+                    byKey["GET /api/v1/system/capabilities"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
                     byKey["GET /api/v1/auth/me"]?.policy shouldBe RouteAuthPolicy(AuthAccess.AUTHENTICATED)
                     byKey["POST /api/v1/auth/me/password"]?.policy shouldBe
                         RouteAuthPolicy(AuthAccess.AUTHENTICATED, setOf(AuthCapability.LOCAL_LOGIN))
@@ -710,6 +714,138 @@ class RouteAuthPolicyTest :
                             setBody(MiruJson.encodeToString(ChangePasswordRequest("old", "New-strong-password-1")))
                         }.shouldBeProblem(HttpStatusCode.Conflict)
                         .detail shouldBe "Local authentication is disabled"
+                }
+            }
+        }
+
+        test("declarative RouteAuthPolicy feature gates enforce auth before 409 Conflict and audit cleanly") {
+            RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION)).describe() shouldBe
+                "ADMIN[feature:SEERR_INTEGRATION]"
+            RouteAuthPolicy(
+                AuthAccess.ADMIN,
+                capabilities = setOf(AuthCapability.LOCAL_LOGIN),
+                features = setOf(MiruFeature.SEERR_INTEGRATION),
+            ).describe() shouldBe "ADMIN[LOCAL_LOGIN,feature:SEERR_INTEGRATION]"
+
+            createPolicyHarness().use { h ->
+                val adminRecord =
+                    h.authService
+                        .createAccount("featureadmin", "Admin-strong-password-1", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .account
+                val userRecord =
+                    h.authService
+                        .createAccount("featureuser", "User-strong-password-1", role = MiruRole.USER)
+                        .shouldBeRight()
+                        .account
+                val adminKey =
+                    h.authService.createApiKey(adminRecord.id, "admin-key", role = MiruRole.ADMIN).shouldBeRight().rawKey
+                val userKey =
+                    h.authService.createApiKey(userRecord.id, "user-key", role = MiruRole.USER).shouldBeRight().rawKey
+
+                // 1. Features disabled by default: 401/403 run before 409 Conflict
+                testApplication {
+                    application {
+                        miruModule(config = h.appConfig, authService = h.authService)
+                        routing {
+                            publicApi(features = setOf(MiruFeature.TAUTULLI_COMPAT)) {
+                                get("/api/v1/test/public-feature") { call.respondText("public-ok") }
+                            }
+                            requireAuth(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/auth-feature") { call.respondText("auth-ok") }
+                            }
+                            requireAdmin(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/admin-feature") { call.respondText("admin-ok") }
+                            }
+                            requireApiKey(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/apikey-feature") { call.respondText("apikey-ok") }
+                            }
+                        }
+                        val audited = verifyApiRouteAuthPolicies(this).associateBy { "${it.method} ${it.path}" }
+                        audited["GET /api/v1/test/public-feature"]?.policy shouldBe
+                            RouteAuthPolicy(AuthAccess.PUBLIC, features = setOf(MiruFeature.TAUTULLI_COMPAT))
+                        audited["GET /api/v1/test/auth-feature"]?.policy shouldBe
+                            RouteAuthPolicy(AuthAccess.AUTHENTICATED, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                        audited["GET /api/v1/test/admin-feature"]?.policy shouldBe
+                            RouteAuthPolicy(AuthAccess.ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                        audited["GET /api/v1/test/apikey-feature"]?.policy shouldBe
+                            RouteAuthPolicy(AuthAccess.API_KEY_ADMIN, features = setOf(MiruFeature.SEERR_INTEGRATION))
+                    }
+
+                    // Public feature-gated route fails closed with 409 Conflict
+                    val publicDisabled = client.get("/api/v1/test/public-feature").shouldBeProblem(HttpStatusCode.Conflict)
+                    publicDisabled.type shouldBe "https://miru.hononeko.app/errors/conflict"
+                    publicDisabled.detail shouldBe "Tautulli compatibility API is disabled"
+
+                    // Unauthenticated callers get 401 (not 409)
+                    client.get("/api/v1/test/auth-feature").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/test/admin-feature").status shouldBe HttpStatusCode.Unauthorized
+                    client.get("/api/v1/test/apikey-feature").status shouldBe HttpStatusCode.Unauthorized
+
+                    // USER caller gets 403 (not 409) on ADMIN feature-gated route, and 409 on AUTHENTICATED route
+                    client
+                        .get("/api/v1/test/admin-feature") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    val authDisabled =
+                        client
+                            .get("/api/v1/test/auth-feature") { header("X-Api-Key", userKey) }
+                            .shouldBeProblem(HttpStatusCode.Conflict)
+                    authDisabled.type shouldBe "https://miru.hononeko.app/errors/conflict"
+                    authDisabled.detail shouldBe "Seerr integration is disabled"
+
+                    // ADMIN caller gets 409 Conflict on ADMIN and API_KEY_ADMIN feature-gated routes
+                    client
+                        .get("/api/v1/test/admin-feature") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Seerr integration is disabled"
+                    client
+                        .get("/api/v1/test/apikey-feature") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldBe "Seerr integration is disabled"
+                }
+
+                // 2. Features enabled via AppConfig: authorized callers reach handlers
+                val enabledConfig =
+                    h.appConfig.copy(
+                        tautulliCompat = TautulliCompatConfig(enabled = true),
+                        integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true)),
+                    )
+                testApplication {
+                    application {
+                        miruModule(config = enabledConfig, authService = h.authService)
+                        routing {
+                            publicApi(features = setOf(MiruFeature.TAUTULLI_COMPAT)) {
+                                get("/api/v1/test/public-feature") { call.respondText("public-ok") }
+                            }
+                            requireAuth(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/auth-feature") { call.respondText("auth-ok") }
+                            }
+                            requireAdmin(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/admin-feature") { call.respondText("admin-ok") }
+                            }
+                            requireApiKey(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
+                                get("/api/v1/test/apikey-feature") { call.respondText("apikey-ok") }
+                            }
+                        }
+                        verifyApiRouteAuthPolicies(this)
+                    }
+
+                    client.get("/api/v1/test/public-feature").apply {
+                        status shouldBe HttpStatusCode.OK
+                        bodyAsText() shouldBe "public-ok"
+                    }
+                    client.get("/api/v1/test/auth-feature") { header("X-Api-Key", userKey) }.apply {
+                        status shouldBe HttpStatusCode.OK
+                        bodyAsText() shouldBe "auth-ok"
+                    }
+                    client.get("/api/v1/test/admin-feature") { header("X-Api-Key", adminKey) }.apply {
+                        status shouldBe HttpStatusCode.OK
+                        bodyAsText() shouldBe "admin-ok"
+                    }
+                    client.get("/api/v1/test/apikey-feature") { header("X-Api-Key", adminKey) }.apply {
+                        status shouldBe HttpStatusCode.OK
+                        bodyAsText() shouldBe "apikey-ok"
+                    }
                 }
             }
         }

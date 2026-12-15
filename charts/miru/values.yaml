@@ -334,6 +334,12 @@ session:
 tautulliCompat:
   enabled: false
 
+# -- Optional external API integrations (disabled by default).
+integrations:
+  seerr:
+    # -- Enable Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints and sync job.
+    enabled: false
+
 # -- Check GitHub Releases for newer Miru versions (shown in Admin System Status).
 updateCheck:
   enabled: true

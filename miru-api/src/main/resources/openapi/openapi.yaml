@@ -3034,6 +3034,38 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/system/capabilities:
+    get:
+      tags: [System]
+      operationId: getSystemCapabilities
+      summary: Discover enabled optional features and integrations
+      description: >-
+        Returns non-sensitive boot-time feature flags so the web app and external API clients can
+        discover optional capabilities before calling feature-gated endpoints (which return 409 Conflict
+        when disabled). Connection details and credentials remain restricted to admin endpoints.
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Enabled optional feature flags
+          headers:
+            Cache-Control:
+              description: Always `no-store` so browsers do not cache stale capability flags across restarts.
+              schema:
+                type: string
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SystemCapabilitiesResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/system/update:
     get:
       tags: [Admin, System]
@@ -7606,6 +7638,24 @@ components:
           type: integer
           format: int64
           nullable: true
+
+    SystemFeatureFlagsDto:
+      type: object
+      required: [seerrIntegration, tautulliCompatApi]
+      properties:
+        seerrIntegration:
+          type: boolean
+          description: True when `ENABLE_SEERR_INTEGRATION=true`.
+        tautulliCompatApi:
+          type: boolean
+          description: True when `ENABLE_TAUTULLI_COMPAT_API=true`.
+
+    SystemCapabilitiesResponse:
+      type: object
+      required: [features]
+      properties:
+        features:
+          $ref: '#/components/schemas/SystemFeatureFlagsDto'
 
     SystemUpdateStatusResponse:
       type: object

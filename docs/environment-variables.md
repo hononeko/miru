@@ -135,6 +135,12 @@ Miru caches proxied and locally compressed artwork thumbnails in a bounded in-me
 | --- | --- | --- |
 | `ENABLE_TAUTULLI_COMPAT_API` | `false` | `true` answers the part of Tautulli's API that Kometa, Seerr, Maintainerr, Homepage, Homarr, and Home Assistant use at `/tautulli/{serverRef}/api/v2`. See [Tautulli API](tautulli-api.md). |
 
+## External integrations
+
+| Variable | Default | Description |
+| --- | --- | --- |
+| `ENABLE_SEERR_INTEGRATION` | `false` | `true` enables the Seerr (Overseerr / Jellyseerr / Seerr) outbound integration endpoints, Admin configuration UI, and request sync. When `false`, Seerr endpoints fail closed with `409 Conflict` and no Seerr client or sync job is initialized. |
+
 ## Tautulli import
 
 | Variable | Default | Description |

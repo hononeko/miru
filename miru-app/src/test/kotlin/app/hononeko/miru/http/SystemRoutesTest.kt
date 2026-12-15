@@ -10,8 +10,11 @@ import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.AuthConfig
 import app.hononeko.miru.config.AuthMode
 import app.hononeko.miru.config.DatabaseConfig
+import app.hononeko.miru.config.IntegrationsConfig
+import app.hononeko.miru.config.SeerrIntegrationConfig
 import app.hononeko.miru.config.ServerConfig
 import app.hononeko.miru.config.SessionConfig
+import app.hononeko.miru.config.TautulliCompatConfig
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.health.HealthResponse
 import app.hononeko.miru.health.NamedReadinessCheck
@@ -386,6 +389,98 @@ class SystemRoutesTest :
                 }
             } finally {
                 releaseClient.close()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("GET /api/v1/system/capabilities requires auth and returns non-sensitive feature flags with no-store") {
+            val dir = Files.createTempDirectory("miru-system-capabilities-test-")
+            val dbPath = dir.resolve("miru.db").toString()
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dbPath)).shouldBeRight()
+            try {
+                val localAuthConfig =
+                    AuthConfig(
+                        mode = AuthMode.LOCAL,
+                        sessionSecret = "system-capabilities-test-secret-32c!",
+                    )
+                val authService =
+                    AuthService(
+                        accountRepository = ExposedAuthAccountRepository(handle),
+                        sessionRepository = ExposedAuthSessionRepository(handle),
+                        apiKeyRepository = ExposedApiKeyRepository(handle),
+                        userRepository = ExposedUserRepository(handle),
+                        passwordHasher = Argon2idPasswordHasher(Argon2Params(memoryKb = 1024, iterations = 1, parallelism = 1)),
+                        authConfig = localAuthConfig,
+                    )
+                val (adminKey, userKey) =
+                    runBlocking {
+                        val admin = authService.setupInitialAdmin("admin", "AdminPassword123!").shouldBeRight()
+                        val viewer = authService.createAccount("viewer", "ViewerPassword123!", role = MiruRole.USER).shouldBeRight()
+                        val aKey =
+                            authService
+                                .createApiKey(admin.principal.accountId, "admin-key", role = MiruRole.ADMIN)
+                                .shouldBeRight()
+                                .rawKey
+                        val uKey =
+                            authService
+                                .createApiKey(viewer.account.id, "viewer-key", role = MiruRole.USER)
+                                .shouldBeRight()
+                                .rawKey
+                        aKey to uKey
+                    }
+
+                // 1. Defaults: both optional features are false
+                testApplication {
+                    application {
+                        miruModule(
+                            config = testConfig.copy(auth = localAuthConfig),
+                            authService = authService,
+                        )
+                    }
+
+                    val unauth = client.get("/api/v1/system/capabilities")
+                    unauth.status shouldBe HttpStatusCode.Unauthorized
+                    unauth.contentType()?.withoutParameters().toString() shouldBe "application/problem+json"
+
+                    for (key in listOf(userKey, adminKey)) {
+                        val ok =
+                            client.get("/api/v1/system/capabilities") {
+                                header("X-Api-Key", key)
+                            }
+                        ok.status shouldBe HttpStatusCode.OK
+                        ok.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                        val body = MiruJson.decodeFromString<SystemCapabilitiesResponse>(ok.bodyAsText())
+                        body.features.seerrIntegration shouldBe false
+                        body.features.tautulliCompatApi shouldBe false
+                    }
+                }
+
+                // 2. Enabled flags reflected accurately
+                testApplication {
+                    application {
+                        miruModule(
+                            config =
+                                testConfig.copy(
+                                    auth = localAuthConfig,
+                                    tautulliCompat = TautulliCompatConfig(enabled = true),
+                                    integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = true)),
+                                ),
+                            authService = authService,
+                        )
+                    }
+
+                    val ok =
+                        client.get("/api/v1/system/capabilities") {
+                            header("X-Api-Key", userKey)
+                        }
+                    ok.status shouldBe HttpStatusCode.OK
+                    ok.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val body = MiruJson.decodeFromString<SystemCapabilitiesResponse>(ok.bodyAsText())
+                    body.features.seerrIntegration shouldBe true
+                    body.features.tautulliCompatApi shouldBe true
+                }
+            } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

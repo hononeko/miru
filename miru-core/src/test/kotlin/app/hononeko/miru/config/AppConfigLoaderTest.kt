@@ -1612,4 +1612,54 @@ class AppConfigLoaderTest :
                 readErr.fieldErrors shouldContainKey "DATABASE_READ_URL"
             }
         }
+
+        test("parses ENABLE_SEERR_INTEGRATION from env and HOCON and derives enabledFeatures()") {
+            val defaultConfig = AppConfigLoader.load(env = baseSqliteEnv()).shouldBeRight()
+            defaultConfig.integrations.seerr.enabled shouldBe false
+            defaultConfig.enabledFeatures() shouldBe emptySet()
+
+            val hoconEnabled =
+                ConfigSource.fromHoconString(
+                    """
+                    miru {
+                      tautulliCompat { enabled = true }
+                      integrations {
+                        seerr { enabled = true }
+                      }
+                    }
+                    """.trimIndent(),
+                )
+            val fromHocon = AppConfigLoader.load(env = baseSqliteEnv(), hocon = hoconEnabled).shouldBeRight()
+            fromHocon.integrations.seerr.enabled shouldBe true
+            fromHocon.tautulliCompat.enabled shouldBe true
+            fromHocon.enabledFeatures() shouldBe setOf(MiruFeature.TAUTULLI_COMPAT, MiruFeature.SEERR_INTEGRATION)
+
+            val envOverridesHocon =
+                AppConfigLoader
+                    .load(
+                        env =
+                            baseSqliteEnv(
+                                mapOf(
+                                    "ENABLE_SEERR_INTEGRATION" to "false",
+                                    "ENABLE_TAUTULLI_COMPAT_API" to "false",
+                                ),
+                            ),
+                        hocon = hoconEnabled,
+                    ).shouldBeRight()
+            envOverridesHocon.integrations.seerr.enabled shouldBe false
+            envOverridesHocon.enabledFeatures() shouldBe emptySet()
+
+            val envSeerrOnly =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("ENABLE_SEERR_INTEGRATION" to "true")))
+                    .shouldBeRight()
+            envSeerrOnly.integrations.seerr.enabled shouldBe true
+            envSeerrOnly.enabledFeatures() shouldBe setOf(MiruFeature.SEERR_INTEGRATION)
+
+            val invalid =
+                AppConfigLoader
+                    .load(env = baseSqliteEnv(mapOf("ENABLE_SEERR_INTEGRATION" to "yes")))
+                    .shouldBeLeft()
+            invalid.fieldErrors shouldContainKey "ENABLE_SEERR_INTEGRATION"
+        }
     })

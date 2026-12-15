@@ -2,6 +2,8 @@
 
 Miru exposes a versioned, OpenAPI 3.1 REST & Server-Sent Events (SSE) API under `/api/v1` (served live at `GET /api/v1/openapi.yaml` and covered by Miru's [SemVer compatibility guarantee](compatibility.md)). It provides one unified contract across **Plex**, **Jellyfin**, **Silo**, and future capability-restricted media providers (such as Live TV servers).
 
+Following [ADR-003](architecture/adr-003-external-integrations-and-api-edges.md), `/api/v1` is Miru's single versioned API surface. This guide focuses specifically on **Miru's external API client edge** — the consumer endpoints used by dashboards, home automation, collection builders, request trackers, bots, and custom scripts (`X-Api-Key` / `Authorization: Bearer`). Instance administration and web-UI management endpoints (auth/OIDC flows, server onboarding wizards, accounts/API keys, guardrails, webhooks, backups, and history importers) remain documented in the full [`openapi.yaml`](../miru-api/src/main/resources/openapi/openapi.yaml).
+
 - [Native `/api/v1` vs. Tautulli Compat](#native-apiv1-vs-tautulli-compat)
 - [Authentication, RBAC & Errors](#authentication-rbac--errors)
 - [Discovery, Capabilities & Identifiers](#discovery-capabilities--identifiers)
@@ -10,6 +12,7 @@ Miru exposes a versioned, OpenAPI 3.1 REST & Server-Sent Events (SSE) API under 
   - [Dashboard / Live Activity Widget (Homepage, Homarr, custom HUD)](#dashboard--live-activity-widget-homepage-homarr-custom-hud)
   - [Home Automation & Presence Sensors (Home Assistant)](#home-automation--presence-sensors-home-assistant)
   - [Media Request & Watch-History Lookups (Seerr-style)](#media-request--watch-history-lookups-seerr-style)
+  - [Seerr Request Hygiene & Funnel Automation (`ENABLE_SEERR_INTEGRATION=true`)](#seerr-request-hygiene--funnel-automation-enable_seerr_integrationtrue)
   - [Collection Builders & Retention Automation (Kometa / Maintainerr-style)](#collection-builders--retention-automation-kometa--maintainerr-style)
 - [Tautulli → Miru `/api/v1` Cheat Sheet](#tautulli--miru-apiv1-cheat-sheet)
 
@@ -28,7 +31,7 @@ Miru exposes a versioned, OpenAPI 3.1 REST & Server-Sent Events (SSE) API under 
 
 ### API Keys
 
-Create API keys in **Admin → API Keys** (`POST /api/v1/auth/api-keys`). Each key is scoped to a Miru role:
+Create API keys in **Admin → API Keys** (`POST /api/v1/admin/api-keys`). Verify a key's role and linked viewer scope at any time with `GET /api/v1/auth/me`. Each key is scoped to a Miru role:
 
 - **`ADMIN` key:** Full read/write access across all configured servers, users, libraries, history, ranked stats, and admin endpoints (`/api/v1/admin/*`, `/api/v1/streams/{sessionId}/terminate`).
 - **`USER` key:** Fail-closed per-viewer and per-library-section RBAC:
@@ -59,7 +62,7 @@ All `/api/v1` errors return `application/problem+json` with a stable `type` URI 
 | `401` | Missing, revoked, or expired API key / session | Re-authenticate or check `X-Api-Key`. |
 | `403` | Insufficient role or unshared library/viewer scope | Expected for `USER`-scoped keys on restricted resources. |
 | `404` | Server, user, history record, or media item not found | Treat as absent (check `removedFromServer` on media details/stats for archived history). |
-| `409` | Conflict or unsupported server capability (e.g., `supportsMediaChildren = false` or `supportsTermination = false`) | Check `capabilities` on `GET /api/v1/servers` before calling optional features. |
+| `409` | Conflict, disabled opt-in feature (e.g. `ENABLE_SEERR_INTEGRATION=false`), or unsupported server capability (e.g. `supportsMediaChildren = false` or `supportsTermination = false`) | Check `GET /api/v1/system/capabilities` and per-server `capabilities` on `GET /api/v1/servers` before calling optional features. |
 | `429` | Per-IP / per-account rate limit exceeded | Respect the `Retry-After` response header before retrying. |
 | `502` | Upstream media server returned an error | Back off and retry; upstream credentials/URLs are never leaked. |
 | `503` | Standby replica in HA leader-election mode (`leaderOnly`) or database/service unavailable | Retry against the active leader or honor `Retry-After`. |
@@ -68,7 +71,18 @@ All `/api/v1` errors return `application/problem+json` with a stable `type` URI 
 
 ## Discovery, Capabilities & Identifiers
 
-### 1. Discover Servers & Capabilities
+### 1. Discover Enabled Instance Features
+
+Before calling feature-gated endpoints (such as Seerr request analytics), probe `GET /api/v1/system/capabilities` (`Cache-Control: no-store`):
+
+```sh
+curl -sS -H "X-Api-Key: $MIRU_API_KEY" "$MIRU_URL/api/v1/system/capabilities"
+# { "features": { "seerrIntegration": true, "tautulliCompatApi": false } }
+```
+
+When a feature flag is disabled (`false`), gated endpoints fail closed with RFC 7807 `409 Conflict` (`https://miru.hononeko.app/errors/conflict`) after auth/RBAC checks.
+
+### 2. Discover Servers & Server Capabilities
 
 Call `GET /api/v1/servers` (or `GET /api/v1/admin/servers` for admin-only `version`, `platform`, `pollIntervalSeconds`, and `dataSummary`):
 
@@ -89,7 +103,7 @@ Every server entry exposes:
   - `supportsMediaChildren` — `GET /api/v1/media/{ratingKey}/children`
   - `supportedMediaTypes` — subset of `movie`, `episode`, `season`, `show`, `artist`, `album`, `track`, `clip`, `live_tv`
 
-### 2. Resolve Media Across Servers by Canonical External GUID
+### 3. Resolve Media Across Servers by Canonical External GUID
 
 Never scrape titles to map TMDB/TVDB/IMDb/MusicBrainz IDs to server-local `ratingKey`s. Use `GET /api/v1/media/resolve`:
 
@@ -103,10 +117,10 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
 - Optionally narrow to one server via `serverId=<slug-or-uuid>`.
 - Returns canonical matches with every server `target` (`serverId`, `serverSlug`, `ratingKey`, `sectionKey`, `available`, `thumbUrl`, `externalUrl`).
 
-### 3. Users, Libraries & Proxied Artwork
+### 4. Users, Libraries, Bundles & Proxied Artwork
 
 - **Users:** `GET /api/v1/users` merges linked cross-server profiles by default (`merged=true`), returning canonical `accountId` + `linkedProfiles[]` (each with `externalUserId` and `sharedLibraries`). Filter by upstream user ID via `?externalUserId=<id>` (and optionally `serverId=<slug>`), or filter history directly via `GET /api/v1/history?serverId=<slug>&externalUserId=<id>`.
-- **Libraries:** `GET /api/v1/libraries?includeStats=true` returns accessible sections and bundles with optional `playCount`, `totalWatchDurationSec`, and `lastPlayedAtMs`. Treat `id` as opaque for `/api/v1/libraries/{id}/*` path segments; use `sectionKey` for `?libraryId=` query filters on `/api/v1/history` and `/api/v1/stats/top`.
+- **Libraries & Bundles:** `GET /api/v1/libraries?includeStats=true` returns accessible sections and active bundles with optional `playCount`, `totalWatchDurationSec`, and `lastPlayedAtMs`. Pass `?bundled=true|false` on `/libraries/recent`, `/libraries/hygiene`, and `/libraries/storage-roi` to toggle cross-server deduplication, or query a specific bundle via `/api/v1/libraries/bundles/{id}` (`/recent`, `/storage-roi`, `/stale`). Treat `id` as opaque for `/api/v1/libraries/{id}/*` path segments; use `sectionKey` for `?libraryId=` query filters on `/api/v1/history` and `/api/v1/stats/top`.
 - **Proxied artwork:** Use `thumbUrl`, `artUrl`, and `avatarUrl` returned by Miru directly (e.g. `/api/v1/media/{ratingKey}/thumb?serverId=...&w=320`). Miru proxies, caches, and resizes images without exposing upstream media server tokens.
 
 ---
@@ -130,7 +144,7 @@ Prefer SSE over polling for live dashboards and home automation. Connect with `A
 
 ### Outbound Webhooks (HMAC-SHA256)
 
-For serverless or event-driven automations, configure outbound webhooks in **Admin → Webhooks** (see [`docs/webhooks.md`](webhooks.md) for all 28+ event types and JSON schemas). Every signed delivery includes `X-Miru-Signature-256: sha256=<hex>` computed over the raw UTF-8 request body:
+For serverless or event-driven automations, configure outbound webhooks in **Admin → Webhooks** (see [`docs/webhooks.md`](webhooks.md) for all 30+ event types and JSON schemas). Every signed delivery includes `X-Miru-Signature-256: sha256=<hex>` computed over the raw UTF-8 request body:
 
 ```ts
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -229,6 +243,26 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
   "$MIRU_URL/api/v1/history?serverId=plex-main&externalUserId=1001&pageSize=20"
 ```
 
+### Seerr Request Hygiene & Funnel Automation (`ENABLE_SEERR_INTEGRATION=true`)
+
+When Miru's opt-in Seerr integration is enabled (confirm `features.seerrIntegration === true` on `GET /api/v1/system/capabilities`), automation scripts and dashboards can query unwatched requested media ("zombie requests"), overall conversion funnels, requester watch rates, and per-user follow-through:
+
+```sh
+# 1. List unwatched Seerr-requested items older than 60 days, largest first (ADMIN key)
+curl -sS -H "X-Api-Key: $MIRU_ADMIN_API_KEY" \
+  "$MIRU_URL/api/v1/libraries/zombie-requests?unwatchedDays=60&scope=anyone&sort=size_desc&limit=50"
+
+# 2. Fetch 90-day Request-to-Play funnel stages and time-to-first-play distribution (ADMIN key)
+curl -sS -H "X-Api-Key: $MIRU_ADMIN_API_KEY" \
+  "$MIRU_URL/api/v1/stats/request-funnel?range=90d"
+
+# 3. Fetch the authenticated viewer's personal request follow-through and waiting-to-watch list (USER or ADMIN key)
+curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
+  "$MIRU_URL/api/v1/stats/request-funnel/me?range=90d"
+```
+
+Item details (`GET /api/v1/media/{ratingKey}?serverId=...`) also include an optional `seerr` object with browser deep-links (`seerrUrl`, subject to admin viewer-visibility settings) and RBAC-scoped requester provenance when matched to a synced Seerr request.
+
 ### Collection Builders & Retention Automation (Kometa / Maintainerr-style)
 
 Rank top movies, shows, artists, or users with bounded SQL pagination (up to `limit=10000`):
@@ -278,5 +312,5 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
 | *(new in Miru)* External TMDB/TVDB/IMDb/MBID lookup | `GET /api/v1/media/resolve?guid=tmdb://...` |
 | `get_users` / `get_user` | `GET /api/v1/users?externalUserId=...` & `GET /api/v1/users/{id}` |
 | `get_user_watch_time_stats` (`1d`/`7d`/`30d`/`all`) | `GET /api/v1/users/{id}/stats?range=1d\|7d\|30d\|90d\|365d\|all` |
-| `get_server_info` / `get_tautulli_info` | `GET /api/v1/servers`, `GET /api/v1/admin/servers`, `GET /api/v1/system/version` |
+| `get_server_info` / `get_tautulli_info` | `GET /api/v1/servers`, `GET /api/v1/admin/servers`, `GET /healthz`, `GET /api/v1/system/capabilities` |
 | `pms_image_proxy` | `GET /api/v1/media/{ratingKey}/thumb` & `GET /api/v1/media/{ratingKey}/art` |

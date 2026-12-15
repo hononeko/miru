@@ -7,6 +7,8 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import arrow.core.Either
@@ -71,6 +73,9 @@ private class InMemorySeerrRequestRepo : SeerrRequestRepository {
     }
 
     override suspend fun count(): Either<MiruError.PersistenceError, Long> = store.size.toLong().right()
+
+    override suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
+        ZombieRequestReportRecord.EMPTY.right()
 }
 
 private class StubMediaRequestClient(

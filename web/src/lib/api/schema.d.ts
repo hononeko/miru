@@ -1883,6 +1883,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/libraries/zombie-requests": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * List Seerr-requested items sitting unwatched past a configurable threshold (ADMIN only)
+         * @description Cross-references cached Seerr media requests with live synced library items and playback history to flag requested movies and TV shows that became available at least `unwatchedDays` ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`). Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+         */
+        get: operations["getZombieRequests"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/libraries/storage-roi": {
         parameters: {
             query?: never;
@@ -5317,6 +5337,79 @@ export interface components {
             ok: boolean;
             version?: string | null;
             message?: string | null;
+        };
+        /**
+         * @default anyone
+         * @enum {string}
+         */
+        ZombieRequestScope: "anyone" | "requester";
+        /**
+         * @default size_desc
+         * @enum {string}
+         */
+        ZombieRequestSort: "size_desc" | "size_asc" | "age_desc" | "age_asc";
+        /** @enum {string} */
+        ZombieRequestMediaType: "movie" | "tv";
+        ZombieRequesterBreakdownResponse: {
+            requesterKey: string;
+            displayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            requesterMatched: boolean;
+            /** Format: int32 */
+            zombieCount: number;
+            /** Format: int64 */
+            totalReclaimableBytes: number;
+        };
+        ZombieRequestItemResponse: {
+            /** Format: int64 */
+            requestId: number;
+            mediaType: components["schemas"]["ZombieRequestMediaType"];
+            is4k: boolean;
+            title: string;
+            /** Format: int32 */
+            year?: number | null;
+            ratingKey: string;
+            serverId: string;
+            serverName?: string | null;
+            serverType?: string | null;
+            thumbUrl?: string | null;
+            /** Format: int64 */
+            fileSizeBytes?: number | null;
+            videoResolution?: string | null;
+            /** Format: int32 */
+            episodeCount?: number | null;
+            requesterKey: string;
+            requesterDisplayName: string;
+            miruUserId?: string | null;
+            miruAccountId?: string | null;
+            requesterMatched: boolean;
+            /** Format: int64 */
+            requestedAtMs: number;
+            /** Format: int64 */
+            availableAtMs: number;
+            /** Format: int32 */
+            daysSinceAvailable: number;
+            /** Format: int64 */
+            totalPlayCount: number;
+            /** Format: int64 */
+            requesterPlayCount: number;
+        };
+        ZombieRequestsResponse: {
+            seerrConfigured: boolean;
+            seerrEnabled: boolean;
+            /** Format: int64 */
+            cachedRequestCount: number;
+            /** Format: int32 */
+            unwatchedDays: number;
+            scope: components["schemas"]["ZombieRequestScope"];
+            sort: components["schemas"]["ZombieRequestSort"];
+            /** Format: int32 */
+            totalZombieCount: number;
+            /** Format: int64 */
+            totalReclaimableBytes: number;
+            requesterBreakdown: components["schemas"]["ZombieRequesterBreakdownResponse"][];
+            items: components["schemas"]["ZombieRequestItemResponse"][];
         };
     };
     responses: {
@@ -12292,6 +12385,73 @@ export interface operations {
             };
             /** @description Administrator role required */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getZombieRequests: {
+        parameters: {
+            query?: {
+                /** @description Optional media server UUID or persistent slug to scope live library items */
+                serverId?: string;
+                unwatchedDays?: number;
+                scope?: components["schemas"]["ZombieRequestScope"];
+                /** @description Canonical requesterKey (`account:<id>`, `user:<id>`, `seerr:<id>`) or raw Miru account/user ID */
+                requesterId?: string;
+                mediaType?: components["schemas"]["ZombieRequestMediaType"];
+                sort?: components["schemas"]["ZombieRequestSort"];
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Zombie request hygiene report and per-requester breakdown */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ZombieRequestsResponse"];
+                };
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

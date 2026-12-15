@@ -8,6 +8,8 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.table.SeerrRequestsCacheTable
 import arrow.core.Either
 import org.jetbrains.exposed.v1.core.ResultRow
@@ -28,6 +30,8 @@ class ExposedSeerrRequestRepository(
     private val database: Database,
     private val readDatabase: Database = database,
 ) : SeerrRequestRepository {
+    private val zombieQueries = ExposedZombieRequestQueries(readDatabase)
+
     constructor(handle: DatabaseHandle) : this(
         database = handle.database,
         readDatabase = handle.readDatabase,
@@ -138,6 +142,9 @@ class ExposedSeerrRequestRepository(
         readDatabase.exposedReadQuery("seerr_requests_count") {
             SeerrRequestsCacheTable.selectAll().count()
         }
+
+    override suspend fun findZombieRequests(filter: ZombieRequestFilter): Either<MiruError.PersistenceError, ZombieRequestReportRecord> =
+        zombieQueries.findZombieRequests(filter)
 }
 
 private fun ResultRow.toSeerrRequestCacheRecord(): SeerrRequestCacheRecord {

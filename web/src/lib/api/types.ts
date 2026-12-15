@@ -242,6 +242,12 @@ export type SeerrConfigResponse = Schemas['SeerrConfigResponse'];
 export type UpsertSeerrConfigRequest = Schemas['UpsertSeerrConfigRequest'];
 export type TestSeerrConnectionRequest = Schemas['TestSeerrConnectionRequest'];
 export type ExternalIntegrationTestResponse = Schemas['ExternalIntegrationTestResponse'];
+export type ZombieRequestScope = Schemas['ZombieRequestScope'];
+export type ZombieRequestSort = Schemas['ZombieRequestSort'];
+export type ZombieRequestMediaType = Schemas['ZombieRequestMediaType'];
+export type ZombieRequesterBreakdownResponse = Schemas['ZombieRequesterBreakdownResponse'];
+export type ZombieRequestItemResponse = Schemas['ZombieRequestItemResponse'];
+export type ZombieRequestsResponse = Schemas['ZombieRequestsResponse'];
 
 export type StatsRange = UserPreferencesResponse['defaultStatsRange'];
 export type ThemePreference = UserPreferencesResponse['theme'];

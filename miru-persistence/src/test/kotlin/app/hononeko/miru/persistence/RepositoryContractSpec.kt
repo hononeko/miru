@@ -63,6 +63,9 @@ import app.hononeko.miru.persistence.model.BackupS3ConfigRecord
 import app.hononeko.miru.persistence.model.BackupS3StorageMode
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestScope
+import app.hononeko.miru.persistence.model.ZombieRequestSort
 import app.hononeko.miru.persistence.model.BackupSettingsRecord
 import app.hononeko.miru.persistence.model.ReleaseCheckStateRecord
 import app.hononeko.miru.persistence.model.TelemetryStateRecord
@@ -109,6 +112,7 @@ import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedGuardrailRuleRepository
 import app.hononeko.miru.persistence.repository.ExposedHistoryReadRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
@@ -8484,6 +8488,486 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             repo.upsertBatch(listOf(rec2.copy(mediaEntityId = null))).shouldBeRight() shouldBe 1
             repo.deleteAll().shouldBeRight() shouldBe 1
             repo.count().shouldBeRight() shouldBe 0L
+        }
+
+        test("findZombieRequests flags movies and TV shows across anyone/requester scopes, linked accounts, and exclusions") {
+            val ctx = ctxProvider()
+            val repo = ExposedSeerrRequestRepository(ctx.handle)
+            val exclusions = ExposedLibraryExclusionRepository(ctx.handle)
+            val dayMs = 86_400_000L
+            val nowMs = 1_760_000_000_000L
+            val cutoff60d = nowMs - 60 * dayMs
+
+            ctx.servers.upsert(sampleServer(id = "srv-plex", machineId = "mach-zp-1")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-jf", machineId = "mach-zp-2").copy(serverType = "jellyfin")).shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "u-alice-p", serverId = "srv-plex", externalUserId = "p-alice", username = "alice"))
+                .shouldBeRight()
+            ctx.users
+                .upsert(sampleUser(id = "u-alice-j", serverId = "srv-jf", externalUserId = "j-alice", username = "alice_jf"))
+                .shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-bob", serverId = "srv-plex", externalUserId = "p-bob", username = "bob")).shouldBeRight()
+            ctx.authAccounts
+                .insert(
+                    AuthAccountRecord(
+                        id = "acc-alice",
+                        username = "alice",
+                        usernameNormalized = "alice",
+                        passwordHash = "hash",
+                        role = "USER",
+                        createdAtMs = nowMs - 200 * dayMs,
+                        updatedAtMs = nowMs - 200 * dayMs,
+                    ),
+                ).shouldBeRight()
+            ctx.authAccounts.replaceLinkedMediaUserIds("acc-alice", setOf("u-alice-p", "u-alice-j"), nowMs).shouldBeRight()
+
+            ctx.library.upsertSection(LibrarySectionRecord("srv-plex", "1", "Movies", "movie", updatedAtMs = nowMs)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-plex", "2", "TV", "show", updatedAtMs = nowMs)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-plex", "3", "Excluded", "movie", updatedAtMs = nowMs)).shouldBeRight()
+            ctx.library.upsertSection(LibrarySectionRecord("srv-jf", "1", "JF Movies", "movie", updatedAtMs = nowMs)).shouldBeRight()
+            exclusions.replaceForServer("srv-plex", setOf("3"), nowMs).shouldBeRight()
+
+            val gib = 1_073_741_824L
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        // Movie A: 4K 45 GB, 0 plays by anyone
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-a",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Zombie Dune",
+                            year = 2024,
+                            thumbPath = "/thumb/a",
+                            tech = MediaItemTechRecord(fileSizeBytes = 45 * gib, videoResolution = "4k"),
+                            providerGuid = "tmdb://91001",
+                            addedAtMs = nowMs - 95 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Movie B: 12 GB, watched by Bob (not Alice)
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-b",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Zombie Arrival",
+                            year = 2016,
+                            tech = MediaItemTechRecord(fileSizeBytes = 12 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91002",
+                            addedAtMs = nowMs - 80 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Movie C: 8 GB, watched by Alice on linked Jellyfin server
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-c-p",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Zombie Interstellar",
+                            year = 2014,
+                            tech = MediaItemTechRecord(fileSizeBytes = 8 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91003",
+                            addedAtMs = nowMs - 85 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-jf",
+                            ratingKey = "rk-c-j",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Zombie Interstellar",
+                            year = 2014,
+                            tech = MediaItemTechRecord(fileSizeBytes = 8 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91003",
+                            addedAtMs = nowMs - 85 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Show D: 3 episodes summing to 15 GB, 0 plays
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "ep-d-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Ep 1",
+                            grandparentTitle = "Zombie Andor",
+                            grandparentRatingKey = "rk-show-d",
+                            grandparentProviderGuid = "tvdb://92001",
+                            year = 2022,
+                            thumbPath = "/thumb/d",
+                            tech = MediaItemTechRecord(fileSizeBytes = 5 * gib, videoResolution = "4k"),
+                            addedAtMs = nowMs - 75 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "ep-d-2",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Ep 2",
+                            grandparentTitle = "Zombie Andor",
+                            grandparentRatingKey = "rk-show-d",
+                            grandparentProviderGuid = "tvdb://92001",
+                            year = 2022,
+                            tech = MediaItemTechRecord(fileSizeBytes = 6 * gib, videoResolution = "1080"),
+                            addedAtMs = nowMs - 74 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "ep-d-3",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Ep 3",
+                            grandparentTitle = "Zombie Andor",
+                            grandparentRatingKey = "rk-show-d",
+                            grandparentProviderGuid = "tvdb://92001",
+                            year = 2022,
+                            tech = MediaItemTechRecord(fileSizeBytes = 4 * gib, videoResolution = "1080"),
+                            addedAtMs = nowMs - 73 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Excluded library movie -> must not be flagged
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-ex",
+                            sectionKey = "3",
+                            mediaType = "movie",
+                            title = "Hidden Film",
+                            year = 2020,
+                            tech = MediaItemTechRecord(fileSizeBytes = 20 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91004",
+                            addedAtMs = nowMs - 100 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Too recent (available 10d ago)
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-new",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Brand New",
+                            year = 2025,
+                            tech = MediaItemTechRecord(fileSizeBytes = 10 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91005",
+                            addedAtMs = nowMs - 10 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        // Unmatched Seerr user movies: J1 unwatched, J2 watched by Bob
+                        MediaItemCacheRecord(
+                            serverId = "srv-jf",
+                            ratingKey = "rk-j1",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Unmatched Unwatched",
+                            year = 2021,
+                            tech = MediaItemTechRecord(fileSizeBytes = 7 * gib, videoResolution = "720"),
+                            providerGuid = "tmdb://91006",
+                            addedAtMs = nowMs - 120 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "rk-j2",
+                            sectionKey = "1",
+                            mediaType = "movie",
+                            title = "Unmatched Watched",
+                            year = 2021,
+                            tech = MediaItemTechRecord(fileSizeBytes = 9 * gib, videoResolution = "1080"),
+                            providerGuid = "tmdb://91007",
+                            addedAtMs = nowMs - 120 * dayMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val movieGuids =
+                ctx.library
+                    .resolveMediaEntityIdsByExternalGuids(
+                        "movie",
+                        listOf(
+                            "tmdb://91001",
+                            "tmdb://91002",
+                            "tmdb://91003",
+                            "tmdb://91004",
+                            "tmdb://91005",
+                            "tmdb://91006",
+                            "tmdb://91007",
+                        ),
+                    ).shouldBeRight()
+            val showGuids = ctx.library.resolveMediaEntityIdsByExternalGuids("show", listOf("tvdb://92001")).shouldBeRight()
+
+            // Plays: Bob watched Movie B & Movie J2; Alice watched Movie C on linked Jellyfin profile;
+            // Movie A had an ancient play BEFORE it was re-requested (must NOT suppress 2026 zombie!)
+            listOf(
+                sampleHistory(
+                    id = "h-b-bob",
+                    serverId = "srv-plex",
+                    userId = "u-bob",
+                    ratingKey = "rk-b",
+                    mediaType = "movie",
+                    title = "Zombie Arrival",
+                    startedAtMs = nowMs - 20 * dayMs,
+                    stoppedAtMs = nowMs - 20 * dayMs + 3_600_000L,
+                ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://91002")) },
+                sampleHistory(
+                    id = "h-c-alice-jf",
+                    serverId = "srv-jf",
+                    userId = "u-alice-j",
+                    ratingKey = "rk-c-j",
+                    mediaType = "movie",
+                    title = "Zombie Interstellar",
+                    startedAtMs = nowMs - 15 * dayMs,
+                    stoppedAtMs = nowMs - 15 * dayMs + 3_600_000L,
+                ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://91003")) },
+                sampleHistory(
+                    id = "h-a-old",
+                    serverId = "srv-plex",
+                    userId = "u-alice-p",
+                    ratingKey = "rk-a",
+                    mediaType = "movie",
+                    title = "Zombie Dune",
+                    startedAtMs = nowMs - 400 * dayMs,
+                    stoppedAtMs = nowMs - 400 * dayMs + 3_600_000L,
+                ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://91001")) },
+                sampleHistory(
+                    id = "h-j2-bob",
+                    serverId = "srv-plex",
+                    userId = "u-bob",
+                    ratingKey = "rk-j2",
+                    mediaType = "movie",
+                    title = "Unmatched Watched",
+                    startedAtMs = nowMs - 30 * dayMs,
+                    stoppedAtMs = nowMs - 30 * dayMs + 3_600_000L,
+                ).let { it.copy(media = it.media.copy(providerGuid = "tmdb://91007")) },
+            ).forEach { ctx.history.insert(it).shouldBeRight() }
+
+            repo
+                .upsertBatch(
+                    listOf(
+                        SeerrRequestCacheRecord(
+                            requestId = 1L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = true,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91001"],
+                            miruUserId = "u-alice-p",
+                            miruAccountId = "acc-alice",
+                            requesterDisplayName = "Alice",
+                            requestedAtMs = nowMs - 96 * dayMs,
+                            availableAtMs = nowMs - 90 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 2L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91002"],
+                            miruUserId = "u-alice-p",
+                            miruAccountId = null, // resolved dynamically via auth_account_media_users!
+                            requesterDisplayName = "Alice",
+                            requestedAtMs = nowMs - 82 * dayMs,
+                            availableAtMs = nowMs - 80 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 3L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91003"],
+                            miruUserId = "u-alice-p",
+                            miruAccountId = "acc-alice",
+                            requesterDisplayName = "Alice",
+                            requestedAtMs = nowMs - 86 * dayMs,
+                            availableAtMs = nowMs - 85 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Two season requests for Show D -> disk space deduplicated in totalReclaimableBytes
+                        SeerrRequestCacheRecord(
+                            requestId = 4L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.PARTIALLY_AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            mediaEntityId = showGuids["tvdb://92001"],
+                            miruUserId = "u-bob",
+                            requesterDisplayName = "Bob",
+                            requestedAtMs = nowMs - 76 * dayMs,
+                            availableAtMs = null, // falls back to MIN(media_items_cache.added_at_ms) = nowMs - 75d
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 5L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.TV,
+                            mediaEntityId = showGuids["tvdb://92001"],
+                            miruUserId = "u-bob",
+                            requesterDisplayName = "Bob",
+                            requestedAtMs = nowMs - 74 * dayMs,
+                            availableAtMs = nowMs - 70 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Excluded library request
+                        SeerrRequestCacheRecord(
+                            requestId = 6L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91004"],
+                            miruUserId = "u-bob",
+                            requesterDisplayName = "Bob",
+                            requestedAtMs = nowMs - 101 * dayMs,
+                            availableAtMs = nowMs - 100 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Too recent (10d < 60d)
+                        SeerrRequestCacheRecord(
+                            requestId = 7L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91005"],
+                            miruUserId = "u-bob",
+                            requesterDisplayName = "Bob",
+                            requestedAtMs = nowMs - 11 * dayMs,
+                            availableAtMs = nowMs - 10 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Declined request -> ignored
+                        SeerrRequestCacheRecord(
+                            requestId = 8L,
+                            requestStatus = ExternalRequestStatus.DECLINED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91001"],
+                            miruUserId = "u-bob",
+                            requesterDisplayName = "Bob",
+                            requestedAtMs = nowMs - 98 * dayMs,
+                            availableAtMs = nowMs - 90 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        // Unmatched Seerr user: J1 (0 plays) flagged; J2 (watched by Bob) NOT flagged even in requester scope
+                        SeerrRequestCacheRecord(
+                            requestId = 9L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91006"],
+                            seerrUserId = 999L,
+                            requesterDisplayName = "External Guest",
+                            requestedAtMs = nowMs - 121 * dayMs,
+                            availableAtMs = nowMs - 120 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                        SeerrRequestCacheRecord(
+                            requestId = 10L,
+                            requestStatus = ExternalRequestStatus.APPROVED,
+                            mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                            is4k = false,
+                            mediaType = ExternalMediaType.MOVIE,
+                            mediaEntityId = movieGuids["tmdb://91007"],
+                            seerrUserId = 999L,
+                            requesterDisplayName = "External Guest",
+                            requestedAtMs = nowMs - 121 * dayMs,
+                            availableAtMs = nowMs - 120 * dayMs,
+                            syncedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            // Scope = ANYONE: req 1 (45G), req 4 (15G show, 3 eps), req 5 (15G same show), req 9 (7G on JF)
+            // Deduplicated reclaimable bytes = 45 + 15 + 7 = 67 GiB
+            val anyone =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, scope = ZombieRequestScope.ANYONE),
+                    ).shouldBeRight()
+            anyone.totalZombieCount shouldBe 4
+            anyone.totalReclaimableBytes shouldBe 67 * gib
+            anyone.items.map { it.requestId } shouldContainExactly listOf(1L, 4L, 5L, 9L)
+            val showItem = anyone.items.first { it.requestId == 4L }
+            showItem.mediaType shouldBe ExternalMediaType.TV
+            showItem.ratingKey shouldBe "rk-show-d"
+            showItem.fileSizeBytes shouldBe 15 * gib
+            showItem.episodeCount shouldBe 3
+            showItem.videoResolution shouldBe "4k"
+            showItem.availableAtMs shouldBe nowMs - 75 * dayMs
+            anyone.requesterBreakdown.map { it.requesterKey to it.totalReclaimableBytes } shouldContainExactly
+                listOf("account:acc-alice" to 45 * gib, "user:u-bob" to 15 * gib, "seerr:999" to 7 * gib)
+
+            // Scope = REQUESTER: flags req 2 (12G watched by Bob, 0 plays by Alice),
+            // NOT req 3 (Alice watched on JF), NOT req 10 (unmatched)
+            val requesterScope =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, scope = ZombieRequestScope.REQUESTER),
+                    ).shouldBeRight()
+            requesterScope.totalZombieCount shouldBe 5
+            requesterScope.totalReclaimableBytes shouldBe 79 * gib
+            requesterScope.items.map { it.requestId } shouldContainExactly listOf(1L, 4L, 5L, 2L, 9L)
+            val req2 = requesterScope.items.first { it.requestId == 2L }
+            req2.totalPlayCount shouldBe 1L
+            req2.requesterPlayCount shouldBe 0L
+            req2.miruAccountId shouldBe "acc-alice"
+
+            // Filters: serverId, mediaType, requesterId (preserves full requesterBreakdown!), sorting, and pagination
+            val jfOnly =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, serverId = "srv-jf"),
+                    ).shouldBeRight()
+            jfOnly.items.map { it.requestId } shouldContainExactly listOf(9L)
+
+            val tvOnly =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, mediaType = ExternalMediaType.TV),
+                    ).shouldBeRight()
+            tvOnly.items.map { it.requestId } shouldContainExactly listOf(4L, 5L)
+
+            val aliceFiltered =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(
+                            unwatchedCutoffMs = cutoff60d,
+                            scope = ZombieRequestScope.REQUESTER,
+                            requesterId = "acc-alice",
+                            sort = ZombieRequestSort.AGE_DESC,
+                            limit = 1,
+                            offset = 1,
+                        ),
+                    ).shouldBeRight()
+            aliceFiltered.totalZombieCount shouldBe 2
+            aliceFiltered.totalReclaimableBytes shouldBe 57 * gib
+            aliceFiltered.items.map { it.requestId } shouldContainExactly listOf(2L)
+            aliceFiltered.requesterBreakdown.map { it.requesterKey } shouldContainExactly
+                listOf("account:acc-alice", "user:u-bob", "seerr:999")
+
+            // AGE_ASC and SIZE_ASC deterministic ordering
+            val bySizeAsc =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, sort = ZombieRequestSort.SIZE_ASC),
+                    ).shouldBeRight()
+            bySizeAsc.items.map { it.requestId } shouldContainExactly listOf(9L, 4L, 5L, 1L)
+
+            val byAgeAsc =
+                repo
+                    .findZombieRequests(
+                        ZombieRequestFilter(unwatchedCutoffMs = cutoff60d, sort = ZombieRequestSort.AGE_ASC),
+                    ).shouldBeRight()
+            byAgeAsc.items.map { it.requestId } shouldContainExactly listOf(5L, 4L, 1L, 9L)
         }
     }
 }

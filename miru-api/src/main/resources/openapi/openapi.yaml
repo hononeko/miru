@@ -6525,6 +6525,103 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/libraries/zombie-requests:
+    get:
+      tags: [Libraries]
+      operationId: getZombieRequests
+      summary: List Seerr-requested items sitting unwatched past a configurable threshold (ADMIN only)
+      description: >-
+        Cross-references cached Seerr media requests with live synced library items and playback
+        history to flag requested movies and TV shows that became available at least `unwatchedDays`
+        ago with zero plays (`scope=anyone`) or zero plays by the requesting person (`scope=requester`).
+        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug to scope live library items
+          schema:
+            type: string
+        - name: unwatchedDays
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 3650
+            default: 60
+        - name: scope
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ZombieRequestScope'
+        - name: requesterId
+          in: query
+          required: false
+          description: Canonical requesterKey (`account:<id>`, `user:<id>`, `seerr:<id>`) or raw Miru account/user ID
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ZombieRequestMediaType'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ZombieRequestSort'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Zombie request hygiene report and per-requester breakdown
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ZombieRequestsResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/libraries/storage-roi:
     get:
       tags: [Libraries]
@@ -15009,3 +15106,179 @@ components:
         message:
           type: string
           nullable: true
+
+    ZombieRequestScope:
+      type: string
+      enum:
+        - anyone
+        - requester
+      default: anyone
+
+    ZombieRequestSort:
+      type: string
+      enum:
+        - size_desc
+        - size_asc
+        - age_desc
+        - age_asc
+      default: size_desc
+
+    ZombieRequestMediaType:
+      type: string
+      enum:
+        - movie
+        - tv
+
+    ZombieRequesterBreakdownResponse:
+      type: object
+      required:
+        - requesterKey
+        - displayName
+        - requesterMatched
+        - zombieCount
+        - totalReclaimableBytes
+      properties:
+        requesterKey:
+          type: string
+        displayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        requesterMatched:
+          type: boolean
+        zombieCount:
+          type: integer
+          format: int32
+        totalReclaimableBytes:
+          type: integer
+          format: int64
+
+    ZombieRequestItemResponse:
+      type: object
+      required:
+        - requestId
+        - mediaType
+        - is4k
+        - title
+        - ratingKey
+        - serverId
+        - requesterKey
+        - requesterDisplayName
+        - requesterMatched
+        - requestedAtMs
+        - availableAtMs
+        - daysSinceAvailable
+        - totalPlayCount
+        - requesterPlayCount
+      properties:
+        requestId:
+          type: integer
+          format: int64
+        mediaType:
+          $ref: '#/components/schemas/ZombieRequestMediaType'
+        is4k:
+          type: boolean
+        title:
+          type: string
+        year:
+          type: integer
+          format: int32
+          nullable: true
+        ratingKey:
+          type: string
+        serverId:
+          type: string
+        serverName:
+          type: string
+          nullable: true
+        serverType:
+          type: string
+          nullable: true
+        thumbUrl:
+          type: string
+          nullable: true
+        fileSizeBytes:
+          type: integer
+          format: int64
+          nullable: true
+        videoResolution:
+          type: string
+          nullable: true
+        episodeCount:
+          type: integer
+          format: int32
+          nullable: true
+        requesterKey:
+          type: string
+        requesterDisplayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        requesterMatched:
+          type: boolean
+        requestedAtMs:
+          type: integer
+          format: int64
+        availableAtMs:
+          type: integer
+          format: int64
+        daysSinceAvailable:
+          type: integer
+          format: int32
+        totalPlayCount:
+          type: integer
+          format: int64
+        requesterPlayCount:
+          type: integer
+          format: int64
+
+    ZombieRequestsResponse:
+      type: object
+      required:
+        - seerrConfigured
+        - seerrEnabled
+        - cachedRequestCount
+        - unwatchedDays
+        - scope
+        - sort
+        - totalZombieCount
+        - totalReclaimableBytes
+        - requesterBreakdown
+        - items
+      properties:
+        seerrConfigured:
+          type: boolean
+        seerrEnabled:
+          type: boolean
+        cachedRequestCount:
+          type: integer
+          format: int64
+        unwatchedDays:
+          type: integer
+          format: int32
+        scope:
+          $ref: '#/components/schemas/ZombieRequestScope'
+        sort:
+          $ref: '#/components/schemas/ZombieRequestSort'
+        totalZombieCount:
+          type: integer
+          format: int32
+        totalReclaimableBytes:
+          type: integer
+          format: int64
+        requesterBreakdown:
+          type: array
+          items:
+            $ref: '#/components/schemas/ZombieRequesterBreakdownResponse'
+        items:
+          type: array
+          items:
+            $ref: '#/components/schemas/ZombieRequestItemResponse'

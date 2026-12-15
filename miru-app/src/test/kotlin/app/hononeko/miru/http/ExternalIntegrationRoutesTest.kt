@@ -25,16 +25,25 @@ import app.hononeko.miru.integration.MediaRequestClientPort
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.miruModule
 import app.hononeko.miru.persistence.DatabaseFactory
+import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
+import app.hononeko.miru.persistence.model.MediaItemTechRecord
+import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
 import app.hononeko.miru.persistence.repository.ExposedExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
+import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedSeerrRequestRepository
 import app.hononeko.miru.persistence.repository.ExposedUserPreferencesRepository
 import app.hononeko.miru.persistence.repository.ExposedUserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.LibraryQueryService
 import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.ZombieRequestService
 import arrow.core.Either
 import arrow.core.left
 import arrow.core.right
@@ -132,9 +141,14 @@ class ExternalIntegrationRoutesTest :
                     integrations = IntegrationsConfig(seerr = SeerrIntegrationConfig(enabled = seerrEnabled)),
                 )
             val seerrRepo = ExposedSeerrRequestRepository(handle)
+            val externalIntegrationRepo = ExposedExternalIntegrationRepository(handle)
+            val serverRepo = ExposedMediaServerRepository(handle)
+            val userRepo = ExposedUserRepository(handle)
+            val accountRepo = ExposedAuthAccountRepository(handle)
+            val libraryRepo = ExposedLibraryRepository(handle)
             val externalService =
                 ExternalIntegrationService(
-                    repository = ExposedExternalIntegrationRepository(handle),
+                    repository = externalIntegrationRepo,
                     encryptionKey = ROUTE_TEST_ENCRYPTION_KEY,
                     validateSsrfDns = false,
                 )
@@ -149,13 +163,30 @@ class ExternalIntegrationRoutesTest :
                 } else {
                     null
                 }
+            val zombieService =
+                if (seerrEnabled) {
+                    ZombieRequestService(
+                        externalIntegrationRepository = externalIntegrationRepo,
+                        seerrRequestRepository = seerrRepo,
+                        mediaServerRepository = serverRepo,
+                        userRepository = userRepo,
+                        authAccountRepository = accountRepo,
+                    )
+                } else {
+                    null
+                }
             return TestEnv(
                 dir = dir,
                 handle = handle,
                 appConfig = appConfig,
                 authService = authService,
                 seerrRepo = seerrRepo,
+                serverRepo = serverRepo,
+                userRepo = userRepo,
+                libraryRepo = libraryRepo,
+                libraryQueryService = LibraryQueryService(libraryRepository = libraryRepo, mediaServerRepository = serverRepo),
                 seerrService = seerrService,
+                zombieService = zombieService,
                 probeRateLimiter = AdminProbeRateLimiter(maxRequestsPerWindow = maxProbesPerWindow, windowMs = 60_000L),
                 client = client,
             )
@@ -177,7 +208,9 @@ class ExternalIntegrationRoutesTest :
                         miruModule(
                             config = env.appConfig,
                             authService = env.authService,
+                            libraryQueryService = env.libraryQueryService,
                             seerrIntegrationService = env.seerrService,
+                            zombieRequestService = env.zombieService,
                         )
                     }
 
@@ -204,6 +237,15 @@ class ExternalIntegrationRoutesTest :
                     client
                         .post("/api/v1/admin/integrations/seerr/test") { header("X-Api-Key", adminKey) }
                         .shouldBeProblem(HttpStatusCode.Conflict)
+                    // Zombie requests route enforces 401 -> 403 -> 409 Conflict even with libraryRoutes mounted
+                    client.get("/api/v1/libraries/zombie-requests").status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", userKey) }
+                        .status shouldBe HttpStatusCode.Forbidden
+                    client
+                        .get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.Conflict)
+                        .detail shouldContain "disabled"
                 }
             }
         }
@@ -367,6 +409,143 @@ class ExternalIntegrationRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/libraries/zombie-requests returns unconfigured status, populated items, filters, and 400 validation errors") {
+            newAppEnv(seerrEnabled = true).use { env ->
+                val adminLogin = env.authService.setupInitialAdmin("admin", "Admin-strong-password-1").shouldBeRight()
+                val adminKey =
+                    env.authService
+                        .createApiKey(adminLogin.principal.accountId, "admin-k", role = MiruRole.ADMIN)
+                        .shouldBeRight()
+                        .rawKey
+                val nowMs = System.currentTimeMillis()
+                val dayMs = 86_400_000L
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = env.appConfig,
+                            authService = env.authService,
+                            libraryQueryService = env.libraryQueryService,
+                            seerrIntegrationService = env.seerrService,
+                            zombieRequestService = env.zombieService,
+                        )
+                    }
+
+                    // Before Seerr is configured -> 200 OK with seerrConfigured=false and Cache-Control: no-store
+                    val unconfRes = client.get("/api/v1/libraries/zombie-requests") { header("X-Api-Key", adminKey) }
+                    unconfRes.status shouldBe HttpStatusCode.OK
+                    unconfRes.headers[HttpHeaders.CacheControl] shouldBe "no-store"
+                    val unconf = MiruJson.decodeFromString<ZombieRequestsResponse>(unconfRes.bodyAsText())
+                    unconf.seerrConfigured shouldBe false
+                    unconf.totalZombieCount shouldBe 0
+
+                    // Configure Seerr and seed server + movie + request available 90d ago
+                    client
+                        .put("/api/v1/admin/integrations/seerr") {
+                            header("X-Api-Key", adminKey)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"baseUrl":"https://requests.example.com","apiKey":"secret-key","enabled":true}""")
+                        }.status shouldBe HttpStatusCode.OK
+
+                    env.serverRepo
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-z-1",
+                                slug = "home-plex",
+                                name = "Home Plex",
+                                serverType = "PLEX",
+                                machineId = "mach-z-1",
+                                baseUrl = "http://plex.local:32400",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    env.userRepo
+                        .upsert(
+                            UserRecord(
+                                id = "u-req-1",
+                                serverId = "srv-z-1",
+                                externalUserId = "ext-1",
+                                username = "alice",
+                                displayName = "Alice",
+                                createdAtMs = nowMs,
+                                updatedAtMs = nowMs,
+                            ),
+                        ).shouldBeRight()
+                    env.libraryRepo
+                        .upsertSection(LibrarySectionRecord("srv-z-1", "1", "Movies", "movie", updatedAtMs = nowMs))
+                        .shouldBeRight()
+                    env.libraryRepo
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-z-1",
+                                    ratingKey = "rk-dune",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Dune",
+                                    year = 2021,
+                                    thumbPath = "/library/metadata/rk-dune/thumb",
+                                    tech = MediaItemTechRecord(fileSizeBytes = 25_000_000_000L, videoResolution = "4k"),
+                                    providerGuid = "tmdb://438631",
+                                    addedAtMs = nowMs - 95 * dayMs,
+                                    updatedAtMs = nowMs,
+                                ),
+                            ),
+                        ).shouldBeRight()
+                    val entityId =
+                        env.libraryRepo
+                            .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://438631"))
+                            .shouldBeRight()["tmdb://438631"]
+                            .shouldNotBeNull()
+                    env.seerrRepo
+                        .upsertBatch(
+                            listOf(
+                                SeerrRequestCacheRecord(
+                                    requestId = 55L,
+                                    requestStatus = ExternalRequestStatus.APPROVED,
+                                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                                    is4k = true,
+                                    mediaType = ExternalMediaType.MOVIE,
+                                    tmdbId = 438631L,
+                                    mediaEntityId = entityId,
+                                    miruUserId = "u-req-1",
+                                    requesterDisplayName = "Alice",
+                                    requestedAtMs = nowMs - 95 * dayMs,
+                                    availableAtMs = nowMs - 90 * dayMs,
+                                    syncedAtMs = nowMs,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    val okRes =
+                        client.get("/api/v1/libraries/zombie-requests?serverId=home-plex&unwatchedDays=60&scope=anyone&sort=size_desc") {
+                            header("X-Api-Key", adminKey)
+                        }
+                    okRes.status shouldBe HttpStatusCode.OK
+                    val okDto = MiruJson.decodeFromString<ZombieRequestsResponse>(okRes.bodyAsText())
+                    okDto.seerrConfigured shouldBe true
+                    okDto.seerrEnabled shouldBe true
+                    okDto.cachedRequestCount shouldBe 1L
+                    okDto.totalZombieCount shouldBe 1
+                    okDto.totalReclaimableBytes shouldBe 25_000_000_000L
+                    okDto.items.size shouldBe 1
+                    okDto.items[0].title shouldBe "Dune"
+                    okDto.items[0].requesterDisplayName shouldBe "Alice"
+                    okDto.items[0].serverName shouldBe "Home Plex"
+                    okDto.items[0].thumbUrl shouldBe "/api/v1/media/rk-dune/thumb?serverId=srv-z-1"
+
+                    // Invalid query parameters -> 400 Bad Request
+                    client
+                        .get("/api/v1/libraries/zombie-requests?unwatchedDays=abc") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                    client
+                        .get("/api/v1/libraries/zombie-requests?scope=bogus") { header("X-Api-Key", adminKey) }
+                        .shouldBeProblem(HttpStatusCode.BadRequest)
+                }
+            }
+        }
     }) {
     private class TestEnv(
         val dir: java.nio.file.Path,
@@ -374,7 +553,12 @@ class ExternalIntegrationRoutesTest :
         val appConfig: AppConfig,
         val authService: AuthService,
         val seerrRepo: ExposedSeerrRequestRepository,
+        val serverRepo: ExposedMediaServerRepository,
+        val userRepo: ExposedUserRepository,
+        val libraryRepo: ExposedLibraryRepository,
+        val libraryQueryService: LibraryQueryService,
         val seerrService: SeerrIntegrationService?,
+        val zombieService: ZombieRequestService?,
         val probeRateLimiter: AdminProbeRateLimiter,
         val client: RouteTestClient,
     ) : AutoCloseable {

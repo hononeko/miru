@@ -88,19 +88,19 @@ Benchmarked side-by-side against **Tautulli v2.19.1** and **Tracearr v3.3.0** (T
 | Metric | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (SQLite) | Tracearr (TS + Redis) |
 | :--- | :---: | :---: | :---: | :---: |
 | **Stack image (`amd64`, comp. / unpacked)** | `83.9` / **`211.6 MiB`** | `198.5` / `630.3 MiB` | **`72.8`** / `296.1 MiB` | `1,444.5` / `4,927.1 MiB` |
-| **Idle stack RAM (`10k` / `100k`)** | `212.0` / **`226.8 MiB`** | `279.2` / `408.3 MiB` | **`109.3`** / `470.0 MiB` | `871.3` / `1,007.9 MiB` |
-| **Cold start (`100k`) / `100k` Tautulli import** | **`1.15 s`** / `13.8–15.3 s` | `1.24 s` / **`13.8–16.2 s`** | `1.39 s` / — | `1.82 s` / `46.5–50.1 s` |
-| **Live UI latency** *(start / pause / stop)* | `517` / **`531`** / `518 ms` | — | `9.5 s` *(10s poll)* | **`64 ms`** / `2.04 s` / **`43 ms`** |
-| **Cold-load wire / JS / LCP** *(uncached, `100k`)* | **`369.5`** / **`177.0 KiB`** / **`132 ms`** | — | `500.0` / `183.8 KiB` / `1.17 s` | `1,360.1` / `1,184.8 KiB` / `328 ms` |
-| **History p.1 (`c=10`, uncached)** | **`3.46 ms`** (`2,439 req/s`) | `4.72 ms` (`1,907 req/s`) | `38.6 ms` (`183 req/s`) | `50.6 ms` (`190 req/s`) |
-| **History deep p.20 (`c=10`, uncached)** | **`3.60 ms`** (`2,563 req/s`) | `4.99 ms` (`1,775 req/s`) | `143.3 ms` (`70.3 req/s`) | `49.9 ms` (`193 req/s`) |
-| **History filtered (`c=10`, uncached)** | `34.0 ms` (`264 req/s`) | **`11.3 ms`** (`822 req/s`) | `4,199 ms` (`2.3 req/s`) | `60.5 ms` (`159 req/s`) |
-| **All-time stats (uncached `c=1` / warm `c=10`)** | `4.21` / `0.53 ms` (`16,113 req/s`) | **`2.82`** / **`0.45 ms`** (`18,411 req/s`) | `1,330 ms` / `>30 s` *(timeout)* | `160.3` / `204.4 ms` (`46.3 req/s`) |
-| **Artwork proxy (miss `c=1` / hit `c=10`)** | **`4.25 ms`** *(Rust)* / `0.61 ms` (`13,919 req/s`) | — | *—* | `8.53 ms` *(sharp)* / **`0.59 ms`** (`15,176 req/s`) |
+| **Idle stack RAM (`10k` / `100k`)** | `212.0` / **`193.9 MiB`** | `279.2` / `396.4 MiB` | **`109.3`** / `470.0 MiB` | `871.3` / `1,007.9 MiB` |
+| **Cold start (`100k`) / `100k` Tautulli import** | **`1.32 s`** / **`13.53 s`** | `1.41 s` / `21.24 s` | `1.39 s` / — | `1.82 s` / `46.5–50.1 s` |
+| **Live UI latency** *(start / pause / stop)* | `531` / **`529`** / `528 ms` | — | `9.5 s` *(10s poll)* | **`64 ms`** / `2.04 s` / **`43 ms`** |
+| **Cold-load wire / JS / LCP** *(uncached, `100k`)* | **`374.9`** / **`181.1 KiB`** / **`96 ms`** | — | `500.0` / `183.8 KiB` / `1.17 s` | `1,360.1` / `1,184.8 KiB` / `328 ms` |
+| **History p.1 (`c=10`, uncached)** | **`3.67 ms`** (`2,548 req/s`) | `5.02 ms` (`1,784 req/s`) | `38.6 ms` (`183 req/s`) | `50.6 ms` (`190 req/s`) |
+| **History deep p.20 (`c=10`, uncached)** | `4.43 ms` (**`2,086 req/s`**) | **`4.35 ms`** (`2,018 req/s`) | `143.3 ms` (`70.3 req/s`) | `49.9 ms` (`193 req/s`) |
+| **History filtered (`c=10`, uncached)** | `37.5 ms` (`261 req/s`) | **`11.0 ms`** (`857 req/s`) | `4,199 ms` (`2.3 req/s`) | `60.5 ms` (`159 req/s`) |
+| **All-time stats (uncached `c=1` / warm `c=10`)** | `4.26` / `0.61 ms` (`14,664 req/s`) | **`3.02`** / **`0.57 ms`** (`16,208 req/s`) | `1,330 ms` / `>30 s` *(timeout)* | `160.3` / `204.4 ms` (`46.3 req/s`) |
+| **Artwork proxy (miss `c=1` / hit `c=10`)** | **`3.61 ms`** *(Rust)* / **`0.49 ms`** (`15,261 req/s`) | — | *—* | `8.53 ms` *(sharp)* / `0.59 ms` (`15,176 req/s`) |
 
-At **100k plays**, Miru delivers **13×–36× higher concurrent uncached history throughput**, **57×–472× faster uncached all-time analytics**, and **2.1×–4.4× lower full-stack RAM** than Tautulli and Tracearr, while shipping a **17× smaller** compressed stack image and **3.7× lighter** cold-loaded UI than Tracearr. On **1,000,000 plays**, Miru on PostgreSQL 17 keeps cold starts at `1.36 s`, imports 1M plays in `2.8 min`, serves uncached history at `2,042–2,393 req/s`, and computes uncached all-time analytics in `3.72 ms`.
+At **100k plays**, Miru delivers **11×–30× higher concurrent uncached history throughput**, **40×–441× faster uncached all-time analytics**, and **2.4×–5.2× lower full-stack RAM** than Tautulli and Tracearr, while shipping a **17× smaller** compressed stack image and **3.6× lighter** cold-loaded UI than Tracearr. On **1,000,000 plays**, Miru on PostgreSQL 17 keeps cold starts at `1.36 s`, imports 1M plays in `2.8 min`, serves uncached history at `2,042–2,393 req/s`, and computes uncached all-time analytics in `3.72 ms`.
 
-**Trade-offs:** At 10k plays Tautulli uses less RAM (`109 MiB` vs. Miru SQLite `212 MiB`), Miru's intentional `500 ms` burst debounce trades Tracearr's `43–64 ms` undebounced start/stop pushes for smooth burst coalescing (`pause` is `531 ms` vs. Tracearr's `2.04 s`), uncached 30-day overview stats (`270 ms` PG / `397 ms` SQLite at 100k) remain Miru's heaviest cold query, and PostgreSQL is recommended above ~200k plays — see [`docs/benchmarks.md`](docs/benchmarks.md) for full 10k, 100k, and 1M results, methodology, and reproducible harness commands.
+**Trade-offs:** At 10k plays Tautulli uses less RAM (`109 MiB` vs. Miru SQLite `212 MiB`), Miru's intentional `500 ms` burst debounce trades Tracearr's `43–64 ms` undebounced start/stop pushes for smooth burst coalescing (`pause` is `529 ms` vs. Tracearr's `2.04 s`), uncached 30-day overview stats (`179.5 ms` SQLite / `208.4 ms` PG at 100k) remain Miru's heaviest cold query, and PostgreSQL is recommended above ~200k plays — see [`docs/benchmarks.md`](docs/benchmarks.md) for full 10k, 100k, and 1M results, methodology, and reproducible harness commands.
 
 ## Security
 

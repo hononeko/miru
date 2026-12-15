@@ -105,7 +105,7 @@ describe('PersonalRequestsCard', () => {
 		expect(within(region).getByText('2d 4h')).toBeTruthy();
 
 		expect(within(region).getByText('Waiting to watch')).toBeTruthy();
-		expect(within(region).getByText('Showing 2 oldest')).toBeTruthy();
+		expect(within(region).getByText('Showing 2 most recent')).toBeTruthy();
 		expect(within(region).getByText('4K')).toBeTruthy();
 		expect(within(region).getByText('Available 14d ago')).toBeTruthy();
 		expect(within(region).getByText('Available 5d ago')).toBeTruthy();

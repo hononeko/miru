@@ -9712,7 +9712,7 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             fallbackCtx.requests.map { it.requestId } shouldContainExactly listOf(701L)
         }
 
-        test("analyzePersonalRequestFunnel scopes strictly to caller plays, preserves hasAnyRequests, and orders waiting oldest-first") {
+        test("analyzePersonalRequestFunnel scopes to caller plays, preserves hasAnyRequests, and sorts waiting newest-first") {
             val ctx = ctxProvider()
             val repo = ExposedSeerrRequestRepository(ctx.handle)
             val nowMs = 1_850_000_000_000L
@@ -10005,12 +10005,12 @@ private fun FunSpecRootScope.seerrRequestPersistenceTests(ctxProvider: () -> Con
             allTime.completedByYouCount shouldBe 1
             allTime.unwatchedAvailableCount shouldBe 2
             allTime.medianTimeToFirstPlaySec shouldBe (2L * 86_400L + 4L * 86_400L) / 2L
-            allTime.waitingCandidates.map { it.requestId } shouldBe listOf(202L, 203L)
-            allTime.waitingCandidates[0].sectionKey shouldBe "sec-movies"
-            allTime.waitingCandidates[0].is4k shouldBe true
-            allTime.waitingCandidates[0].title shouldBe "Older Waiting Film"
-            allTime.waitingCandidates[1].sectionKey shouldBe "sec-shows"
-            allTime.waitingCandidates[1].mediaType shouldBe ExternalMediaType.TV
+            allTime.waitingCandidates.map { it.requestId } shouldBe listOf(203L, 202L)
+            allTime.waitingCandidates[0].sectionKey shouldBe "sec-shows"
+            allTime.waitingCandidates[0].mediaType shouldBe ExternalMediaType.TV
+            allTime.waitingCandidates[1].sectionKey shouldBe "sec-movies"
+            allTime.waitingCandidates[1].is4k shouldBe true
+            allTime.waitingCandidates[1].title shouldBe "Older Waiting Film"
 
             // Narrowed 90d range excludes request 202 (155d ago) while keeping 201, 203, 204, 205
             val last90d =

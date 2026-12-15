@@ -1,4 +1,6 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import { Popover } from 'bits-ui';
 	import { api, unwrap } from '$api/client';
 	import type {
@@ -293,14 +295,17 @@
 					<button
 						type="button"
 						onclick={openPeakCell}
-						class="inline-flex min-h-6 cursor-pointer items-center rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 font-mono text-xs font-semibold text-cyan-hi tabular-nums transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft active:scale-[0.97] motion-reduce:active:scale-100"
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
-						Peak {heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)} {peakTzLabel}
+						<span class="font-medium">Peak</span>
+						<span class="font-mono font-semibold tabular-nums">
+							{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)} {peakTzLabel}
+						</span>
 					</button>
 				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted">
-				{tzLabel} · intensity by {metric === 'duration' ? 'playback duration' : 'play count'}
+				{tzLabel} · Shaded by {metric === 'duration' ? 'watch time' : 'play count'}
 			</p>
 		</div>
 
@@ -475,9 +480,18 @@
 						</div>
 
 						{#if cell.playCount === 0}
-							<p class="text-xs text-fg-muted">No plays stopped in this hour.</p>
+							<p class="text-xs text-fg-muted">No plays recorded in this hour.</p>
 						{:else if cellPlays?.status === 'error'}
-							<p role="alert" class="text-xs text-danger">Could not load the plays in this hour.</p>
+							<div role="alert" class="flex items-center justify-between gap-2 text-xs text-danger">
+								<span>Couldn’t load plays for this hour.</span>
+								<button
+									type="button"
+									onclick={() => void cellPlaysQuery.refetch()}
+									class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								>
+									Retry
+								</button>
+							</div>
 						{:else if cellPlays?.status === 'loaded'}
 							<ul class="flex flex-col divide-y divide-border border-y border-border">
 								{#each cellPlays.items as item (item.id)}
@@ -524,9 +538,14 @@
 									closeCellPopover();
 									onInspectHour(window);
 								}}
-								class="text-xs font-medium text-cyan-hi hover:underline"
+								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
-								{onInspectHour ? 'Filter in Playback Log ↓' : 'View all in History →'}
+								<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
+								{#if onInspectHour}
+									<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+								{:else}
+									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+								{/if}
 							</a>
 						{/if}
 					</div>
@@ -537,17 +556,20 @@
 
 	<!-- Clean hairline footer: active cell readout + intensity scale -->
 	<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3 text-xs">
-		<div class="font-mono text-xs text-fg-primary tabular-nums" data-testid="heatmap-cell-readout">
+		<div class="text-xs text-fg-primary" data-testid="heatmap-cell-readout">
 			{#if shownCell}
-				<span class="font-semibold text-cyan-hi">
+				<span class="font-mono font-semibold text-cyan-hi tabular-nums">
 					{shownCell.dayName} {formatCalendarDate(shownCell.date, dateFormat)} · {formatHourSlot(shownCell.hour, timeFormat, cellZoneLabel(shownCell))}
 				</span>
-				<span class="text-fg-secondary">
+				<span class="font-mono text-fg-secondary tabular-nums">
 					— {shownCell.playCount} {shownCell.playCount === 1 ? 'play' : 'plays'} · {formatDurationSec(shownCell.watchDurationSec)}
 				</span>
 			{:else if heatmap && heatmap.totalPlays > 0}
 				<span class="text-fg-secondary">
-					{heatmap.totalPlays.toLocaleString()} {heatmap.totalPlays === 1 ? 'play' : 'plays'} · {formatDurationSec(heatmap.totalWatchDurationSec)} total watch time
+					<span class="font-mono tabular-nums">{heatmap.totalPlays.toLocaleString()}</span>
+					{heatmap.totalPlays === 1 ? 'play' : 'plays'} ·
+					<span class="font-mono tabular-nums">{formatDurationSec(heatmap.totalWatchDurationSec)}</span>
+					total watch time
 				</span>
 			{:else if heatmap}
 				<span class="text-fg-muted">No plays in this range</span>

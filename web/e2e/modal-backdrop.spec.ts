@@ -102,7 +102,7 @@ const openPlayDetails = MODALS[2].open;
 /** Opens media details from the play details sheet, which makes way for it. */
 async function openMediaDetailsFromSheet(page: Page): Promise<Locator> {
 	const sheet = await openPlayDetails(page);
-	await sheet.getByRole('button', { name: 'Media info →' }).click();
+	await sheet.getByRole('button', { name: 'Media info' }).click();
 	const dialog = page.locator('dialog.media-details-dialog');
 	await expect(dialog.getByRole('link', { name: 'Filter in History' })).toBeVisible();
 	await expect(page.locator('[role="dialog"]')).toHaveCount(0);

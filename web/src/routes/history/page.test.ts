@@ -155,7 +155,7 @@ describe('History time window from the URL', () => {
 		const chip = await screen.findByTestId('history-time-window');
 		expect(chip.textContent).toContain('21:00–21:59 UTC');
 
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove the time filter' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove time filter' }));
 		await waitFor(() => expect(screen.queryByTestId('history-time-window')).toBeNull());
 		await waitFor(() =>
 			expect(historyQueries(spy).at(-1)).toEqual(expect.objectContaining({ from: undefined, to: undefined }))
@@ -1071,7 +1071,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 
 		// Clicking a heatmap cell and using Filter in Playback Log filters in-page
 		await fireEvent.click(screen.getByRole('button', { name: /21:00–21:59 UTC: 3 plays/ }));
-		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log ↓' });
+		const filterLink = await screen.findByRole('link', { name: 'Filter in Playback Log' });
 		await fireEvent.click(filterLink);
 
 		const chip = await screen.findByTestId('history-time-window');
@@ -1268,7 +1268,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 		});
 	});
 
-	it('shows dashes and "No plays yet" on empty Direct Play and Watch Time KPIs without 0.0% or Remux jargon', async () => {
+	it('shows dashes and "No plays in this range" on empty Direct Play and Watch Time KPIs without 0.0% or Remux jargon', async () => {
 		const emptyOverview: OverviewStatsResponse = {
 			...EMPTY_OVERVIEW,
 			fromMs: Date.parse('2024-05-17T00:00:00Z')
@@ -1303,7 +1303,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 
 		const { container } = render(HistoryPage);
 
-		await waitFor(() => expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(2));
+		await waitFor(() => expect(screen.getAllByText('No plays in this range').length).toBeGreaterThanOrEqual(2));
 		expect(container.textContent).not.toMatch(/(?<!\d)0\.0%/);
 		expect(container.textContent).not.toMatch(/\bRemux\b/i);
 	});

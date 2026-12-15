@@ -1,4 +1,6 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import { api, unwrap } from '$api/client';
@@ -289,16 +291,18 @@
 
 		<div class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs">
 			<span class="text-fg-muted">
-				{tzLabel} · {metric === 'duration' ? 'by duration' : 'by plays'}
+				{tzLabel} · Shaded by {metric === 'duration' ? 'watch time' : 'play count'}
 			</span>
 			{#if heatmap?.peakDate && heatmap.peakHour != null}
-				{@const peakText = `Peak ${heatmap.peakDayName} ${formatCalendarMonthDay(heatmap.peakDate, dateFormat)} ${formatHourOfDay(heatmap.peakHour, timeFormat)}`}
 				<button
 					type="button"
 					onclick={openPeakBlock}
-					class="inline-flex min-h-6 cursor-pointer items-center font-mono text-xs font-medium text-cyan-hi tabular-nums hover:underline"
+					class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm text-xs font-medium text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
-					{peakText}
+					<span>Peak</span>
+					<span class="font-mono tabular-nums">
+						{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)}
+					</span>
 				</button>
 			{/if}
 		</div>
@@ -334,7 +338,7 @@
 					disabled={!canOlder}
 					onclick={() => stepWeek(1)}
 					aria-label="Previous 7 days"
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronLeft class="h-4 w-4" />
 				</button>
@@ -346,7 +350,7 @@
 					disabled={!canNewer}
 					onclick={() => stepWeek(-1)}
 					aria-label="Next 7 days"
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary disabled:pointer-events-none disabled:opacity-35"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-colors hover:bg-surface hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35"
 				>
 					<ChevronRight class="h-4 w-4" />
 				</button>
@@ -376,8 +380,8 @@
 						</span>
 					{/each}
 				</div>
-				<span class="w-8 shrink-0 text-right font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
-					{metric === 'duration' ? 'Time' : 'Tot'}
+				<span class="w-9 shrink-0 text-right font-mono text-[length:var(--text-chart-tick)] text-fg-muted">
+					{metric === 'duration' ? 'Time' : 'Plays'}
 				</span>
 			</div>
 
@@ -400,7 +404,7 @@
 								aria-expanded={isActive}
 								onclick={() => openBlockSheet(day, block)}
 								class={cn(
-									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform] duration-150 active:scale-[0.96] motion-reduce:active:scale-100',
+									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.96] motion-reduce:active:scale-100',
 									heatmapBlockIntensityClass(blockCells, heatmap, metric),
 									isActive && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 								)}
@@ -409,7 +413,7 @@
 					</div>
 					<span
 						class={cn(
-							'w-8 shrink-0 text-right font-mono text-xs tabular-nums',
+							'w-9 shrink-0 text-right font-mono text-xs tabular-nums',
 							day.totalPlays > 0 ? 'font-medium text-fg-secondary' : 'text-fg-muted'
 						)}
 					>
@@ -464,7 +468,7 @@
 						aria-checked={isSelected}
 						onclick={() => selectHourInSheet(cell)}
 						class={cn(
-							'flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 transition-colors',
+							'flex min-h-14 cursor-pointer flex-col items-center justify-center gap-1 rounded-lg border px-2 py-2 transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							isSelected
 								? 'border-cyan/70 bg-cyan-soft text-cyan-hi'
 								: 'border-border bg-elevated text-fg-primary hover:border-border-strong'
@@ -504,12 +508,22 @@
 
 					{#if cell.playCount === 0}
 						<p class="rounded-lg bg-elevated px-3 py-4 text-center text-xs text-fg-muted">
-							No plays stopped in this hour.
+							No plays recorded in this hour.
 						</p>
 					{:else if cellPlays?.status === 'error'}
-						<p role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger">
-							Could not load the plays in this hour.
-						</p>
+						<div
+							role="alert"
+							class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+						>
+							<span>Couldn’t load plays for this hour.</span>
+							<button
+								type="button"
+								onclick={() => void cellPlaysQuery.refetch()}
+								class="shrink-0 cursor-pointer rounded-sm font-heading font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							>
+								Retry
+							</button>
+						</div>
 					{:else if cellPlays?.status === 'loaded'}
 						<ul class="flex flex-col divide-y divide-border rounded-lg bg-elevated px-3">
 							{#each cellPlays.items as item (item.id)}
@@ -556,9 +570,14 @@
 								closeSheet();
 								onInspectHour(window);
 							}}
-							class="inline-flex min-h-10 items-center justify-center rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-elevated"
+							class="inline-flex min-h-10 items-center justify-center gap-1.5 rounded-lg border border-border-strong bg-surface px-3 py-2 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:bg-elevated focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
-							{onInspectHour ? 'Filter in Playback Log ↓' : 'View all in History →'}
+							<span>{onInspectHour ? 'Filter in Playback Log' : 'View all in History'}</span>
+							{#if onInspectHour}
+								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+							{:else}
+								<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+							{/if}
 						</a>
 					{/if}
 				</div>

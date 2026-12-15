@@ -8,6 +8,7 @@
 		TranscodeCausesScope,
 		TranscodeCausesStatsResponse
 	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -40,6 +41,7 @@
 		loading?: boolean;
 		refreshing?: boolean;
 		error?: string | null;
+		onRetry?: () => void;
 		activeFilter?: ActiveTranscodeFilter | null;
 		onchangeScope: (scope: TranscodeCausesScope) => void;
 		onInspectCause?: (target: TranscodeCauseDrilldown) => void;
@@ -52,6 +54,7 @@
 		loading = false,
 		refreshing = false,
 		error = null,
+		onRetry,
 		activeFilter = null,
 		onchangeScope,
 		onInspectCause
@@ -203,8 +206,10 @@
 		<div class="flex flex-col gap-1">
 			<h3 class="font-heading text-sm font-semibold text-fg-primary">Transcode Root Causes</h3>
 			{#if stats && stats.totalPlays > 0}
-				<p class="text-xs text-fg-muted">
-					{formatCount(stats.analyzedPlays, 'analyzed session', 'analyzed sessions')}
+				<p class="text-xs text-fg-muted tabular-nums">
+					{scope === 'video_transcode'
+						? formatCount(stats.analyzedPlays, 'video transcode', 'video transcodes')
+						: formatCount(stats.analyzedPlays, 'conversion', 'conversions')}
 					({formatStatPercent(transcodeSharePercent)} of {formatCount(stats.totalPlays, 'play', 'plays')})
 					{#if stats.videoTranscodePlays > 0}
 						· HW {stats.hwTranscodePlays} / SW {stats.swTranscodePlays} ({formatStatPercent(hwSharePercent, 0)} HW)
@@ -227,8 +232,14 @@
 	</div>
 
 	{#if error && !stats}
-		<div role="alert" class="rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger">
-			{error}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger"
+		>
+			<span>{error}</span>
+			{#if onRetry}
+				<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+			{/if}
 		</div>
 	{:else if loading && !stats}
 		<div role="status" aria-busy="true" class="flex flex-col gap-3 py-1">
@@ -252,9 +263,9 @@
 			<EmptyState
 				icon={CheckCircle2}
 				title="Zero video transcodes"
-				description={`${formatCount(stats.lightweightConversionPlays, 'lightweight conversion', 'lightweight conversions')} (Direct Stream or audio-only) occurred in this range.`}
+				description={`${formatCount(stats.lightweightConversionPlays, 'Direct Stream or audio-only play', 'Direct Stream or audio-only plays')} in this range.`}
 				action={{
-					label: 'Inspect All Conversions',
+					label: 'View All Conversions',
 					onclick: () => onchangeScope('all_conversions')
 				}}
 			/>
@@ -266,7 +277,7 @@
 			/>
 		{:else}
 			<p class="rounded-lg bg-elevated/50 px-3 py-6 text-center text-xs text-fg-muted">
-				No playback data in this range
+				No plays in this range
 			</p>
 		{/if}
 	{:else}
@@ -335,7 +346,7 @@
 										{item.label}
 									</span>
 									{#if item.hwCount > 0 || item.swCount > 0}
-										<span class="hidden shrink-0 font-mono text-xs text-fg-muted tabular-nums sm:inline">
+										<span class="hidden shrink-0 rounded bg-subtle/80 px-1.5 py-0.5 font-mono text-xs text-fg-secondary tabular-nums sm:inline">
 											{#if item.hwCount > 0 && item.swCount > 0}
 												HW {item.hwCount} · SW {item.swCount}
 											{:else if item.hwCount > 0}
@@ -387,7 +398,7 @@
 			<div class="flex flex-col gap-5 lg:col-span-5">
 				{#if clientCauses.length > 0}
 					<div class="flex flex-col gap-2">
-						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Top Clients × Cause</h4>
+						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Clients by Cause</h4>
 						<div class="flex flex-col gap-1" data-testid="transcode-client-causes">
 							{#each clientCauses.slice(0, 6) as cc (`${cc.player}-${cc.platform ?? ''}-${cc.cause}`)}
 								{@const active = isClientCauseRowActive(cc.cause, cc.player, cc.platform)}
@@ -435,7 +446,7 @@
 
 				{#if affectedFormats.length > 0}
 					<div class="flex flex-col gap-2">
-						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Top Offending Formats</h4>
+						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Most Transcoded Formats</h4>
 						<div class="flex flex-wrap gap-1.5" data-testid="transcode-affected-formats">
 							{#each affectedFormats as fmt (`${fmt.kind}-${fmt.format}`)}
 								<Tag tone="neutral">

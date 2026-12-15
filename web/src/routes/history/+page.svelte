@@ -634,7 +634,7 @@
 			}
 		} catch (e) {
 			if (jumpAbortController !== controller || controller.signal.aborted) return;
-			jumpError = e instanceof MiruApiError ? e.detail : 'Failed to jump to date';
+			jumpError = e instanceof MiruApiError ? e.detail : 'Couldn’t jump to that date. Try selecting it again.';
 		} finally {
 			if (jumpAbortController === controller) {
 				jumpAbortController = null;
@@ -982,7 +982,7 @@
 			cache: isDefault,
 			enabled: !authStore.isUnlinkedUser && !liveSearchParsed.impossibleMatch,
 			keepPreviousData: true,
-			fallbackError: 'Failed to load playback history',
+			fallbackError: 'Couldn’t load playback history.',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/history', {
@@ -1036,7 +1036,7 @@
 			enabled: detailOpen && id !== null,
 			cache: false,
 			keepPreviousData: false,
-			fallbackError: 'Failed to load play details',
+			fallbackError: 'Couldn’t load play details.',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/history/{id}', {
@@ -1112,8 +1112,8 @@
 		title="Playback History"
 		subtitle={`${hasLoaded ? `${formatCount(totalCount, 'play', 'plays')} · ` : ''}${
 			authStore.isAdmin
-				? 'Activity analytics and searchable playback log across all users & devices'
-				: 'Your playback analytics and watch history across devices'
+				? 'Activity analytics and playback log across all users'
+				: 'Your playback analytics and watch history'
 		}`}
 	>
 		{#snippet actions()}
@@ -1123,7 +1123,8 @@
 					onclick={handlePlaybackLogJump}
 					class={buttonVariants({ variant: 'outline', size: 'sm' })}
 				>
-					Playback Log ↓
+					<span>Playback Log</span>
+					<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
 				</a>
 			{/if}
 		{/snippet}
@@ -1216,8 +1217,24 @@
 	{/if}
 
 	{#if error}
-		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-			{error}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+		>
+			<span>{error}</span>
+			<Button
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					if (jumpError && jumpDate) {
+						void jumpToDate(jumpDate);
+					} else {
+						void historyLogQuery.refetch();
+					}
+				}}
+			>
+				Retry
+			</Button>
 		</div>
 	{/if}
 
@@ -1353,7 +1370,7 @@
 										{userLabel}
 									</td>
 								{/if}
-								<td class="max-w-[19rem] px-4 py-3">
+								<td class="max-w-[22rem] px-4 py-3">
 									<button
 										type="button"
 										onclick={(e) => {
@@ -1373,13 +1390,14 @@
 											{titles.primary}
 										</span>
 									</button>
-									<div class="flex flex-wrap items-center gap-1.5">
-										<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
+									<div class="flex min-w-0 items-center gap-1.5">
+										<p class="min-w-0 truncate text-xs text-fg-muted">{titles.secondary}</p>
 										{#if serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 											<ServerBadge
 												serverId={item.serverId}
 												serverType={item.serverType}
 												serverName={item.serverName}
+												class="shrink-0"
 											/>
 										{/if}
 									</div>
@@ -1418,7 +1436,7 @@
 											e.stopPropagation();
 											void openDetail(item.id);
 										}}
-										aria-label="Play details"
+										aria-label={`Play details for ${titles.primary}`}
 										title={`View play details for ${titles.primary}`}
 										class="inline-flex min-h-6 cursor-pointer items-center rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
@@ -1550,7 +1568,7 @@
 							max={totalPages}
 							bind:value={pageJumpInput}
 							aria-label="Go to page"
-							class="h-8 w-16 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary tabular-nums focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+							class="h-8 w-16 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
 						/>
 						<Button type="submit" variant="outline" size="sm" disabled={loading}>Go</Button>
 					</form>
@@ -1567,11 +1585,11 @@
 	bind:open={detailOpen}
 	onOpenChange={(v) => (detailOpen = v)}
 	title="Play Details"
-	description="Technical stream, player, and timing breakdown"
+	description="Stream quality, player, and session timing"
 >
 	{#if detailLoading}
 		<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
-			<span class="sr-only">Loading session details…</span>
+			<span class="sr-only">Loading play details…</span>
 			<div class="flex items-start gap-3.5">
 				<Skeleton rounded="lg" class="h-24 w-16 shrink-0" />
 				<div class="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
@@ -1600,8 +1618,12 @@
 			</div>
 		</div>
 	{:else if detailError}
-		<div class="rounded-lg border border-danger/50 bg-danger-soft p-3 text-xs text-danger">
-			{detailError}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft p-3 text-xs text-danger"
+		>
+			<span>{detailError}</span>
+			<Button variant="outline" size="sm" onclick={() => void detailQuery.refetch()}>Retry</Button>
 		</div>
 	{:else if detail}
 		<PlayDetailContent

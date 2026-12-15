@@ -10,6 +10,7 @@
 		TranscodeCausesScope,
 		TranscodeCausesStatsResponse
 	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import RangeTabs from '$components/ui/RangeTabs.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -79,7 +80,7 @@
 		return {
 			key: queryKeys.historyOverview(r, m, sid, tz),
 			enabled: !authStore.isUnlinkedUser,
-			fallbackError: 'Failed to load overview stats',
+			fallbackError: 'Couldn’t load overview stats.',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/overview', {
@@ -104,7 +105,7 @@
 		return {
 			key: queryKeys.historyClients(r, m, sid),
 			enabled: !authStore.isUnlinkedUser,
-			fallbackError: 'Failed to load overview stats',
+			fallbackError: 'Couldn’t load client and codec stats.',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/clients', {
@@ -130,7 +131,7 @@
 			key: queryKeys.historyTranscodeCauses(r, m, s, sid),
 			enabled: !authStore.isUnlinkedUser,
 			keepPreviousData: true,
-			fallbackError: 'Failed to load transcode root causes',
+			fallbackError: 'Couldn’t load transcode root causes.',
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/stats/transcode-causes', {
@@ -200,19 +201,19 @@
 	const decisionSummaryText = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
 		if (!breakdown) return null;
-		if (breakdown.total <= 0) return 'No plays yet';
+		if (breakdown.total <= 0) return 'No plays in this range';
 		const audioTranscode = breakdown.audioTranscode ?? 0;
 		if (audioTranscode <= 0) {
-			return `${breakdown.directPlay} Direct Play · ${breakdown.directStream} Direct Stream · ${breakdown.transcode} Transcode`;
+			return `${breakdown.directPlay.toLocaleString()} Direct Play · ${breakdown.directStream.toLocaleString()} Direct Stream · ${breakdown.transcode.toLocaleString()} Transcode`;
 		}
 		const videoTranscode = Math.max(0, breakdown.transcode - audioTranscode);
 		const parts = [
-			`${breakdown.directPlay} Direct Play`,
-			`${breakdown.directStream} Direct Stream`,
-			`${audioTranscode} Audio Transcode`
+			`${breakdown.directPlay.toLocaleString()} Direct Play`,
+			`${breakdown.directStream.toLocaleString()} Direct Stream`,
+			`${audioTranscode.toLocaleString()} Audio Transcode`
 		];
 		if (videoTranscode > 0) {
-			parts.push(`${videoTranscode} Transcode`);
+			parts.push(`${videoTranscode.toLocaleString()} Transcode`);
 		}
 		return parts.join(' · ');
 	});
@@ -225,8 +226,21 @@
 	</div>
 
 	{#if statsError}
-		<div class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-			{statsError}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+		>
+			<span>{statsError}</span>
+			<Button
+				variant="outline"
+				size="sm"
+				onclick={() => {
+					void overviewQuery.refetch();
+					void clientsQuery.refetch();
+				}}
+			>
+				Retry
+			</Button>
 		</div>
 	{:else}
 		<section
@@ -278,7 +292,7 @@
 							{/each}
 						</div>
 					{/if}
-					<p class="text-xs text-pretty text-fg-muted">
+					<p class="text-xs text-pretty text-fg-muted tabular-nums">
 						{decisionSummaryText !== null ? decisionSummaryText : 'Unavailable'}
 					</p>
 				{/if}
@@ -303,11 +317,11 @@
 						<Skeleton tone="muted" class="h-3.5 w-40 max-w-full" />
 					</div>
 				{:else}
-					<p class="text-xs text-pretty text-fg-muted">
+					<p class="text-xs text-pretty text-fg-muted tabular-nums">
 						{#if overview}
 							{overview.totalPlays > 0
 								? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
-								: 'No plays yet'}
+								: 'No plays in this range'}
 						{:else}
 							Unavailable
 						{/if}
@@ -318,7 +332,7 @@
 
 		<section
 			class={cn(
-				'grid grid-cols-1 gap-4 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-3',
+				'grid grid-cols-1 gap-4 transition-opacity duration-150 motion-reduce:transition-none lg:grid-cols-5 xl:grid-cols-3',
 				refreshingStats && overview && 'opacity-65'
 			)}
 		>
@@ -330,7 +344,7 @@
 				{selectedServerId}
 				timeZone={overview?.timeZone ?? effectiveTimeZone}
 				loading={loadingStats && !overview}
-				class="lg:col-span-2"
+				class="lg:col-span-3 xl:col-span-2"
 			/>
 
 			<TopWatchedPanel
@@ -351,6 +365,7 @@
 						anchorEl
 					});
 				}}
+				class="lg:col-span-2 xl:col-span-1"
 			/>
 		</section>
 
@@ -363,6 +378,7 @@
 				loading={loadingTranscodeCauses && !transcodeCauses}
 				refreshing={refreshingTranscodeCauses}
 				error={transcodeCausesQuery.error}
+				onRetry={() => void transcodeCausesQuery.refetch()}
 				activeFilter={activeTranscodeFilter}
 				onchangeScope={(next) => (transcodeCausesScope = next)}
 				onInspectCause={onInspectTranscodeCause}

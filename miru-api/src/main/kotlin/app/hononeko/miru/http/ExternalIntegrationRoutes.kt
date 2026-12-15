@@ -8,10 +8,12 @@ import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.leadership.LeadershipState
 import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.ZombieRequestService
 import arrow.core.Either
 import arrow.core.raise.either
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
+import io.ktor.http.Parameters
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveText
@@ -30,6 +32,7 @@ private const val SEERR_TEST_PROBE_SCOPE = "seerr-test"
 
 fun Route.externalIntegrationRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
+    zombieRequestService: ZombieRequestService? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
@@ -102,12 +105,78 @@ fun Route.externalIntegrationRoutes(
                 }
             }
         }
+
+        route("/api/v1/libraries") {
+            get("/zombie-requests") {
+                call.response.header(HttpHeaders.CacheControl, "no-store")
+                val query = call.request.queryParameters
+                val result =
+                    either {
+                        val principal = call.requireMiruPrincipal().bind()
+                        principal.requireAdmin().bind()
+                        val service = requireZombieRequestService(zombieRequestService).bind()
+                        val unwatchedDays =
+                            parseOptionalZombieIntParam(
+                                params = query,
+                                name = "unwatchedDays",
+                                defaultValue = ZombieRequestService.DEFAULT_UNWATCHED_DAYS,
+                            ).bind()
+                        val limit =
+                            parseOptionalZombieIntParam(
+                                params = query,
+                                name = "limit",
+                                defaultValue = ZombieRequestService.DEFAULT_LIMIT,
+                            ).bind()
+                        val offset =
+                            parseOptionalZombieIntParam(
+                                params = query,
+                                name = "offset",
+                                defaultValue = 0,
+                            ).bind()
+                        service
+                            .getZombieRequests(
+                                principal = principal,
+                                serverId = query["serverId"],
+                                unwatchedDays = unwatchedDays,
+                                scopeRaw = query["scope"],
+                                requesterId = query["requesterId"],
+                                mediaTypeRaw = query["mediaType"],
+                                sortRaw = query["sort"],
+                                limit = limit,
+                                offset = offset,
+                            ).bind()
+                            .toResponse()
+                    }
+                call.respondEither(result)
+            }
+        }
     }
 }
 
 private fun requireSeerrService(service: SeerrIntegrationService?): Either<MiruError, SeerrIntegrationService> =
     either {
         service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
+    }
+
+private fun requireZombieRequestService(service: ZombieRequestService?): Either<MiruError, ZombieRequestService> =
+    either {
+        service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
+    }
+
+private fun parseOptionalZombieIntParam(
+    params: Parameters,
+    name: String,
+    defaultValue: Int,
+): Either<MiruError.ValidationError, Int> =
+    either {
+        val raw = params[name]?.trim()?.takeIf { it.isNotEmpty() } ?: return@either defaultValue
+        raw.toIntOrNull()
+            ?: raise(
+                MiruError.ValidationError(
+                    message = "Invalid query parameter '$name'",
+                    fieldErrors = mapOf(name to "must be a valid integer"),
+                ),
+            )
     }
 
 private fun ApplicationCall.parseClearCacheQueryParam(): Either<MiruError.ValidationError, Boolean> =

@@ -4,6 +4,7 @@
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Clock from '@lucide/svelte/icons/clock';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
@@ -45,6 +46,7 @@
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
 	import StorageRoiQualityTiers from '$components/miru/StorageRoiQualityTiers.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
+	import ZombieRequestsPanel from '$components/miru/ZombieRequestsPanel.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -68,6 +70,7 @@
 		type StorageRoiSortField
 	} from '$lib/storageRoi';
 	import { authStore } from '$stores/auth.svelte';
+	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import {
@@ -82,6 +85,46 @@
 
 	type LibrarySortMode = 'size' | 'items' | 'name';
 	type LibraryViewMode = 'unified' | 'by-server';
+	type LibrariesTab = 'overview' | 'zombie-requests';
+
+	const LIBRARIES_TAB_OPTIONS: ReadonlyArray<SegmentOption<LibrariesTab>> = [
+		{ value: 'overview', label: 'Overview', icon: Layers },
+		{ value: 'zombie-requests', label: 'Zombie Requests', icon: CalendarClock }
+	];
+
+	function readLibrariesTabFromUrl(): LibrariesTab {
+		if (typeof window === 'undefined') return 'overview';
+		const params = new URLSearchParams(window.location.search);
+		const raw = (params.get('tab') ?? window.location.hash.replace(/^#/, '')).trim().toLowerCase();
+		return raw === 'zombie-requests' || raw === 'hygiene' ? 'zombie-requests' : 'overview';
+	}
+
+	let activeTab = $state<LibrariesTab>(readLibrariesTabFromUrl());
+	let animateTabPanel = $state(false);
+	const showZombieRequestsTab = $derived(authStore.isAdmin && capabilitiesStore.seerrIntegrationEnabled);
+	const effectiveTab = $derived<LibrariesTab>(showZombieRequestsTab ? activeTab : 'overview');
+
+	function selectLibrariesTab(next: LibrariesTab) {
+		if (next === activeTab) return;
+		animateTabPanel = true;
+		activeTab = next;
+		if (typeof window === 'undefined') return;
+		try {
+			const url = new URL(window.location.href);
+			if (next === 'zombie-requests') {
+				url.searchParams.set('tab', 'zombie-requests');
+				url.hash = '';
+			} else {
+				url.searchParams.delete('tab');
+				if (url.hash === '#zombie-requests' || url.hash === '#hygiene') {
+					url.hash = '';
+				}
+			}
+			window.history.replaceState(window.history.state, '', `${url.pathname}${url.search}${url.hash}`);
+		} catch {
+			// Best-effort URL sync
+		}
+	}
 
 	const SORT_OPTIONS: ReadonlyArray<SegmentOption<LibrarySortMode>> = [
 		{ value: 'size', label: 'Largest' },
@@ -1045,67 +1088,100 @@
 		{/snippet}
 	</PageHeader>
 
-	{#if libraryCapableServers.length > 1 || (!authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
-		<div class="flex flex-wrap items-center justify-between gap-3">
-			<div class="flex flex-wrap items-center gap-2.5">
-				<ServerFilterBar
-					{selectedServerId}
-					servers={libraryCapableServers}
-					onchange={(serverId) => {
-						if (serverId === selectedServerId) return;
-						selectedServerId = serverId;
-						showAllRecent = false;
-						syncError = null;
-					}}
+	{#snippet hideZeroSizeToggle()}
+		<div
+			class="inline-flex min-h-9 items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-fg-secondary shadow-xs transition-colors hover:border-border-strong motion-reduce:transition-none dark:shadow-none"
+		>
+			<Switch.Root
+				id="libraries-hide-zero-size-switch"
+				bind:checked={hideZeroSize}
+				class={cn(
+					'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]',
+					hideZeroSize ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
+				)}
+			>
+				<Switch.Thumb
+					class={cn(
+						'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+						hideZeroSize ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
+					)}
 				/>
-				{#if hasActiveBundles}
-					<SegmentedControl
-						options={VIEW_MODE_OPTIONS}
-						value={viewMode}
-						onchange={handleViewModeChange}
-						label="Library totals view mode"
-					/>
-				{/if}
-			</div>
-			{#if !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
-				<div
-					class="inline-flex min-h-9 items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-fg-secondary shadow-xs transition-colors hover:border-border-strong motion-reduce:transition-none dark:shadow-none"
+			</Switch.Root>
+			<label
+				for="libraries-hide-zero-size-switch"
+				class="cursor-pointer select-none font-heading font-medium text-fg-primary"
+			>
+				Hide 0 B libraries
+			</label>
+			{#if zeroSizeLibraryCount > 0}
+				<span
+					aria-hidden="true"
+					class={cn(
+						'font-mono text-xs tabular-nums',
+						hideZeroSize ? 'font-semibold text-cyan-hi' : 'text-fg-muted'
+					)}
 				>
-					<Switch.Root
-						id="libraries-hide-zero-size-switch"
-						bind:checked={hideZeroSize}
-						class={cn(
-							'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]',
-							hideZeroSize ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
-						)}
-					>
-						<Switch.Thumb
-							class={cn(
-								'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								hideZeroSize ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
-							)}
-						/>
-					</Switch.Root>
-					<label
-						for="libraries-hide-zero-size-switch"
-						class="cursor-pointer select-none font-heading font-medium text-fg-primary"
-					>
-						Hide 0 B libraries
-					</label>
-					{#if zeroSizeLibraryCount > 0}
-						<span
-							aria-hidden="true"
-							class={cn(
-								'font-mono text-xs tabular-nums',
-								hideZeroSize ? 'font-semibold text-cyan-hi' : 'text-fg-muted'
-							)}
-						>
-							({zeroSizeLibraryCount})
-						</span>
-					{/if}
-				</div>
+					({zeroSizeLibraryCount})
+				</span>
 			{/if}
 		</div>
+	{/snippet}
+
+	{#if showZombieRequestsTab && !authStore.isUnlinkedUser && libraryCapableServers.length <= 1}
+		<div class="flex flex-wrap items-center justify-between gap-3">
+			<SegmentedControl
+				options={LIBRARIES_TAB_OPTIONS}
+				value={effectiveTab}
+				onchange={selectLibrariesTab}
+				label="Libraries section view"
+				role="tablist"
+				idPrefix="libraries-view"
+			/>
+			{#if effectiveTab === 'overview' && hasLoaded && libraries.length > 0}
+				{@render hideZeroSizeToggle()}
+			{/if}
+		</div>
+	{:else}
+		{#if showZombieRequestsTab && !authStore.isUnlinkedUser}
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<SegmentedControl
+					options={LIBRARIES_TAB_OPTIONS}
+					value={effectiveTab}
+					onchange={selectLibrariesTab}
+					label="Libraries section view"
+					role="tablist"
+					idPrefix="libraries-view"
+				/>
+			</div>
+		{/if}
+
+		{#if libraryCapableServers.length > 1 || (effectiveTab === 'overview' && !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0)}
+			<div class="flex flex-wrap items-center justify-between gap-3">
+				<div class="flex flex-wrap items-center gap-2.5">
+					<ServerFilterBar
+						{selectedServerId}
+						servers={libraryCapableServers}
+						onchange={(serverId) => {
+							if (serverId === selectedServerId) return;
+							selectedServerId = serverId;
+							showAllRecent = false;
+							syncError = null;
+						}}
+					/>
+					{#if effectiveTab === 'overview' && hasActiveBundles}
+						<SegmentedControl
+							options={VIEW_MODE_OPTIONS}
+							value={viewMode}
+							onchange={handleViewModeChange}
+							label="Library totals view mode"
+						/>
+					{/if}
+				</div>
+				{#if effectiveTab === 'overview' && !authStore.isUnlinkedUser && hasLoaded && libraries.length > 0}
+					{@render hideZeroSizeToggle()}
+				{/if}
+			</div>
+		{/if}
 	{/if}
 
 	{#if authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0}
@@ -1127,7 +1203,7 @@
 		</div>
 	{/if}
 
-	{#if authStore.isAdmin && !dismissOverlapPrompt && overlapSuggestions.length > 0 && selectedServerId === null && rawBundles.length === 0}
+	{#if effectiveTab === 'overview' && authStore.isAdmin && !dismissOverlapPrompt && overlapSuggestions.length > 0 && selectedServerId === null && rawBundles.length === 0}
 		<div
 			data-testid="bundle-overlap-prompt"
 			class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-2.5 text-xs"
@@ -1171,7 +1247,23 @@
 
 	{#if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="shared libraries" />
-	{:else if loadingList && !hasLoaded}
+	{:else if effectiveTab === 'zombie-requests'}
+		<div
+			role="tabpanel"
+			id="libraries-view-panel-zombie-requests"
+			aria-labelledby="libraries-view-tab-zombie-requests"
+			class={cn(animateTabPanel && 'animate-panel-in')}
+		>
+			<ZombieRequestsPanel serverId={selectedServerId} />
+		</div>
+	{:else}
+		<div
+			role={showZombieRequestsTab ? 'tabpanel' : undefined}
+			id={showZombieRequestsTab ? 'libraries-view-panel-overview' : undefined}
+			aria-labelledby={showZombieRequestsTab ? 'libraries-view-tab-overview' : undefined}
+			class={cn('flex flex-col gap-5', animateTabPanel && 'animate-panel-in')}
+		>
+	{#if loadingList && !hasLoaded}
 		<div role="status" aria-busy="true" class="flex flex-col gap-5">
 			<span class="sr-only">Loading library sections…</span>
 			<div class="overflow-hidden rounded-xl border border-border bg-surface">
@@ -1346,7 +1438,7 @@
 										{hygieneParts.unit}
 									</span>{/if}
 								</p>
-								<div class="mt-auto flex flex-wrap items-center justify-between gap-2 pt-0.5 text-xs">
+								<div class="mt-auto flex items-center justify-between gap-2 pt-0.5 text-xs">
 									<span class="text-fg-muted">
 										{formatCount(hygiene.totalStaleCount, 'stale item', 'stale items')}
 									</span>
@@ -1354,7 +1446,7 @@
 										<a
 											href={topHygieneTarget.href}
 											title={`Inspect stale media in ${topHygieneTarget.title}`}
-											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 font-heading text-xs font-semibold text-cyan-hi hover:underline"
+											class="inline-flex min-h-6 shrink-0 items-center gap-0.5 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
 											Inspect<ChevronRight class="h-3.5 w-3.5" aria-hidden="true" />
 										</a>
@@ -1828,6 +1920,8 @@
 					</div>
 				</section>
 			{/if}
+		</div>
+	{/if}
 		</div>
 	{/if}
 </div>

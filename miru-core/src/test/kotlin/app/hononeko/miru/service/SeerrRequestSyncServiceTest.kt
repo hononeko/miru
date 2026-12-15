@@ -15,6 +15,8 @@ import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserRecord
+import app.hononeko.miru.persistence.model.ZombieRequestFilter
+import app.hononeko.miru.persistence.model.ZombieRequestReportRecord
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
@@ -78,6 +80,8 @@ private class SyncTestSeerrRequestRepo : SeerrRequestRepository {
     }
 
     override suspend fun count() = store.size.toLong().right()
+
+    override suspend fun findZombieRequests(filter: ZombieRequestFilter) = ZombieRequestReportRecord.EMPTY.right()
 }
 
 @Suppress("UNCHECKED_CAST")

@@ -9,6 +9,7 @@ import type {
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
+import { capabilitiesStore } from '$stores/capabilities.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { serversStore } from '$stores/servers.svelte';
 import LibrariesPage from './+page.svelte';
@@ -80,7 +81,9 @@ describe('Libraries page', () => {
 		cleanup();
 		clearRouteCache();
 		serversStore.reset();
+		capabilitiesStore.reset();
 		authStore.principal = null;
+		window.history.replaceState(null, '', '/libraries');
 	});
 
 	it('keeps existing library cards visible without flashing the loading placeholder when switching servers, and ignores stale responses', async () => {
@@ -1298,5 +1301,95 @@ describe('Libraries page', () => {
 
 		await fireEvent.click(screen.getByRole('button', { name: 'Dismiss overlap suggestion' }));
 		expect(screen.queryByTestId('bundle-overlap-prompt')).toBeNull();
+	});
+
+	it('hides Zombie Requests tab when Seerr integration capability is disabled and shows it for admins when enabled', async () => {
+		const plexMovies = makeLibrary('srv-plex', '1', 'Plex Movies');
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation(((url: string) => {
+			if (url === '/api/v1/libraries/recent') {
+				return Promise.resolve({ data: { items: [] }, response: new Response(null, { status: 200 }) });
+			}
+			if (url === '/api/v1/libraries/hygiene') {
+				return Promise.resolve({
+					data: {
+						unwatchedDays: 180,
+						totalStaleCount: 0,
+						totalReclaimableBytes: 0,
+						neverPlayedCount: 0,
+						sections: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/storage-roi') {
+				return Promise.resolve({
+					data: {
+						range: '90d',
+						totalSizeBytes: 100_000_000_000,
+						itemCount: 42,
+						watchDurationSec: 0,
+						playCount: 0,
+						watchHoursPerTiB: 0,
+						activeSizeBytes: 0,
+						archiveSizeBytes: 0,
+						neverPlayedSizeBytes: 100_000_000_000,
+						dormantSizeBytes: 100_000_000_000,
+						activePercent: 0,
+						archivePercent: 0,
+						neverPlayedPercent: 100,
+						sections: [],
+						qualityTiers: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (url === '/api/v1/libraries/zombie-requests') {
+				return Promise.resolve({
+					data: {
+						seerrConfigured: false,
+						seerrEnabled: false,
+						cachedRequestCount: 0,
+						unwatchedDays: 60,
+						scope: 'anyone',
+						sort: 'size_desc',
+						totalZombieCount: 0,
+						totalReclaimableBytes: 0,
+						requesterBreakdown: [],
+						items: []
+					},
+					response: new Response(null, { status: 200 })
+				});
+			}
+			return Promise.resolve({
+				data: { libraries: [plexMovies], bundles: [] },
+				response: new Response(null, { status: 200 })
+			});
+		}) as never);
+
+		// Default: seerrIntegration=false -> tab is completely hidden and endpoint is never called
+		render(LibrariesPage);
+		await screen.findByRole('heading', { name: 'Plex Movies' });
+		expect(screen.queryByRole('tab', { name: 'Zombie Requests' })).toBeNull();
+		expect(
+			getSpy.mock.calls.some((call) => (call as unknown[])[0] === '/api/v1/libraries/zombie-requests')
+		).toBe(false);
+
+		// Enable Seerr capability -> admin sees tab and can switch into ZombieRequestsPanel
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.loaded = true;
+
+		const zombieTab = await screen.findByRole('tab', { name: 'Zombie Requests' });
+		await fireEvent.click(zombieTab);
+		expect(await screen.findByText('Connect Seerr to detect zombie requests')).toBeTruthy();
+
+		// Non-admin user never sees Zombie Requests tab even when capability is enabled
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1']
+		};
+		await waitFor(() => {
+			expect(screen.queryByRole('tab', { name: 'Zombie Requests' })).toBeNull();
+		});
 	});
 });

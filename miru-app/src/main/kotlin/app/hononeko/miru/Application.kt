@@ -168,6 +168,7 @@ import app.hononeko.miru.service.PlexOAuthService
 import app.hononeko.miru.service.ReleaseCheckService
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.SeerrRequestSyncService
+import app.hononeko.miru.service.ZombieRequestService
 import app.hononeko.miru.service.createReleaseCheckHttpClient
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.service.createTelemetryHttpClient
@@ -553,6 +554,7 @@ internal fun buildMainServer(
             scheduledJobService = coreRuntime.scheduledJobService,
             databaseBackupService = coreRuntime.databaseBackupService,
             seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
+            zombieRequestService = integrationRuntime?.zombieRequestService,
             integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
         )
     }
@@ -1784,6 +1786,7 @@ fun Application.miruModule(
     scheduledJobService: ScheduledJobService? = null,
     databaseBackupService: DatabaseBackupService? = null,
     seerrIntegrationService: SeerrIntegrationService? = null,
+    zombieRequestService: ZombieRequestService? = null,
     integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     val effectiveImportRuntime =
@@ -1885,6 +1888,7 @@ fun Application.miruModule(
                 scheduledJobService = scheduledJobService,
                 databaseBackupService = databaseBackupService,
                 seerrIntegrationService = seerrIntegrationService,
+                zombieRequestService = zombieRequestService,
                 integrationProbeRateLimiter = integrationProbeRateLimiter,
             )
         }
@@ -1932,6 +1936,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     scheduledJobService: ScheduledJobService? = null,
     databaseBackupService: DatabaseBackupService? = null,
     seerrIntegrationService: SeerrIntegrationService? = null,
+    zombieRequestService: ZombieRequestService? = null,
     integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     authRoutes(
@@ -2044,6 +2049,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     }
     externalIntegrationRoutes(
         seerrIntegrationService = seerrIntegrationService,
+        zombieRequestService = zombieRequestService,
         probeRateLimiter = integrationProbeRateLimiter,
         leadershipState = leadershipState,
     )

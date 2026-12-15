@@ -10,11 +10,13 @@ import app.hononeko.miru.persistence.DatabaseTransactionRunner
 import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.MediaServerRepository
 import app.hononeko.miru.persistence.repository.SeerrRequestRepository
 import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
 import app.hononeko.miru.service.SeerrIntegrationService
 import app.hononeko.miru.service.SeerrRequestSyncService
+import app.hononeko.miru.service.ZombieRequestService
 
 /**
  * External integrations runtime bundle owning [ExternalIntegrationService], outbound probe rate
@@ -32,6 +34,7 @@ internal class IntegrationRuntime(
     val seerrClient: MediaRequestClientPort? = null,
     val seerrIntegrationService: SeerrIntegrationService? = null,
     val seerrRequestSyncService: SeerrRequestSyncService? = null,
+    val zombieRequestService: ZombieRequestService? = null,
     override val leaderLifecycles: List<LeaderManagedLifecycle> = emptyList(),
     override val cacheInvalidatables: List<CacheInvalidatable> = emptyList(),
     override val closeables: List<AutoCloseable> = emptyList(),
@@ -53,6 +56,7 @@ internal fun createIntegrationRuntime(
         externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
         seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
         libraryRepository = persistenceRuntime.libraryRepository,
+        mediaServerRepository = persistenceRuntime.mediaServerRepository,
         userRepository = persistenceRuntime.userRepository,
         authAccountRepository = persistenceRuntime.accountRepository,
         transactionRunner = persistenceRuntime.transactionRunner,
@@ -67,6 +71,7 @@ internal fun createIntegrationRuntime(
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
     seerrRequestRepository: SeerrRequestRepository? = null,
     libraryRepository: LibraryRepository? = null,
+    mediaServerRepository: MediaServerRepository? = null,
     userRepository: UserRepository? = null,
     authAccountRepository: AuthAccountRepository? = null,
     transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
@@ -115,6 +120,19 @@ internal fun createIntegrationRuntime(
             null
         }
 
+    val zombieRequestService =
+        if (seerrEnabled && seerrRequestRepository != null) {
+            createZombieRequestServiceOrNull(
+                externalIntegrationRepository = externalIntegrationRepository,
+                seerrRequestRepository = seerrRequestRepository,
+                mediaServerRepository = mediaServerRepository,
+                userRepository = userRepository,
+                authAccountRepository = authAccountRepository,
+            )
+        } else {
+            null
+        }
+
     return IntegrationRuntime(
         enabledFeatures = enabledFeatures,
         externalIntegrationService = externalIntegrationService,
@@ -123,8 +141,28 @@ internal fun createIntegrationRuntime(
         seerrClient = seerrClient,
         seerrIntegrationService = seerrIntegrationService,
         seerrRequestSyncService = seerrRequestSyncService,
+        zombieRequestService = zombieRequestService,
     )
 }
+
+private fun createZombieRequestServiceOrNull(
+    externalIntegrationRepository: ExternalIntegrationRepository,
+    seerrRequestRepository: SeerrRequestRepository,
+    mediaServerRepository: MediaServerRepository?,
+    userRepository: UserRepository?,
+    authAccountRepository: AuthAccountRepository?,
+): ZombieRequestService? =
+    if (mediaServerRepository != null && userRepository != null && authAccountRepository != null) {
+        ZombieRequestService(
+            externalIntegrationRepository = externalIntegrationRepository,
+            seerrRequestRepository = seerrRequestRepository,
+            mediaServerRepository = mediaServerRepository,
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+        )
+    } else {
+        null
+    }
 
 @Suppress("LongParameterList")
 private fun createSeerrRequestSyncServiceOrNull(

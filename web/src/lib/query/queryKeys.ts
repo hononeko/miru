@@ -6,7 +6,10 @@ import type {
 	StorageRoiRange,
 	TerminationAuditSource,
 	TranscodeCausesScope,
-	WebhookDeliveryStatus
+	WebhookDeliveryStatus,
+	ZombieRequestMediaType,
+	ZombieRequestScope,
+	ZombieRequestSort
 } from '$api/types';
 import { buildPersonalHighlightsCacheKey, buildWrappedCacheKey } from '$lib/wrappedHighlights';
 
@@ -91,6 +94,16 @@ export const queryKeys = {
 
 	librariesHygiene: (serverId: string | null, bundled = true) =>
 		`libraries:hygiene:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,
+
+	librariesZombieRequests: (
+		serverId: string | null,
+		unwatchedDays: number,
+		scope: ZombieRequestScope,
+		requesterId: string | null,
+		mediaType: ZombieRequestMediaType | null,
+		sort: ZombieRequestSort
+	) =>
+		`libraries:zombie-requests:${serverId ?? 'all'}:${unwatchedDays}:${scope}:${requesterId ?? 'all'}:${mediaType ?? 'all'}:${sort}`,
 
 	librariesStorageRoi: (range: StorageRoiRange, serverId: string | null, bundled = true) =>
 		`libraries:storage-roi:${range}:${serverId ?? 'all'}:${bundled ? 'bundled' : 'raw'}`,

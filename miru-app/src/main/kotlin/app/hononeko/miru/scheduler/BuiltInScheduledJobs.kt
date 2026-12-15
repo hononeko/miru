@@ -13,6 +13,7 @@ import app.hononeko.miru.persistence.repository.PlaybackWriteRepository
 import app.hononeko.miru.persistence.repository.WebhookTargetRepository
 import app.hononeko.miru.service.DatabaseBackupService
 import app.hononeko.miru.service.ReleaseCheckService
+import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.service.VersionTelemetryService
 import app.hononeko.miru.webhook.StaleMediaWebhookItem
 import app.hononeko.miru.webhook.WebhookEmitter
@@ -37,6 +38,7 @@ object BuiltInScheduledJobs {
     const val RELEASE_UPDATE_CHECK = "release_update_check"
     const val VERSION_TELEMETRY = "version_telemetry"
     const val DATABASE_BACKUP = DatabaseBackupService.DATABASE_BACKUP_JOB_ID
+    const val SEERR_REQUESTS_SYNC = "seerr_requests_sync"
 }
 
 @Suppress("LongParameterList", "LongMethod")
@@ -53,6 +55,7 @@ internal fun createBuiltInScheduledJobDefinitions(
     libraryRepository: LibraryRepository? = null,
     webhookTargetRepository: WebhookTargetRepository? = null,
     webhookEmitter: WebhookEmitter = WebhookEmitter.Noop,
+    seerrRequestSyncService: SeerrRequestSyncService? = null,
 ): List<ScheduledJobDefinition> =
     buildList {
         if (sessionCleanupService != null) {
@@ -230,6 +233,23 @@ internal fun createBuiltInScheduledJobDefinitions(
                     defaultRunOnStartup = false,
                     supportsManualRun = true,
                     action = { databaseBackupService.runScheduledBackup() },
+                ),
+            )
+        }
+        if (seerrRequestSyncService != null) {
+            add(
+                ScheduledJobDefinition(
+                    id = BuiltInScheduledJobs.SEERR_REQUESTS_SYNC,
+                    name = "Seerr Request Sync",
+                    description =
+                        "Synchronizes media requests from Seerr, resolves titles against the Canonical Media Graph " +
+                            "and Miru users, and refreshes the local request cache.",
+                    category = "sync",
+                    defaultCron = "30 * * * *",
+                    defaultEnabled = true,
+                    defaultRunOnStartup = false,
+                    supportsManualRun = true,
+                    action = { seerrRequestSyncService.runScheduledSync() },
                 ),
             )
         }

@@ -4,21 +4,34 @@ import app.hononeko.miru.adapter.http.SharedMediaServerHttpEngine
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.config.AppConfig
 import app.hononeko.miru.config.MiruFeature
+import app.hononeko.miru.integration.MediaRequestClientPort
+import app.hononeko.miru.integration.seerr.KtorSeerrClient
+import app.hononeko.miru.persistence.DatabaseTransactionRunner
+import app.hononeko.miru.persistence.repository.AuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExternalIntegrationRepository
+import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.SeerrRequestRepository
+import app.hononeko.miru.persistence.repository.UserRepository
 import app.hononeko.miru.service.ExternalIntegrationService
+import app.hononeko.miru.service.SeerrIntegrationService
+import app.hononeko.miru.service.SeerrRequestSyncService
 
 /**
  * External integrations runtime bundle owning [ExternalIntegrationService], outbound probe rate
- * limiting, and lifecycle/invalidation/close hooks for enabled external API integrations (ADR-003).
+ * limiting, and feature-gated integration services/clients (ADR-003).
  *
  * When all external integration feature flags are disabled (the default), zero outbound clients,
  * leader-gated workers, or closeables are instantiated.
  */
+@Suppress("LongParameterList")
 internal class IntegrationRuntime(
     val enabledFeatures: Set<MiruFeature>,
     val externalIntegrationService: ExternalIntegrationService,
     val httpEngine: SharedMediaServerHttpEngine,
     val probeRateLimiter: AdminProbeRateLimiter,
+    val seerrClient: MediaRequestClientPort? = null,
+    val seerrIntegrationService: SeerrIntegrationService? = null,
+    val seerrRequestSyncService: SeerrRequestSyncService? = null,
     override val leaderLifecycles: List<LeaderManagedLifecycle> = emptyList(),
     override val cacheInvalidatables: List<CacheInvalidatable> = emptyList(),
     override val closeables: List<AutoCloseable> = emptyList(),
@@ -33,27 +46,110 @@ internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     persistenceRuntime: PersistenceRuntime,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime =
     createIntegrationRuntime(
         appConfig = appConfig,
         externalIntegrationRepository = persistenceRuntime.externalIntegrationRepository,
+        seerrRequestRepository = persistenceRuntime.seerrRequestRepository,
+        libraryRepository = persistenceRuntime.libraryRepository,
+        userRepository = persistenceRuntime.userRepository,
+        authAccountRepository = persistenceRuntime.accountRepository,
+        transactionRunner = persistenceRuntime.transactionRunner,
         mediaServerHttpEngine = mediaServerHttpEngine,
+        onCacheInvalidated = onCacheInvalidated,
     )
 
+@Suppress("LongParameterList")
 internal fun createIntegrationRuntime(
     appConfig: AppConfig,
     externalIntegrationRepository: ExternalIntegrationRepository,
     mediaServerHttpEngine: SharedMediaServerHttpEngine,
+    seerrRequestRepository: SeerrRequestRepository? = null,
+    libraryRepository: LibraryRepository? = null,
+    userRepository: UserRepository? = null,
+    authAccountRepository: AuthAccountRepository? = null,
+    transactionRunner: DatabaseTransactionRunner = DatabaseTransactionRunner.Noop,
+    onCacheInvalidated: () -> Unit = {},
 ): IntegrationRuntime {
+    val enabledFeatures = appConfig.enabledFeatures()
     val externalIntegrationService =
         ExternalIntegrationService(
             repository = externalIntegrationRepository,
             encryptionKey = appConfig.security.encryptionKey,
         )
+
+    val seerrEnabled = MiruFeature.SEERR_INTEGRATION in enabledFeatures
+    val seerrClient =
+        if (seerrEnabled) {
+            KtorSeerrClient(engineProvider = { mediaServerHttpEngine.engine })
+        } else {
+            null
+        }
+    val seerrIntegrationService =
+        if (seerrEnabled && seerrClient != null && seerrRequestRepository != null) {
+            SeerrIntegrationService(
+                externalIntegrationService = externalIntegrationService,
+                seerrRequestRepository = seerrRequestRepository,
+                mediaRequestClient = seerrClient,
+                encryptionKey = appConfig.security.encryptionKey,
+                transactionRunner = transactionRunner,
+                onConfigChanged = onCacheInvalidated,
+            )
+        } else {
+            null
+        }
+    val seerrRequestSyncService =
+        if (seerrIntegrationService != null && seerrClient != null && seerrRequestRepository != null) {
+            createSeerrRequestSyncServiceOrNull(
+                externalIntegrationService = externalIntegrationService,
+                seerrClient = seerrClient,
+                seerrRequestRepository = seerrRequestRepository,
+                libraryRepository = libraryRepository,
+                userRepository = userRepository,
+                authAccountRepository = authAccountRepository,
+                transactionRunner = transactionRunner,
+                onCacheInvalidated = onCacheInvalidated,
+            )
+        } else {
+            null
+        }
+
     return IntegrationRuntime(
-        enabledFeatures = appConfig.enabledFeatures(),
+        enabledFeatures = enabledFeatures,
         externalIntegrationService = externalIntegrationService,
         httpEngine = mediaServerHttpEngine,
         probeRateLimiter = AdminProbeRateLimiter(),
+        seerrClient = seerrClient,
+        seerrIntegrationService = seerrIntegrationService,
+        seerrRequestSyncService = seerrRequestSyncService,
     )
+}
+
+@Suppress("LongParameterList")
+private fun createSeerrRequestSyncServiceOrNull(
+    externalIntegrationService: ExternalIntegrationService,
+    seerrClient: MediaRequestClientPort,
+    seerrRequestRepository: SeerrRequestRepository,
+    libraryRepository: LibraryRepository?,
+    userRepository: UserRepository?,
+    authAccountRepository: AuthAccountRepository?,
+    transactionRunner: DatabaseTransactionRunner,
+    onCacheInvalidated: () -> Unit,
+): SeerrRequestSyncService? {
+    val hasRequiredRepos = libraryRepository != null && userRepository != null && authAccountRepository != null
+    return if (hasRequiredRepos) {
+        SeerrRequestSyncService(
+            externalIntegrationService = externalIntegrationService,
+            mediaRequestClient = seerrClient,
+            seerrRequestRepository = seerrRequestRepository,
+            libraryRepository = libraryRepository,
+            userRepository = userRepository,
+            authAccountRepository = authAccountRepository,
+            transactionRunner = transactionRunner,
+            onSyncCompleted = onCacheInvalidated,
+        )
+    } else {
+        null
+    }
 }

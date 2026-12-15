@@ -852,4 +852,86 @@ internal object MediaGraphQueries {
         }
         return out
     }
+
+    fun resolveEntityIdsByExternalGuids(
+        conn: Connection,
+        mediaType: String,
+        providerGuids: Collection<String>,
+    ): Map<String, Long> {
+        val normalized = providerGuids.mapNotNullTo(LinkedHashSet()) { MediaProviderGuid.normalize(it) }
+        if (normalized.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, Long>(normalized.size)
+        for (chunk in normalized.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT provider_guid, entity_id FROM media_entity_guids " +
+                    "WHERE media_type = ? AND provider_guid IN ($placeholders)"
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, mediaType)
+                chunk.forEachIndexed { idx, guid -> stmt.setString(idx + 2, guid) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        result.putIfAbsent(rs.getString(1), rs.getLong(2))
+                    }
+                }
+            }
+        }
+        val unresolved = normalized.filter { it !in result }
+        if (unresolved.isNotEmpty()) {
+            queryPrimaryEntityGuids(conn, mediaType, unresolved, result)
+        }
+        return result
+    }
+
+    private fun queryPrimaryEntityGuids(
+        conn: Connection,
+        mediaType: String,
+        guids: List<String>,
+        out: MutableMap<String, Long>,
+    ) {
+        for (chunk in guids.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT provider_guid, id FROM media_entities " +
+                    "WHERE media_type = ? AND provider_guid IN ($placeholders) " +
+                    "ORDER BY is_available DESC, id ASC"
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, mediaType)
+                chunk.forEachIndexed { idx, guid -> stmt.setString(idx + 2, guid) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val guid = rs.getString(1) ?: continue
+                        out.putIfAbsent(guid, rs.getLong(2))
+                    }
+                }
+            }
+        }
+    }
+
+    fun resolveEntityIdsByRatingKeys(
+        conn: Connection,
+        mediaType: String,
+        ratingKeys: Collection<String>,
+    ): Map<String, Long> {
+        val normalized = ratingKeys.mapNotNullTo(LinkedHashSet()) { it.trim().takeIf(String::isNotEmpty) }
+        if (normalized.isEmpty()) return emptyMap()
+        val result = LinkedHashMap<String, Long>(normalized.size)
+        for (chunk in normalized.chunked(QUERY_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT rating_key, entity_id FROM media_entity_keys " +
+                    "WHERE media_type = ? AND rating_key IN ($placeholders) " +
+                    "ORDER BY is_live DESC, entity_id ASC"
+            conn.prepareStatement(sql).use { stmt ->
+                stmt.setString(1, mediaType)
+                chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 2, rk) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        result.putIfAbsent(rs.getString(1), rs.getLong(2))
+                    }
+                }
+            }
+        }
+        return result
+    }
 }

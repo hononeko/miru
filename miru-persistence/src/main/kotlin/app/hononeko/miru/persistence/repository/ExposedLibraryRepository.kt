@@ -1876,6 +1876,36 @@ class ExposedLibraryRepository(
         }
     }
 
+    override suspend fun resolveMediaEntityIdsByExternalGuids(
+        mediaType: String,
+        providerGuids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> {
+        if (providerGuids.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_resolve_entity_ids_by_external_guids") {
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            MediaGraphQueries.resolveEntityIdsByExternalGuids(
+                conn = jdbc,
+                mediaType = mediaType,
+                providerGuids = providerGuids,
+            )
+        }
+    }
+
+    override suspend fun resolveMediaEntityIdsByRatingKeys(
+        mediaType: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> {
+        if (ratingKeys.isEmpty()) return Either.Right(emptyMap())
+        return readDatabase.exposedReadQuery("library_resolve_entity_ids_by_rating_keys") {
+            val jdbc = TransactionManager.current().connection.connection as Connection
+            MediaGraphQueries.resolveEntityIdsByRatingKeys(
+                conn = jdbc,
+                mediaType = mediaType,
+                ratingKeys = ratingKeys,
+            )
+        }
+    }
+
     override suspend fun findGrandparentKeysForItems(
         keys: Set<Pair<String, String>>,
     ): Either<MiruError.PersistenceError, Map<Pair<String, String>, String>> {

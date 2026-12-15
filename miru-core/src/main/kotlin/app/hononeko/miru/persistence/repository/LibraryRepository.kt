@@ -313,4 +313,22 @@ interface LibraryRepository {
         mediaType: String? = null,
         serverId: String? = null,
     ): Either<MiruError.PersistenceError, List<CanonicalMediaGuidMatchRecord>> = Either.Right(emptyList())
+
+    /**
+     * Batch-resolves canonical external provider GUIDs (`tmdb://`, `tvdb://`, etc.) for a given
+     * [mediaType] (`movie` or `show`) into their Canonical Media Graph `entity_id`.
+     */
+    suspend fun resolveMediaEntityIdsByExternalGuids(
+        mediaType: String,
+        providerGuids: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> = Either.Right(emptyMap())
+
+    /**
+     * Batch-resolves media server `rating_key` values for a given [mediaType] (`movie` or `show`)
+     * into their Canonical Media Graph `entity_id`, preferring live entries deterministically.
+     */
+    suspend fun resolveMediaEntityIdsByRatingKeys(
+        mediaType: String,
+        ratingKeys: Collection<String>,
+    ): Either<MiruError.PersistenceError, Map<String, Long>> = Either.Right(emptyMap())
 }

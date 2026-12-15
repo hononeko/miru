@@ -11,6 +11,7 @@ import app.hononeko.miru.artwork.ArtworkCacheMetricsListener
 import app.hononeko.miru.artwork.ArtworkProxyService
 import app.hononeko.miru.artwork.TieredArtworkCache
 import app.hononeko.miru.config.AppConfig
+import app.hononeko.miru.service.SeerrRequestSyncService
 import app.hononeko.miru.createCoreServiceWiring
 import app.hononeko.miru.createMediaServerManagementService
 import app.hononeko.miru.createMetricsRuntime
@@ -209,6 +210,7 @@ internal class CoreRuntime(
         }
 }
 
+@Suppress("LongParameterList")
 internal fun createCoreRuntime(
     appConfig: AppConfig,
     appVersion: String,
@@ -216,6 +218,8 @@ internal fun createCoreRuntime(
     authRuntime: AuthRuntime,
     analyticsRuntime: AnalyticsRuntime,
     isLeader: () -> Boolean,
+    mediaServerHttpEngine: SharedMediaServerHttpEngine = SharedMediaServerHttpEngine(),
+    seerrRequestSyncService: SeerrRequestSyncService? = null,
 ): CoreRuntime {
     val wiring =
         createCoreServiceWiring(
@@ -259,6 +263,8 @@ internal fun createCoreRuntime(
             telemetryStateRepositoryOverride = persistenceRuntime.telemetryStateRepository,
             backupSettingsRepositoryOverride = persistenceRuntime.backupSettingsRepository,
             backupS3ConfigRepositoryOverride = persistenceRuntime.backupS3ConfigRepository,
+            mediaServerHttpEngineOverride = mediaServerHttpEngine,
+            seerrRequestSyncService = seerrRequestSyncService,
         )
     val metricsRuntime =
         createMetricsRuntime(

@@ -1156,6 +1156,42 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/integrations/seerr": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Seerr external integration configuration status (admin only, requires ENABLE_SEERR_INTEGRATION=true) */
+        get: operations["getSeerrIntegrationConfig"];
+        /** Create or update Seerr external integration connection settings (admin only, leader only, requires ENABLE_SEERR_INTEGRATION=true) */
+        put: operations["upsertSeerrIntegrationConfig"];
+        post?: never;
+        /** Remove Seerr external integration configuration and optionally clear cached requests (admin only, leader only, requires ENABLE_SEERR_INTEGRATION=true) */
+        delete: operations["deleteSeerrIntegrationConfig"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/v1/admin/integrations/seerr/test": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Test connectivity and API key against saved or draft Seerr settings (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true) */
+        post: operations["testSeerrIntegrationConnection"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/backups/{id}/download": {
         parameters: {
             query?: never;
@@ -5252,6 +5288,35 @@ export interface components {
             verifiedAtMs: number;
             /** Format: int64 */
             durationMs: number;
+        };
+        SeerrConfigResponse: {
+            configured: boolean;
+            baseUrl?: string | null;
+            enabled: boolean;
+            hasApiKey: boolean;
+            encryptionKeyConfigured: boolean;
+            /** Format: int64 */
+            createdAtMs?: number | null;
+            /** Format: int64 */
+            updatedAtMs?: number | null;
+            /** Format: int64 */
+            cachedRequestCount: number;
+        };
+        UpsertSeerrConfigRequest: {
+            baseUrl: string;
+            /** @description Seerr API key; required on initial setup and optional on updates (leave null or empty to preserve the stored key). */
+            apiKey?: string | null;
+            /** @default true */
+            enabled: boolean;
+        };
+        TestSeerrConnectionRequest: {
+            baseUrl?: string | null;
+            apiKey?: string | null;
+        };
+        ExternalIntegrationTestResponse: {
+            ok: boolean;
+            version?: string | null;
+            message?: string | null;
         };
     };
     responses: {
@@ -9500,6 +9565,279 @@ export interface operations {
             };
             /** @description Too many S3 connection test requests */
             429: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    getSeerrIntegrationConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Non-secret Seerr integration configuration status and cached request count */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeerrConfigResponse"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    upsertSeerrIntegrationConfig: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpsertSeerrConfigRequest"];
+            };
+        };
+        responses: {
+            /** @description Updated Seerr integration configuration status */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SeerrConfigResponse"];
+                };
+            };
+            /** @description Invalid base URL, missing API key, or missing MIRU_ENCRYPTION_KEY */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    deleteSeerrIntegrationConfig: {
+        parameters: {
+            query?: {
+                /** @description Whether to clear cached rows in `seerr_requests_cache` (defaults to `true`). */
+                clearCache?: boolean;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Seerr integration configuration removed */
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Invalid query parameter */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Standby follower instance */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+        };
+    };
+    testSeerrIntegrationConnection: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["TestSeerrConnectionRequest"];
+            };
+        };
+        responses: {
+            /** @description Seerr connectivity test succeeded */
+            200: {
+                headers: {
+                    "Cache-Control"?: string;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExternalIntegrationTestResponse"];
+                };
+            };
+            /** @description Invalid or incomplete Seerr test settings */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`) */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Too many Seerr connection test requests */
+            429: {
+                headers: {
+                    "Retry-After"?: number;
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Seerr rejected the API key or was unreachable */
+            502: {
                 headers: {
                     [name: string]: unknown;
                 };

@@ -3603,6 +3603,225 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/integrations/seerr:
+    get:
+      tags: [Admin, System]
+      operationId: getSeerrIntegrationConfig
+      summary: Get Seerr external integration configuration status (admin only, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      responses:
+        '200':
+          description: Non-secret Seerr integration configuration status and cached request count
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeerrConfigResponse'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    put:
+      tags: [Admin, System]
+      operationId: upsertSeerrIntegrationConfig
+      summary: Create or update Seerr external integration connection settings (admin only, leader only, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/UpsertSeerrConfigRequest'
+      responses:
+        '200':
+          description: Updated Seerr integration configuration status
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SeerrConfigResponse'
+        '400':
+          description: Invalid base URL, missing API key, or missing MIRU_ENCRYPTION_KEY
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+    delete:
+      tags: [Admin, System]
+      operationId: deleteSeerrIntegrationConfig
+      summary: Remove Seerr external integration configuration and optionally clear cached requests (admin only, leader only, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: clearCache
+          in: query
+          required: false
+          description: Whether to clear cached rows in `seerr_requests_cache` (defaults to `true`).
+          schema:
+            type: boolean
+            default: true
+      responses:
+        '204':
+          description: Seerr integration configuration removed
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/admin/integrations/seerr/test:
+    post:
+      tags: [Admin, System]
+      operationId: testSeerrIntegrationConnection
+      summary: Test connectivity and API key against saved or draft Seerr settings (admin only, leader only, rate-limited, requires ENABLE_SEERR_INTEGRATION=true)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/TestSeerrConnectionRequest'
+      responses:
+        '200':
+          description: Seerr connectivity test succeeded
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                example: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ExternalIntegrationTestResponse'
+        '400':
+          description: Invalid or incomplete Seerr test settings
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature is disabled (`ENABLE_SEERR_INTEGRATION=false`)
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '429':
+          description: Too many Seerr connection test requests
+          headers:
+            Retry-After:
+              schema:
+                type: integer
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '502':
+          description: Seerr rejected the API key or was unreachable
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '503':
+          description: Standby follower instance
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/admin/backups/{id}/download:
     get:
       tags: [Admin, System]
@@ -14719,3 +14938,74 @@ components:
         durationMs:
           type: integer
           format: int64
+
+    SeerrConfigResponse:
+      type: object
+      required:
+        - configured
+        - enabled
+        - hasApiKey
+        - encryptionKeyConfigured
+        - cachedRequestCount
+      properties:
+        configured:
+          type: boolean
+        baseUrl:
+          type: string
+          nullable: true
+        enabled:
+          type: boolean
+        hasApiKey:
+          type: boolean
+        encryptionKeyConfigured:
+          type: boolean
+        createdAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        updatedAtMs:
+          type: integer
+          format: int64
+          nullable: true
+        cachedRequestCount:
+          type: integer
+          format: int64
+
+    UpsertSeerrConfigRequest:
+      type: object
+      required:
+        - baseUrl
+      properties:
+        baseUrl:
+          type: string
+        apiKey:
+          type: string
+          nullable: true
+          description: Seerr API key; required on initial setup and optional on updates (leave null or empty to preserve the stored key).
+        enabled:
+          type: boolean
+          default: true
+
+    TestSeerrConnectionRequest:
+      type: object
+      properties:
+        baseUrl:
+          type: string
+          nullable: true
+        apiKey:
+          type: string
+          nullable: true
+
+    ExternalIntegrationTestResponse:
+      type: object
+      required:
+        - ok
+      properties:
+        ok:
+          type: boolean
+        version:
+          type: string
+          nullable: true
+        message:
+          type: string
+          nullable: true

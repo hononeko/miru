@@ -1,5 +1,5 @@
 <script lang="ts">
-	import { onDestroy } from 'svelte';
+	import { onDestroy, untrack } from 'svelte';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
@@ -48,9 +48,17 @@
 
 	type Props = {
 		serverId?: string | null;
+		initialRequesterKey?: string | null;
+		initialRequesterName?: string | null;
+		onRequesterChange?: (requesterKey: string | null) => void;
 	};
 
-	let { serverId = null }: Props = $props();
+	let {
+		serverId = null,
+		initialRequesterKey = null,
+		initialRequesterName = null,
+		onRequesterChange
+	}: Props = $props();
 
 	type ZombieViewMode = 'table' | 'cards';
 	type MediaFilterValue = 'all' | ZombieRequestMediaType;
@@ -92,9 +100,19 @@
 	let unwatchedDays = $state<number>(60);
 	let scope = $state<ZombieRequestScope>('anyone');
 	let mediaTypeFilter = $state<MediaFilterValue>('all');
-	let selectedRequesterKey = $state<string | null>(null);
+	const initialRequesterValue = untrack(() => initialRequesterKey?.trim() || null);
+	let selectedRequesterKey = $state<string | null>(initialRequesterValue);
+	let lastSyncedInitialRequester: string | null = initialRequesterValue;
 	let sort = $state<ZombieRequestSort>('size_desc');
 	let viewMode = $state<ZombieViewMode>('table');
+
+	$effect(() => {
+		const incoming = initialRequesterKey?.trim() || null;
+		if (incoming !== lastSyncedInitialRequester) {
+			lastSyncedInitialRequester = incoming;
+			selectedRequesterKey = incoming;
+		}
+	});
 
 	let loadingMore = $state(false);
 	let loadMoreError = $state<string | null>(null);
@@ -147,6 +165,12 @@
 		selectedRequesterKey
 			? (report?.requesterBreakdown.find((r) => r.requesterKey === selectedRequesterKey) ?? null)
 			: null
+	);
+	const selectedRequesterLabel = $derived(
+		selectedRequesterBreakdown?.displayName ??
+			(selectedRequesterKey && selectedRequesterKey === (initialRequesterKey?.trim() || null)
+				? initialRequesterName?.trim() || null
+				: null)
 	);
 
 	const topRequester = $derived(report?.requesterBreakdown[0] ?? null);
@@ -232,12 +256,18 @@
 		}
 	}
 
+	function setRequesterFilter(next: string | null) {
+		selectedRequesterKey = next;
+		lastSyncedInitialRequester = next;
+		onRequesterChange?.(next);
+	}
+
 	function toggleRequesterFilter(requesterKey: string) {
-		selectedRequesterKey = selectedRequesterKey === requesterKey ? null : requesterKey;
+		setRequesterFilter(selectedRequesterKey === requesterKey ? null : requesterKey);
 	}
 
 	function clearFilters() {
-		selectedRequesterKey = null;
+		setRequesterFilter(null);
 		mediaTypeFilter = 'all';
 	}
 
@@ -526,8 +556,10 @@
 						</span>{/if}
 					</p>
 					<p class="mt-auto pt-0.5 text-xs text-fg-muted">
-						{#if selectedRequesterBreakdown}
-							Requested by {selectedRequesterBreakdown.displayName}
+						{#if selectedRequesterLabel}
+							Requested by {selectedRequesterLabel}
+						{:else if selectedRequesterKey}
+							Filtered to selected requester
 						{:else}
 							Across <span class="font-mono tabular-nums">{report.totalZombieCount.toLocaleString()}</span> {report.totalZombieCount === 1 ? 'matching request' : 'matching requests'}
 						{/if}
@@ -572,7 +604,7 @@
 				</div>
 			</div>
 
-			{#if report.requesterBreakdown.length > 0}
+			{#if report.requesterBreakdown.length > 0 || selectedRequesterKey}
 				<div
 					role="region"
 					aria-label="Breakdown by requester"
@@ -585,7 +617,7 @@
 						{#if selectedRequesterKey}
 							<button
 								type="button"
-								onclick={() => (selectedRequesterKey = null)}
+								onclick={() => setRequesterFilter(null)}
 								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<X class="h-3 w-3" aria-hidden="true" />
@@ -593,33 +625,39 @@
 							</button>
 						{/if}
 					</div>
-					<div class="flex flex-wrap items-center gap-2">
-						{#each report.requesterBreakdown as entry (entry.requesterKey)}
-							{@const active = selectedRequesterKey === entry.requesterKey}
-							<button
-								type="button"
-								aria-pressed={active}
-								onclick={() => toggleRequesterFilter(entry.requesterKey)}
-								class={cn(
-									'inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-									active
-										? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
-										: 'border-border bg-elevated/60 text-fg-primary hover:border-border-strong hover:bg-elevated'
-								)}
-							>
-								<span class={cn('max-w-44 truncate font-heading', active ? 'font-semibold' : 'font-medium')}>
-									{entry.displayName}
-								</span>
-								<span
-									aria-hidden="true"
-									class={cn('h-3.5 w-px shrink-0', active ? 'bg-cyan/40' : 'bg-border-strong/70')}
-								></span>
-								<span class={cn('font-mono text-xs tabular-nums', active ? 'text-cyan-hi' : 'text-fg-muted')}>
-									{entry.zombieCount.toLocaleString()} · {formatBytes(entry.totalReclaimableBytes)}
-								</span>
-							</button>
-						{/each}
-					</div>
+					{#if report.requesterBreakdown.length > 0}
+						<div class="flex flex-wrap items-center gap-2">
+							{#each report.requesterBreakdown as entry (entry.requesterKey)}
+								{@const active = selectedRequesterKey === entry.requesterKey}
+								<button
+									type="button"
+									aria-pressed={active}
+									onclick={() => toggleRequesterFilter(entry.requesterKey)}
+									class={cn(
+										'inline-flex min-h-8 cursor-pointer items-center gap-2 rounded-lg border px-2.5 py-1 text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										active
+											? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
+											: 'border-border bg-elevated/60 text-fg-primary hover:border-border-strong hover:bg-elevated'
+									)}
+								>
+									<span class={cn('max-w-44 truncate font-heading', active ? 'font-semibold' : 'font-medium')}>
+										{entry.displayName}
+									</span>
+									<span
+										aria-hidden="true"
+										class={cn('h-3.5 w-px shrink-0', active ? 'bg-cyan/40' : 'bg-border-strong/70')}
+									></span>
+									<span class={cn('font-mono text-xs tabular-nums', active ? 'text-cyan-hi' : 'text-fg-muted')}>
+										{entry.zombieCount.toLocaleString()} · {formatBytes(entry.totalReclaimableBytes)}
+									</span>
+								</button>
+							{/each}
+						</div>
+					{:else if selectedRequesterKey}
+						<p class="text-xs text-fg-muted">
+							Filtered to <span class="font-heading font-semibold text-fg-primary">{selectedRequesterLabel ?? 'selected requester'}</span> — none of their requests have gone unwatched for at least <span class="font-mono tabular-nums">{unwatchedDays}</span> days.
+						</p>
+					{/if}
 				</div>
 			{/if}
 		</section>
@@ -718,9 +756,11 @@
 				<div class={cn('rounded-xl border border-border bg-surface shadow-xs transition-opacity duration-150 dark:shadow-none', loading && 'opacity-65')}>
 					<EmptyState
 						compact
-						title={hasActiveFilters
-							? 'No matching requests'
-							: `No unwatched requests past ${unwatchedDays} days`}
+						title={selectedRequesterLabel
+							? `No unwatched requests for ${selectedRequesterLabel} past ${unwatchedDays} days`
+							: hasActiveFilters
+								? 'No matching requests'
+								: `No unwatched requests past ${unwatchedDays} days`}
 						description={hasActiveFilters
 							? 'Try clearing the requester or media type filter, or lowering the age threshold.'
 							: scope === 'anyone'

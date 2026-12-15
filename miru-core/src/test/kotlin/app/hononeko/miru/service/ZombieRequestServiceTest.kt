@@ -9,6 +9,8 @@ import app.hononeko.miru.integration.IntegrationType
 import app.hononeko.miru.persistence.model.AuthAccountProfileRecord
 import app.hononeko.miru.persistence.model.ExternalIntegrationRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
+import app.hononeko.miru.persistence.model.RequestFunnelFilter
+import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.model.ZombieRequestFilter
@@ -101,6 +103,9 @@ private class FakeZombieSeerrRepo(
         queryCount += 1
         return report.right()
     }
+
+    override suspend fun analyzeRequestFunnel(filter: RequestFunnelFilter): Either<MiruError.PersistenceError, RequestFunnelReportRecord> =
+        RequestFunnelReportRecord.EMPTY.right()
 }
 
 @Suppress("UNCHECKED_CAST")

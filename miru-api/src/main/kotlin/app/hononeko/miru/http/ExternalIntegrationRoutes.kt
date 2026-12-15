@@ -1,5 +1,6 @@
 package app.hononeko.miru.http
 
+import app.hononeko.miru.analytics.service.RequestFunnelService
 import app.hononeko.miru.auth.AdminProbeRateLimiter
 import app.hononeko.miru.auth.requireAdmin
 import app.hononeko.miru.auth.requireMiruPrincipal
@@ -33,122 +34,196 @@ private const val SEERR_TEST_PROBE_SCOPE = "seerr-test"
 fun Route.externalIntegrationRoutes(
     seerrIntegrationService: SeerrIntegrationService? = null,
     zombieRequestService: ZombieRequestService? = null,
+    requestFunnelService: RequestFunnelService? = null,
     probeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
     leadershipState: LeadershipState = LeadershipState.ALWAYS_LEADER,
 ) {
     requireAdmin(features = setOf(MiruFeature.SEERR_INTEGRATION)) {
-        route("/api/v1/admin/integrations/seerr") {
-            get {
+        registerSeerrAdminRoutes(
+            seerrIntegrationService = seerrIntegrationService,
+            probeRateLimiter = probeRateLimiter,
+            leadershipState = leadershipState,
+        )
+        registerZombieRequestsRoute(zombieRequestService = zombieRequestService)
+        registerRequestFunnelRoutes(requestFunnelService = requestFunnelService)
+    }
+}
+
+private fun Route.registerSeerrAdminRoutes(
+    seerrIntegrationService: SeerrIntegrationService?,
+    probeRateLimiter: AdminProbeRateLimiter,
+    leadershipState: LeadershipState,
+) {
+    route("/api/v1/admin/integrations/seerr") {
+        get {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val result =
+                either {
+                    call.requireMiruPrincipal().bind().requireAdmin().bind()
+                    val service = requireSeerrService(seerrIntegrationService).bind()
+                    service.getConfig().bind().toDto()
+                }
+            call.respondEither(result)
+        }
+
+        leaderOnly(
+            leadershipState = leadershipState,
+            detail = SEERR_LEADER_ONLY_DETAIL,
+        ) {
+            put {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
                 val result =
                     either {
                         call.requireMiruPrincipal().bind().requireAdmin().bind()
                         val service = requireSeerrService(seerrIntegrationService).bind()
-                        service.getConfig().bind().toDto()
+                        val request = call.receive<UpsertSeerrConfigRequest>()
+                        service
+                            .saveConfig(
+                                baseUrl = request.baseUrl,
+                                apiKey = request.apiKey,
+                                enabled = request.enabled,
+                            ).bind()
+                            .toDto()
                     }
                 call.respondEither(result)
             }
 
-            leaderOnly(
-                leadershipState = leadershipState,
-                detail = SEERR_LEADER_ONLY_DETAIL,
-            ) {
-                put {
-                    call.response.header(HttpHeaders.CacheControl, "no-store")
-                    val result =
-                        either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            val service = requireSeerrService(seerrIntegrationService).bind()
-                            val request = call.receive<UpsertSeerrConfigRequest>()
-                            service
-                                .saveConfig(
-                                    baseUrl = request.baseUrl,
-                                    apiKey = request.apiKey,
-                                    enabled = request.enabled,
-                                ).bind()
-                                .toDto()
-                        }
-                    call.respondEither(result)
-                }
-
-                delete {
-                    val result =
-                        either {
-                            call.requireMiruPrincipal().bind().requireAdmin().bind()
-                            val service = requireSeerrService(seerrIntegrationService).bind()
-                            val clearCache = call.parseClearCacheQueryParam().bind()
-                            service.deleteConfig(clearCache = clearCache).bind()
-                        }
-                    result.fold(
-                        ifLeft = { error -> call.respondError(error) },
-                        ifRight = { call.respond(HttpStatusCode.NoContent) },
-                    )
-                }
-
-                post("/test") {
-                    call.response.header(HttpHeaders.CacheControl, "no-store")
-                    val result =
-                        either {
-                            val principal = call.requireMiruPrincipal().bind()
-                            principal.requireAdmin().bind()
-                            val service = requireSeerrService(seerrIntegrationService).bind()
-                            probeRateLimiter.checkAndRecord(SEERR_TEST_PROBE_SCOPE, principal.accountId).bind()
-                            val request = call.receiveOptionalTestSeerrRequest().bind()
-                            service
-                                .testConnection(
-                                    baseUrlOverride = request.baseUrl,
-                                    apiKeyOverride = request.apiKey,
-                                ).bind()
-                                .toDto()
-                        }
-                    call.respondEither(result)
-                }
+            delete {
+                val result =
+                    either {
+                        call.requireMiruPrincipal().bind().requireAdmin().bind()
+                        val service = requireSeerrService(seerrIntegrationService).bind()
+                        val clearCache = call.parseClearCacheQueryParam().bind()
+                        service.deleteConfig(clearCache = clearCache).bind()
+                    }
+                result.fold(
+                    ifLeft = { error -> call.respondError(error) },
+                    ifRight = { call.respond(HttpStatusCode.NoContent) },
+                )
             }
-        }
 
-        route("/api/v1/libraries") {
-            get("/zombie-requests") {
+            post("/test") {
                 call.response.header(HttpHeaders.CacheControl, "no-store")
-                val query = call.request.queryParameters
                 val result =
                     either {
                         val principal = call.requireMiruPrincipal().bind()
                         principal.requireAdmin().bind()
-                        val service = requireZombieRequestService(zombieRequestService).bind()
-                        val unwatchedDays =
-                            parseOptionalZombieIntParam(
-                                params = query,
-                                name = "unwatchedDays",
-                                defaultValue = ZombieRequestService.DEFAULT_UNWATCHED_DAYS,
-                            ).bind()
-                        val limit =
-                            parseOptionalZombieIntParam(
-                                params = query,
-                                name = "limit",
-                                defaultValue = ZombieRequestService.DEFAULT_LIMIT,
-                            ).bind()
-                        val offset =
-                            parseOptionalZombieIntParam(
-                                params = query,
-                                name = "offset",
-                                defaultValue = 0,
-                            ).bind()
+                        val service = requireSeerrService(seerrIntegrationService).bind()
+                        probeRateLimiter.checkAndRecord(SEERR_TEST_PROBE_SCOPE, principal.accountId).bind()
+                        val request = call.receiveOptionalTestSeerrRequest().bind()
                         service
-                            .getZombieRequests(
-                                principal = principal,
-                                serverId = query["serverId"],
-                                unwatchedDays = unwatchedDays,
-                                scopeRaw = query["scope"],
-                                requesterId = query["requesterId"],
-                                mediaTypeRaw = query["mediaType"],
-                                sortRaw = query["sort"],
-                                limit = limit,
-                                offset = offset,
+                            .testConnection(
+                                baseUrlOverride = request.baseUrl,
+                                apiKeyOverride = request.apiKey,
                             ).bind()
-                            .toResponse()
+                            .toDto()
                     }
                 call.respondEither(result)
             }
+        }
+    }
+}
+
+private fun Route.registerZombieRequestsRoute(zombieRequestService: ZombieRequestService?) {
+    route("/api/v1/libraries") {
+        get("/zombie-requests") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val query = call.request.queryParameters
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service = requireZombieRequestService(zombieRequestService).bind()
+                    val unwatchedDays =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "unwatchedDays",
+                            defaultValue = ZombieRequestService.DEFAULT_UNWATCHED_DAYS,
+                        ).bind()
+                    val limit =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "limit",
+                            defaultValue = ZombieRequestService.DEFAULT_LIMIT,
+                        ).bind()
+                    val offset =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "offset",
+                            defaultValue = 0,
+                        ).bind()
+                    service
+                        .getZombieRequests(
+                            principal = principal,
+                            serverId = query["serverId"],
+                            unwatchedDays = unwatchedDays,
+                            scopeRaw = query["scope"],
+                            requesterId = query["requesterId"],
+                            mediaTypeRaw = query["mediaType"],
+                            sortRaw = query["sort"],
+                            limit = limit,
+                            offset = offset,
+                        ).bind()
+                        .toResponse()
+                }
+            call.respondEither(result)
+        }
+    }
+}
+
+private fun Route.registerRequestFunnelRoutes(requestFunnelService: RequestFunnelService?) {
+    route("/api/v1/stats/request-funnel") {
+        get {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val query = call.request.queryParameters
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    service
+                        .getRequestFunnelEncoded(
+                            principal = principal,
+                            rangeRaw = query["range"],
+                            serverId = query["serverId"],
+                            mediaTypeRaw = query["mediaType"],
+                        ).bind()
+                }
+            call.respondCachedStats(result)
+        }
+
+        get("/requesters") {
+            call.response.header(HttpHeaders.CacheControl, "no-store")
+            val query = call.request.queryParameters
+            val result =
+                either {
+                    val principal = call.requireMiruPrincipal().bind()
+                    principal.requireAdmin().bind()
+                    val service = requireRequestFunnelService(requestFunnelService).bind()
+                    val limit =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "limit",
+                            defaultValue = RequestFunnelService.DEFAULT_LIMIT,
+                        ).bind()
+                    val offset =
+                        parseOptionalSeerrIntParam(
+                            params = query,
+                            name = "offset",
+                            defaultValue = 0,
+                        ).bind()
+                    service
+                        .getRequestFunnelRequestersEncoded(
+                            principal = principal,
+                            rangeRaw = query["range"],
+                            serverId = query["serverId"],
+                            mediaTypeRaw = query["mediaType"],
+                            sortRaw = query["sort"],
+                            limit = limit,
+                            offset = offset,
+                        ).bind()
+                }
+            call.respondCachedStats(result)
         }
     }
 }
@@ -163,7 +238,12 @@ private fun requireZombieRequestService(service: ZombieRequestService?): Either<
         service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
     }
 
-private fun parseOptionalZombieIntParam(
+private fun requireRequestFunnelService(service: RequestFunnelService?): Either<MiruError, RequestFunnelService> =
+    either {
+        service ?: raise(MiruError.Conflict("Seerr integration is disabled"))
+    }
+
+private fun parseOptionalSeerrIntParam(
     params: Parameters,
     name: String,
     defaultValue: Int,

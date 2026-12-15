@@ -60,6 +60,7 @@ import app.hononeko.miru.analytics.cache.StatsResultCache
 import app.hononeko.miru.analytics.cache.invalidatingStats
 import app.hononeko.miru.analytics.http.historyStatsRoutes
 import app.hononeko.miru.analytics.service.AnalyticsServices
+import app.hononeko.miru.analytics.service.RequestFunnelService
 import arrow.core.Either
 import app.hononeko.miru.http.installCsrfGuard
 import app.hononeko.miru.http.installRequestBodyLimit
@@ -415,6 +416,7 @@ internal fun createServerRuntime(
             appConfig = appConfig,
             persistenceRuntime = persistenceRuntime,
             mediaServerHttpEngine = mediaServerHttpEngine,
+            statsCache = statsCache,
             onCacheInvalidated = { statsCache.invalidateAll() },
         )
     val coreRuntime =
@@ -555,6 +557,7 @@ internal fun buildMainServer(
             databaseBackupService = coreRuntime.databaseBackupService,
             seerrIntegrationService = integrationRuntime?.seerrIntegrationService,
             zombieRequestService = integrationRuntime?.zombieRequestService,
+            requestFunnelService = integrationRuntime?.requestFunnelService,
             integrationProbeRateLimiter = integrationRuntime?.probeRateLimiter ?: AdminProbeRateLimiter(),
         )
     }
@@ -1787,6 +1790,7 @@ fun Application.miruModule(
     databaseBackupService: DatabaseBackupService? = null,
     seerrIntegrationService: SeerrIntegrationService? = null,
     zombieRequestService: ZombieRequestService? = null,
+    requestFunnelService: RequestFunnelService? = null,
     integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     val effectiveImportRuntime =
@@ -1889,6 +1893,7 @@ fun Application.miruModule(
                 databaseBackupService = databaseBackupService,
                 seerrIntegrationService = seerrIntegrationService,
                 zombieRequestService = zombieRequestService,
+                requestFunnelService = requestFunnelService,
                 integrationProbeRateLimiter = integrationProbeRateLimiter,
             )
         }
@@ -1937,6 +1942,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     databaseBackupService: DatabaseBackupService? = null,
     seerrIntegrationService: SeerrIntegrationService? = null,
     zombieRequestService: ZombieRequestService? = null,
+    requestFunnelService: RequestFunnelService? = null,
     integrationProbeRateLimiter: AdminProbeRateLimiter = AdminProbeRateLimiter(),
 ) {
     authRoutes(
@@ -2050,6 +2056,7 @@ private fun io.ktor.server.routing.Routing.registerAuthenticatedRoutes(
     externalIntegrationRoutes(
         seerrIntegrationService = seerrIntegrationService,
         zombieRequestService = zombieRequestService,
+        requestFunnelService = requestFunnelService,
         probeRateLimiter = integrationProbeRateLimiter,
         leadershipState = leadershipState,
     )

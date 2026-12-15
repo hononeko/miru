@@ -20,13 +20,6 @@ import org.jetbrains.exposed.v1.jdbc.transactions.TransactionManager
 import java.sql.Connection
 import java.sql.ResultSet
 
-private const val ZOMBIE_QUERY_CHUNK_SIZE = 400
-private const val RES_RANK_4K = 2160
-private const val RES_RANK_1440 = 1440
-private const val RES_RANK_1080 = 1080
-private const val RES_RANK_720 = 720
-private const val RES_RANK_480 = 480
-
 /**
  * Dual-DB (SQLite + PostgreSQL) indexed query engine for Seerr Zombie Request Detection (MRU-165).
  *
@@ -45,7 +38,21 @@ internal class ExposedZombieRequestQueries(
             val candidates = loadCandidateRequests(filter)
             if (candidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
-            val footprintsByEntity = loadLiveFootprints(candidates, filter.serverId, isPostgres)
+            val movieEntityIds =
+                candidates
+                    .asSequence()
+                    .filter { it.mediaType == ExternalMediaType.MOVIE }
+                    .map { it.mediaEntityId }
+                    .distinct()
+                    .toList()
+            val showEntityIds =
+                candidates
+                    .asSequence()
+                    .filter { it.mediaType == ExternalMediaType.TV }
+                    .map { it.mediaEntityId }
+                    .distinct()
+                    .toList()
+            val footprintsByEntity = loadSeerrLiveFootprints(movieEntityIds, showEntityIds, filter.serverId, isPostgres)
             val resolvedCandidates = resolveAvailableCandidates(candidates, footprintsByEntity, filter.unwatchedCutoffMs)
             if (resolvedCandidates.isEmpty()) return@exposedReadQuery ZombieRequestReportRecord.EMPTY
 
@@ -139,263 +146,15 @@ internal class ExposedZombieRequestQueries(
             entityThumbPath = getString("entity_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
         )
 
-    private fun JdbcTransaction.loadLiveFootprints(
-        candidates: List<CandidateRequestRow>,
-        serverId: String?,
-        isPostgres: Boolean,
-    ): Map<Long, List<LiveMediaFootprint>> {
-        val movieEntityIds =
-            candidates
-                .asSequence()
-                .filter { it.mediaType == ExternalMediaType.MOVIE }
-                .map { it.mediaEntityId }
-                .distinct()
-                .toList()
-        val showEntityIds =
-            candidates
-                .asSequence()
-                .filter { it.mediaType == ExternalMediaType.TV }
-                .map { it.mediaEntityId }
-                .distinct()
-                .toList()
-
-        val result = HashMap<Long, MutableList<LiveMediaFootprint>>()
-        if (movieEntityIds.isNotEmpty()) {
-            loadLiveMovieFootprints(movieEntityIds, serverId, isPostgres, result)
-        }
-        if (showEntityIds.isNotEmpty()) {
-            loadLiveShowFootprints(showEntityIds, serverId, isPostgres, result)
-        }
-        return result
-    }
-
-    private fun JdbcTransaction.loadLiveMovieFootprints(
-        entityIds: List<Long>,
-        serverId: String?,
-        isPostgres: Boolean,
-        out: MutableMap<Long, MutableList<LiveMediaFootprint>>,
-    ) {
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
-        val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
-        for (chunk in entityIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-            chunk.forEach { args += LongColumnType() to it }
-            val serverClause =
-                normalizedServerId?.let {
-                    args += TextColumnType() to it
-                    "AND m.server_id = ?"
-                }.orEmpty()
-            val sql =
-                """
-                SELECT
-                    mek.entity_id,
-                    m.server_id,
-                    m.rating_key,
-                    m.title,
-                    m.year,
-                    m.thumb_path,
-                    mek.thumb_path AS key_thumb_path,
-                    m.file_size_bytes,
-                    m.video_resolution,
-                    ${resolutionRankSql("m.video_resolution")} AS res_rank,
-                    m.added_at_ms
-                FROM media_entity_keys mek
-                JOIN media_items_cache m
-                    ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
-                WHERE mek.entity_id IN ($placeholders)
-                  AND mek.is_live = $trueLiteral
-                  $serverClause
-                  AND NOT EXISTS (
-                      SELECT 1 FROM server_excluded_libraries ex
-                      WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-                  )
-                """.trimIndent()
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    val entityId = rs.getLong("entity_id")
-                    val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
-                    val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
-                    val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
-                    out.getOrPut(entityId) { mutableListOf() } +=
-                        LiveMediaFootprint(
-                            entityId = entityId,
-                            serverId = rs.getString("server_id"),
-                            ratingKey = rs.getString("rating_key"),
-                            title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                            year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                            thumbPath =
-                                rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                                    ?: rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                            fileSizeBytes = rawSize,
-                            videoResolution = rawResolution ?: rankToResolutionLabel(resRank),
-                            resolutionRank = resRank,
-                            minAddedAtMs = rs.getLong("added_at_ms"),
-                            episodeCount = null,
-                        )
-                }
-            }
-        }
-    }
-
-    private fun JdbcTransaction.loadLiveShowFootprints(
-        entityIds: List<Long>,
-        serverId: String?,
-        isPostgres: Boolean,
-        out: MutableMap<Long, MutableList<LiveMediaFootprint>>,
-    ) {
-        val trueLiteral = if (isPostgres) "TRUE" else "1"
-        val normalizedServerId = serverId?.trim()?.takeIf(String::isNotEmpty)
-        for (chunk in entityIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
-            loadShowEpisodeFootprintsChunk(chunk, normalizedServerId, trueLiteral, out)
-            val missing = chunk.filter { it !in out }
-            if (missing.isNotEmpty()) {
-                loadDirectShowFootprintsChunk(missing, normalizedServerId, trueLiteral, out)
-            }
-        }
-    }
-
-    private fun JdbcTransaction.loadShowEpisodeFootprintsChunk(
-        chunk: List<Long>,
-        normalizedServerId: String?,
-        trueLiteral: String,
-        out: MutableMap<Long, MutableList<LiveMediaFootprint>>,
-    ) {
-        val placeholders = chunk.joinToString(",") { "?" }
-        val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-        chunk.forEach { args += LongColumnType() to it }
-        val serverClause =
-            normalizedServerId?.let {
-                args += TextColumnType() to it
-                "AND mek.server_id = ?"
-            }.orEmpty()
-        val sql =
-            """
-            SELECT
-                mek.entity_id,
-                mek.server_id,
-                mek.rating_key AS show_rating_key,
-                mek.thumb_path AS key_thumb_path,
-                SUM(CASE WHEN m.file_size_bytes > 0 THEN m.file_size_bytes ELSE 0 END) AS sum_size_bytes,
-                MAX(CASE WHEN m.file_size_bytes > 0 THEN 1 ELSE 0 END) AS has_size,
-                MIN(m.added_at_ms) AS min_added_at_ms,
-                MIN(CASE WHEN m.year > 0 THEN m.year ELSE NULL END) AS min_year,
-                MAX(${resolutionRankSql("m.video_resolution")}) AS max_res_rank,
-                MAX(m.grandparent_title) AS show_title,
-                MAX(m.thumb_path) AS item_thumb_path,
-                COUNT(*) AS episode_count
-            FROM media_entity_keys mek
-            JOIN media_items_cache m
-                ON m.server_id = mek.server_id AND m.grandparent_rating_key = mek.rating_key
-            WHERE mek.entity_id IN ($placeholders)
-              AND mek.is_live = $trueLiteral
-              $serverClause
-              AND NOT EXISTS (
-                  SELECT 1 FROM server_excluded_libraries ex
-                  WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-              )
-            GROUP BY mek.entity_id, mek.server_id, mek.rating_key, mek.thumb_path
-            """.trimIndent()
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val entityId = rs.getLong("entity_id")
-                val hasSize = rs.getInt("has_size") > 0
-                val sizeBytes = if (hasSize) rs.getLong("sum_size_bytes") else null
-                val resRank = (rs.getObject("max_res_rank") as? Number)?.toInt()
-                out.getOrPut(entityId) { mutableListOf() } +=
-                    LiveMediaFootprint(
-                        entityId = entityId,
-                        serverId = rs.getString("server_id"),
-                        ratingKey = rs.getString("show_rating_key"),
-                        title = rs.getString("show_title")?.trim()?.takeIf(String::isNotEmpty),
-                        year = (rs.getObject("min_year") as? Number)?.toInt(),
-                        thumbPath =
-                            rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                                ?: rs.getString("item_thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                        fileSizeBytes = sizeBytes,
-                        videoResolution = rankToResolutionLabel(resRank),
-                        resolutionRank = resRank,
-                        minAddedAtMs = rs.getLong("min_added_at_ms"),
-                        episodeCount = rs.getInt("episode_count"),
-                    )
-            }
-        }
-    }
-
-    private fun JdbcTransaction.loadDirectShowFootprintsChunk(
-        chunk: List<Long>,
-        normalizedServerId: String?,
-        trueLiteral: String,
-        out: MutableMap<Long, MutableList<LiveMediaFootprint>>,
-    ) {
-        val placeholders = chunk.joinToString(",") { "?" }
-        val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 1)
-        chunk.forEach { args += LongColumnType() to it }
-        val serverClause =
-            normalizedServerId?.let {
-                args += TextColumnType() to it
-                "AND m.server_id = ?"
-            }.orEmpty()
-        val sql =
-            """
-            SELECT
-                mek.entity_id,
-                m.server_id,
-                m.rating_key,
-                m.title,
-                m.year,
-                m.thumb_path,
-                mek.thumb_path AS key_thumb_path,
-                m.file_size_bytes,
-                m.video_resolution,
-                ${resolutionRankSql("m.video_resolution")} AS res_rank,
-                m.added_at_ms
-            FROM media_entity_keys mek
-            JOIN media_items_cache m
-                ON m.server_id = mek.server_id AND m.rating_key = mek.rating_key
-            WHERE mek.entity_id IN ($placeholders)
-              AND mek.is_live = $trueLiteral
-              $serverClause
-              AND NOT EXISTS (
-                  SELECT 1 FROM server_excluded_libraries ex
-                  WHERE ex.server_id = m.server_id AND ex.section_key = m.section_key
-              )
-            """.trimIndent()
-        exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-            while (rs.next()) {
-                val entityId = rs.getLong("entity_id")
-                val rawSize = (rs.getObject("file_size_bytes") as? Number)?.toLong()?.takeIf { it > 0L }
-                val resRank = (rs.getObject("res_rank") as? Number)?.toInt()
-                val rawResolution = rs.getString("video_resolution")?.trim()?.takeIf(String::isNotEmpty)
-                out.getOrPut(entityId) { mutableListOf() } +=
-                    LiveMediaFootprint(
-                        entityId = entityId,
-                        serverId = rs.getString("server_id"),
-                        ratingKey = rs.getString("rating_key"),
-                        title = rs.getString("title")?.trim()?.takeIf(String::isNotEmpty),
-                        year = (rs.getObject("year") as? Number)?.toInt()?.takeIf { it > 0 },
-                        thumbPath =
-                            rs.getString("key_thumb_path")?.trim()?.takeIf(String::isNotEmpty)
-                                ?: rs.getString("thumb_path")?.trim()?.takeIf(String::isNotEmpty),
-                        fileSizeBytes = rawSize,
-                        videoResolution = rawResolution ?: rankToResolutionLabel(resRank),
-                        resolutionRank = resRank,
-                        minAddedAtMs = rs.getLong("added_at_ms"),
-                        episodeCount = null,
-                    )
-            }
-        }
-    }
-
     private fun resolveAvailableCandidates(
         candidates: List<CandidateRequestRow>,
-        footprintsByEntity: Map<Long, List<LiveMediaFootprint>>,
+        footprintsByEntity: Map<Long, List<SeerrLiveMediaFootprint>>,
         unwatchedCutoffMs: Long,
     ): List<ResolvedCandidate> {
         val resolved = ArrayList<ResolvedCandidate>(candidates.size)
         for (candidate in candidates) {
             val footprints = footprintsByEntity[candidate.mediaEntityId].orEmpty()
-            val selected = selectFootprintForRequest(candidate, footprints) ?: continue
+            val selected = selectSeerrFootprintForRequest(candidate, footprints) ?: continue
             val effectiveAvailableAtMs = candidate.availableAtMs ?: selected.minAddedAtMs
             if (effectiveAvailableAtMs > unwatchedCutoffMs) continue
             val floorMs = minOf(candidate.requestedAtMs, effectiveAvailableAtMs)
@@ -410,50 +169,9 @@ internal class ExposedZombieRequestQueries(
         return resolved
     }
 
-    private fun selectFootprintForRequest(
-        request: CandidateRequestRow,
-        footprints: List<LiveMediaFootprint>,
-    ): LiveMediaFootprint? {
-        if (footprints.isEmpty()) return null
-        val preferredKeys = request.preferredRatingKeys()
-        val keyMatches =
-            if (preferredKeys.isNotEmpty()) {
-                footprints.filter { it.ratingKey in preferredKeys }
-            } else {
-                emptyList()
-            }
-        val pool =
-            when {
-                keyMatches.isNotEmpty() -> keyMatches
-                request.mediaType == ExternalMediaType.MOVIE -> filterBy4kPreference(footprints, request.is4k)
-                else -> footprints
-            }
-        return pool.minWithOrNull(footprintPreferenceComparator(request.entityLiveServerId))
-    }
-
-    private fun filterBy4kPreference(
-        footprints: List<LiveMediaFootprint>,
-        is4k: Boolean,
-    ): List<LiveMediaFootprint> {
-        val preferred =
-            if (is4k) {
-                footprints.filter { (it.resolutionRank ?: 0) >= RES_RANK_4K }
-            } else {
-                footprints.filter { (it.resolutionRank ?: 0) < RES_RANK_4K }
-            }
-        return preferred.ifEmpty { footprints }
-    }
-
-    private fun footprintPreferenceComparator(liveServerId: String?): Comparator<LiveMediaFootprint> =
-        compareByDescending<LiveMediaFootprint> { it.fileSizeBytes ?: -1L }
-            .thenByDescending { liveServerId != null && it.serverId == liveServerId }
-            .thenByDescending { it.thumbPath != null }
-            .thenBy { it.serverId }
-            .thenBy { it.ratingKey }
-
     private fun JdbcTransaction.loadPlayCounts(candidates: List<ResolvedCandidate>): Map<Long, Pair<Long, Long>> {
         val rootEntityIds = candidates.mapTo(LinkedHashSet()) { it.request.mediaEntityId }
-        val childToRoot = loadChildEntityToRootMap(rootEntityIds)
+        val childToRoot = loadSeerrChildEntityToRootMap(rootEntityIds)
         val rootToAllEntities = HashMap<Long, MutableSet<Long>>(rootEntityIds.size)
         for (rootId in rootEntityIds) {
             rootToAllEntities[rootId] = linkedSetOf(rootId)
@@ -463,7 +181,7 @@ internal class ExposedZombieRequestQueries(
         }
 
         val accountIds = candidates.mapNotNullTo(LinkedHashSet()) { it.request.effectiveAccountId }
-        val mediaUserIdsByAccount = loadLinkedMediaUserIdsByAccount(accountIds)
+        val mediaUserIdsByAccount = loadSeerrLinkedMediaUserIdsByAccount(accountIds)
         val minFloorByRoot = HashMap<Long, Long>(rootEntityIds.size)
         for (c in candidates) {
             val rootId = c.request.mediaEntityId
@@ -479,7 +197,12 @@ internal class ExposedZombieRequestQueries(
         for (candidate in candidates) {
             val rootId = candidate.request.mediaEntityId
             val userStats = statsByRootAndUser[rootId].orEmpty()
-            val requesterUserIds = resolveRequesterMediaUserIds(candidate.request, mediaUserIdsByAccount)
+            val requesterUserIds =
+                resolveSeerrRequesterMediaUserIds(
+                    miruUserId = candidate.request.miruUserId,
+                    effectiveAccountId = candidate.request.effectiveAccountId,
+                    mediaUserIdsByAccount = mediaUserIdsByAccount,
+                )
             var totalPlays = 0L
             var requesterPlays = 0L
 
@@ -503,46 +226,13 @@ internal class ExposedZombieRequestQueries(
         return result
     }
 
-    private fun JdbcTransaction.loadChildEntityToRootMap(rootEntityIds: Set<Long>): Map<Long, Long> {
-        val result = HashMap<Long, Long>()
-        for (chunk in rootEntityIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { LongColumnType() to it }
-            val sql = "SELECT id, parent_entity_id FROM media_entities WHERE parent_entity_id IN ($placeholders)"
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    result[rs.getLong("id")] = rs.getLong("parent_entity_id")
-                }
-            }
-        }
-        return result
-    }
-
-    private fun JdbcTransaction.loadLinkedMediaUserIdsByAccount(accountIds: Set<String>): Map<String, Set<String>> {
-        if (accountIds.isEmpty()) return emptyMap()
-        val result = HashMap<String, MutableSet<String>>(accountIds.size)
-        for (chunk in accountIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
-            val placeholders = chunk.joinToString(",") { "?" }
-            val args = chunk.map { TextColumnType() to it }
-            val sql =
-                "SELECT account_id, media_user_id FROM auth_account_media_users " +
-                    "WHERE account_id IN ($placeholders)"
-            exec(sql, args = args, explicitStatementType = StatementType.SELECT) { rs ->
-                while (rs.next()) {
-                    result.getOrPut(rs.getString("account_id")) { LinkedHashSet() } += rs.getString("media_user_id")
-                }
-            }
-        }
-        return result
-    }
-
     private fun JdbcTransaction.loadGroupedPlayStats(
         allQueryEntityIds: List<Long>,
         childToRoot: Map<Long, Long>,
         minFloorByRoot: Map<Long, Long>,
     ): Map<Long, Map<String, UserPlayBucket>> {
         val result = HashMap<Long, MutableMap<String, UserPlayBucket>>()
-        for (chunk in allQueryEntityIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
+        for (chunk in allQueryEntityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
             val chunkMinFloor =
                 chunk.minOfOrNull { entityId ->
                     val rootId = childToRoot[entityId] ?: entityId
@@ -620,7 +310,7 @@ internal class ExposedZombieRequestQueries(
     ): Long {
         if (entityIds.isEmpty()) return 0L
         var total = 0L
-        for (chunk in entityIds.chunked(ZOMBIE_QUERY_CHUNK_SIZE)) {
+        for (chunk in entityIds.chunked(SEERR_QUERY_CHUNK_SIZE)) {
             val placeholders = chunk.joinToString(",") { "?" }
             val args = ArrayList<Pair<IColumnType<*>, Any?>>(chunk.size + 2)
             chunk.forEach { args += LongColumnType() to it }
@@ -641,18 +331,6 @@ internal class ExposedZombieRequestQueries(
                 } ?: 0L
         }
         return total
-    }
-
-    private fun resolveRequesterMediaUserIds(
-        request: CandidateRequestRow,
-        mediaUserIdsByAccount: Map<String, Set<String>>,
-    ): Set<String> {
-        val ids = LinkedHashSet<String>()
-        request.miruUserId?.let { ids += it }
-        request.effectiveAccountId?.let { accountId ->
-            mediaUserIdsByAccount[accountId]?.let { ids.addAll(it) }
-        }
-        return ids
     }
 
     private fun filterMatchingZombies(
@@ -687,7 +365,7 @@ internal class ExposedZombieRequestQueries(
                     fileSizeBytes = fp.fileSizeBytes,
                     videoResolution = fp.videoResolution,
                     episodeCount = fp.episodeCount,
-                    requesterKey = req.canonicalRequesterKey(),
+                    requesterKey = canonicalSeerrRequesterKey(req.effectiveAccountId, req.miruUserId, req.seerrUserId),
                     requesterDisplayName = req.requesterDisplayName,
                     miruUserId = req.miruUserId,
                     miruAccountId = req.effectiveAccountId,
@@ -772,60 +450,14 @@ internal class ExposedZombieRequestQueries(
         return items.sortedWith(comparator)
     }
 
-    private fun resolutionRankSql(column: String): String =
-        """
-        CASE LOWER(TRIM(COALESCE($column, '')))
-            WHEN '8k' THEN 4320
-            WHEN '4320' THEN 4320
-            WHEN '4320p' THEN 4320
-            WHEN '4k' THEN $RES_RANK_4K
-            WHEN 'uhd' THEN $RES_RANK_4K
-            WHEN '2160' THEN $RES_RANK_4K
-            WHEN '2160p' THEN $RES_RANK_4K
-            WHEN '1440' THEN $RES_RANK_1440
-            WHEN '1440p' THEN $RES_RANK_1440
-            WHEN '2k' THEN $RES_RANK_1440
-            WHEN '1080' THEN $RES_RANK_1080
-            WHEN '1080p' THEN $RES_RANK_1080
-            WHEN '1080i' THEN $RES_RANK_1080
-            WHEN '720' THEN $RES_RANK_720
-            WHEN '720p' THEN $RES_RANK_720
-            WHEN '720i' THEN $RES_RANK_720
-            WHEN '576' THEN 576
-            WHEN '576p' THEN 576
-            WHEN '576i' THEN 576
-            WHEN '540' THEN 540
-            WHEN '540p' THEN 540
-            WHEN '480' THEN $RES_RANK_480
-            WHEN '480p' THEN $RES_RANK_480
-            WHEN '480i' THEN $RES_RANK_480
-            WHEN 'sd' THEN $RES_RANK_480
-            WHEN '360' THEN 360
-            WHEN '360p' THEN 360
-            WHEN '240' THEN 240
-            WHEN '240p' THEN 240
-            ELSE NULL
-        END
-        """.trimIndent()
-
-    private fun rankToResolutionLabel(rank: Int?): String? =
-        when {
-            rank == null -> null
-            rank >= RES_RANK_4K -> "4k"
-            rank >= RES_RANK_1440 -> "1440"
-            rank >= RES_RANK_1080 -> "1080"
-            rank >= RES_RANK_720 -> "720"
-            else -> "480"
-        }
-
     private data class CandidateRequestRow(
         val requestId: Long,
-        val mediaType: ExternalMediaType,
-        val is4k: Boolean,
-        val ratingKey: String?,
-        val ratingKey4k: String?,
-        val jellyfinMediaId: String?,
-        val jellyfinMediaId4k: String?,
+        override val mediaType: ExternalMediaType,
+        override val is4k: Boolean,
+        override val ratingKey: String?,
+        override val ratingKey4k: String?,
+        override val jellyfinMediaId: String?,
+        override val jellyfinMediaId4k: String?,
         val mediaEntityId: Long,
         val seerrUserId: Long?,
         val requesterDisplayName: String?,
@@ -835,45 +467,13 @@ internal class ExposedZombieRequestQueries(
         val availableAtMs: Long?,
         val entityTitle: String,
         val entityYear: Int?,
-        val entityLiveServerId: String?,
+        override val entityLiveServerId: String?,
         val entityThumbPath: String?,
-    ) {
-        fun preferredRatingKeys(): Set<String> {
-            val raw =
-                if (is4k) {
-                    listOfNotNull(ratingKey4k, jellyfinMediaId4k)
-                } else {
-                    listOfNotNull(ratingKey, jellyfinMediaId)
-                }
-            return raw.toSet()
-        }
-
-        fun canonicalRequesterKey(): String =
-            when {
-                effectiveAccountId != null -> "account:$effectiveAccountId"
-                miruUserId != null -> "user:$miruUserId"
-                seerrUserId != null -> "seerr:$seerrUserId"
-                else -> "unknown"
-            }
-    }
-
-    private data class LiveMediaFootprint(
-        val entityId: Long,
-        val serverId: String,
-        val ratingKey: String,
-        val title: String?,
-        val year: Int?,
-        val thumbPath: String?,
-        val fileSizeBytes: Long?,
-        val videoResolution: String?,
-        val resolutionRank: Int?,
-        val minAddedAtMs: Long,
-        val episodeCount: Int?,
-    )
+    ) : SeerrMediaRequestDescriptor
 
     private data class ResolvedCandidate(
         val request: CandidateRequestRow,
-        val footprint: LiveMediaFootprint,
+        val footprint: SeerrLiveMediaFootprint,
         val effectiveAvailableAtMs: Long,
         val playWindowFloorMs: Long,
     )

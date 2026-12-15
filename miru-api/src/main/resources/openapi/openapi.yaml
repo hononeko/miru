@@ -6622,6 +6622,151 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/stats/request-funnel:
+    get:
+      tags: [Stats]
+      operationId: getRequestFunnel
+      summary: Summarize Seerr Request-to-Play funnel conversion stages and time-to-first-play distribution (ADMIN only)
+      description: >-
+        Cross-references cached Seerr media requests with live synced media items and playback history
+        to compute Requested -> Available -> Started -> Completed conversion stages (for both any viewer
+        and the requesting user) along with median/p90 time-to-first-play and distribution buckets.
+        Requires `ENABLE_SEERR_INTEGRATION=true` (returns `409 Conflict` when disabled).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RequestFunnelRange'
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ZombieRequestMediaType'
+      responses:
+        '200':
+          description: Request-to-Play funnel summary and time-to-first-play distribution
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestFunnelResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
+  /api/v1/stats/request-funnel/requesters:
+    get:
+      tags: [Stats]
+      operationId: getRequestFunnelRequesters
+      summary: List per-requester Seerr watch rates, time-to-first-play medians, and requested storage footprint (ADMIN only)
+      description: >-
+        Returns a sortable, paginated breakdown of Seerr requesters with total/available request counts,
+        requester and overall watch/completion rates, median time-to-first-play, unwatched counts, and
+        deduplicated disk footprint. Requires `ENABLE_SEERR_INTEGRATION=true` (`409 Conflict` when disabled).
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: range
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RequestFunnelRange'
+        - name: serverId
+          in: query
+          required: false
+          description: Optional media server UUID or persistent slug
+          schema:
+            type: string
+        - name: mediaType
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/ZombieRequestMediaType'
+        - name: sort
+          in: query
+          required: false
+          schema:
+            $ref: '#/components/schemas/RequestFunnelRequesterSort'
+        - name: limit
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 1
+            maximum: 500
+            default: 50
+        - name: offset
+          in: query
+          required: false
+          schema:
+            type: integer
+            minimum: 0
+            default: 0
+      responses:
+        '200':
+          description: Paginated requester leaderboard for Seerr Request-to-Play funnel analytics
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/RequestFunnelRequestersResponse'
+        '400':
+          description: Invalid query parameter
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Seerr integration feature flag (`ENABLE_SEERR_INTEGRATION`) is disabled
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+
   /api/v1/libraries/storage-roi:
     get:
       tags: [Libraries]
@@ -15282,3 +15427,258 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ZombieRequestItemResponse'
+
+    RequestFunnelRange:
+      type: string
+      enum:
+        - 30d
+        - 90d
+        - 365d
+        - all
+      default: 90d
+
+    RequestFunnelRequesterSort:
+      type: string
+      enum:
+        - requests_desc
+        - requests_asc
+        - requester_watch_rate_desc
+        - requester_watch_rate_asc
+        - overall_watch_rate_desc
+        - overall_watch_rate_asc
+        - median_time_asc
+        - median_time_desc
+        - size_desc
+        - size_asc
+      default: requests_desc
+
+    RequestFunnelStagesDto:
+      type: object
+      required:
+        - requestedCount
+        - availableCount
+        - startedByAnyoneCount
+        - completedByAnyoneCount
+        - startedByRequesterCount
+        - completedByRequesterCount
+      properties:
+        requestedCount:
+          type: integer
+          format: int32
+        availableCount:
+          type: integer
+          format: int32
+        startedByAnyoneCount:
+          type: integer
+          format: int32
+        completedByAnyoneCount:
+          type: integer
+          format: int32
+        startedByRequesterCount:
+          type: integer
+          format: int32
+        completedByRequesterCount:
+          type: integer
+          format: int32
+        availableRatePercent:
+          type: number
+          format: double
+          nullable: true
+        watchedByAnyoneRatePercent:
+          type: number
+          format: double
+          nullable: true
+        completedByAnyoneRatePercent:
+          type: number
+          format: double
+          nullable: true
+        watchedByRequesterRatePercent:
+          type: number
+          format: double
+          nullable: true
+        completedByRequesterRatePercent:
+          type: number
+          format: double
+          nullable: true
+
+    TimeToFirstPlayBucketDto:
+      type: object
+      required:
+        - key
+        - label
+        - count
+      properties:
+        key:
+          type: string
+          enum:
+            - under_24h
+            - 1_to_7d
+            - 8_to_30d
+            - over_30d
+            - never_watched
+        label:
+          type: string
+        count:
+          type: integer
+          format: int32
+        sharePercent:
+          type: number
+          format: double
+          nullable: true
+
+    RequestFunnelResponse:
+      type: object
+      required:
+        - seerrConfigured
+        - seerrEnabled
+        - cachedRequestCount
+        - range
+        - stages
+        - totalRequestedBytes
+        - timeToFirstPlayBuckets
+        - requesterTimeToFirstPlayBuckets
+      properties:
+        seerrConfigured:
+          type: boolean
+        seerrEnabled:
+          type: boolean
+        cachedRequestCount:
+          type: integer
+          format: int64
+        range:
+          $ref: '#/components/schemas/RequestFunnelRange'
+        mediaType:
+          type: string
+          enum: [movie, tv]
+          nullable: true
+        stages:
+          $ref: '#/components/schemas/RequestFunnelStagesDto'
+        totalRequestedBytes:
+          type: integer
+          format: int64
+        medianTimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        p90TimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        requesterMedianTimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        requesterP90TimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        timeToFirstPlayBuckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeToFirstPlayBucketDto'
+        requesterTimeToFirstPlayBuckets:
+          type: array
+          items:
+            $ref: '#/components/schemas/TimeToFirstPlayBucketDto'
+
+    RequestFunnelRequesterDto:
+      type: object
+      required:
+        - requesterKey
+        - displayName
+        - requesterMatched
+        - totalRequests
+        - availableCount
+        - watchedByRequesterCount
+        - completedByRequesterCount
+        - watchedByAnyoneCount
+        - completedByAnyoneCount
+        - unwatchedCount
+        - totalRequestedBytes
+      properties:
+        requesterKey:
+          type: string
+        displayName:
+          type: string
+        miruUserId:
+          type: string
+          nullable: true
+        miruAccountId:
+          type: string
+          nullable: true
+        requesterMatched:
+          type: boolean
+        totalRequests:
+          type: integer
+          format: int32
+        availableCount:
+          type: integer
+          format: int32
+        watchedByRequesterCount:
+          type: integer
+          format: int32
+        completedByRequesterCount:
+          type: integer
+          format: int32
+        watchedByRequesterPercent:
+          type: number
+          format: double
+          nullable: true
+        watchedByAnyoneCount:
+          type: integer
+          format: int32
+        completedByAnyoneCount:
+          type: integer
+          format: int32
+        watchedByAnyonePercent:
+          type: number
+          format: double
+          nullable: true
+        unwatchedCount:
+          type: integer
+          format: int32
+        medianTimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        requesterMedianTimeToFirstPlaySec:
+          type: integer
+          format: int64
+          nullable: true
+        totalRequestedBytes:
+          type: integer
+          format: int64
+
+    RequestFunnelRequestersResponse:
+      type: object
+      required:
+        - seerrConfigured
+        - seerrEnabled
+        - cachedRequestCount
+        - range
+        - sort
+        - totalRequesters
+        - requesters
+      properties:
+        seerrConfigured:
+          type: boolean
+        seerrEnabled:
+          type: boolean
+        cachedRequestCount:
+          type: integer
+          format: int64
+        range:
+          $ref: '#/components/schemas/RequestFunnelRange'
+        mediaType:
+          type: string
+          enum: [movie, tv]
+          nullable: true
+        sort:
+          $ref: '#/components/schemas/RequestFunnelRequesterSort'
+        totalRequesters:
+          type: integer
+          format: int32
+        requesters:
+          type: array
+          items:
+            $ref: '#/components/schemas/RequestFunnelRequesterDto'

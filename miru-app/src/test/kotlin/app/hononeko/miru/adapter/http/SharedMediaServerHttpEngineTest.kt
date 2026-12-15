@@ -16,6 +16,8 @@ import io.ktor.client.statement.bodyAsText
 import io.ktor.http.HttpStatusCode
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
+import kotlinx.coroutines.job
+import kotlinx.coroutines.withTimeout
 import java.io.BufferedReader
 import java.io.InputStreamReader
 import java.net.InetAddress
@@ -125,6 +127,9 @@ class SharedMediaServerHttpEngineTest :
                         standaloneClient.close()
                     }
 
+                    // Ktor closes managed engines asynchronously in clientJob.invokeOnCompletion
+                    // once in-flight HttpTimeout/request child coroutines finish unwinding.
+                    withTimeout(5_000) { standaloneClient.coroutineContext.job.join() }
                     ownedEngine.isClosed shouldBe true
                     val captured = capturedDeferred.await()
                     captured.requestLine shouldEndWith "HTTP/1.1"

@@ -19,6 +19,7 @@
 		onconfirm: () => Promise<string | null>;
 		/** Accessible name of the trigger when its visible label is not specific enough */
 		triggerLabel?: string;
+		disabled?: boolean;
 		class?: string;
 		children: Snippet;
 	};
@@ -31,6 +32,7 @@
 		busyLabel,
 		onconfirm,
 		triggerLabel,
+		disabled = false,
 		class: className = '',
 		children
 	}: Props = $props();
@@ -42,7 +44,7 @@
 	let error = $state<string | null>(null);
 
 	function handleOpenChange(next: boolean) {
-		if (busy) return;
+		if (busy || (next && disabled)) return;
 		open = next;
 		error = null;
 	}
@@ -64,7 +66,14 @@
 <Popover.Root bind:open={() => open, handleOpenChange}>
 	<Popover.Trigger>
 		{#snippet child({ props })}
-			<Button {...props} variant="destructive" size="sm" class={className} aria-label={triggerLabel}>
+			<Button
+				{...props}
+				variant="destructive"
+				size="sm"
+				disabled={disabled || busy}
+				class={className}
+				aria-label={triggerLabel}
+			>
 				{@render children()}
 			</Button>
 		{/snippet}

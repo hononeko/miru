@@ -196,10 +196,9 @@ test.describe('Responsive mobile viewport: bottom navigation, compact cards & us
 			.poll(() => page.evaluate(() => document.documentElement.classList.contains('dark')))
 			.toBe(false);
 
-		// Update Time Format to 12-hour in Display & Analytics, save, and verify both preferences persist across reload without clobbering
+		// Update Time Format to 12-hour in Display & Analytics (instant-save) and verify both preferences persist across reload without clobbering
 		await prefsSection.getByRole('radiogroup', { name: 'Time format' }).getByRole('radio', { name: '12-hour' }).click();
-		await prefsSection.getByRole('button', { name: 'Save Preferences' }).click();
-		await expect(prefsSection.getByRole('status')).toContainText('Preferences saved');
+		await expect(prefsSection.getByRole('status')).toContainText('Saved');
 
 		await page.reload();
 		await expect(page.getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();

@@ -5,6 +5,7 @@ import { goto } from '$app/navigation';
 import { page } from '$app/state';
 import { api } from '$api/client';
 import type { MediaServerSummaryDto } from '$api/types';
+import { settingsDirty } from '$lib/settingsDirty.svelte';
 import { authStore } from '$stores/auth.svelte';
 import { preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -475,7 +476,7 @@ describe('AppShell sign out', () => {
 		authStore.oidcLogoutUrl = null;
 	});
 
-	const trigger = () => screen.getByRole('button', { name: 'Sign out' });
+	const trigger = () => within(screen.getByRole('complementary')).getByRole('button', { name: 'Sign out' });
 	const confirmation = () => screen.queryByRole('dialog', { name: 'Sign out of Miru?' });
 	const inConfirmation = (name: string) =>
 		Array.from(confirmation()!.querySelectorAll('button')).find((b) => b.textContent?.trim() === name)!;
@@ -573,7 +574,7 @@ describe('AppShell sign out', () => {
 		render(AppShell);
 
 		await openConfirmation();
-		await fireEvent.click(inConfirmation('Sign Out'));
+		await fireEvent.click(inConfirmation('Sign out'));
 		const pending = await waitFor(() => {
 			const button = inConfirmation('Signing out…');
 			expect(button.disabled).toBe(true);
@@ -613,7 +614,7 @@ describe('AppShell sign out', () => {
 
 		await openConfirmation();
 		expect(assign).not.toHaveBeenCalled();
-		const confirm = inConfirmation('Sign Out');
+		const confirm = inConfirmation('Sign out');
 		// Twice before the page has a chance to update
 		confirm.click();
 		confirm.click();
@@ -638,11 +639,23 @@ describe('AppShell sign out', () => {
 		render(AppShell);
 
 		await openConfirmation();
-		await fireEvent.click(inConfirmation('Sign Out'));
+		await fireEvent.click(inConfirmation('Sign out'));
 		await waitFor(() => expect(goto).toHaveBeenCalledWith('/login'));
 		expect(post).toHaveBeenCalledTimes(1);
 		expect(post).toHaveBeenCalledWith('/api/v1/auth/logout');
 		expect(assign).not.toHaveBeenCalled();
+	});
+
+	it('warns in sidebar Sign Out popover when Settings has unsaved changes', async () => {
+		settingsDirty.set(['Account (display name)']);
+		try {
+			render(AppShell);
+			await openConfirmation();
+			const dialog = confirmation();
+			expect(dialog?.textContent).toContain('Your unsaved changes in Account (display name) will be lost.');
+		} finally {
+			settingsDirty.clear();
+		}
 	});
 });
 

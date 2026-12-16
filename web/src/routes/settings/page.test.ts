@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { goto } from '$app/navigation';
+import { beforeNavigate, goto } from '$app/navigation';
 import { api } from '$api/client';
 import type { PrincipalResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
@@ -12,8 +12,13 @@ import { serversStore } from '$stores/servers.svelte';
 import { themeStore } from '$stores/theme.svelte';
 import SettingsPage from './+page.svelte';
 
+let registeredBeforeNavigate: ((nav: unknown) => void) | null = null;
+
 vi.mock('$app/navigation', () => ({
-	goto: vi.fn()
+	goto: vi.fn(),
+	beforeNavigate: vi.fn((cb: (nav: unknown) => void) => {
+		registeredBeforeNavigate = cb;
+	})
 }));
 
 const ok = <T>(data: T) => ({ data, response: new Response(null, { status: 200 }) }) as never;
@@ -38,7 +43,9 @@ const linkedUserPrincipal: PrincipalResponse = {
 
 describe('Settings page (/settings)', () => {
 	beforeEach(() => {
+		registeredBeforeNavigate = null;
 		vi.mocked(goto).mockClear();
+		vi.mocked(beforeNavigate).mockClear();
 		clearRouteCache();
 		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
 		window.history.replaceState(null, '', '/settings');
@@ -51,6 +58,7 @@ describe('Settings page (/settings)', () => {
 		authStore.principal = { ...linkedUserPrincipal };
 		capabilitiesStore.reset();
 		serversStore.reset();
+		preferencesStore.clearLoadedAccount();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
@@ -71,6 +79,7 @@ describe('Settings page (/settings)', () => {
 		authStore.oidcLogoutUrl = null;
 		capabilitiesStore.reset();
 		serversStore.reset();
+		preferencesStore.clearLoadedAccount();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
@@ -85,7 +94,11 @@ describe('Settings page (/settings)', () => {
 		expect(within(header).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
 
 		const tablist = screen.getByRole('tablist', { name: 'Settings sections' });
+		const tabsBar = screen.getByTestId('settings-tabs-bar');
+		expect(tabsBar.dataset.stuck).toBe('false');
+		expect(tabsBar.className).toContain('border-transparent');
 		const prefsTab = within(tablist).getByRole('tab', { name: 'Preferences' });
+		expect(prefsTab.className).toContain('min-h-[30px]');
 		const accountTab = within(tablist).getByRole('tab', { name: 'Account' });
 		const securityTab = within(tablist).getByRole('tab', { name: 'Security' });
 		expect(accountTab.getAttribute('aria-selected')).toBe('true');
@@ -129,7 +142,8 @@ describe('Settings page (/settings)', () => {
 		await fireEvent.click(within(noAuthTablist).getByRole('tab', { name: 'Account' }));
 		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('No-auth admin');
 		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).not.toContain('__miru_noauth_admin__');
-		expect(screen.getByRole('button', { name: 'Manage Media Links' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Manage media links' })).toBeTruthy();
+		expect(within(screen.getByTestId('page-header')).getByRole('link', { name: /Server & system settings/i }).getAttribute('href')).toBe('/admin');
 	});
 
 	it('instant-saves Appearance & Motion with inline Saved feedback and rolls back with alert on error', async () => {
@@ -147,6 +161,7 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
+		expect(appearance.textContent).toContain('System (full)');
 
 		// Change Color Theme -> saves immediately and shows inline Saved badge
 		await fireEvent.click(within(appearance).getByRole('radio', { name: 'Light' }));
@@ -158,7 +173,7 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(preferencesStore.prefs.theme).toBe('light');
 
-		// Change Animations (accessible name matches visible label verbatim) -> applies data-motion and saves immediately
+		// Change Animations (accessible name matches visible label verbatim) -> applies data-motion, shows paused cue on Smooth live progress, and saves immediately
 		const animationsGroup = within(appearance).getByRole('radiogroup', { name: 'Animations' });
 		await fireEvent.click(within(animationsGroup).getByRole('radio', { name: 'Reduced' }));
 		await waitFor(() => {
@@ -167,11 +182,12 @@ describe('Settings page (/settings)', () => {
 			});
 		});
 		expect(document.documentElement.dataset.motion).toBe('reduced');
+		expect(within(appearance).getByText('Paused in reduced motion')).toBeTruthy();
 
-		// Toggle Smooth Live Progress via its clickable text label with server failure -> rolls back switch and displays alert
-		const smoothSwitch = within(appearance).getByRole('switch', { name: 'Smooth Live Progress' });
+		// Toggle Smooth live progress via its clickable text label with server failure -> rolls back switch and displays alert
+		const smoothSwitch = within(appearance).getByRole('switch', { name: 'Smooth live progress' });
 		expect(smoothSwitch.getAttribute('aria-checked')).toBe('true');
-		await fireEvent.click(within(appearance).getByText('Smooth Live Progress'));
+		await fireEvent.click(within(appearance).getByText('Smooth live progress'));
 		await waitFor(() => {
 			expect(within(appearance).getByRole('alert').textContent).toContain('Database busy');
 		});
@@ -179,7 +195,7 @@ describe('Settings page (/settings)', () => {
 		expect(preferencesStore.prefs.smoothLiveProgress).toBe(true);
 	});
 
-	it('saves Display & Analytics with live Preview, Reset, Timezone clear, and without clobbering instant-saved Appearance & Motion', async () => {
+	it('instant-saves Display & Analytics with live Preview, Timezone clear, highlights restore, and rollback on error', async () => {
 		const putSpy = vi.spyOn(api, 'PUT').mockImplementation((async (_url: string, init: { body: Record<string, unknown> }) =>
 			ok({
 				...preferencesStore.prefs,
@@ -194,19 +210,28 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
+		expect(appearance.textContent).toContain('System (full)');
 		const display = screen.getByRole('region', { name: 'Display & Analytics' });
 
 		const previewRow = within(display).getByText('Preview').parentElement!;
 		expect(previewRow.textContent).toContain('ago');
 
-		// Save Preferences is disabled at rest when no edits exist
-		const saveBtn = within(display).getByRole('button', { name: 'Save Preferences' }) as HTMLButtonElement;
-		expect(saveBtn.disabled).toBe(true);
+		// No manual Save Preferences button or dirty indicator on instant-save Display & Analytics
+		expect(within(display).queryByRole('button', { name: 'Save Preferences' })).toBeNull();
+		expect(within(display).queryByText('Unsaved changes')).toBeNull();
 
-		// Edit all Display & Analytics fields (including searchable Timezone filter)
+		// Edit all Display & Analytics fields -> each persists immediately and updates Preview + inline Saved pill
 		await fireEvent.click(within(display).getByRole('radio', { name: '12-hour' }));
-		expect(saveBtn.disabled).toBe(false);
-		expect(screen.getByRole('tab', { name: /Preferences.*unsaved changes/i })).toBeTruthy();
+		await waitFor(() => {
+			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+				body: expect.objectContaining({ timeFormat: '12h' })
+			});
+			expect(within(display).getByRole('status').textContent).toContain('Saved');
+		});
+		expect(screen.queryByRole('tab', { name: /Preferences.*unsaved changes/i })).toBeNull();
+
+		// Non-admin viewer does not see admin-only scheduled task copy in Timezone help text
+		expect(display.textContent).not.toContain('scheduled task run times');
 
 		await fireEvent.click(within(display).getByLabelText('Date layout'));
 		await fireEvent.pointerUp(await screen.findByRole('option', { name: 'MMM D, YYYY (US)' }));
@@ -214,22 +239,14 @@ describe('Settings page (/settings)', () => {
 		const tzSearch = await screen.findByPlaceholderText(/Search city, region, or UTC offset/i);
 		await fireEvent.input(tzSearch, { target: { value: 'New_York' } });
 		await fireEvent.click(await screen.findByRole('option', { name: /^America\/New_York/ }));
-		await fireEvent.click(within(display).getByRole('switch', { name: 'Relative Timestamps' }));
+		await fireEvent.click(within(display).getByRole('switch', { name: 'Relative timestamps' }));
 		expect(previewRow.textContent).not.toContain('ago');
 		await fireEvent.click(within(display).getByRole('radio', { name: '90d' }));
 		await fireEvent.click(within(display).getByRole('radio', { name: 'Watch time' }));
-		expect(within(display).getByText('Unsaved changes')).toBeTruthy();
 
-		// Instant-save Appearance & Motion while Display & Analytics has unsaved draft edits
+		// Appearance & Motion instant-saves coexist cleanly with Display & Analytics
 		await fireEvent.click(within(appearance).getByRole('radio', { name: 'Light' }));
 		await fireEvent.click(within(appearance).getByRole('radio', { name: 'Full' }));
-		await waitFor(() => {
-			expect(preferencesStore.prefs.theme).toBe('light');
-			expect(preferencesStore.prefs.motionPreference).toBe('full');
-		});
-
-		// Saving Display & Analytics merges with latest Appearance & Motion instead of clobbering it
-		await fireEvent.click(within(display).getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: {
@@ -245,13 +262,17 @@ describe('Settings page (/settings)', () => {
 					timeZone: 'America/New_York'
 				}
 			});
-			expect(within(display).getByRole('status').textContent).toContain('Preferences saved');
 		});
 
-		// Switching Timezone back to Auto sends timeZone: "" to clear server value back to null
+		// Switching Timezone to UTC reflects UTC in Preview; switching back to Auto sends timeZone: "" to clear server value back to null
+		await fireEvent.click(within(display).getByLabelText('Timezone'));
+		await fireEvent.click(await screen.findByRole('option', { name: /^UTC/i }));
+		await waitFor(() => {
+			expect(previewRow.textContent).toContain('UTC');
+		});
+
 		await fireEvent.click(within(display).getByLabelText('Timezone'));
 		await fireEvent.click(await screen.findByRole('option', { name: /^Auto/i }));
-		await fireEvent.click(within(display).getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ timeZone: '' })
@@ -259,26 +280,27 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(preferencesStore.prefs.timeZone).toBeNull();
 
-		// Re-enabling Show highlights on Live Activity clears any dismissed window key
+		// Re-enabling Show highlights on Live Activity clears any dismissed window key immediately
 		const highlightsSwitch = within(display).getByRole('switch', { name: 'Show highlights on Live Activity' });
 		await fireEvent.click(highlightsSwitch);
-		await fireEvent.click(within(display).getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => expect(preferencesStore.prefs.showDashboardHighlights).toBe(false));
 
 		localStorage.setItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY, '2026-10:halloween');
 		await fireEvent.click(highlightsSwitch);
-		await fireEvent.click(within(display).getByRole('button', { name: 'Save Preferences' }));
 		await waitFor(() => expect(preferencesStore.prefs.showDashboardHighlights).toBe(true));
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 
-		// Reset restores saved state without calling PUT
-		const callsBeforeReset = putSpy.mock.calls.length;
+		// Server error rolls back the changed Display & Analytics field and shows an inline alert
+		putSpy.mockResolvedValueOnce({
+			error: { title: 'Unavailable', detail: 'Database busy', status: 503 },
+			response: new Response(null, { status: 503 })
+		} as never);
 		await fireEvent.click(within(display).getByRole('radio', { name: '7d' }));
-		expect(within(display).getByText('Unsaved changes')).toBeTruthy();
-		await fireEvent.click(within(display).getByRole('button', { name: 'Reset' }));
-		expect(within(display).queryByText('Unsaved changes')).toBeNull();
+		await waitFor(() => {
+			expect(within(display).getByRole('alert').textContent).toContain('Database busy');
+		});
 		expect(within(display).getByRole('radio', { name: '90d' }).getAttribute('aria-checked')).toBe('true');
-		expect(putSpy.mock.calls.length).toBe(callsBeforeReset);
+		expect(preferencesStore.prefs.defaultStatsRange).toBe('90d');
 	});
 
 	it('updates and resets Display name on Account tab while preserving linked placeholder semantics', async () => {
@@ -313,19 +335,23 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const identity = screen.getByRole('region', { name: 'Identity & Account' });
-		expect(identity.textContent).toContain('@elena · Local · elena@miru.local');
+		expect(identity.textContent).toContain('@elena');
+		expect(identity.textContent).toContain('Local');
+		expect(identity.textContent).toContain('elena@miru.local');
 		expect(identity.querySelectorAll('[data-badge="tag"]')).toHaveLength(0);
 		expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 
 		const input = within(identity).getByLabelText('Display name') as HTMLInputElement;
 		expect(input.value).toBe('');
 		expect(input.placeholder).toBe('Elena P');
-		expect(within(identity).getByText('Using your media server name. Enter a name to override.')).toBeTruthy();
+		expect(
+			within(identity).getByText('Inherited from your media server (Elena P). Enter a name to override.')
+		).toBeTruthy();
 		expect(within(identity).queryByRole('button', { name: 'Use server name' })).toBeNull();
 
-		// Save custom display name
+		// Save custom display name (also works via Cmd/Ctrl+S)
 		await fireEvent.input(input, { target: { value: '  Elena K  ' } });
-		await fireEvent.click(within(identity).getByRole('button', { name: 'Save' }));
+		await fireEvent.keyDown(window, { key: 's', ctrlKey: true });
 		await waitFor(() => {
 			expect(patchSpy).toHaveBeenCalledWith('/api/v1/auth/me/profile', { body: { displayName: 'Elena K' } });
 			expect(within(identity).getByRole('status').textContent).toContain('Display name updated');
@@ -333,7 +359,11 @@ describe('Settings page (/settings)', () => {
 		expect(authStore.principal?.displayName).toBe('Elena K');
 		expect(authStore.principal?.hasCustomDisplayName).toBe(true);
 
-		// While editing an existing custom name, Reset replaces "Use server name" to prevent accidental server clears
+		// Clearing the custom display name input relabels the submit button to "Use server name"
+		await fireEvent.input(input, { target: { value: '' } });
+		expect(within(identity).getByRole('button', { name: 'Use server name' }).getAttribute('type')).toBe('submit');
+
+		// While editing an existing custom name, Reset replaces the secondary "Use server name" action
 		await fireEvent.input(input, { target: { value: 'Typo' } });
 		expect(within(identity).queryByRole('button', { name: 'Use server name' })).toBeNull();
 		await fireEvent.click(within(identity).getByRole('button', { name: 'Reset' }));
@@ -359,7 +389,7 @@ describe('Settings page (/settings)', () => {
 		expect(linkedRows.textContent).toContain('@elena');
 		expect(linkedRows.textContent).toContain('JELLYFIN · Studio Jellyfin');
 		expect(linkedRows.textContent).toContain('elena_jf');
-		expect(within(linksCard).queryByRole('button', { name: 'Manage Media Links' })).toBeNull();
+		expect(within(linksCard).queryByRole('button', { name: 'Manage media links' })).toBeNull();
 
 		cleanup();
 		authStore.principal = { ...linkedUserPrincipal, username: 'admin', role: 'ADMIN', email: null };
@@ -368,7 +398,7 @@ describe('Settings page (/settings)', () => {
 		expect(Array.from(adminIdentity.querySelectorAll('[data-badge="tag"]'), (t) => t.textContent?.trim())).toEqual([
 			'Admin'
 		]);
-		expect(screen.getByRole('button', { name: 'Manage Media Links' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Manage media links' })).toBeTruthy();
 	});
 
 	it('expands avatar dropzone on Account tab, validates, uploads via picker and drop, optimizes via OffscreenCanvas, and removes custom avatars', async () => {
@@ -389,24 +419,29 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const identity = screen.getByRole('region', { name: 'Identity & Account' });
-		const avatarToggle = within(identity).getByRole('button', { name: 'Change profile picture' });
-		expect(within(identity).getByRole('button', { name: 'Change photo' })).toBeTruthy();
+		expect(within(identity).queryByRole('button', { name: 'Change profile picture' })).toBeNull();
+		const avatarToggle = within(identity).getByRole('button', { name: 'Change photo' });
 		expect(avatarToggle.getAttribute('aria-expanded')).toBe('false');
 
 		await fireEvent.click(avatarToggle);
 		expect(avatarToggle.getAttribute('aria-expanded')).toBe('true');
 		const dropZone = within(identity).getByRole('group', { name: 'Profile Avatar' });
+		expect(document.activeElement).toBe(dropZone);
 
-		// Escape closes dropzone and restores focus to avatar trigger
-		await fireEvent.keyDown(dropZone, { key: 'Escape' });
+		// Escape closes dropzone and restores focus to Change photo
+		await fireEvent.keyDown(window, { key: 'Escape' });
 		await waitFor(() => {
 			expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 			expect(document.activeElement).toBe(avatarToggle);
 		});
 
-		await fireEvent.click(within(identity).getByRole('button', { name: 'Change photo' }));
+		await fireEvent.click(avatarToggle);
 		const reopenedForUpload = within(identity).getByRole('group', { name: 'Profile Avatar' });
 		const fileInput = within(reopenedForUpload).getByLabelText('Upload Avatar') as HTMLInputElement;
+		const fileClickSpy = vi.spyOn(fileInput, 'click').mockImplementation(() => {});
+		await fireEvent.click(reopenedForUpload);
+		expect(fileClickSpy).toHaveBeenCalledTimes(1);
+		fileClickSpy.mockRestore();
 
 		// Reject unsupported file type
 		const gif = new File([new Uint8Array([0x47, 0x49, 0x46])], 'me.gif', { type: 'image/gif' });
@@ -428,8 +463,9 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(within(identity).queryByRole('group', { name: 'Profile Avatar' })).toBeNull();
 
-		// Remove custom avatar requires confirmation via ConfirmDestructiveButton
+		// Reopening dropzone clears stale Avatar updated banner
 		await fireEvent.click(avatarToggle);
+		expect(within(identity).queryByRole('status')).toBeNull();
 		await fireEvent.click(within(identity).getByRole('button', { name: 'Remove photo' }));
 		const removeConfirm = await screen.findByRole('dialog', { name: 'Remove custom photo?' });
 		expect(deleteSpy).not.toHaveBeenCalled();
@@ -506,18 +542,20 @@ describe('Settings page (/settings)', () => {
 
 		render(SettingsPage);
 
-		// Make an unsaved preference change on Preferences tab, then switch to Security tab
-		const display = screen.getByRole('region', { name: 'Display & Analytics' });
-		await fireEvent.click(within(display).getByRole('radio', { name: '12-hour' }));
+		// Make an unsaved Display name change on Account tab (tab gains title tooltip), then switch to Security tab
+		await fireEvent.click(screen.getByRole('tab', { name: 'Account' }));
+		const identity = screen.getByRole('region', { name: 'Identity & Account' });
+		await fireEvent.input(within(identity).getByLabelText('Display name'), { target: { value: 'Elena Draft' } });
+		expect(screen.getByRole('tab', { name: /Account/i }).getAttribute('title')).toBe('Unsaved changes');
 		await fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
 
 		const security = screen.getByRole('region', { name: 'Security & Session' });
-		expect(within(security).getByRole('form', { name: 'Change Password' })).toBeTruthy();
+		expect(within(security).getByRole('form', { name: 'Change password' })).toBeTruthy();
 
-		const currentInput = within(security).getByLabelText('Current Password') as HTMLInputElement;
-		const newInput = within(security).getByLabelText('New Password') as HTMLInputElement;
-		const confirmInput = within(security).getByLabelText('Confirm New Password') as HTMLInputElement;
-		const updateBtn = within(security).getByRole('button', { name: 'Update Password' }) as HTMLButtonElement;
+		const currentInput = within(security).getByLabelText('Current password') as HTMLInputElement;
+		const newInput = within(security).getByLabelText('New password') as HTMLInputElement;
+		const confirmInput = within(security).getByLabelText('Confirm new password') as HTMLInputElement;
+		const updateBtn = within(security).getByRole('button', { name: 'Update password' }) as HTMLButtonElement;
 
 		// Disabled while empty + password visibility toggle works + proactive session sign-out notice visible
 		expect(updateBtn.disabled).toBe(true);
@@ -562,23 +600,23 @@ describe('Settings page (/settings)', () => {
 			expect(within(security).getByRole('status').textContent).toContain('Password updated');
 		});
 
-		// Inline Sign Out confirmation names the exact dirty section from Preferences tab
-		await fireEvent.click(within(security).getByRole('button', { name: 'Sign Out' }));
+		// Inline Sign out confirmation names the exact dirty section from Account tab
+		await fireEvent.click(within(security).getByRole('button', { name: 'Sign out' }));
 		const confirmation = within(security).getByRole('group', { name: 'Sign out of Miru?' });
-		expect(confirmation.textContent).toContain('Your unsaved changes in Display & Analytics will be lost.');
+		expect(confirmation.textContent).toContain('Your unsaved changes in Account (display name) will be lost.');
 
 		// Cancel & Escape dismiss confirmation
 		await fireEvent.click(within(confirmation).getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(within(security).queryByRole('group', { name: 'Sign out of Miru?' })).toBeNull());
-		await fireEvent.click(within(security).getByRole('button', { name: 'Sign Out' }));
+		await fireEvent.click(within(security).getByRole('button', { name: 'Sign out' }));
 		await fireEvent.keyDown(within(security).getByRole('group', { name: 'Sign out of Miru?' }), { key: 'Escape' });
 		await waitFor(() => expect(within(security).queryByRole('group', { name: 'Sign out of Miru?' })).toBeNull());
 
 		// Confirm sign out logs out and redirects to /login
-		await fireEvent.click(within(security).getByRole('button', { name: 'Sign Out' }));
+		await fireEvent.click(within(security).getByRole('button', { name: 'Sign out' }));
 		await fireEvent.click(
 			within(within(security).getByRole('group', { name: 'Sign out of Miru?' })).getByRole('button', {
-				name: 'Sign Out'
+				name: 'Sign out'
 			})
 		);
 		await waitFor(() => {
@@ -587,7 +625,7 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(authStore.authenticated).toBe(false);
 
-		// OIDC account renders calm SSO password notice with custom provider name
+		// OIDC account renders Sign-in method notice with custom provider name and SSO sign-out copy
 		cleanup();
 		window.history.replaceState(null, '', '/settings#security');
 		authStore.authMode = 'oidc';
@@ -595,10 +633,104 @@ describe('Settings page (/settings)', () => {
 		authStore.principal = { ...linkedUserPrincipal, authProvider: 'OIDC' };
 		render(SettingsPage);
 		const ssoSecurity = screen.getByRole('region', { name: 'Security & Session' });
-		expect(within(ssoSecurity).queryByRole('form', { name: 'Change Password' })).toBeNull();
+		expect(within(ssoSecurity).queryByRole('form', { name: 'Change password' })).toBeNull();
+		expect(ssoSecurity.textContent).toContain('Sign-in method');
 		expect(ssoSecurity.textContent).toContain('Authentik account');
 		expect(ssoSecurity.textContent).toContain(
-			'Password changes are unavailable for Authentik accounts; credentials are managed by Authentik.'
+			'Signed in via Authentik. Password and account credentials are managed by Authentik.'
 		);
+		expect(ssoSecurity.textContent).toContain('End your Miru session and sign out via Authentik.');
+	});
+
+	it('hardens SPA navigation guard, initial preference load failure, SignOut errors, and password form error recovery', async () => {
+		// 1. Initial preferences load failure renders EmptyState with Retry instead of interactive cards
+		preferencesStore.loadFailed = true;
+		preferencesStore.error = 'Database unavailable';
+		preferencesStore.loadedAccountId = null;
+
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce(
+			ok({ ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Helsinki', updatedAtMs: 1_000 })
+		);
+
+		render(SettingsPage);
+		expect(screen.queryByRole('region', { name: 'Appearance & Motion' })).toBeNull();
+		expect(screen.queryByRole('region', { name: 'Display & Analytics' })).toBeNull();
+		const loadAlert = screen.getByRole('alert');
+		expect(loadAlert.textContent).toContain('Unable to load preferences');
+		expect(loadAlert.textContent).toContain('Database unavailable');
+		await fireEvent.click(within(loadAlert).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => {
+			expect(getSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences');
+			expect(screen.getByRole('region', { name: 'Appearance & Motion' })).toBeTruthy();
+		});
+
+		// 2. SPA beforeNavigate cancels leaving Settings while Display name is dirty and opens ConfirmDialog
+		await fireEvent.click(screen.getByRole('tab', { name: 'Account' }));
+		const identity = screen.getByRole('region', { name: 'Identity & Account' });
+		await fireEvent.input(within(identity).getByLabelText('Display name'), { target: { value: 'Unsaved Name' } });
+
+		const cancelSpy = vi.fn();
+		registeredBeforeNavigate?.({
+			type: 'link',
+			from: { url: new URL('http://localhost/settings#account') },
+			to: { url: new URL('http://localhost/profile') },
+			cancel: cancelSpy
+		});
+		expect(cancelSpy).toHaveBeenCalledTimes(1);
+
+		const leaveDialog = await screen.findByRole('dialog', { name: 'Discard unsaved changes?' });
+		expect(leaveDialog.textContent).toContain('Account (display name)');
+		await fireEvent.click(within(leaveDialog).getByRole('button', { name: 'Discard & leave' }));
+		await waitFor(() => {
+			expect(goto).toHaveBeenCalledWith('/profile');
+		});
+
+		// 3. Password form: empty confirm on Enter, server 401 flags/focuses Current password, Clear button resets form
+		await fireEvent.click(screen.getByRole('tab', { name: 'Security' }));
+		const security = screen.getByRole('region', { name: 'Security & Session' });
+		const form = within(security).getByRole('form', { name: 'Change password' });
+		const currentInput = within(security).getByLabelText('Current password') as HTMLInputElement;
+		const newInput = within(security).getByLabelText('New password') as HTMLInputElement;
+		const confirmInput = within(security).getByLabelText('Confirm new password') as HTMLInputElement;
+
+		await fireEvent.input(currentInput, { target: { value: 'WrongCurrent1' } });
+		await fireEvent.input(newInput, { target: { value: 'StrongNewPass1' } });
+		await fireEvent.submit(form);
+		expect(within(security).getByRole('alert').textContent).toContain('Please confirm your new password.');
+		expect(confirmInput.getAttribute('aria-invalid')).toBe('true');
+		expect(document.activeElement).toBe(confirmInput);
+
+		// Server 401 error flags and focuses Current password inline
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValueOnce({
+			error: { title: 'Unauthorized', detail: 'Current password is incorrect.', status: 401 },
+			response: new Response(null, { status: 401 })
+		} as never);
+		await fireEvent.input(confirmInput, { target: { value: 'StrongNewPass1' } });
+		await fireEvent.click(within(security).getByRole('button', { name: 'Update password' }));
+		await waitFor(() => {
+			expect(within(security).getByRole('alert').textContent).toContain('Current password is incorrect.');
+			expect(currentInput.getAttribute('aria-invalid')).toBe('true');
+			expect(document.activeElement).toBe(currentInput);
+		});
+
+		// Clear ghost button resets all password inputs
+		await fireEvent.click(within(security).getByRole('button', { name: 'Clear' }));
+		expect(currentInput.value).toBe('');
+		expect(newInput.value).toBe('');
+		expect(confirmInput.value).toBe('');
+
+		// 4. SignOutConfirmation surfaces logout error and stays open instead of swallowing it
+		postSpy.mockResolvedValueOnce({
+			error: { title: 'Unavailable', detail: 'Session store unreachable', status: 503 },
+			response: new Response(null, { status: 503 })
+		} as never);
+		await fireEvent.click(within(security).getByRole('button', { name: 'Sign out' }));
+		const signOutGroup = within(security).getByRole('group', { name: 'Sign out of Miru?' });
+		await fireEvent.click(within(signOutGroup).getByRole('button', { name: 'Sign out' }));
+		await waitFor(() => {
+			expect(within(signOutGroup).getByRole('alert').textContent).toContain('Session store unreachable');
+		});
+		expect(authStore.authenticated).toBe(true);
+		expect(within(security).getByRole('group', { name: 'Sign out of Miru?' })).toBeTruthy();
 	});
 });

@@ -40,6 +40,7 @@
 	type Props = HTMLButtonAttributes & {
 		variant?: VariantProps<typeof buttonVariants>['variant'];
 		size?: VariantProps<typeof buttonVariants>['size'];
+		ref?: HTMLButtonElement | null;
 		class?: string;
 		children?: Snippet;
 	};
@@ -47,6 +48,7 @@
 	let {
 		variant = 'primary',
 		size = 'md',
+		ref = $bindable(null),
 		class: className = '',
 		type = 'button',
 		children,
@@ -54,6 +56,6 @@
 	}: Props = $props();
 </script>
 
-<button {type} class={cn(buttonVariants({ variant, size }), className)} {...rest}>
+<button bind:this={ref} {type} class={cn(buttonVariants({ variant, size }), className)} {...rest}>
 	{@render children?.()}
 </button>

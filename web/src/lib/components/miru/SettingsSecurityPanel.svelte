@@ -1,5 +1,7 @@
 <script lang="ts">
 	import { tick } from 'svelte';
+	import Check from '@lucide/svelte/icons/check';
+	import Circle from '@lucide/svelte/icons/circle';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import LogOut from '@lucide/svelte/icons/log-out';
@@ -7,6 +9,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import SignOutConfirmation from '$components/miru/SignOutConfirmation.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
+	import { formatUnsavedSignOutWarning } from '$lib/settingsDirty.svelte';
 	import { cn, validatePassword } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -33,6 +36,7 @@
 	let invalidField = $state<'current' | 'new' | 'confirm' | null>(null);
 	let passwordSuccess = $state<string | null>(null);
 
+	let passwordFormEl: HTMLFormElement | undefined = $state();
 	let currentInputEl: HTMLInputElement | undefined = $state();
 	let newInputEl: HTMLInputElement | undefined = $state();
 	let confirmInputEl: HTMLInputElement | undefined = $state();
@@ -65,20 +69,32 @@
 		Boolean(currentPassword && newPassword && confirmNewPassword) && !passwordSubmitting
 	);
 
-	const allDirtySections = $derived([
-		...dirtySections,
-		...(hasPasswordInput ? ['Change Password'] : [])
+	const passwordRequirements = $derived([
+		{ id: 'length', label: '12+ characters', met: newPassword.length >= 12 },
+		{ id: 'lower', label: '1 lowercase', met: /[a-z]/.test(newPassword) },
+		{ id: 'upper', label: '1 uppercase', met: /[A-Z]/.test(newPassword) },
+		{ id: 'digit', label: '1 number', met: /[0-9]/.test(newPassword) }
 	]);
 
-	const signOutDirtyDescription = $derived.by(() => {
-		if (allDirtySections.length === 0) return undefined;
-		if (allDirtySections.length === 1) {
-			return `Your unsaved changes in ${allDirtySections[0]} will be lost.`;
+	const liveConfirmMismatch = $derived(
+		Boolean(confirmNewPassword) && newPassword !== confirmNewPassword
+	);
+
+	const allDirtySections = $derived([
+		...dirtySections,
+		...(hasPasswordInput ? ['Security (password)'] : [])
+	]);
+
+	const signOutDirtyDescription = $derived(formatUnsavedSignOutWarning(allDirtySections));
+
+	function handleSecurityWindowKeydown(e: KeyboardEvent) {
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+			if (passwordFormEl && !passwordFormEl.closest('[hidden]') && canSubmitPassword) {
+				e.preventDefault();
+				passwordFormEl.requestSubmit();
+			}
 		}
-		const head = allDirtySections.slice(0, -1).join(', ');
-		const tail = allDirtySections[allDirtySections.length - 1];
-		return `Your unsaved changes in ${head} and ${tail} will be lost.`;
-	});
+	}
 
 	$effect(() => {
 		hasDirtyChanges = hasPasswordInput;
@@ -88,7 +104,21 @@
 		if (invalidField === field) {
 			invalidField = null;
 			passwordError = null;
+		} else if (invalidField === null && passwordError) {
+			passwordError = null;
 		}
+		passwordSuccess = null;
+	}
+
+	function clearPasswordForm() {
+		currentPassword = '';
+		newPassword = '';
+		confirmNewPassword = '';
+		showCurrentPassword = false;
+		showNewPassword = false;
+		showConfirmPassword = false;
+		passwordError = null;
+		invalidField = null;
 		passwordSuccess = null;
 	}
 
@@ -109,6 +139,12 @@
 			passwordError = validationMsg;
 			invalidField = 'new';
 			newInputEl?.focus();
+			return;
+		}
+		if (!confirmNewPassword) {
+			passwordError = 'Please confirm your new password.';
+			invalidField = 'confirm';
+			confirmInputEl?.focus();
 			return;
 		}
 		if (newPassword !== confirmNewPassword) {
@@ -137,6 +173,17 @@
 			passwordSuccess = 'Password updated. Other active sessions have been signed out.';
 		} catch (err) {
 			passwordError = err instanceof MiruApiError ? err.detail : 'Failed to update password';
+			if (err instanceof MiruApiError && (err.status === 400 || err.status === 401)) {
+				if (/new password/i.test(err.detail)) {
+					invalidField = 'new';
+					await tick();
+					newInputEl?.focus();
+				} else {
+					invalidField = 'current';
+					await tick();
+					currentInputEl?.focus();
+				}
+			}
 		} finally {
 			passwordSubmitting = false;
 		}
@@ -163,13 +210,15 @@
 	}
 </script>
 
+<svelte:window onkeydown={handleSecurityWindowKeydown} />
+
 <div class="flex flex-col gap-5">
 	<section
 		aria-labelledby="settings-security-heading"
 		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 	>
 		<div class="flex flex-col gap-1">
-			<h2 id="settings-security-heading" class="font-heading text-base font-semibold text-fg-primary">
+			<h2 id="settings-security-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 				Security &amp; Session
 			</h2>
 			<p class="text-xs text-fg-secondary text-pretty">
@@ -178,15 +227,20 @@
 		</div>
 
 		{#if canChangePassword}
-			<form onsubmit={handleChangePassword} aria-label="Change Password" class="flex flex-col gap-3">
+			<form
+				bind:this={passwordFormEl}
+				onsubmit={handleChangePassword}
+				aria-label="Change password"
+				class="flex flex-col gap-3"
+			>
 				<div class="flex items-center justify-between gap-2">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Change Password
-					</span>
+					<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+						Change password
+					</h3>
 					<span class="text-xs text-fg-muted">Local account</span>
 				</div>
 
-				{#if passwordError}
+				{#if passwordError && invalidField === null}
 					<div
 						id="settings-password-error"
 						role="alert"
@@ -205,8 +259,8 @@
 
 				<div class="flex flex-col gap-2.5">
 					<div class="flex flex-col gap-1">
-						<label for="settings-current-password" class="text-xs font-medium text-fg-secondary">
-							Current Password
+						<label for="settings-current-password" class="font-heading text-xs font-semibold text-fg-primary">
+							Current password
 						</label>
 						<div class="relative">
 							<input
@@ -215,10 +269,13 @@
 								type={showCurrentPassword ? 'text' : 'password'}
 								autocomplete="current-password"
 								aria-invalid={invalidField === 'current' ? 'true' : undefined}
-								aria-describedby={invalidField === 'current' && passwordError ? 'settings-password-error' : undefined}
+								aria-describedby={invalidField === 'current' && passwordError ? 'settings-current-password-error' : undefined}
 								bind:value={currentPassword}
 								oninput={() => clearPasswordFieldError('current')}
-								class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+								class={cn(
+									'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+									invalidField === 'current' ? 'border-danger' : 'border-input-border'
+								)}
 							/>
 							<button
 								type="button"
@@ -234,11 +291,16 @@
 								{/if}
 							</button>
 						</div>
+						{#if invalidField === 'current' && passwordError}
+							<p id="settings-current-password-error" role="alert" class="text-xs text-danger">
+								{passwordError}
+							</p>
+						{/if}
 					</div>
 					<div class="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
 						<div class="flex flex-col gap-1">
-							<label for="settings-new-password" class="text-xs font-medium text-fg-secondary">
-								New Password
+							<label for="settings-new-password" class="font-heading text-xs font-semibold text-fg-primary">
+								New password
 							</label>
 							<div class="relative">
 								<input
@@ -248,11 +310,14 @@
 									autocomplete="new-password"
 									aria-invalid={invalidField === 'new' ? 'true' : undefined}
 									aria-describedby={invalidField === 'new' && passwordError
-										? 'settings-password-error settings-password-hint'
-										: 'settings-password-hint'}
+										? 'settings-new-password-error settings-password-rules'
+										: 'settings-password-rules'}
 									bind:value={newPassword}
 									oninput={() => clearPasswordFieldError('new')}
-									class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									class={cn(
+										'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+										invalidField === 'new' ? 'border-danger' : 'border-input-border'
+									)}
 								/>
 								<button
 									type="button"
@@ -268,10 +333,36 @@
 									{/if}
 								</button>
 							</div>
+							{#if invalidField === 'new' && passwordError}
+								<p id="settings-new-password-error" role="alert" class="text-xs text-danger">
+									{passwordError}
+								</p>
+							{/if}
+							<ul
+								id="settings-password-rules"
+								aria-label="Password requirements"
+								class="mt-0.5 flex flex-wrap gap-x-3 gap-y-1 text-xs"
+							>
+								{#each passwordRequirements as req (req.id)}
+									<li
+										class={cn(
+											'inline-flex items-center gap-1',
+											req.met ? 'text-success' : 'text-fg-muted'
+										)}
+									>
+										{#if req.met}
+											<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+										{:else}
+											<Circle class="h-2.5 w-2.5 shrink-0" aria-hidden="true" />
+										{/if}
+										<span>{req.label}</span>
+									</li>
+								{/each}
+							</ul>
 						</div>
 						<div class="flex flex-col gap-1">
-							<label for="settings-confirm-password" class="text-xs font-medium text-fg-secondary">
-								Confirm New Password
+							<label for="settings-confirm-password" class="font-heading text-xs font-semibold text-fg-primary">
+								Confirm new password
 							</label>
 							<div class="relative">
 								<input
@@ -279,11 +370,20 @@
 									id="settings-confirm-password"
 									type={showConfirmPassword ? 'text' : 'password'}
 									autocomplete="new-password"
-									aria-invalid={invalidField === 'confirm' ? 'true' : undefined}
-									aria-describedby={invalidField === 'confirm' && passwordError ? 'settings-password-error' : undefined}
+									aria-invalid={invalidField === 'confirm' || liveConfirmMismatch ? 'true' : undefined}
+									aria-describedby={invalidField === 'confirm' && passwordError
+										? 'settings-confirm-password-error'
+										: liveConfirmMismatch
+											? 'settings-confirm-password-mismatch'
+											: undefined}
 									bind:value={confirmNewPassword}
 									oninput={() => clearPasswordFieldError('confirm')}
-									class="w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+									class={cn(
+										'w-full rounded-lg border bg-canvas py-2 pr-11 pl-3 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+										invalidField === 'confirm' || liveConfirmMismatch
+											? 'border-danger'
+											: 'border-input-border'
+									)}
 								/>
 								<button
 									type="button"
@@ -299,30 +399,56 @@
 									{/if}
 								</button>
 							</div>
+							{#if invalidField === 'confirm' && passwordError}
+								<p id="settings-confirm-password-error" role="alert" class="text-xs text-danger">
+									{passwordError}
+								</p>
+							{:else if liveConfirmMismatch}
+								<p id="settings-confirm-password-mismatch" class="text-xs text-danger">
+									New passwords do not match.
+								</p>
+							{/if}
 						</div>
 					</div>
 					<div class="flex flex-wrap items-center justify-between gap-2 pt-0.5">
 						<p id="settings-password-hint" class="text-xs text-fg-muted text-pretty">
-							At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Updating your password signs out other active sessions.
+							Updating your password signs out other active sessions.
 						</p>
-						<Button type="submit" variant="primary" size="md" disabled={!canSubmitPassword}>
-							{passwordSubmitting ? 'Updating…' : 'Update Password'}
-						</Button>
+						<div class="flex items-center gap-2">
+							{#if hasPasswordInput}
+								<Button
+									type="button"
+									variant="ghost"
+									size="md"
+									disabled={passwordSubmitting}
+									onclick={clearPasswordForm}
+								>
+									Clear
+								</Button>
+							{/if}
+							<Button
+								type="submit"
+								variant={canSubmitPassword ? 'primary' : 'secondary'}
+								size="md"
+								disabled={!canSubmitPassword}
+							>
+								{passwordSubmitting ? 'Updating…' : 'Update password'}
+							</Button>
+						</div>
 					</div>
 				</div>
 			</form>
 		{:else if isSsoAccount}
+			{@const providerLabel = ssoProviderName === 'SSO' ? 'your SSO provider' : ssoProviderName}
 			<div class="flex flex-col gap-2">
 				<div class="flex items-center justify-between gap-2">
-					<span class="font-heading text-xs font-semibold text-fg-primary">
-						Change Password
-					</span>
+					<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+						Sign-in method
+					</h3>
 					<span class="text-xs text-fg-muted">{ssoProviderName} account</span>
 				</div>
 				<p class="rounded-lg bg-elevated px-3.5 py-2.5 text-xs text-fg-secondary text-pretty">
-					Password changes are unavailable for {ssoProviderName} accounts; credentials are managed by {ssoProviderName === 'SSO'
-						? 'your SSO provider'
-						: ssoProviderName}.
+					Signed in via {providerLabel}. Password and account credentials are managed by {providerLabel}.
 				</p>
 			</div>
 		{/if}
@@ -334,8 +460,16 @@
 			>
 				<div class="flex flex-wrap items-center justify-between gap-3">
 					<div class="min-w-0">
-						<p class="font-heading text-xs font-semibold text-fg-primary">Sign Out</p>
-						<p class="text-xs text-fg-muted">End your current Miru session on this browser.</p>
+						<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">Sign out</h3>
+						<p class="text-xs text-fg-muted">
+							{#if isSsoAccount}
+								End your Miru session and sign out via {ssoProviderName === 'SSO'
+									? 'your SSO provider'
+									: ssoProviderName}.
+							{:else}
+								End your current Miru session on this browser.
+							{/if}
+						</p>
 					</div>
 					{#if !confirmingSignOut}
 						<Button
@@ -346,7 +480,7 @@
 							onclick={() => void askToSignOut()}
 						>
 							<LogOut class="h-3.5 w-3.5" aria-hidden="true" />
-							Sign Out
+							Sign out
 						</Button>
 					{/if}
 				</div>
@@ -365,6 +499,7 @@
 							<SignOutConfirmation
 								titleId={signOutTitleId}
 								description={signOutDirtyDescription}
+								descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
 								oncancel={() => void cancelSignOut()}
 								onsignedout={() => {
 									confirmingSignOut = false;

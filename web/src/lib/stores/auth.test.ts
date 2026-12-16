@@ -144,8 +144,24 @@ describe('AuthStore provider initialization and logout', () => {
 		expect(store.loggingOut).toBe(false);
 
 		post.mockRejectedValueOnce(new Error('offline'));
+		store.principal = {
+			accountId: 'acc-keep',
+			username: 'admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE'
+		};
 		await expect(store.logout()).rejects.toThrow('offline');
 		expect(store.loggingOut).toBe(false);
+		expect(store.principal?.accountId).toBe('acc-keep');
+
+		post.mockResolvedValueOnce({
+			error: { title: 'Unavailable', detail: 'Logout failed', status: 503 },
+			response: jsonResponse(503)
+		} as never);
+		await expect(store.logout()).rejects.toThrow('Logout failed');
+		expect(store.loggingOut).toBe(false);
+		expect(store.principal?.accountId).toBe('acc-keep');
 	});
 
 	it('computes isUnlinkedUser accurately for USER and ADMIN roles', () => {

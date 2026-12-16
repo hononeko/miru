@@ -52,6 +52,7 @@
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { describeLiveConnection } from '$lib/liveConnection';
 	import { lockPageScroll } from '$lib/scrollLock';
+	import { formatUnsavedSignOutWarning, settingsDirty } from '$lib/settingsDirty.svelte';
 	import { getServerStatus } from '$lib/serverStatus';
 	import { MOBILE_VIEWPORT_QUERY, TABLET_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { getWrappedSeasonYear, isWrappedSeason } from '$lib/wrappedSeason';
@@ -63,6 +64,7 @@
 	let { children }: Props = $props();
 
 	const signOutTitleId = 'sidebar-sign-out-title';
+	const signOutDirtyDescription = $derived(formatUnsavedSignOutWarning(settingsDirty.sections));
 	const SIDEBAR_COLLAPSED_STORAGE_KEY = 'miru-sidebar-collapsed';
 
 	function readDesktopCollapsed(): boolean {
@@ -925,6 +927,8 @@
 								<Popover.Arrow class="text-border-strong" width={10} height={5} />
 								<SignOutConfirmation
 									titleId={signOutTitleId}
+									description={signOutDirtyDescription}
+									descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
 									oncancel={() => handleSignOutOpenChange(false)}
 									onsignedout={() => (signOutOpen = false)}
 								/>
@@ -1085,6 +1089,8 @@
 										<Popover.Arrow class="text-border-strong" width={10} height={5} />
 										<SignOutConfirmation
 											titleId={signOutTitleId}
+											description={signOutDirtyDescription}
+											descriptionTone={signOutDirtyDescription ? 'warning' : 'default'}
 											oncancel={() => handleSignOutOpenChange(false)}
 											onsignedout={() => (signOutOpen = false)}
 										/>

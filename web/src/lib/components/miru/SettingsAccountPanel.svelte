@@ -51,7 +51,10 @@
 	let avatarBusy = $state(false);
 	let avatarError = $state<string | null>(null);
 	let avatarSuccess = $state<string | null>(null);
-	let avatarTriggerEl: HTMLButtonElement | undefined = $state();
+	let avatarTriggerEl: HTMLButtonElement | null = $state(null);
+	let avatarDropzoneEl: HTMLDivElement | undefined = $state();
+	let avatarFileInputEl: HTMLInputElement | undefined = $state();
+	let displayNameFormEl: HTMLFormElement | undefined = $state();
 
 	// Admin self-service media links sheet state
 	let mediaLinksSheetOpen = $state(false);
@@ -78,6 +81,9 @@
 	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
 	const savedOwnDisplayName = $derived(ownDisplayName(authStore.principal));
 	const hasDisplayNameChange = $derived(profileDisplayName.trim() !== savedOwnDisplayName.trim());
+	const willClearCustomDisplayName = $derived(
+		Boolean(authStore.principal?.hasCustomDisplayName) && !profileDisplayName.trim()
+	);
 	const linkedCount = $derived(authStore.principal?.linkedMediaUserIds?.length ?? 0);
 	const linkedMediaUsers = $derived(authStore.principal?.linkedMediaUsers ?? []);
 
@@ -97,6 +103,14 @@
 		}
 	});
 
+	async function openAvatarPanel() {
+		avatarPanelOpen = true;
+		avatarError = null;
+		avatarSuccess = null;
+		await tick();
+		avatarDropzoneEl?.focus();
+	}
+
 	async function closeAvatarPanel(restoreFocus = true) {
 		avatarPanelOpen = false;
 		avatarDragOver = false;
@@ -108,9 +122,36 @@
 
 	function handleAvatarDropzoneKeydown(e: KeyboardEvent) {
 		if (e.key === 'Escape' && avatarPanelOpen && !avatarBusy) {
+			if (document.querySelector('[role="dialog"]')) return;
 			e.preventDefault();
 			void closeAvatarPanel(true);
 		}
+	}
+
+	function handleAccountWindowKeydown(e: KeyboardEvent) {
+		if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 's') {
+			if (
+				displayNameFormEl &&
+				!displayNameFormEl.closest('[hidden]') &&
+				hasDisplayNameChange &&
+				!savingDisplayName
+			) {
+				e.preventDefault();
+				displayNameFormEl.requestSubmit();
+			}
+			return;
+		}
+		if (e.key !== 'Escape' || !avatarPanelOpen || avatarBusy || e.defaultPrevented) return;
+		if (document.querySelector('[role="dialog"]')) return;
+		e.preventDefault();
+		void closeAvatarPanel(true);
+	}
+
+	function handleAvatarDropzoneClick(e: MouseEvent) {
+		if (avatarBusy) return;
+		const target = e.target as HTMLElement | null;
+		if (target?.closest('button, label, input, a')) return;
+		avatarFileInputEl?.click();
 	}
 
 	async function uploadAvatarFile(file: File) {
@@ -302,10 +343,17 @@
 		mediaLinksLoading = true;
 		mediaLinksError = null;
 		try {
-			const [accRes, usersRes] = await Promise.all([
+			const [accRes, usersRes, sheetMod] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
-				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } })
+				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } }),
+				ManageAccountSheetComponent
+					? Promise.resolve(null)
+					: import('$components/miru/ManageAccountSheet.svelte')
 			]);
+			if (sheetMod) {
+				cachedManageAccountSheet = sheetMod.default;
+				ManageAccountSheetComponent = sheetMod.default;
+			}
 			const accData = unwrap(accRes);
 			const usersData = unwrap(usersRes);
 			const selfAccount = accData.accounts.find((a) => a.id === principal.accountId) ?? null;
@@ -340,6 +388,8 @@
 	}
 </script>
 
+<svelte:window onkeydown={handleAccountWindowKeydown} />
+
 {#if authStore.principal}
 	<div class="flex flex-col gap-5">
 		<section
@@ -347,7 +397,7 @@
 			class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 		>
 			<div class="flex flex-col gap-1">
-				<h2 id="settings-identity-heading" class="font-heading text-base font-semibold text-fg-primary">
+				<h2 id="settings-identity-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 					Identity &amp; Account
 				</h2>
 				<p class="text-xs text-fg-secondary text-pretty">
@@ -358,78 +408,60 @@
 			<!-- Calm resting identity row + expandable avatar dropzone grouped so no phantom flex gap appears when closed -->
 			<div class="flex flex-col">
 				<div class="flex min-w-0 flex-wrap items-center justify-between gap-3">
-					<div class="flex min-w-0 flex-1 items-center gap-3.5">
-						<button
-							bind:this={avatarTriggerEl}
-							type="button"
-							aria-label="Change profile picture"
-							aria-expanded={avatarPanelOpen}
-							aria-controls="settings-avatar-dropzone"
-							onclick={() => {
-								avatarPanelOpen = !avatarPanelOpen;
-								avatarError = null;
-							}}
-							class="group relative shrink-0 cursor-pointer rounded-full focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-						>
-							<ProxiedImage
-								src={authStore.principal.avatarUrl}
-								alt={principalDisplayLabel}
-								fallbackLabel={principalDisplayLabel}
-								variant="avatar"
-								width={56}
-								height={56}
-								eager
-								class="h-14 w-14 text-base"
-							/>
-							<span
-								aria-hidden="true"
-								class="absolute -right-0.5 -bottom-0.5 inline-flex h-6 w-6 items-center justify-center rounded-full border border-border-strong bg-surface text-fg-secondary shadow-xs transition-colors motion-reduce:transition-none group-hover:text-fg-primary dark:shadow-none"
-							>
-								<Camera class="h-3 w-3" />
-							</span>
-						</button>
+					<div class="flex min-w-0 flex-1 basis-[210px] items-center gap-3.5">
+						<ProxiedImage
+							src={authStore.principal.avatarUrl}
+							alt={principalDisplayLabel}
+							fallbackLabel={principalDisplayLabel}
+							variant="avatar"
+							width={56}
+							height={56}
+							eager
+							class="h-14 w-14 shrink-0 text-base"
+						/>
 
 						<div class="flex min-w-0 flex-1 flex-col gap-1">
 							<p class="truncate font-heading text-sm font-semibold text-fg-primary">
 								{principalDisplayLabel}
 							</p>
-							<div class="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-secondary">
+							<div class="flex min-w-0 flex-wrap items-center gap-x-2.5 gap-y-1 text-xs text-fg-secondary">
 								{#if authStore.principal.role === 'ADMIN'}
 									<Tag tone="primary">Admin</Tag>
 								{/if}
-								<span class="min-w-0 break-words">
-									{#if isNoAuthPrincipal}
-										No-auth admin
-									{:else}
-										{[
-											`@${authStore.principal.username}`,
-											authStore.authMode === 'none'
-												? 'Auth\u00A0disabled'
-												: authStore.principal.authProvider === 'OIDC'
-													? 'SSO'
-													: 'Local',
-											authStore.principal.email
-										]
-											.filter(Boolean)
-											.join(' · ')}
+								{#if isNoAuthPrincipal}
+									<span class="whitespace-nowrap">No-auth admin</span>
+								{:else}
+									<span class="whitespace-nowrap font-medium text-fg-secondary">
+										@{authStore.principal.username}
+									</span>
+									<span class="whitespace-nowrap text-fg-muted">
+										{authStore.authMode === 'none'
+											? 'Auth disabled'
+											: authStore.principal.authProvider === 'OIDC'
+												? 'SSO'
+												: 'Local'}
+									</span>
+									{#if authStore.principal.email}
+										<span class="min-w-0 break-all text-fg-muted">{authStore.principal.email}</span>
 									{/if}
-								</span>
+								{/if}
 							</div>
 						</div>
 					</div>
 
 					<Button
+						bind:ref={avatarTriggerEl}
 						type="button"
 						variant="outline"
 						size="sm"
+						class="shrink-0"
 						aria-expanded={avatarPanelOpen}
 						aria-controls="settings-avatar-dropzone"
 						onclick={() => {
 							if (avatarPanelOpen) {
 								void closeAvatarPanel(false);
 							} else {
-								avatarPanelOpen = true;
-								avatarError = null;
+								void openAvatarPanel();
 							}
 						}}
 					>
@@ -442,16 +474,21 @@
 				<div use:smoothResize={{ duration: 200 }}>
 					{#if avatarPanelOpen}
 						<!-- svelte-ignore a11y_no_noninteractive_element_interactions -->
+						<!-- svelte-ignore a11y_click_events_have_key_events -->
 						<div
+							bind:this={avatarDropzoneEl}
 							id="settings-avatar-dropzone"
 							role="group"
+							tabindex="-1"
 							aria-label="Profile Avatar"
+							onclick={handleAvatarDropzoneClick}
 							ondragover={handleAvatarDragOver}
 							ondragleave={handleAvatarDragLeave}
 							ondrop={handleAvatarDrop}
 							onkeydown={handleAvatarDropzoneKeydown}
 							class={cn(
-								'mt-4 flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors motion-reduce:transition-none',
+								'mt-4 flex flex-col items-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-center transition-colors outline-none focus-visible:ring-2 focus-visible:ring-focus-ring motion-reduce:transition-none',
+								!avatarBusy && 'cursor-pointer',
 								avatarDragOver
 									? 'border-cyan bg-cyan-soft/40'
 									: 'border-border-strong bg-canvas'
@@ -467,6 +504,7 @@
 									)}
 								>
 									<input
+										bind:this={avatarFileInputEl}
 										type="file"
 										accept="image/png,image/jpeg,image/webp"
 										aria-label="Upload Avatar"
@@ -493,6 +531,7 @@
 										description="Your profile will revert to your media server avatar or initials."
 										confirmLabel="Remove photo"
 										busyLabel="Removing…"
+										disabled={avatarBusy}
 										onconfirm={handleRemoveAvatar}
 									>
 										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
@@ -528,11 +567,15 @@
 			</div>
 
 			<!-- Display Name Form -->
-			<form onsubmit={handleSaveDisplayName} class="flex flex-col gap-2.5 border-t border-border pt-4">
+			<form
+				bind:this={displayNameFormEl}
+				onsubmit={handleSaveDisplayName}
+				class="flex flex-col gap-2.5 border-t border-border pt-4"
+			>
 				<label for="settings-display-name" class="font-heading text-xs font-semibold text-fg-primary">
 					Display name
 				</label>
-				<div class="flex flex-wrap items-center gap-2">
+				<div class="flex flex-col gap-2 sm:flex-row sm:items-center">
 					<input
 						id="settings-display-name"
 						type="text"
@@ -544,45 +587,57 @@
 							displayNameError = null;
 							displayNameSuccess = null;
 						}}
-						class="min-w-0 flex-1 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="w-full min-w-0 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:flex-1"
 					/>
-					<Button
-						type="submit"
-						variant="primary"
-						size="md"
-						disabled={savingDisplayName || !hasDisplayNameChange}
-					>
-						{savingDisplayName ? 'Saving…' : 'Save'}
-					</Button>
-					{#if hasDisplayNameChange}
+					<div class="flex flex-wrap items-center gap-2 sm:shrink-0">
 						<Button
-							type="button"
-							variant="ghost"
+							type="submit"
+							variant={hasDisplayNameChange ? 'primary' : 'secondary'}
 							size="md"
-							disabled={savingDisplayName}
-							onclick={resetDisplayNameDraft}
+							disabled={savingDisplayName || !hasDisplayNameChange}
 						>
-							Reset
+							{#if savingDisplayName}
+								{willClearCustomDisplayName ? 'Clearing…' : 'Saving…'}
+							{:else if willClearCustomDisplayName}
+								Use server name
+							{:else}
+								Save
+							{/if}
 						</Button>
-					{:else if authStore.principal.hasCustomDisplayName}
-						<Button
-							type="button"
-							variant="ghost"
-							size="md"
-							disabled={savingDisplayName}
-							onclick={() => void handleClearDisplayName()}
-						>
-							Use server name
-						</Button>
-					{/if}
+						{#if hasDisplayNameChange}
+							<Button
+								type="button"
+								variant="ghost"
+								size="md"
+								disabled={savingDisplayName}
+								onclick={resetDisplayNameDraft}
+							>
+								Reset
+							</Button>
+						{:else if authStore.principal.hasCustomDisplayName}
+							<Button
+								type="button"
+								variant="ghost"
+								size="md"
+								disabled={savingDisplayName}
+								onclick={() => void handleClearDisplayName()}
+							>
+								Use server name
+							</Button>
+						{/if}
+					</div>
 				</div>
 				{#if authStore.principal.hasCustomDisplayName}
 					<p class="text-xs text-fg-muted">
-						Shown across Miru instead of your media server name.
+						Custom name shown across Miru instead of your media server name.
 					</p>
 				{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
 					<p class="text-xs text-fg-muted">
-						Using your media server name. Enter a name to override.
+						Inherited from your media server ({authStore.principal.displayName}). Enter a name to override.
+					</p>
+				{:else}
+					<p class="text-xs text-fg-muted">
+						Enter a display name to show across Miru instead of your username.
 					</p>
 				{/if}
 				{#if displayNameError}
@@ -607,21 +662,21 @@
 		>
 			<div class="flex flex-wrap items-center justify-between gap-3">
 				<div class="flex min-w-0 flex-1 basis-[220px] flex-col gap-1">
-					<h2 id="settings-media-links-heading" class="font-heading text-base font-semibold text-fg-primary">
+					<h2 id="settings-media-links-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 						Media Server Links
 					</h2>
 					<p class="text-xs text-fg-secondary text-pretty">
 						{#if linkedCount > 0}
 							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights, Your Requests, and Year in Review.
+								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for playback history, stats, default profile identity, Personal Highlights, Your Requests, and Year in Review.
 							{:else}
-								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for Personal Highlights and Year in Review.
+								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for playback history, stats, default profile identity, Personal Highlights, and Year in Review.
 							{/if}
 						{:else if authStore.isAdmin}
 							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Link your media server profile to unlock Personal Highlights, Your Requests, and Year in Review.
+								Link your media server profile for personal playback history, stats, default profile identity, Personal Highlights, Your Requests, and Year in Review.
 							{:else}
-								Link your media server profile to unlock Personal Highlights and Year in Review.
+								Link your media server profile for personal playback history, stats, default profile identity, Personal Highlights, and Year in Review.
 							{/if}
 						{:else}
 							Your account is not linked to a media server profile yet. Ask a server administrator to link your profile.
@@ -638,7 +693,7 @@
 						onclick={() => void openManageMediaLinks()}
 					>
 						<Link2 class="h-3.5 w-3.5" aria-hidden="true" />
-						{mediaLinksLoading ? 'Loading…' : 'Manage Media Links'}
+						{mediaLinksLoading ? 'Loading…' : 'Manage media links'}
 					</Button>
 				{/if}
 			</div>

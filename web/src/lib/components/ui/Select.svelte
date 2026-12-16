@@ -220,6 +220,7 @@
 					{...props}
 					bind:this={triggerEl}
 					type="button"
+					role="combobox"
 					{id}
 					{disabled}
 					aria-label={ariaLabel}

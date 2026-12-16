@@ -31,4 +31,13 @@ describe('EmptyState', () => {
 		expect(line.textContent).toContain('Send a test to see one.');
 		expect(screen.queryByRole('button')).toBeNull();
 	});
+
+	it('honors icon and heading emphasis in compact mode when an icon is passed', () => {
+		render(EmptyState, {
+			props: { title: 'No active streams right now', icon: Tv, compact: true }
+		});
+		const line = screen.getByTestId('empty-state');
+		expect(line.querySelector('svg')).not.toBeNull();
+		expect(screen.getByText('No active streams right now').className).toContain('font-semibold');
+	});
 });

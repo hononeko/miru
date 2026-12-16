@@ -93,6 +93,14 @@ describe('ServerFilterBar', () => {
 
 		await fireEvent.click(jfBtn);
 		expect(onchange).toHaveBeenCalledWith('srv-2');
+
+		// Arrow / Home / End keyboard navigation across inline buttons
+		await fireEvent.keyDown(allBtn, { key: 'ArrowRight' });
+		expect(onchange).toHaveBeenCalledWith('srv-1');
+		await fireEvent.keyDown(allBtn, { key: 'End' });
+		expect(onchange).toHaveBeenCalledWith('srv-3');
+		await fireEvent.keyDown(jfBtn, { key: 'Home' });
+		expect(onchange).toHaveBeenCalledWith(null);
 	});
 
 	it('switches to a compact Popover picker on desktop when 4 or more servers exist', async () => {

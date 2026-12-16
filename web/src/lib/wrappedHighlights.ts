@@ -572,9 +572,9 @@ const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPattern
 	},
 	new_year: {
 		theme: 'new_year',
-		borderClass: 'border-warning/35',
-		iconWrapClass: 'bg-warning-soft text-warning',
-		metricClass: 'text-warning'
+		borderClass: 'border-primary/35',
+		iconWrapClass: 'bg-primary-soft text-primary-text',
+		metricClass: 'text-primary-text'
 	},
 	spring: {
 		theme: 'spring',
@@ -584,9 +584,9 @@ const PATTERN_THEME_ACCENTS: Readonly<Record<WrappedPatternTheme, WrappedPattern
 	},
 	summer: {
 		theme: 'summer',
-		borderClass: 'border-warning/30',
-		iconWrapClass: 'bg-warning-soft text-warning',
-		metricClass: 'text-warning'
+		borderClass: 'border-primary/30',
+		iconWrapClass: 'bg-primary-soft text-primary-text',
+		metricClass: 'text-primary-text'
 	},
 	autumn: {
 		theme: 'autumn',

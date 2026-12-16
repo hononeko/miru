@@ -178,7 +178,8 @@
 		const srcCodec = stream.technical.videoCodec?.toUpperCase() ?? '';
 		const dstCodec = stream.technical.transcodeVideoCodec?.toUpperCase() ?? '';
 		const left = [srcRes, srcCodec].filter(Boolean).join(' ');
-		if (dstCodec && dstCodec !== srcCodec) {
+		const isVideoTranscode = (stream.technical.videoDecision ?? '').trim().toLowerCase() === 'transcode';
+		if (dstCodec && (dstCodec !== srcCodec || isVideoTranscode)) {
 			return `${left || 'Video'} → ${dstCodec}`;
 		}
 		return left || null;
@@ -189,6 +190,23 @@
 		const dst = stream.technical.transcodeAudioCodec?.toUpperCase() ?? '';
 		if (dst && dst !== src) return `${src || 'Audio'} → ${dst}`;
 		return src || null;
+	});
+
+	const containerChain = $derived.by(() => {
+		const src = stream.technical.container?.trim().toUpperCase() ?? '';
+		const dst = stream.technical.transcodeContainer?.trim().toUpperCase() ?? '';
+		if (src && dst && src !== dst) return `${src} → ${dst}`;
+		return null;
+	});
+
+	const pausedDurationLabel = $derived.by(() => {
+		const sec = stream.pausedDurationSec ?? 0;
+		if (!isPaused || stale || sec < 60) return null;
+		const totalMin = Math.floor(sec / 60);
+		if (totalMin < 60) return `${totalMin}m`;
+		const hours = Math.floor(totalMin / 60);
+		const mins = totalMin % 60;
+		return mins > 0 ? `${hours}h ${mins}m` : `${hours}h`;
 	});
 
 	const remainingMs = $derived(Math.max(0, durationMs - displayedOffsetMs));
@@ -216,9 +234,11 @@
 <article
 	aria-labelledby={titleId}
 	data-stale={stale ? 'true' : undefined}
+	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
 		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 ease-[var(--ease-out-quart)] dark:shadow-none',
-		!isPaused && !stale && 'stream-card-live',
+		!isPaused && !isBuffering && !stale && 'stream-card-live',
+		isBuffering && !stale && 'border-warning/60',
 		stale && 'border-dashed border-border-strong bg-canvas',
 		className
 	)}
@@ -226,6 +246,7 @@
 	<div class="flex items-start gap-3.5">
 		<button
 			type="button"
+			tabindex={-1}
 			onclick={openMedia}
 			aria-label={`View media details for ${titles.primary}`}
 			class="group shrink-0 cursor-pointer overflow-hidden rounded-lg"
@@ -290,7 +311,9 @@
 							{isPaused ? 'Last seen paused' : isBuffering ? 'Last seen buffering' : 'Last seen playing'}
 						</StatusBadge>
 					{:else if isPaused}
-						<StatusBadge tone="neutral">Paused</StatusBadge>
+						<StatusBadge tone="neutral">
+							{pausedDurationLabel ? `Paused · ${pausedDurationLabel}` : 'Paused'}
+						</StatusBadge>
 					{:else if isBuffering}
 						<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 					{:else}
@@ -300,13 +323,10 @@
 			</div>
 
 			<div class="flex flex-wrap items-center justify-between gap-2">
-				<a
-					href={`/users/${encodeURIComponent(stream.user.id)}`}
-					class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-				>
+				{#snippet viewerIdentity()}
 					<ProxiedImage
 						src={stream.user.avatarUrl}
-						alt={displayUser}
+						alt=""
 						fallbackLabel={displayUser}
 						variant="avatar"
 						width={24}
@@ -327,7 +347,26 @@
 							<span class="block truncate text-xs text-fg-muted sm:hidden">{playerLabel}</span>
 						{/if}
 					</span>
-				</a>
+				{/snippet}
+				{#if authStore.isAdmin}
+					<a
+						href={`/users/${encodeURIComponent(stream.user.id)}`}
+						class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						{@render viewerIdentity()}
+					</a>
+				{:else if authStore.principal}
+					<a
+						href="/profile"
+						class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					>
+						{@render viewerIdentity()}
+					</a>
+				{:else}
+					<div class="flex min-w-0 items-center gap-2">
+						{@render viewerIdentity()}
+					</div>
+				{/if}
 
 				<div class="flex items-center gap-1.5">
 					<span
@@ -355,7 +394,7 @@
 
 			<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
 				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
-				{#if videoChain || audioChain || stream.technical.throttled || stream.technical.transcodeSpeed}
+				{#if videoChain || audioChain || containerChain || stream.technical.throttled || stream.technical.transcodeSpeed}
 					<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-fg-secondary">
 						{#if videoChain}
 							<span>{videoChain}</span>
@@ -366,20 +405,39 @@
 						{#if audioChain}
 							<span>{audioChain}</span>
 						{/if}
-						{#if (videoChain || audioChain) && (stream.technical.throttled || stream.technical.transcodeSpeed)}
+						{#if (videoChain || audioChain) && containerChain}
+							<span aria-hidden="true" class="text-fg-muted">·</span>
+						{/if}
+						{#if containerChain}
+							<span title="Container remux">{containerChain}</span>
+						{/if}
+						{#if (videoChain || audioChain || containerChain) && (stream.technical.throttled || stream.technical.transcodeSpeed)}
 							<span aria-hidden="true" class="text-fg-muted">·</span>
 						{/if}
 						{#if stream.technical.throttled || stream.technical.transcodeSpeed}
+							{@const speed = stream.technical.transcodeSpeed}
+							{@const isSlowTranscode = !stream.technical.throttled && speed != null && speed < 1}
 							<span
+								title={stream.technical.throttled
+									? 'Transcoder is ahead of playback and resting'
+									: isSlowTranscode
+										? 'Transcoding slower than real time; playback may buffer'
+										: undefined}
 								class={cn(
-									'font-medium tabular-nums',
-									stream.technical.throttled ? 'text-warning' : 'text-cyan-hi'
+									'tabular-nums',
+									stream.technical.throttled
+										? 'font-medium text-fg-secondary'
+										: isSlowTranscode
+											? speed < 0.8
+												? 'font-semibold text-danger'
+												: 'font-semibold text-warning'
+											: 'font-medium text-cyan-hi'
 								)}
 							>
 								{#if stream.technical.throttled}
-									Throttled{#if stream.technical.transcodeSpeed} · {stream.technical.transcodeSpeed.toFixed(1)}x{/if}
-								{:else if stream.technical.transcodeSpeed}
-									{stream.technical.transcodeSpeed.toFixed(1)}x speed
+									Throttled{speed ? ` · ${speed.toFixed(1)}x` : ''}
+								{:else if speed}
+									{speed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
 								{/if}
 							</span>
 						{/if}
@@ -397,11 +455,15 @@
 			aria-valuemin={0}
 			aria-valuemax={100}
 			aria-valuenow={Math.round(displayedProgressPct)}
-			class="relative h-1.5 w-full overflow-hidden rounded-full bg-subtle"
+			title={bufferPct !== null
+				? `Playback ${Math.round(displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
+				: undefined}
+			class="relative h-1.5 w-full overflow-hidden rounded-full bg-elevated dark:bg-subtle"
 		>
 			{#if bufferPct !== null}
 				<div
 					data-buffer-bar
+					title={`Transcode buffer: ${Math.round(bufferPct)}%`}
 					class="absolute inset-0 origin-left rounded-full bg-cyan/45 transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 					style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
 				></div>
@@ -414,7 +476,11 @@
 					smoothProgressActive
 						? 'transition-[background-color] duration-200'
 						: 'transition-[transform,background-color] duration-500 ease-[var(--ease-out-quart)]',
-					isPaused || stale ? 'bg-fg-muted' : 'stream-progress-live bg-primary'
+					isPaused || stale
+						? 'bg-fg-muted'
+						: isBuffering
+							? 'bg-warning'
+							: 'stream-progress-live bg-chart-1 dark:bg-primary'
 				)}
 				style:transform={smoothProgressActive
 					? undefined
@@ -440,6 +506,7 @@
 					disabled={terminating}
 					onclick={() => onTerminate(stream)}
 					title={`Terminate stream for ${displayUser}`}
+					class="min-h-11 sm:min-h-8"
 				>
 					<OctagonX class="h-3.5 w-3.5" />
 					{terminating ? 'Terminating…' : 'Terminate'}

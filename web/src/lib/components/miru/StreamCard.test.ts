@@ -52,14 +52,20 @@ describe('StreamCard active stream animation classes', () => {
 		cleanup();
 	});
 
-	it('applies continuous live animation classes for playing and buffering streams', () => {
-		for (const state of ['playing', 'buffering']) {
-			const { container } = render(StreamCard, { props: { stream: makeStream(state) } });
-			const article = container.querySelector('article');
-			expect(article?.className).toContain('stream-card-live');
-			expect(container.querySelector('.stream-progress-live')).toBeTruthy();
-			cleanup();
-		}
+	it('applies continuous live animation classes only to actively playing streams and marks buffering distinctly', () => {
+		const playing = render(StreamCard, { props: { stream: makeStream('playing') } });
+		const playingArticle = playing.container.querySelector('article');
+		expect(playingArticle?.className).toContain('stream-card-live');
+		expect(playing.container.querySelector('.stream-progress-live')).toBeTruthy();
+		playing.unmount();
+
+		const buffering = render(StreamCard, { props: { stream: makeStream('buffering') } });
+		const bufferingArticle = buffering.container.querySelector('article');
+		expect(bufferingArticle?.className).not.toContain('stream-card-live');
+		expect(bufferingArticle?.dataset.buffering).toBe('true');
+		expect(bufferingArticle?.className).toContain('border-warning/60');
+		expect(buffering.container.querySelector('.stream-progress-live')).toBeNull();
+		expect(buffering.container.querySelector('[data-progress-bar]')?.className).toContain('bg-warning');
 	});
 
 	it('drops the live animation and dims the card while Miru is not receiving live updates', () => {
@@ -378,5 +384,99 @@ describe('StreamCard layout with a long server name', () => {
 
 		serversStore.reset();
 		authStore.principal = null;
+	});
+
+	it('styles Throttled neutrally while flagging slow (<1.0x) transcode speed with warning/danger and text cues', () => {
+		const throttledStream = makeStream('playing');
+		throttledStream.technical = {
+			...throttledStream.technical,
+			streamDecision: 'transcode',
+			hwTranscode: true,
+			throttled: true,
+			transcodeSpeed: 0.0
+		};
+		const { unmount } = render(StreamCard, { props: { stream: throttledStream } });
+		const throttledEl = screen.getByText(/Throttled/);
+		expect(throttledEl.className).toContain('text-fg-secondary');
+		expect(throttledEl.className).not.toContain('text-warning');
+		unmount();
+
+		const warnSlowStream = makeStream('playing');
+		warnSlowStream.technical = {
+			...warnSlowStream.technical,
+			streamDecision: 'transcode',
+			hwTranscode: false,
+			throttled: false,
+			transcodeSpeed: 0.9
+		};
+		const warnRendered = render(StreamCard, { props: { stream: warnSlowStream } });
+		const warnEl = screen.getByText('0.9x speed (slow)');
+		expect(warnEl.className).toContain('text-warning');
+		warnRendered.unmount();
+
+		const dangerSlowStream = makeStream('playing');
+		dangerSlowStream.technical = {
+			...dangerSlowStream.technical,
+			streamDecision: 'transcode',
+			hwTranscode: false,
+			throttled: false,
+			transcodeSpeed: 0.6
+		};
+		render(StreamCard, { props: { stream: dangerSlowStream } });
+		const dangerEl = screen.getByText('0.6x speed (slow)');
+		expect(dangerEl.className).toContain('text-danger');
+	});
+
+	it('links viewer identity to /users/[id] only for admins and to /profile for non-admin viewers', () => {
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const adminView = render(StreamCard, { props: { stream: makeStream('playing') } });
+		expect(adminView.container.querySelector('a[href="/users/u-1"]')).toBeTruthy();
+		adminView.unmount();
+
+		authStore.principal = {
+			accountId: 'acc-user',
+			username: 'alice',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const userView = render(StreamCard, { props: { stream: makeStream('playing') } });
+		expect(userView.container.querySelector('a[href="/users/u-1"]')).toBeNull();
+		expect(userView.container.querySelector('a[href="/profile"]')).toBeTruthy();
+		userView.unmount();
+
+		authStore.principal = null;
+	});
+
+	it('surfaces paused duration (>=60s), container remux diffs, and same-codec video transcode arrows', () => {
+		const stream = makeStream('paused');
+		stream.pausedDurationSec = 1_140;
+		stream.technical = {
+			...stream.technical,
+			streamDecision: 'transcode',
+			videoDecision: 'transcode',
+			hwTranscode: true,
+			videoResolution: '4k',
+			videoCodec: 'h264',
+			transcodeVideoCodec: 'h264',
+			container: 'mkv',
+			transcodeContainer: 'mp4'
+		};
+		render(StreamCard, { props: { stream } });
+		expect(screen.getByText('Paused · 19m')).toBeTruthy();
+		expect(screen.getByText('4K H264 → H264')).toBeTruthy();
+		expect(screen.getByText('MKV → MP4')).toBeTruthy();
 	});
 });

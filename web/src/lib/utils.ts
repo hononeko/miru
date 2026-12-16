@@ -804,6 +804,57 @@ export function getDecisionMeta(
 	return { label: 'SW Transcode', shortLabel: 'SW Transcode', tone: 'sw-transcode', kind: 'sw_transcode' };
 }
 
+export type StreamSortMode = 'attention' | 'started';
+
+type SortableStream = {
+	state: string;
+	startedAtMs: number;
+	media: { mediaType: string };
+	technical: {
+		streamDecision: string;
+		videoDecision?: string | null;
+		audioDecision?: string | null;
+		hwTranscode: boolean;
+		throttled: boolean;
+		transcodeSpeed?: number | null;
+	};
+};
+
+/**
+ * Ranks an active stream by operational urgency for live triage:
+ * 0 = buffering, 1 = lagging (<1.0x) transcode, 2 = SW transcode, 3 = HW transcode, 4 = playing, 5 = paused.
+ */
+export function streamAttentionRank(stream: SortableStream): number {
+	const state = (stream.state || 'playing').toLowerCase();
+	if (state === 'buffering') return 0;
+	if (state === 'paused') return 5;
+	if (!stream.technical.throttled && stream.technical.transcodeSpeed != null && stream.technical.transcodeSpeed < 1) {
+		return 1;
+	}
+	const kind = getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
+		videoDecision: stream.technical.videoDecision,
+		audioDecision: stream.technical.audioDecision,
+		mediaType: stream.media.mediaType
+	}).kind;
+	if (kind === 'sw_transcode') return 2;
+	if (kind === 'hw_transcode') return 3;
+	return 4;
+}
+
+/** Sorts active streams either by triage urgency (`attention`) or start time (`started`), preserving chronological ties. */
+export function sortActiveStreams<T extends SortableStream>(
+	streams: ReadonlyArray<T>,
+	mode: StreamSortMode = 'attention'
+): T[] {
+	if (mode === 'started') {
+		return [...streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
+	}
+	return [...streams].sort((a, b) => {
+		const diff = streamAttentionRank(a) - streamAttentionRank(b);
+		return diff !== 0 ? diff : a.startedAtMs - b.startedAtMs;
+	});
+}
+
 /**
  * Formats a stream or track delivery decision using Miru's unified vocabulary without leaking raw enum values.
  * When `hwTranscode` is omitted or null, `transcode` renders as "Transcode".

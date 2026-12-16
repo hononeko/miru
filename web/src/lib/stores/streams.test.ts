@@ -372,4 +372,32 @@ describe('StreamsStore live connection watchdog', () => {
 		expect(store.streams[0]?.sessionId).toBe('sess-live-2');
 		store.disconnect();
 	});
+
+	it('reconnectNow cancels pending backoff and immediately opens a fresh connection from reconnecting or offline', () => {
+		const store = new StreamsStore();
+		store.connect();
+		const first = FakeEventSource.latest();
+		first.emit('snapshot', snapshot);
+
+		// Simulate connection drop -> enters reconnecting backoff
+		first.onerror?.();
+		expect(store.status).toBe('reconnecting');
+		expect(FakeEventSource.instances).toHaveLength(1);
+
+		// Manual reconnect opens a fresh socket immediately without waiting for backoff
+		store.reconnectNow();
+		expect(store.status).toBe('connecting');
+		expect(FakeEventSource.instances).toHaveLength(2);
+		const second = FakeEventSource.latest();
+		second.emit('snapshot', snapshot);
+		expect(store.status).toBe('connected');
+
+		// Manual reconnect also works when disconnected/offline
+		store.disconnect();
+		expect(store.status).toBe('offline');
+		store.reconnectNow();
+		expect(store.status).toBe('connecting');
+		expect(FakeEventSource.instances).toHaveLength(3);
+		store.disconnect();
+	});
 });

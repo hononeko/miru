@@ -46,7 +46,7 @@
 					{status.label}
 					<span class="sr-only">: {status.description}</span>
 				</span>
-				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5 py-0 tracking-normal" />
+				<ServerBadge serverType={server.serverType} compact class="shrink-0 px-1.5 py-0.5 tracking-normal" />
 			</span>
 		</li>
 	{/each}

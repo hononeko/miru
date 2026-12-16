@@ -258,10 +258,24 @@ describe('PersonalHighlightsPeek', () => {
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
 
+		// Inline undo strip restores highlights and clears localStorage
+		const undoStrip = screen.getByTestId('personal-highlights-undo');
+		expect(undoStrip.textContent).toContain('Restore anytime in');
+		await fireEvent.click(within(undoStrip).getByRole('button', { name: 'Undo' }));
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
+		const restored = await screen.findByRole('region', { name: 'Highlights & Patterns' });
+		expect(within(restored).getByText('Personal')).toBeTruthy();
+
+		// Dismiss again and verify remount stays dismissed without undo bar
+		await fireEvent.click(within(restored).getByRole('button', { name: 'Dismiss highlights' }));
+		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
+		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+
 		// Re-mounting during the same window stays dismissed (reuses routeCache)
 		cleanup();
 		render(PersonalHighlightsPeek, { selectedServerId: null });
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
+		expect(screen.queryByTestId('personal-highlights-undo')).toBeNull();
 
 		// When a new windowKey arrives, the peek automatically reappears
 		cleanup();

@@ -30,9 +30,9 @@ const STATUSES: Record<ServerStatusKind, ServerStatus> = {
 		kind: 'polling',
 		label: 'Polling',
 		description: 'Reachable; Miru checks for changes on a timer because the WebSocket is off or not connected',
-		dotClass: 'bg-direct-stream',
-		textClass: 'text-direct-stream',
-		tone: 'direct-stream'
+		dotClass: 'bg-cyan',
+		textClass: 'text-cyan-hi',
+		tone: 'cyan'
 	},
 	reconnecting: {
 		kind: 'reconnecting',
@@ -64,9 +64,9 @@ const POLLING_ONLY_STATUS: ServerStatus = {
 	kind: 'polling',
 	label: 'Polling',
 	description: 'Reachable; this server does not support real-time updates, so Miru polls on a timer',
-	dotClass: 'bg-direct-stream',
-	textClass: 'text-direct-stream',
-	tone: 'direct-stream'
+	dotClass: 'bg-cyan',
+	textClass: 'text-cyan-hi',
+	tone: 'cyan'
 };
 
 /**

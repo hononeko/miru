@@ -5,11 +5,14 @@
 </script>
 
 <script lang="ts">
+	import X from '@lucide/svelte/icons/x';
 	import { api, unwrap } from '$api/client';
 	import type { PersonalHighlightsResponse } from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import {
+		clearDismissedHighlightsWindowKey,
 		readDismissedHighlightsWindowKey,
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey,
@@ -26,6 +29,7 @@
 	let { selectedServerId = null, class: className = '' }: Props = $props();
 
 	let dismissedWindowKey = $state<string | null>(readDismissedHighlightsWindowKey());
+	let dismissedJustNow = $state(false);
 	let ContentComponent = $state.raw(cachedContentComponent);
 
 	const highlightsScopeKey = $derived(resolvePersonalHighlightsScopeKey(authStore));
@@ -36,6 +40,7 @@
 		const scopeKey = highlightsScopeKey;
 		if (lastScopeKey !== undefined && scopeKey !== lastScopeKey) {
 			dismissedWindowKey = readDismissedHighlightsWindowKey();
+			dismissedJustNow = false;
 		}
 		lastScopeKey = scopeKey;
 	});
@@ -82,6 +87,15 @@
 			displayedPatterns.length > 0 &&
 			!isDismissed
 	);
+	const showUndoStrip = $derived(
+		preferencesStore.prefs.showDashboardHighlights &&
+			selectedServerId === null &&
+			highlightsScopeKey !== null &&
+			highlights !== null &&
+			isDismissed &&
+			dismissedJustNow
+	);
+	const sectionTitle = $derived(highlights?.title?.trim() || 'Highlights & Patterns');
 
 	$effect(() => {
 		if (isVisible && !ContentComponent) {
@@ -95,7 +109,14 @@
 	function handleDismiss() {
 		if (!effectiveWindowKey) return;
 		dismissedWindowKey = effectiveWindowKey;
+		dismissedJustNow = true;
 		writeDismissedHighlightsWindowKey(effectiveWindowKey);
+	}
+
+	function handleUndoDismiss() {
+		dismissedWindowKey = null;
+		dismissedJustNow = false;
+		clearDismissedHighlightsWindowKey();
 	}
 </script>
 
@@ -107,4 +128,29 @@
 		ondismiss={handleDismiss}
 		class={className}
 	/>
+{:else if showUndoStrip}
+	<div class={className}>
+		<div
+			role="status"
+			data-testid="personal-highlights-undo"
+			class="flex flex-wrap items-center justify-between gap-2.5 rounded-xl border border-border bg-surface/70 px-3.5 py-2.5 text-xs"
+		>
+			<p class="text-fg-secondary">
+				<span class="font-heading font-semibold text-fg-primary">{sectionTitle}</span> hidden for this
+				period. Restore anytime in
+				<a href="/profile" class="font-heading font-semibold text-cyan-hi hover:underline">Profile</a>.
+			</p>
+			<div class="flex shrink-0 items-center gap-1.5">
+				<Button variant="outline" size="sm" onclick={handleUndoDismiss}>Undo</Button>
+				<button
+					type="button"
+					onclick={() => (dismissedJustNow = false)}
+					aria-label="Close undo notice"
+					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
+		</div>
+	</div>
 {/if}

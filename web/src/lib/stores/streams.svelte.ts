@@ -63,9 +63,8 @@ export class StreamsStore {
 		for (const s of this.streams) {
 			const kbps = s.technical.bandwidthKbps ?? 0;
 			total += kbps;
-			const loc = (s.player.location ?? '').toLowerCase();
-			if (loc === 'lan') lan += kbps;
-			else if (loc === 'wan') wan += kbps;
+			if ((s.player.location ?? 'lan').toLowerCase() === 'wan') wan += kbps;
+			else lan += kbps;
 		}
 		return { total, lan, wan };
 	});
@@ -87,6 +86,24 @@ export class StreamsStore {
 		this.active = true;
 		this.attempt = 0;
 		this.openEventSource();
+		this.attachVisibilityHandler();
+	}
+
+	/** Immediately cancels any pending backoff timer and opens a fresh SSE connection. */
+	reconnectNow(): void {
+		if (!browser) return;
+		if (this.reconnectTimer !== null) {
+			clearTimeout(this.reconnectTimer);
+			this.reconnectTimer = null;
+		}
+		this.clearStallTimer();
+		this.active = true;
+		this.attempt = 0;
+		this.attachVisibilityHandler();
+		this.openEventSource();
+	}
+
+	private attachVisibilityHandler(): void {
 		if (typeof document !== 'undefined' && !this.visibilityHandler) {
 			const onVisibility = () => {
 				if (document.visibilityState === 'visible') {

@@ -241,6 +241,24 @@
 			searchQuery = '';
 		}
 	});
+	function handleInlineKeydown(e: KeyboardEvent, currentIndex: number) {
+		const total = availableServers.length + 1;
+		let nextIndex = -1;
+		if (e.key === 'ArrowRight' || e.key === 'ArrowDown') {
+			nextIndex = (currentIndex + 1) % total;
+		} else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp') {
+			nextIndex = (currentIndex - 1 + total) % total;
+		} else if (e.key === 'Home') {
+			nextIndex = 0;
+		} else if (e.key === 'End') {
+			nextIndex = total - 1;
+		}
+		if (nextIndex < 0) return;
+		e.preventDefault();
+		const nextId = nextIndex === 0 ? null : (availableServers[nextIndex - 1]?.id ?? null);
+		onchange(nextId);
+		buttons[nextIndex]?.focus();
+	}
 </script>
 
 {#snippet triggerBody()}
@@ -299,16 +317,22 @@
 				onkeydown={handleSearchKeydown}
 				aria-label="Filter servers"
 				placeholder="Filter servers…"
-				class="w-full rounded-lg border border-input-border bg-canvas py-1.5 pr-8 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden"
+				class={cn(
+					'w-full rounded-lg border border-input-border bg-canvas pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-search-cancel-button]:hidden',
+					isMobile.current ? 'py-2.5 pr-10' : 'py-1.5 pr-8'
+				)}
 			/>
 			{#if searchQuery}
 				<button
 					type="button"
 					onclick={() => (searchQuery = '')}
 					aria-label="Clear server filter"
-					class="absolute top-1/2 right-1.5 inline-flex h-6 w-6 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary"
+					class={cn(
+						'absolute top-1/2 -translate-y-1/2 inline-flex cursor-pointer items-center justify-center rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+						isMobile.current ? 'right-1 h-9 w-9' : 'right-1.5 h-6 w-6'
+					)}
 				>
-					<X class="h-3.5 w-3.5" />
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
 				</button>
 			{/if}
 		</div>
@@ -460,7 +484,7 @@
 						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 						selectedServer
 							? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
-							: 'border-border bg-surface hover:border-border-strong'
+							: 'border-input-border bg-surface hover:border-cyan'
 					)}
 				>
 					{@render triggerBody()}
@@ -508,7 +532,7 @@
 	{:else}
 		<div
 			class={cn(
-				'relative inline-flex max-w-full self-start overflow-hidden rounded-lg border border-border bg-surface shadow-xs dark:shadow-none',
+				'relative inline-flex max-w-full self-start overflow-hidden rounded-lg border border-input-border bg-surface shadow-xs dark:shadow-none',
 				className
 			)}
 		>
@@ -538,6 +562,7 @@
 					type="button"
 					aria-pressed={selectedServerId === null}
 					onclick={() => onchange(null)}
+					onkeydown={(e) => handleInlineKeydown(e, 0)}
 					class={cn(
 						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
 						indicator
@@ -562,6 +587,7 @@
 						aria-pressed={active}
 						title={status ? `${displayName}: ${status.label}` : `${displayName}: not connected`}
 						onclick={() => onchange(server.id)}
+						onkeydown={(e) => handleInlineKeydown(e, i + 1)}
 						class={cn(
 							'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
 							indicator

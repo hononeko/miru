@@ -30,7 +30,7 @@ describe('HighlightPatternCard', () => {
 
 		const eyebrowEl = screen.getByText('Annual Ritual');
 		expect(eyebrowEl.className).toContain('font-heading');
-		expect(eyebrowEl.className).toContain('uppercase');
+		expect(eyebrowEl.className).not.toContain('uppercase');
 		expect(eyebrowEl.className).not.toContain('font-mono');
 
 		const metricEl = screen.getByText('3rd October');
@@ -98,5 +98,23 @@ describe('HighlightPatternCard', () => {
 
 		expect(screen.getByText('1990s Cinema').className).toContain('truncate');
 		expect(screen.getByText('14 films').className).toContain('truncate');
+	});
+
+	it('clamps unwrapped subtitles with text-pretty and adds an explicit aria-label when headline omits mediaRef title', () => {
+		render(HighlightPatternCard, {
+			eyebrow: 'Busiest Day',
+			headline: 'Busiest Day: Nov 18',
+			subtitle: 'Logged 6.2h across 18 plays on Nov 18',
+			metricLabel: '6.2h · 18 plays',
+			mediaRef: mediaRefWithPoster,
+			onselect: vi.fn()
+		});
+
+		const subtitle = screen.getByText('Logged 6.2h across 18 plays on Nov 18');
+		expect(subtitle.className).toContain('line-clamp-3');
+		expect(subtitle.className).toContain('text-pretty');
+
+		const button = screen.getByRole('button', { name: 'Busiest Day: Nov 18 — View details for The Thing' });
+		expect(button).toBeTruthy();
 	});
 });

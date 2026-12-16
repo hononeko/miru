@@ -1,12 +1,18 @@
 <script lang="ts">
+	import { beforeNavigate, goto } from '$app/navigation';
+	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Shield from '@lucide/svelte/icons/shield';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import User from '@lucide/svelte/icons/user';
+	import { buttonVariants } from '$components/ui/Button.svelte';
+	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import SettingsAccountPanel from '$components/miru/SettingsAccountPanel.svelte';
 	import SettingsPreferencesPanel from '$components/miru/SettingsPreferencesPanel.svelte';
 	import SettingsSecurityPanel from '$components/miru/SettingsSecurityPanel.svelte';
+	import { settingsDirty } from '$lib/settingsDirty.svelte';
+	import { cn } from '$lib/utils';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -53,17 +59,38 @@
 
 	let activeSection = $state<SettingsSectionId>(readSectionFromUrl());
 	let animateTabPanel = $state(false);
-	let prefsDirty = $state(false);
 	let accountDirty = $state(false);
 	let passwordDirty = $state(false);
+	let pendingLeaveHref = $state<string | null>(null);
+	let allowNextNavigation = false;
+	let tabsSentinelEl = $state<HTMLDivElement | null>(null);
+	let tabsStuck = $state(false);
+
+	$effect(() => {
+		const sentinel = tabsSentinelEl;
+		if (!sentinel || typeof IntersectionObserver === 'undefined') {
+			tabsStuck = false;
+			return;
+		}
+		const stickyTop = isMobile.current ? 56 : 0;
+		const observer = new IntersectionObserver(
+			(entries) => {
+				const entry = entries[0];
+				if (!entry) return;
+				tabsStuck = !entry.isIntersecting && entry.boundingClientRect.top <= stickyTop + 1;
+			},
+			{ rootMargin: `-${stickyTop}px 0px 0px 0px`, threshold: [0, 1] }
+		);
+		observer.observe(sentinel);
+		return () => observer.disconnect();
+	});
 
 	const sections = $derived.by<ReadonlyArray<SegmentOption<SettingsSectionId>>>(() => {
 		const opts: SegmentOption<SettingsSectionId>[] = [
 			{
 				value: 'preferences',
 				label: 'Preferences',
-				icon: SlidersHorizontal,
-				dot: prefsDirty
+				icon: SlidersHorizontal
 			}
 		];
 		if (showAccountTab) {
@@ -71,7 +98,8 @@
 				value: 'account',
 				label: 'Account',
 				icon: User,
-				dot: accountDirty
+				dot: accountDirty,
+				title: accountDirty ? 'Unsaved changes' : undefined
 			});
 		}
 		if (showSecurityTab) {
@@ -79,7 +107,8 @@
 				value: 'security',
 				label: 'Security',
 				icon: Shield,
-				dot: passwordDirty
+				dot: passwordDirty,
+				title: passwordDirty ? 'Unsaved changes' : undefined
 			});
 		}
 		return opts;
@@ -87,12 +116,66 @@
 
 	const otherDirtySections = $derived.by(() => {
 		const list: string[] = [];
-		if (prefsDirty) list.push('Display & Analytics');
-		if (accountDirty) list.push('Display name');
+		if (accountDirty) list.push('Account (display name)');
 		return list;
 	});
 
-	const hasAnyUnsavedChanges = $derived(prefsDirty || accountDirty || passwordDirty);
+	const hasAnyUnsavedChanges = $derived(accountDirty || passwordDirty);
+
+	const allDirtySections = $derived.by(() => {
+		const list: string[] = [];
+		if (accountDirty) list.push('Account (display name)');
+		if (passwordDirty) list.push('Security (password)');
+		return list;
+	});
+
+	$effect(() => {
+		settingsDirty.set(allDirtySections);
+		return () => {
+			settingsDirty.clear();
+		};
+	});
+
+	const leaveDirtyDescription = $derived.by(() => {
+		if (allDirtySections.length === 0) {
+			return 'Your unsaved changes will be lost if you leave Settings.';
+		}
+		if (allDirtySections.length === 1) {
+			return `Your unsaved changes in ${allDirtySections[0]} will be lost if you leave Settings.`;
+		}
+		const head = allDirtySections.slice(0, -1).join(', ');
+		const tail = allDirtySections[allDirtySections.length - 1];
+		return `Your unsaved changes in ${head} and ${tail} will be lost if you leave Settings.`;
+	});
+
+	beforeNavigate((navigation) => {
+		if (allowNextNavigation) {
+			allowNextNavigation = false;
+			return;
+		}
+		if (!hasAnyUnsavedChanges || !authStore.authenticated) return;
+		if (navigation.type === 'leave') return;
+		if (
+			navigation.to?.url.pathname &&
+			navigation.from?.url.pathname &&
+			navigation.to.url.pathname === navigation.from.url.pathname
+		) {
+			return;
+		}
+		navigation.cancel();
+		pendingLeaveHref = navigation.to
+			? `${navigation.to.url.pathname}${navigation.to.url.search}${navigation.to.url.hash}`
+			: '/profile';
+	});
+
+	async function confirmLeaveSettings(): Promise<string | null> {
+		const target = pendingLeaveHref;
+		pendingLeaveHref = null;
+		if (!target) return null;
+		allowNextNavigation = true;
+		await goto(target);
+		return null;
+	}
 
 	const effectiveSection = $derived.by<SettingsSectionId>(() => {
 		if (activeSection === 'account' && !showAccountTab) return 'preferences';
@@ -140,8 +223,8 @@
 
 	const pageSubtitle = $derived(
 		authStore.authMode === 'none'
-			? 'Manage display preferences, identity, and media links.'
-			: 'Manage display preferences, account identity, and security.'
+			? 'Personal display preferences, identity, and media links for your account.'
+			: 'Personal display preferences, account identity, and security for your account.'
 	);
 </script>
 
@@ -160,16 +243,41 @@
 		back={{ href: '/profile', label: 'Profile' }}
 		title="Settings"
 		subtitle={pageSubtitle}
-	/>
+	>
+		{#snippet actions()}
+			{#if authStore.isAdmin}
+				<a
+					href="/admin"
+					class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), '-ml-3 sm:ml-0')}
+				>
+					Server &amp; system settings
+					<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+				</a>
+			{/if}
+		{/snippet}
+	</PageHeader>
 
 	{#if sections.length > 1}
 		<div
-			class="sticky top-14 z-20 -mx-4 -my-1 border-b border-border/60 bg-canvas/95 px-4 py-2 backdrop-blur-xs md:top-0 md:mx-0 md:px-0"
+			bind:this={tabsSentinelEl}
+			aria-hidden="true"
+			class="pointer-events-none -mb-5 h-px w-full"
+		></div>
+		<div
+			data-testid="settings-tabs-bar"
+			data-stuck={tabsStuck ? 'true' : 'false'}
+			class={cn(
+				'sticky top-14 z-20 -mx-4 -my-1.5 border-b px-4 py-1.5 transition-[background-color,border-color] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none md:top-0 md:mx-0 md:px-0',
+				tabsStuck
+					? 'border-border/70 bg-canvas/95 backdrop-blur-xs'
+					: 'border-transparent bg-transparent'
+			)}
 		>
 			<SegmentedControl
 				role="tablist"
 				idPrefix="settings"
 				label="Settings sections"
+				size="md"
 				options={sections}
 				value={effectiveSection}
 				onchange={selectSection}
@@ -185,7 +293,7 @@
 		hidden={effectiveSection !== 'preferences'}
 		class={animateTabPanel && effectiveSection === 'preferences' ? 'animate-panel-in' : undefined}
 	>
-		<SettingsPreferencesPanel bind:hasDirtyChanges={prefsDirty} />
+		<SettingsPreferencesPanel />
 	</div>
 
 	{#if showAccountTab}
@@ -215,3 +323,16 @@
 		</div>
 	{/if}
 </div>
+
+<ConfirmDialog
+	open={pendingLeaveHref !== null}
+	onOpenChange={(open) => {
+		if (!open) pendingLeaveHref = null;
+	}}
+	id="settings-leave-unsaved"
+	title="Discard unsaved changes?"
+	description={leaveDirtyDescription}
+	confirmLabel="Discard & leave"
+	busyLabel="Leaving…"
+	onconfirm={confirmLeaveSettings}
+/>

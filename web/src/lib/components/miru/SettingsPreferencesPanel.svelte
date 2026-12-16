@@ -1,10 +1,9 @@
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Check from '@lucide/svelte/icons/check';
 	import Monitor from '@lucide/svelte/icons/monitor';
 	import Moon from '@lucide/svelte/icons/moon';
-	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Sun from '@lucide/svelte/icons/sun';
 	import { MiruApiError } from '$api/client';
 	import type {
@@ -13,14 +12,15 @@
 		MotionPreference,
 		StatsRange,
 		ThemePreference,
-		TimeFormatPreference,
-		UpdateUserPreferencesRequest
+		TimeFormatPreference
 	} from '$api/types';
-	import Button from '$components/ui/Button.svelte';
+	import EmptyState from '$components/ui/EmptyState.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
-	import { cn, formatPreferencePreview } from '$lib/utils';
+	import Tag from '$components/ui/Tag.svelte';
+	import { cn, formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/utils';
+	import { useMediaQuery } from '$lib/viewport';
 	import {
 		clearDismissedHighlightsWindowKey,
 		getSupportedTimeZones,
@@ -28,26 +28,11 @@
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
 	import { authStore } from '$stores/auth.svelte';
-	import { preferencesStore } from '$stores/preferences.svelte';
+	import {
+		preferencesStore,
+		type ImmediatePreferencesPatch
+	} from '$stores/preferences.svelte';
 	import { themeStore } from '$stores/theme.svelte';
-
-	type Props = {
-		hasDirtyChanges?: boolean;
-	};
-
-	let { hasDirtyChanges = $bindable(false) }: Props = $props();
-
-	type DisplayPreferencesDraft = Pick<
-		UpdateUserPreferencesRequest,
-		| 'timeFormat'
-		| 'dateFormat'
-		| 'defaultStatsRange'
-		| 'relativeTimestamps'
-		| 'analyticsMetric'
-		| 'showDashboardHighlights'
-	> & {
-		timeZone: string;
-	};
 
 	const THEME_OPTIONS: { value: ThemePreference; label: string; icon: typeof Monitor }[] = [
 		{ value: 'system', label: 'System', icon: Monitor },
@@ -82,22 +67,6 @@
 		{ value: 'duration', label: 'Watch time' }
 	];
 
-	function cloneDisplayPrefs(): DisplayPreferencesDraft {
-		return {
-			timeFormat: preferencesStore.prefs.timeFormat,
-			dateFormat: preferencesStore.prefs.dateFormat,
-			defaultStatsRange: preferencesStore.prefs.defaultStatsRange,
-			relativeTimestamps: preferencesStore.prefs.relativeTimestamps,
-			analyticsMetric: preferencesStore.prefs.analyticsMetric,
-			showDashboardHighlights: preferencesStore.prefs.showDashboardHighlights,
-			timeZone: preferencesStore.prefs.timeZone ?? ''
-		};
-	}
-
-	function displaySyncKey(p: typeof preferencesStore.prefs): string {
-		return `${p.timeFormat}|${p.dateFormat}|${p.defaultStatsRange}|${p.relativeTimestamps}|${p.analyticsMetric}|${p.showDashboardHighlights}|${p.timeZone ?? ''}`;
-	}
-
 	const detectedBrowserTimeZone = resolveBrowserTimeZone();
 	const autoTimeZoneLabel = detectedBrowserTimeZone
 		? `Auto (Browser — ${detectedBrowserTimeZone})`
@@ -109,22 +78,34 @@
 	let appearanceSeq = 0;
 	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
 
-	function clearSavedTimer() {
-		if (appearanceSavedTimer !== null) {
+	// Display & Analytics (instant-save with live preview)
+	let displayStatus = $state<'idle' | 'saving' | 'saved'>('idle');
+	let displayError = $state<string | null>(null);
+	let displaySeq = 0;
+	let displaySavedTimer: ReturnType<typeof setTimeout> | null = null;
+	let previewSampleMs = $state(Date.now());
+
+	function clearSavedTimer(which: 'appearance' | 'display') {
+		if (which === 'appearance' && appearanceSavedTimer !== null) {
 			clearTimeout(appearanceSavedTimer);
 			appearanceSavedTimer = null;
+		}
+		if (which === 'display' && displaySavedTimer !== null) {
+			clearTimeout(displaySavedTimer);
+			displaySavedTimer = null;
 		}
 	}
 
 	onDestroy(() => {
-		clearSavedTimer();
+		clearSavedTimer('appearance');
+		clearSavedTimer('display');
 	});
 
 	async function updateAppearancePref(
 		patch: Partial<Pick<typeof preferencesStore.prefs, 'theme' | 'motionPreference' | 'smoothLiveProgress'>>
 	) {
 		const seq = ++appearanceSeq;
-		clearSavedTimer();
+		clearSavedTimer('appearance');
 		appearanceError = null;
 		appearanceStatus = 'saving';
 		try {
@@ -148,13 +129,36 @@
 		}
 	}
 
-	// Display & Analytics (explicit Save / Reset with live preview)
-	let draft = $state<DisplayPreferencesDraft>(cloneDisplayPrefs());
-	let dirtyPrefs = $state(false);
-	let previewSampleMs = $state(Date.now());
-	let savingPreferences = $state(false);
-	let preferencesError = $state<string | null>(null);
-	let preferencesSuccess = $state<string | null>(null);
+	async function updateDisplayPref(patch: ImmediatePreferencesPatch) {
+		const seq = ++displaySeq;
+		clearSavedTimer('display');
+		displayError = null;
+		displayStatus = 'saving';
+		const wasDashboardHighlightsDisabled =
+			patch.showDashboardHighlights === true && !preferencesStore.prefs.showDashboardHighlights;
+		try {
+			const saved = await preferencesStore.updateImmediate(patch);
+			if (wasDashboardHighlightsDisabled && saved.showDashboardHighlights) {
+				clearDismissedHighlightsWindowKey();
+			}
+			if (seq !== displaySeq) return;
+			displayStatus = 'saved';
+			displaySavedTimer = setTimeout(() => {
+				if (seq === displaySeq) {
+					displayStatus = 'idle';
+				}
+			}, 2500);
+		} catch (err) {
+			if (seq !== displaySeq) return;
+			displayStatus = 'idle';
+			displayError =
+				err instanceof MiruApiError
+					? err.detail
+					: err instanceof Error
+						? err.message
+						: 'Failed to save display preference.';
+		}
+	}
 
 	function formatTimeZoneOffset(tz: string): string | null {
 		try {
@@ -171,7 +175,7 @@
 	}
 
 	const timeZoneOptions = $derived(
-		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone, draft.timeZone])
+		getSupportedTimeZones([detectedBrowserTimeZone, preferencesStore.prefs.timeZone])
 	);
 	const timeZoneSelectOptions = $derived.by<SelectOption<string>[]>(() => {
 		const pinned: SelectOption<string>[] = [{ value: '', label: autoTimeZoneLabel }];
@@ -197,9 +201,8 @@
 	const initialLoadError = $derived(
 		!showInitialLoading &&
 			preferencesStore.loadedAccountId === null &&
-			!appearanceError &&
-			!preferencesError
-			? preferencesStore.error
+			preferencesStore.loadFailed
+			? (preferencesStore.error ?? 'Failed to load user preferences.')
 			: null
 	);
 
@@ -207,74 +210,19 @@
 		resolvePersonalHighlightsScopeKey(authStore) !== null
 	);
 
-	const hasDisplayChanges = $derived(
-		draft.timeFormat !== preferencesStore.prefs.timeFormat ||
-			draft.dateFormat !== preferencesStore.prefs.dateFormat ||
-			draft.defaultStatsRange !== preferencesStore.prefs.defaultStatsRange ||
-			draft.relativeTimestamps !== preferencesStore.prefs.relativeTimestamps ||
-			draft.analyticsMetric !== preferencesStore.prefs.analyticsMetric ||
-			draft.showDashboardHighlights !== preferencesStore.prefs.showDashboardHighlights ||
-			draft.timeZone !== (preferencesStore.prefs.timeZone ?? '')
+	const osReducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)');
+	const reducedMotionActive = $derived(
+		preferencesStore.prefs.motionPreference === 'reduced' ||
+			(preferencesStore.prefs.motionPreference === 'system' && osReducedMotion.current)
+	);
+	const smoothProgressPausedByMotion = $derived(
+		reducedMotionActive && preferencesStore.prefs.smoothLiveProgress
 	);
 
-	$effect(() => {
-		hasDirtyChanges = hasDisplayChanges;
-	});
-
-	const previewText = $derived(formatPreferencePreview(draft, previewSampleMs));
-
-	let lastDisplayKey = untrack(() => displaySyncKey(preferencesStore.prefs));
-	$effect(() => {
-		const key = displaySyncKey(preferencesStore.prefs);
-		if (key !== lastDisplayKey) {
-			lastDisplayKey = key;
-			if (!dirtyPrefs) {
-				draft = cloneDisplayPrefs();
-			}
-		}
-	});
-
-	function markPrefsDirty() {
-		dirtyPrefs = true;
-		preferencesError = null;
-		preferencesSuccess = null;
-	}
-
-	function resetPreferencesDraft() {
-		draft = cloneDisplayPrefs();
-		dirtyPrefs = false;
-		preferencesError = null;
-		preferencesSuccess = null;
-	}
-
-	async function handleSavePreferences(e: SubmitEvent) {
-		e.preventDefault();
-		if (savingPreferences || preferencesStore.saving) return;
-		preferencesError = null;
-		preferencesSuccess = null;
-		savingPreferences = true;
-		const wasDashboardHighlightsDisabled = !preferencesStore.prefs.showDashboardHighlights;
-		try {
-			const saved = await preferencesStore.save({
-				...preferencesStore.prefs,
-				...draft
-			});
-			if (wasDashboardHighlightsDisabled && saved.showDashboardHighlights) {
-				clearDismissedHighlightsWindowKey();
-			}
-			dirtyPrefs = false;
-			preferencesSuccess = 'Preferences saved.';
-		} catch (err) {
-			preferencesError =
-				err instanceof MiruApiError
-					? err.detail
-					: err instanceof Error
-						? err.message
-						: 'Failed to save preferences';
-		} finally {
-			savingPreferences = false;
-		}
-	}
+	const previewTimeZoneLabel = $derived(
+		formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, previewSampleMs)
+	);
+	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
 
 <div class="flex flex-col gap-5">
@@ -291,29 +239,21 @@
 			<Skeleton class="h-9 w-full rounded-lg" />
 			<Skeleton class="h-9 w-full rounded-lg" />
 		</section>
-	{:else}
-		{#if initialLoadError && authStore.principal?.accountId}
-			<div
-				role="alert"
-				class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/45 bg-danger-soft/50 px-4 py-3 text-xs text-danger"
-			>
-				<span class="inline-flex items-center gap-2">
-					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
-					<span>{initialLoadError}</span>
-				</span>
-				<Button
-					type="button"
-					variant="outline"
-					size="sm"
-					onclick={() =>
+	{:else if initialLoadError && authStore.principal?.accountId}
+		<div role="alert">
+			<EmptyState
+				icon={AlertTriangle}
+				title="Unable to load preferences"
+				description={`${initialLoadError} Retry before making changes so your saved settings are preserved.`}
+				action={{
+					label: 'Retry',
+					onclick: () =>
 						authStore.principal?.accountId &&
-						void preferencesStore.loadForAccount(authStore.principal.accountId)}
-				>
-					<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
-					Retry
-				</Button>
-			</div>
-		{/if}
+						void preferencesStore.loadForAccount(authStore.principal.accountId)
+				}}
+			/>
+		</div>
+	{:else}
 
 	<!-- Appearance & Motion (instant-save) -->
 	<section
@@ -322,7 +262,7 @@
 	>
 		<div class="flex flex-wrap items-start justify-between gap-2">
 			<div class="flex min-w-0 flex-col gap-1">
-				<h2 id="settings-appearance-heading" class="font-heading text-base font-semibold text-fg-primary">
+				<h2 id="settings-appearance-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 					Appearance &amp; Motion
 				</h2>
 				<p class="text-xs text-fg-secondary text-pretty">
@@ -354,7 +294,7 @@
 
 		<div class="flex flex-col gap-2">
 			<div class="flex items-center justify-between gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Color Theme</span>
+				<span class="font-heading text-xs font-semibold text-fg-primary">Color theme</span>
 				{#if preferencesStore.prefs.theme === 'system'}
 					<span class="text-xs text-fg-muted">
 						System ({themeStore.systemTheme})
@@ -374,7 +314,14 @@
 
 		<div class="flex flex-col gap-3 border-t border-border pt-4">
 			<div class="flex flex-col gap-1.5">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Animations</span>
+				<div class="flex items-center justify-between gap-2">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Animations</span>
+					{#if preferencesStore.prefs.motionPreference === 'system'}
+						<span class="text-xs text-fg-muted">
+							System ({osReducedMotion.current ? 'reduced' : 'full'})
+						</span>
+					{/if}
+				</div>
 				<SegmentedControl
 					options={MOTION_OPTIONS}
 					value={preferencesStore.prefs.motionPreference}
@@ -394,14 +341,19 @@
 					for="settings-smooth-live-progress"
 					class="min-w-0 flex-1 cursor-pointer py-1 select-none"
 				>
-					<span
-						id="settings-smooth-live-progress-label"
-						class="block font-heading text-xs font-semibold text-fg-primary"
-					>
-						Smooth Live Progress
+					<span class="flex flex-wrap items-center gap-2">
+						<span
+							id="settings-smooth-live-progress-label"
+							class="font-heading text-xs font-semibold text-fg-primary"
+						>
+							Smooth live progress
+						</span>
+						{#if smoothProgressPausedByMotion}
+							<Tag tone="neutral">Paused in reduced motion</Tag>
+						{/if}
 					</span>
 					<span id="settings-smooth-live-progress-desc" class="block text-xs text-fg-muted text-pretty">
-						Advance active stream progress smoothly between updates (pauses in reduced motion or background tabs).
+						Advance active stream progress smoothly between updates. Pauses in reduced motion or background tabs.
 					</span>
 				</label>
 				<button
@@ -419,7 +371,8 @@
 						'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 						preferencesStore.prefs.smoothLiveProgress
 							? 'border-switch-on bg-switch-on'
-							: 'border-border-strong bg-subtle'
+							: 'border-border-strong bg-subtle',
+						smoothProgressPausedByMotion && 'opacity-55'
 					)}
 				>
 					<span
@@ -435,50 +388,57 @@
 		</div>
 	</section>
 
-	<!-- Display & Analytics (explicit Save / Reset with live Preview) -->
+	<!-- Display & Analytics (instant-save with live Preview) -->
 	<section
 		aria-labelledby="settings-display-heading"
 		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
 	>
-		<div class="flex flex-col gap-1">
-			<h2 id="settings-display-heading" class="font-heading text-base font-semibold text-fg-primary">
-				Display &amp; Analytics
-			</h2>
-			<p class="text-xs text-fg-secondary text-pretty">
-				Customize timestamp formatting, timezone, and default dashboard views.
-			</p>
-		</div>
-
-		<form onsubmit={handleSavePreferences} class="flex flex-col gap-5">
-			{#if preferencesError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-					{preferencesError}
-				</div>
-			{/if}
-			<div aria-live="polite" aria-atomic="true" class={preferencesSuccess ? undefined : 'sr-only'}>
-				{#if preferencesSuccess}
-					<div role="status" class="animate-fade-in rounded-lg border border-success/50 bg-success-soft px-3.5 py-2.5 text-xs text-success">
-						{preferencesSuccess}
-					</div>
+		<div class="flex flex-wrap items-start justify-between gap-2">
+			<div class="flex min-w-0 flex-col gap-1">
+				<h2 id="settings-display-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
+					Display &amp; Analytics
+				</h2>
+				<p class="text-xs text-fg-secondary text-pretty">
+					Timestamp formatting, timezone, and dashboard defaults save immediately.
+				</p>
+			</div>
+			<div class="flex min-h-6 shrink-0 items-center" aria-live="polite" aria-atomic="true">
+				{#if displayStatus === 'saving'}
+					<span role="status" class="inline-flex min-h-6 shrink-0 items-center text-xs text-fg-muted">
+						Saving…
+					</span>
+				{:else if displayStatus === 'saved'}
+					<span
+						role="status"
+						class="animate-fade-in inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success"
+					>
+						<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+						Saved
+					</span>
 				{/if}
 			</div>
+		</div>
+
+		<div class="flex flex-col gap-5">
+			{#if displayError}
+				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
+					{displayError}
+				</div>
+			{/if}
 
 			<!-- Date & Time Format -->
 			<div class="flex flex-col gap-3">
-				<span class="font-heading text-xs font-semibold text-fg-primary">
-					Date &amp; Time Format
-				</span>
+				<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+					Date &amp; time format
+				</h3>
 
-				<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<div class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Time Format</span>
+						<span class="font-heading text-xs font-semibold text-fg-primary">Time format</span>
 						<SegmentedControl
 							options={TIME_OPTIONS}
-							value={draft.timeFormat}
-							onchange={(next) => {
-								draft.timeFormat = next;
-								markPrefsDirty();
-							}}
+							value={preferencesStore.prefs.timeFormat}
+							onchange={(next) => void updateDisplayPref({ timeFormat: next })}
 							label="Time format"
 							size="md"
 							surface="canvas"
@@ -487,26 +447,22 @@
 					</div>
 
 					<div class="flex flex-col gap-1.5">
-						<label for="settings-date-format" class="text-xs font-medium text-fg-secondary">
-							Date Layout
+						<label for="settings-date-format" class="font-heading text-xs font-semibold text-fg-primary">
+							Date layout
 						</label>
 						<Select
 							id="settings-date-format"
 							ariaLabel="Date layout"
 							size="md"
 							options={DATE_OPTIONS}
-							value={draft.dateFormat ?? 'iso'}
-							onchange={(next) => {
-								draft.dateFormat = next;
-								markPrefsDirty();
-							}}
-							class="text-xs"
+							value={preferencesStore.prefs.dateFormat ?? 'iso'}
+							onchange={(next) => void updateDisplayPref({ dateFormat: next })}
 						/>
 					</div>
 				</div>
 
 				<div class="flex flex-col gap-1.5">
-					<label for="settings-timezone" class="text-xs font-medium text-fg-secondary">
+					<label for="settings-timezone" class="font-heading text-xs font-semibold text-fg-primary">
 						Timezone
 					</label>
 					<Select
@@ -517,15 +473,15 @@
 						searchable
 						searchPlaceholder="Search city, region, or UTC offset…"
 						options={timeZoneSelectOptions}
-						value={draft.timeZone}
-						onchange={(next) => {
-							draft.timeZone = next;
-							markPrefsDirty();
-						}}
-						class="text-xs"
+						value={preferencesStore.prefs.timeZone ?? ''}
+						onchange={(next) => void updateDisplayPref({ timeZone: next || null })}
 					/>
 					<p class="text-xs text-fg-muted text-pretty">
-						Used for timestamps, analytics charts, scheduled task run times, and highlights; overrides browser detection when set.
+						{#if authStore.isAdmin}
+							Used for timestamps, analytics charts, scheduled task run times, and highlights. Overrides browser detection when set.
+						{:else}
+							Used for timestamps, analytics charts, and highlights. Overrides browser detection when set.
+						{/if}
 					</p>
 				</div>
 
@@ -538,26 +494,26 @@
 							id="settings-relative-ts-label"
 							class="block font-heading text-xs font-semibold text-fg-primary"
 						>
-							Relative Timestamps
+							Relative timestamps
 						</span>
 						<span id="settings-relative-ts-desc" class="block text-xs text-fg-muted text-pretty">
-							Show "5m ago" alongside or instead of absolute timestamps.
+							Show relative times like "5m ago" within the last 24 hours (full timestamp on hover).
 						</span>
 					</label>
 					<button
 						id="settings-relative-ts"
 						type="button"
 						role="switch"
-						aria-checked={draft.relativeTimestamps}
+						aria-checked={preferencesStore.prefs.relativeTimestamps}
 						aria-labelledby="settings-relative-ts-label"
 						aria-describedby="settings-relative-ts-desc"
-						onclick={() => {
-							draft.relativeTimestamps = !draft.relativeTimestamps;
-							markPrefsDirty();
-						}}
+						onclick={() =>
+							void updateDisplayPref({
+								relativeTimestamps: !preferencesStore.prefs.relativeTimestamps
+							})}
 						class={cn(
 							'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							draft.relativeTimestamps
+							preferencesStore.prefs.relativeTimestamps
 								? 'border-switch-on bg-switch-on'
 								: 'border-border-strong bg-subtle'
 						)}
@@ -565,7 +521,9 @@
 						<span
 							class={cn(
 								'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								draft.relativeTimestamps ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
+								preferencesStore.prefs.relativeTimestamps
+									? 'translate-x-5.5 bg-switch-knob-on'
+									: 'translate-x-1 bg-white'
 							)}
 						></span>
 					</button>
@@ -575,26 +533,24 @@
 					<span class="text-xs font-medium text-fg-muted">Preview</span>
 					<span class="font-mono text-xs font-semibold text-cyan-hi tabular-nums">
 						{previewText}
+						<span class="ml-1.5 font-medium text-fg-secondary">{previewTimeZoneLabel}</span>
 					</span>
 				</div>
 			</div>
 
 			<!-- Analytics Defaults -->
 			<div class="flex flex-col gap-3 border-t border-border pt-4">
-				<span class="font-heading text-xs font-semibold text-fg-primary">
-					Dashboard Defaults
-				</span>
+				<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+					Dashboard defaults
+				</h3>
 
 				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
 					<div class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Default Stats Range</span>
+						<span class="font-heading text-xs font-semibold text-fg-primary">Default stats range</span>
 						<SegmentedControl
 							options={RANGE_OPTIONS}
-							value={draft.defaultStatsRange}
-							onchange={(next) => {
-								draft.defaultStatsRange = next;
-								markPrefsDirty();
-							}}
+							value={preferencesStore.prefs.defaultStatsRange}
+							onchange={(next) => void updateDisplayPref({ defaultStatsRange: next })}
 							label="Default stats range"
 							size="md"
 							surface="canvas"
@@ -607,14 +563,11 @@
 					</div>
 
 					<div class="flex flex-col gap-1.5">
-						<span class="text-xs font-medium text-fg-secondary">Primary Analytics Metric</span>
+						<span class="font-heading text-xs font-semibold text-fg-primary">Primary analytics metric</span>
 						<SegmentedControl
 							options={ANALYTICS_METRIC_OPTIONS}
-							value={draft.analyticsMetric}
-							onchange={(next) => {
-								draft.analyticsMetric = next;
-								markPrefsDirty();
-							}}
+							value={preferencesStore.prefs.analyticsMetric}
+							onchange={(next) => void updateDisplayPref({ analyticsMetric: next })}
 							label="Primary analytics metric"
 							size="md"
 							surface="canvas"
@@ -649,16 +602,16 @@
 							id="settings-dashboard-highlights"
 							type="button"
 							role="switch"
-							aria-checked={draft.showDashboardHighlights}
+							aria-checked={preferencesStore.prefs.showDashboardHighlights}
 							aria-labelledby="settings-dashboard-highlights-label"
 							aria-describedby="settings-dashboard-highlights-desc"
-							onclick={() => {
-								draft.showDashboardHighlights = !draft.showDashboardHighlights;
-								markPrefsDirty();
-							}}
+							onclick={() =>
+								void updateDisplayPref({
+									showDashboardHighlights: !preferencesStore.prefs.showDashboardHighlights
+								})}
 							class={cn(
 								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								draft.showDashboardHighlights
+								preferencesStore.prefs.showDashboardHighlights
 									? 'border-switch-on bg-switch-on'
 									: 'border-border-strong bg-subtle'
 							)}
@@ -666,7 +619,7 @@
 							<span
 								class={cn(
 									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									draft.showDashboardHighlights
+									preferencesStore.prefs.showDashboardHighlights
 										? 'translate-x-5.5 bg-switch-knob-on'
 										: 'translate-x-1 bg-white'
 								)}
@@ -675,40 +628,7 @@
 					</div>
 				{/if}
 			</div>
-
-			<div
-				class={cn(
-					'flex flex-wrap items-center justify-between gap-2 transition-colors motion-reduce:transition-none',
-					hasDisplayChanges
-						? 'sticky bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-10 -mx-1 rounded-xl border border-primary/40 bg-surface/95 px-3.5 py-2.5 shadow-md backdrop-blur-xs md:bottom-4 dark:shadow-lg'
-						: 'border-t border-border pt-4'
-				)}
-			>
-				{#if hasDisplayChanges}
-					<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-primary-text">
-						<span aria-hidden="true" class="h-1.5 w-1.5 rounded-full bg-primary"></span>
-						Unsaved changes
-					</span>
-				{:else}
-					<span class="text-xs text-fg-muted">All display settings saved</span>
-				{/if}
-				<div class="flex items-center gap-2">
-					{#if hasDisplayChanges}
-						<Button type="button" variant="ghost" size="sm" onclick={resetPreferencesDraft}>
-							Reset
-						</Button>
-					{/if}
-					<Button
-						type="submit"
-						variant="primary"
-						size="md"
-						disabled={savingPreferences || preferencesStore.saving || !hasDisplayChanges}
-					>
-						{savingPreferences || preferencesStore.saving ? 'Saving…' : 'Save Preferences'}
-					</Button>
-				</div>
-			</div>
-		</form>
+		</div>
 	</section>
 	{/if}
 </div>

@@ -14,7 +14,7 @@
 	import Search from '@lucide/svelte/icons/search';
 	import X from '@lucide/svelte/icons/x';
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
-	import { cn } from '$lib/utils';
+	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
 	type SelectSize = 'sm' | 'md' | 'lg';
 	type SelectSurface = 'canvas' | 'surface';
@@ -103,7 +103,12 @@
 	let searchInputEl: HTMLInputElement | undefined = $state();
 	let triggerEl: HTMLButtonElement | null = $state(null);
 	let listboxEl: HTMLDivElement | undefined = $state();
+	let popoverContentEl: HTMLDivElement | null = $state(null);
 	const isMobile = useMediaQuery(MOBILE_VIEWPORT_QUERY);
+
+	function optionId(idx: number): string {
+		return `${listboxId}-opt-${idx}`;
+	}
 
 	function toInternal(v: string): string {
 		return v === '' ? EMPTY_SENTINEL : v;
@@ -132,6 +137,10 @@
 		);
 	});
 
+	const activeOptionId = $derived(
+		activeIndex >= 0 && activeIndex < filteredOptions.length ? optionId(activeIndex) : undefined
+	);
+
 	$effect(() => {
 		if (!searchable || !open) return;
 		const count = filteredOptions.length;
@@ -155,7 +164,11 @@
 			const selectedIdx = options.findIndex((opt) => opt.value === value && !opt.disabled);
 			activeIndex = selectedIdx >= 0 ? selectedIdx : 0;
 			await tick();
-			searchInputEl?.focus();
+			if (shouldAutoFocusInput()) {
+				searchInputEl?.focus();
+			} else {
+				popoverContentEl?.focus();
+			}
 		}
 	}
 
@@ -207,7 +220,6 @@
 					{...props}
 					bind:this={triggerEl}
 					type="button"
-					role="combobox"
 					{id}
 					{disabled}
 					aria-label={ariaLabel}
@@ -247,6 +259,7 @@
 
 		<Popover.Portal>
 			<Popover.Content
+				bind:ref={popoverContentEl}
 				side={resolvedSide}
 				align="start"
 				sideOffset={6}
@@ -254,8 +267,13 @@
 				avoidCollisions
 				onOpenAutoFocus={(e) => {
 					e.preventDefault();
-					searchInputEl?.focus();
+					if (shouldAutoFocusInput()) {
+						searchInputEl?.focus();
+					} else {
+						popoverContentEl?.focus();
+					}
 				}}
+				onkeydown={handleSearchKeydown}
 				class={cn(
 					'miru-popover z-[60] overflow-hidden rounded-xl border border-border-strong bg-surface p-1 text-fg-primary shadow-xl outline-none',
 					fullWidth
@@ -272,11 +290,15 @@
 					<input
 						bind:this={searchInputEl}
 						type="search"
+						role="combobox"
+						aria-expanded="true"
+						aria-controls={listboxId}
+						aria-autocomplete="list"
+						aria-activedescendant={activeOptionId}
 						bind:value={searchQuery}
 						placeholder={searchPlaceholder}
 						aria-label={searchPlaceholder}
-						onkeydown={handleSearchKeydown}
-						class="h-8 w-full rounded-lg border border-input-border bg-canvas pr-7 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas pr-9 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 					/>
 					{#if searchQuery}
 						<button
@@ -286,9 +308,9 @@
 								searchQuery = '';
 								searchInputEl?.focus();
 							}}
-							class="absolute top-1/2 right-2.5 inline-flex h-5 w-5 -translate-y-1/2 cursor-pointer items-center justify-center rounded text-fg-muted hover:text-fg-primary"
+							class="absolute top-1/2 right-1.5 inline-flex h-7 w-7 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 						>
-							<X class="h-3 w-3" aria-hidden="true" />
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
 						</button>
 					{/if}
 				</div>
@@ -301,11 +323,14 @@
 					class="max-h-60 overflow-y-auto"
 				>
 					{#if filteredOptions.length === 0}
-						<p class="px-2.5 py-4 text-center text-xs text-fg-muted">No matching options.</p>
+						<p role="status" aria-live="polite" class="px-2.5 py-4 text-center text-xs text-fg-muted">
+							No matching options.
+						</p>
 					{:else}
 						{#each filteredOptions as option, idx (option.value)}
 							{@const selected = option.value === value}
 							<button
+								id={optionId(idx)}
 								type="button"
 								role="option"
 								aria-selected={selected}

@@ -505,8 +505,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'true');
 			await highlightsSwitch.click();
 			await expect(highlightsSwitch).toHaveAttribute('aria-checked', 'false');
-			await prefsRegion.getByRole('button', { name: 'Save Preferences' }).click();
-			await expect(prefsRegion.getByRole('status')).toContainText('Preferences saved');
+			await expect(prefsRegion.getByRole('status')).toContainText('Saved');
 
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByRole('heading', { name: 'Recently Watched' })).toBeVisible();
@@ -521,8 +520,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'false');
 			await highlightsSwitchAgain.click();
 			await expect(highlightsSwitchAgain).toHaveAttribute('aria-checked', 'true');
-			await prefsRegionAgain.getByRole('button', { name: 'Save Preferences' }).click();
-			await expect(prefsRegionAgain.getByRole('status')).toContainText('Preferences saved');
+			await expect(prefsRegionAgain.getByRole('status')).toContainText('Saved');
 
 			await page.goto(`${miru.baseUrl}/`);
 			await expect(page.getByTestId('personal-highlights-peek')).toBeVisible();

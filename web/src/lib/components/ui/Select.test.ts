@@ -41,4 +41,84 @@ describe('Select', () => {
 		expect(onchange).toHaveBeenLastCalledWith('');
 		expect(trigger.textContent?.trim()).toBe('All Types');
 	});
+
+	it('wires full combobox ARIA, option IDs, WCAG >=24px clear button, and mobile auto-focus guard in searchable mode', async () => {
+		const onchange = vi.fn();
+		render(Select, {
+			props: {
+				id: 'tz-select',
+				ariaLabel: 'Timezone',
+				searchable: true,
+				searchPlaceholder: 'Search timezone…',
+				value: '',
+				options: [
+					{ value: '', label: 'Auto (Browser)' },
+					{ value: 'UTC', label: 'UTC (UTC+0)' },
+					{ value: 'America/New_York', label: 'America/New_York (UTC-5)' }
+				],
+				onchange
+			}
+		});
+
+		const trigger = screen.getByLabelText('Timezone');
+		await fireEvent.click(trigger);
+
+		const combobox = await screen.findByRole('combobox', { name: 'Search timezone…' });
+		expect(combobox.getAttribute('aria-expanded')).toBe('true');
+		expect(combobox.getAttribute('aria-controls')).toBe('tz-select-listbox');
+		expect(combobox.getAttribute('aria-autocomplete')).toBe('list');
+		expect(combobox.getAttribute('aria-activedescendant')).toBe('tz-select-listbox-opt-0');
+
+		const utcOption = screen.getByRole('option', { name: 'UTC (UTC+0)' });
+		expect(utcOption.id).toBe('tz-select-listbox-opt-1');
+
+		// ArrowDown advances aria-activedescendant to the next option and Enter selects it
+		await fireEvent.keyDown(combobox, { key: 'ArrowDown' });
+		expect(combobox.getAttribute('aria-activedescendant')).toBe('tz-select-listbox-opt-1');
+		await fireEvent.keyDown(combobox, { key: 'Enter' });
+		expect(onchange).toHaveBeenCalledWith('UTC');
+
+		// Re-open, type query, verify >= 24px Clear search button (h-7 w-7) and empty status announcement
+		await fireEvent.click(trigger);
+		const reopened = await screen.findByRole('combobox', { name: 'Search timezone…' });
+		await fireEvent.input(reopened, { target: { value: 'Mars/Phobos' } });
+		expect(screen.getByRole('status').textContent).toContain('No matching options');
+		const clearBtn = screen.getByRole('button', { name: 'Clear search' });
+		expect(clearBtn.className).toContain('h-7');
+		expect(clearBtn.className).toContain('w-7');
+		await fireEvent.click(clearBtn);
+		expect((reopened as HTMLInputElement).value).toBe('');
+
+		// Coarse-pointer mobile viewport does not auto-focus the search input on open
+		cleanup();
+		vi.spyOn(window, 'matchMedia').mockImplementation((query: string) => ({
+			matches: query.includes('coarse'),
+			media: query,
+			onchange: null,
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		}));
+
+		render(Select, {
+			props: {
+				id: 'tz-mobile',
+				ariaLabel: 'Timezone',
+				searchable: true,
+				searchPlaceholder: 'Search timezone…',
+				value: '',
+				options: [
+					{ value: '', label: 'Auto (Browser)' },
+					{ value: 'UTC', label: 'UTC (UTC+0)' }
+				],
+				onchange
+			}
+		});
+
+		await fireEvent.click(screen.getByLabelText('Timezone'));
+		const mobileSearch = await screen.findByRole('combobox', { name: 'Search timezone…' });
+		expect(document.activeElement).not.toBe(mobileSearch);
+	});
 });

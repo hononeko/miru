@@ -124,17 +124,35 @@ function clearCachedPreferences(): void {
 	}
 }
 
+export type ImmediatePreferenceKey =
+	| 'theme'
+	| 'timeFormat'
+	| 'dateFormat'
+	| 'defaultStatsRange'
+	| 'relativeTimestamps'
+	| 'analyticsMetric'
+	| 'motionPreference'
+	| 'smoothLiveProgress'
+	| 'showDashboardHighlights'
+	| 'timeZone';
+
+export type ImmediatePreferencesPatch = Partial<Pick<UserPreferencesResponse, ImmediatePreferenceKey>>;
+
 export class PreferencesStore {
 	prefs = $state<UserPreferencesResponse>(DEFAULT_USER_PREFERENCES);
 	loading = $state(false);
 	saving = $state(false);
 	error = $state<string | null>(null);
+	loadFailed = $state(false);
 	loadedAccountId = $state<string | null>(null);
 
 	private loadPromise: Promise<UserPreferencesResponse> | null = null;
 	private loadingAccountId: string | null = null;
 	private writeQueue: Promise<unknown> = Promise.resolve();
 	private changeSeq = 0;
+	private pendingImmediatePatch: ImmediatePreferencesPatch = {};
+	private pendingRollback: ImmediatePreferencesPatch = {};
+	private keyChangeSeq: Partial<Record<ImmediatePreferenceKey, number>> = {};
 
 	constructor(private readonly theme: ThemeSyncTarget = themeStore) {
 		const cached = readCachedPreferences();
@@ -152,9 +170,13 @@ export class PreferencesStore {
 		this.loadingAccountId = null;
 		this.loadPromise = null;
 		this.writeQueue = Promise.resolve();
+		this.pendingImmediatePatch = {};
+		this.pendingRollback = {};
+		this.keyChangeSeq = {};
 		this.loading = false;
 		this.saving = false;
 		this.error = null;
+		this.loadFailed = false;
 		clearCachedPreferences();
 		this.theme.set(DEFAULT_USER_PREFERENCES.theme);
 		applyMotionPreference(DEFAULT_USER_PREFERENCES.motionPreference);
@@ -176,32 +198,40 @@ export class PreferencesStore {
 		run = (async (): Promise<UserPreferencesResponse> => {
 			this.loading = true;
 			this.error = null;
+			this.loadFailed = false;
 			try {
 				const res = unwrap(await api.GET('/api/v1/auth/me/preferences'));
 				if (this.loadPromise !== run) {
 					return this.prefs;
 				}
 				const normalized = normalizePreferences(res);
-				// Preserve immediate appearance/motion updates made while the initial load was still in flight.
+				// Preserve immediate updates made while the initial load was still in flight.
 				const merged =
 					this.changeSeq !== startSeq
 						? {
 								...normalized,
-								theme: this.prefs.theme,
-								motionPreference: this.prefs.motionPreference,
-								smoothLiveProgress: this.prefs.smoothLiveProgress
+								...this.pendingImmediatePatch
 							}
 						: normalized;
 				this.prefs = merged;
 				this.loadedAccountId = accountId;
+				this.loadFailed = false;
 				writeCachedPreferences(merged);
 				if (this.changeSeq === startSeq) {
 					this.theme.set(merged.theme);
 					applyMotionPreference(merged.motionPreference);
+				} else {
+					if (this.pendingImmediatePatch.theme === undefined) {
+						this.theme.set(merged.theme);
+					}
+					if (this.pendingImmediatePatch.motionPreference === undefined) {
+						applyMotionPreference(merged.motionPreference);
+					}
 				}
 				return merged;
 			} catch (e) {
 				if (this.loadPromise === run) {
+					this.loadFailed = true;
 					this.error = e instanceof MiruApiError ? e.detail : 'Failed to load user preferences';
 				}
 				return this.prefs;
@@ -224,34 +254,45 @@ export class PreferencesStore {
 	}
 
 	/**
-	 * Optimistically applies an Appearance & Motion preference patch and persists it immediately.
-	 * Mutations are serialized in order; on error, only the patched keys roll back before rethrowing.
+	 * Optimistically applies any preference patch and persists it immediately.
+	 * Mutations are serialized in order; on error, only the unsaved patched keys roll back before rethrowing.
+	 * Refuses to write when initial account preferences failed to load so defaults cannot overwrite saved server values.
 	 */
-	updateImmediate(
-		patch: Partial<Pick<UserPreferencesResponse, 'theme' | 'motionPreference' | 'smoothLiveProgress'>>
-	): Promise<UserPreferencesResponse> {
-		const seq = ++this.changeSeq;
-		const rollbackPatch: Partial<
-			Pick<UserPreferencesResponse, 'theme' | 'motionPreference' | 'smoothLiveProgress'>
-		> = {};
-		if (patch.theme !== undefined) rollbackPatch.theme = this.prefs.theme;
-		if (patch.motionPreference !== undefined) {
-			rollbackPatch.motionPreference = this.prefs.motionPreference;
+	updateImmediate(patch: ImmediatePreferencesPatch): Promise<UserPreferencesResponse> {
+		if (this.loadFailed && this.loadedAccountId === null) {
+			return Promise.reject(
+				new Error(this.error ?? 'Preferences failed to load. Retry before saving.')
+			);
 		}
-		if (patch.smoothLiveProgress !== undefined) {
-			rollbackPatch.smoothLiveProgress = this.prefs.smoothLiveProgress;
+		const seq = ++this.changeSeq;
+		const normalizedPatch: ImmediatePreferencesPatch = { ...patch };
+		if ('timeZone' in patch) {
+			normalizedPatch.timeZone =
+				typeof patch.timeZone === 'string' && patch.timeZone.trim().length > 0
+					? patch.timeZone.trim()
+					: null;
+		}
+
+		for (const key of Object.keys(normalizedPatch) as ImmediatePreferenceKey[]) {
+			if (normalizedPatch[key] === undefined) continue;
+			if (!(key in this.pendingRollback)) {
+				(this.pendingRollback as Record<ImmediatePreferenceKey, unknown>)[key] = this.prefs[key];
+			}
+			(this.pendingImmediatePatch as Record<ImmediatePreferenceKey, unknown>)[key] =
+				normalizedPatch[key];
+			this.keyChangeSeq[key] = seq;
 		}
 
 		const optimistic: UserPreferencesResponse = {
 			...this.prefs,
-			...patch
+			...normalizedPatch
 		};
 		this.prefs = optimistic;
 		writeCachedPreferences(optimistic);
-		if (patch.theme !== undefined) {
+		if (normalizedPatch.theme !== undefined) {
 			this.theme.set(optimistic.theme);
 		}
-		if (patch.motionPreference !== undefined) {
+		if (normalizedPatch.motionPreference !== undefined) {
 			applyMotionPreference(optimistic.motionPreference);
 		}
 
@@ -262,9 +303,30 @@ export class PreferencesStore {
 			if (seq !== this.changeSeq) {
 				return this.prefs;
 			}
+			if (this.loadFailed && this.loadedAccountId === null) {
+				const rollbackPatch = { ...this.pendingRollback };
+				this.pendingRollback = {};
+				this.pendingImmediatePatch = {};
+				this.keyChangeSeq = {};
+				const rolledBack: UserPreferencesResponse = {
+					...this.prefs,
+					...rollbackPatch
+				};
+				this.prefs = rolledBack;
+				writeCachedPreferences(rolledBack);
+				if (rollbackPatch.theme !== undefined) {
+					this.theme.set(rolledBack.theme);
+				}
+				if (rollbackPatch.motionPreference !== undefined) {
+					applyMotionPreference(rolledBack.motionPreference);
+				}
+				throw new Error(this.error ?? 'Preferences failed to load. Retry before saving.');
+			}
 
 			this.error = null;
 			try {
+				const shouldSendEmptyTimeZone =
+					this.prefs.timeZone === null && 'timeZone' in this.pendingImmediatePatch;
 				const body: UpdateUserPreferencesRequest = {
 					theme: this.prefs.theme,
 					timeFormat: this.prefs.timeFormat,
@@ -275,7 +337,11 @@ export class PreferencesStore {
 					motionPreference: this.prefs.motionPreference,
 					smoothLiveProgress: this.prefs.smoothLiveProgress,
 					showDashboardHighlights: this.prefs.showDashboardHighlights,
-					...(this.prefs.timeZone !== null ? { timeZone: this.prefs.timeZone } : {})
+					...(this.prefs.timeZone !== null
+						? { timeZone: this.prefs.timeZone }
+						: shouldSendEmptyTimeZone
+							? { timeZone: '' }
+							: {})
 				};
 				const res = unwrap(
 					await api.PUT('/api/v1/auth/me/preferences', {
@@ -283,6 +349,13 @@ export class PreferencesStore {
 					})
 				);
 				const normalized = normalizePreferences(res);
+				for (const key of Object.keys(this.pendingRollback) as ImmediatePreferenceKey[]) {
+					if ((this.keyChangeSeq[key] ?? 0) <= seq) {
+						delete this.pendingRollback[key];
+						delete this.pendingImmediatePatch[key];
+						delete this.keyChangeSeq[key];
+					}
+				}
 				if (seq === this.changeSeq) {
 					this.prefs = normalized;
 					writeCachedPreferences(normalized);
@@ -292,6 +365,10 @@ export class PreferencesStore {
 				return normalized;
 			} catch (e) {
 				if (seq === this.changeSeq) {
+					const rollbackPatch = { ...this.pendingRollback };
+					this.pendingRollback = {};
+					this.pendingImmediatePatch = {};
+					this.keyChangeSeq = {};
 					const rolledBack: UserPreferencesResponse = {
 						...this.prefs,
 						...rollbackPatch
@@ -328,10 +405,18 @@ export class PreferencesStore {
 	}
 
 	save(input: UpdateUserPreferencesRequest): Promise<UserPreferencesResponse> {
+		if (this.loadFailed && this.loadedAccountId === null) {
+			return Promise.reject(
+				new Error(this.error ?? 'Preferences failed to load. Retry before saving.')
+			);
+		}
 		const seq = ++this.changeSeq;
 		return this.enqueueWrite(async () => {
 			if (this.loadPromise) {
 				await this.loadPromise.catch(() => undefined);
+			}
+			if (this.loadFailed && this.loadedAccountId === null) {
+				throw new Error(this.error ?? 'Preferences failed to load. Retry before saving.');
 			}
 			this.saving = true;
 			this.error = null;

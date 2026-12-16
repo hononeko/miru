@@ -577,4 +577,101 @@ describe('PreferencesStore', () => {
 		expect(store.loadedAccountId).toBe('acc-b');
 		expect(store.prefs.timeZone).toBe('Europe/Paris');
 	});
+
+	it('optimistically updates Display & Analytics fields via updateImmediate, clears timeZone via empty string, and rolls back on failure', async () => {
+		const store = new PreferencesStore({ resolved: 'dark', set: vi.fn() });
+		const putSpy = vi
+			.spyOn(api, 'PUT')
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) => ({
+				data: {
+					...DEFAULT_USER_PREFERENCES,
+					...init.body,
+					timeZone: init.body.timeZone || null,
+					updatedAtMs: 91_000
+				},
+				response: jsonResponse(200)
+			})) as never)
+			.mockImplementationOnce((async (_url: string, init: { body: Record<string, unknown> }) => ({
+				data: {
+					...DEFAULT_USER_PREFERENCES,
+					...store.prefs,
+					...init.body,
+					timeZone: init.body.timeZone ? String(init.body.timeZone) : null,
+					updatedAtMs: 92_000
+				},
+				response: jsonResponse(200)
+			})) as never)
+			.mockResolvedValueOnce({
+				error: { title: 'Server Error', detail: 'Write failed', status: 503 },
+				response: jsonResponse(503)
+			} as never);
+
+		await store.updateImmediate({ timeFormat: '12h', timeZone: 'America/New_York' });
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({
+				timeFormat: '12h',
+				timeZone: 'America/New_York'
+			})
+		});
+		expect(store.prefs.timeZone).toBe('America/New_York');
+
+		// Clearing timeZone sends "" so the server explicitly clears it back to null
+		await store.updateImmediate({ timeZone: null });
+		expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({
+				timeFormat: '12h',
+				timeZone: ''
+			})
+		});
+		expect(store.prefs.timeZone).toBeNull();
+
+		// Failure rolls back only the unsaved display key
+		const failing = store.updateImmediate({ defaultStatsRange: '90d' });
+		expect(store.prefs.defaultStatsRange).toBe('90d');
+		await expect(failing).rejects.toBeInstanceOf(MiruApiError);
+		expect(store.prefs.defaultStatsRange).toBe('30d');
+		expect(store.prefs.timeFormat).toBe('12h');
+	});
+
+	it('refuses PUT writes when initial loadForAccount fails until a retry succeeds', async () => {
+		const store = new PreferencesStore({ resolved: 'dark', set: vi.fn() });
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			error: { title: 'Unavailable', detail: 'Database restarting', status: 503 },
+			response: jsonResponse(503)
+		} as never);
+		const putSpy = vi.spyOn(api, 'PUT');
+
+		await store.loadForAccount('acc-1');
+		expect(store.loadFailed).toBe(true);
+		expect(store.loadedAccountId).toBeNull();
+
+		await expect(store.updateImmediate({ theme: 'light' })).rejects.toThrow('Database restarting');
+		await expect(
+			store.save({
+				...DEFAULT_USER_PREFERENCES,
+				theme: 'light'
+			})
+		).rejects.toThrow('Database restarting');
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(store.prefs.theme).toBe('system');
+
+		// Retrying loadForAccount clears loadFailed and re-enables writes
+		getSpy.mockResolvedValueOnce({
+			data: { ...DEFAULT_USER_PREFERENCES, timeZone: 'Europe/Helsinki', updatedAtMs: 95_000 },
+			response: jsonResponse(200)
+		} as never);
+		putSpy.mockResolvedValueOnce({
+			data: { ...DEFAULT_USER_PREFERENCES, theme: 'light', timeZone: 'Europe/Helsinki', updatedAtMs: 96_000 },
+			response: jsonResponse(200)
+		} as never);
+
+		await store.loadForAccount('acc-1');
+		expect(store.loadFailed).toBe(false);
+		expect(store.loadedAccountId).toBe('acc-1');
+
+		await store.updateImmediate({ theme: 'light' });
+		expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
+			body: expect.objectContaining({ theme: 'light', timeZone: 'Europe/Helsinki' })
+		});
+	});
 });

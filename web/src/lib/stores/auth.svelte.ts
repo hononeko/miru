@@ -1,5 +1,5 @@
 import { api, MiruApiError, unwrap } from '$api/client';
-import type { AuthProvidersResponse, PrincipalResponse } from '$api/types';
+import type { AuthProvidersResponse, PrincipalResponse, ProblemDetails } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
 import { safeHttpUrl } from '$lib/utils';
 import { clearDismissedHighlightsWindowKey } from '$lib/wrappedHighlights';
@@ -129,15 +129,30 @@ export class AuthStore {
 		let endSessionUrl: string | null = null;
 		try {
 			if (useOidcLogout) {
-				const res = await api.POST('/api/v1/auth/oidc/logout');
+				const res: { data?: { endSessionUrl?: string | null }; error?: unknown; response: Response } =
+					await api.POST('/api/v1/auth/oidc/logout');
+				if (res.error !== undefined || !res.response.ok) {
+					const problem =
+						res.error && typeof res.error === 'object'
+							? (res.error as Partial<ProblemDetails>)
+							: undefined;
+					throw new MiruApiError(res.response.status, problem);
+				}
 				endSessionUrl = safeHttpUrl(res.data?.endSessionUrl ?? null);
 			} else {
-				await api.POST('/api/v1/auth/logout');
+				const res: { error?: unknown; response: Response } = await api.POST('/api/v1/auth/logout');
+				if (res.error !== undefined || !res.response.ok) {
+					const problem =
+						res.error && typeof res.error === 'object'
+							? (res.error as Partial<ProblemDetails>)
+							: undefined;
+					throw new MiruApiError(res.response.status, problem);
+				}
 			}
-		} finally {
-			this.loggingOut = false;
 			this.principal = null;
 			this.resetClientSessionState();
+		} finally {
+			this.loggingOut = false;
 		}
 		if (endSessionUrl && typeof window !== 'undefined') {
 			window.location.assign(endSessionUrl);

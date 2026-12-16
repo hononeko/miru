@@ -265,10 +265,10 @@ describe('wrappedHighlights helpers', () => {
 			expect(accent.borderClass).toContain('border-');
 			expect(accent.iconWrapClass).toContain('bg-');
 			expect(accent.metricClass).toContain('text-');
-			// Status colors are sacred and must never be used for decorative seasonal themes
-			expect(accent.borderClass).not.toMatch(/direct-play|direct-stream|transcode/);
-			expect(accent.iconWrapClass).not.toMatch(/direct-play|direct-stream|transcode/);
-			expect(accent.metricClass).not.toMatch(/direct-play|direct-stream|transcode/);
+			// Status and operational warning/danger colors are sacred and must never be used for decorative seasonal themes
+			expect(accent.borderClass).not.toMatch(/direct-play|direct-stream|transcode|warning|danger/);
+			expect(accent.iconWrapClass).not.toMatch(/direct-play|direct-stream|transcode|warning|danger/);
+			expect(accent.metricClass).not.toMatch(/direct-play|direct-stream|transcode|warning|danger/);
 		}
 
 		expect(getPatternThemeAccent(null)).toEqual({

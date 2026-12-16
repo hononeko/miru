@@ -176,6 +176,8 @@ describe('LiveSummaryCard', () => {
 		expect(delivery.textContent).toContain('Audio Transcode');
 		expect(delivery.textContent).toContain('1 stream · 320 kbps');
 		expect(delivery.textContent).not.toContain('SW Transcode');
+		expect(delivery.querySelector('.bg-cyan')).toBeNull();
+		expect(delivery.querySelectorAll('.bg-direct-stream').length).toBeGreaterThanOrEqual(2);
 	});
 
 	it('marks the summary as stale with Last seen and dashed border when live updates stop', () => {
@@ -194,5 +196,27 @@ describe('LiveSummaryCard', () => {
 		expect(region.dataset.stale).toBe('true');
 		expect(region.className).toContain('border-dashed');
 		expect(region.textContent).toContain('Last seen');
+	});
+
+	it('renders an honest offline/unreachable state instead of 0 idle when scoped media servers are offline', () => {
+		render(LiveSummaryCard, {
+			props: {
+				streams: [],
+				totalCount: 0,
+				totalBandwidthKbps: 0,
+				lanBandwidthKbps: 0,
+				wanBandwidthKbps: 0,
+				stale: true,
+				offline: true
+			}
+		});
+
+		const region = screen.getByRole('region', { name: 'Live metrics' });
+		expect(region.dataset.offline).toBe('true');
+		expect(region.className).toContain('border-dashed');
+		expect(region.className).toContain('border-danger/50');
+		expect(region.textContent).toContain('Offline');
+		expect(region.textContent).toContain('unreachable');
+		expect(region.textContent).not.toContain('0 idle');
 	});
 });

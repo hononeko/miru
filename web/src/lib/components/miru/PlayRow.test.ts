@@ -141,4 +141,20 @@ describe('PlayRow', () => {
 		expect(openSpy).toHaveBeenCalledWith('trk-301', expect.objectContaining({ serverId: 'srv-1' }));
 		vi.restoreAllMocks();
 	});
+
+	it('separates long episode subtitles from shrink-0 viewer attribution so viewer names never clip off', () => {
+		const longEpisodePlay: PlayRowPlay = {
+			...play,
+			title: 'Sport Coupes Shootout - 911 vs. 6 Series vs. XKR Extended Director Cut',
+			displayName: 'Diana',
+			playerName: 'Living Room Apple TV 4K'
+		};
+		render(PlayRow, { props: { play: longEpisodePlay, clickableCard: true, showPoster: true } });
+
+		const userEl = screen.getByTestId('play-row-user');
+		expect(userEl.textContent).toBe('Diana');
+		expect(userEl.className).toContain('shrink-0');
+		expect(userEl.parentElement?.textContent).not.toContain('Sport Coupes Shootout');
+		expect(userEl.parentElement?.textContent).toContain('Living Room Apple TV 4K');
+	});
 });

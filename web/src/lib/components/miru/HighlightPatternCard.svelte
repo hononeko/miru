@@ -51,6 +51,12 @@
 	const posterSrc = $derived(resolvePatternPosterSrc(mediaRef));
 	const isInteractive = $derived(Boolean(mediaRef && onselect));
 	const trimmedSubtitle = $derived(subtitle?.trim() || '');
+	const detailTargetTitle = $derived.by(() => {
+		if (!isInteractive || !mediaRef?.title) return null;
+		const title = mediaRef.title.trim();
+		if (!title || headline.toLowerCase().includes(title.toLowerCase())) return null;
+		return title;
+	});
 
 	/**
 	 * Inside raised rows (`bg-elevated`), swap `bg-elevated` icon containers to `bg-surface`
@@ -115,7 +121,7 @@
 
 	<div class={cn('flex min-w-0 flex-1 flex-col', compact ? 'gap-0.5' : 'gap-1')}>
 		<div class="flex items-center justify-between gap-2">
-			<span class="truncate font-heading text-xs font-semibold uppercase tracking-wider text-fg-muted">
+			<span class="truncate font-heading text-xs font-semibold text-fg-muted">
 				{eyebrow}
 			</span>
 			{#if isInteractive}
@@ -138,7 +144,13 @@
 			{headline}
 		</p>
 		{#if trimmedSubtitle}
-			<p class={cn('text-xs text-fg-secondary', truncateSubtitle ? 'truncate' : 'leading-relaxed')}>
+			<p
+				title={!truncateSubtitle ? trimmedSubtitle : undefined}
+				class={cn(
+					'text-xs text-fg-secondary',
+					truncateSubtitle ? 'truncate' : 'line-clamp-3 leading-relaxed text-pretty'
+				)}
+			>
 				{trimmedSubtitle}
 			</p>
 		{/if}
@@ -157,11 +169,15 @@
 {#if isInteractive && mediaRef && onselect}
 	<button
 		type="button"
+		title={detailTargetTitle ? `View details for ${detailTargetTitle}` : undefined}
 		data-pattern-theme={theme ?? 'neutral'}
 		onclick={(e) => onselect(mediaRef, e.currentTarget)}
 		class={containerClasses}
 	>
 		{@render cardBody()}
+		{#if detailTargetTitle}
+			<span class="sr-only"> — View details for {detailTargetTitle}</span>
+		{/if}
 	</button>
 {:else}
 	<div data-pattern-theme={theme ?? 'neutral'} class={containerClasses}>

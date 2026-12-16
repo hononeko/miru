@@ -6,6 +6,7 @@
 		type HighlightPatternCardMediaRef
 	} from '$components/miru/HighlightPatternCard.svelte';
 	import WrappedPatternIcon from '$components/miru/WrappedPatternIcon.svelte';
+	import Tag from '$components/ui/Tag.svelte';
 	import { cn } from '$lib/utils';
 	import { formatPatternEyebrow, getPatternThemeAccent } from '$lib/wrappedHighlights';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -59,7 +60,7 @@
 	data-window-key={effectiveWindowKey}
 	class={cn('flex flex-col gap-3', className)}
 >
-	<div class="flex items-center justify-between gap-1.5 sm:gap-2">
+	<div class="flex flex-wrap items-center justify-between gap-x-2 gap-y-1">
 		<div class="flex min-w-0 items-center gap-1.5 sm:gap-2">
 			{#if highlights.theme}
 				<WrappedPatternIcon
@@ -75,9 +76,10 @@
 			>
 				{sectionTitle}
 			</h2>
+			<Tag tone="neutral" class="shrink-0">Personal</Tag>
 		</div>
 
-		<div class="ml-auto flex shrink-0 items-center gap-0.5 sm:gap-1">
+		<div class="ml-auto flex shrink-0 items-center gap-2">
 			<a
 				href="/profile"
 				class="inline-flex min-h-9 shrink-0 items-center gap-1 rounded-lg px-1.5 py-1.5 font-heading text-xs font-semibold text-cyan-hi transition-colors duration-150 ease-[var(--ease-out-quart)] hover:bg-elevated hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:px-2 [-webkit-tap-highlight-color:transparent]"

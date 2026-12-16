@@ -36,9 +36,14 @@
 		data-testid="empty-state"
 		class={cn('flex flex-col items-center justify-center gap-2 px-4 py-6 text-center', className)}
 	>
-		<p class="text-xs text-fg-secondary">{title}</p>
+		{#if Icon}
+			<div aria-hidden="true" class="flex h-9 w-9 items-center justify-center rounded-full bg-elevated text-cyan-hi">
+				<Icon class="h-4 w-4" />
+			</div>
+		{/if}
+		<p class="font-heading text-xs font-semibold text-fg-primary">{title}</p>
 		{#if description}
-			<p class="max-w-sm text-xs text-fg-muted">{description}</p>
+			<p class="max-w-sm text-xs text-fg-secondary">{description}</p>
 		{/if}
 		{@render actionControl()}
 	</div>

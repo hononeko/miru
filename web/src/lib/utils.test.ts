@@ -38,6 +38,8 @@ import {
 	safeHttpUrl,
 	pluralize,
 	resolveApiKeyExpiresAtMs,
+	sortActiveStreams,
+	streamAttentionRank,
 	safeInitial,
 	safeInitials,
 	validatePassword,
@@ -760,5 +762,61 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 		expect(parseCalendarDateInput('2026-10-15', 'mdy', { strict: true })).toBe('2026-10-15');
 		expect(parseCalendarDateInput('Feb 29, 2024', 'mdy')).toBe('2024-02-29');
 		expect(parseCalendarDateInput('Feb 29, 2025', 'mdy')).toBeNull();
+	});
+
+	it('sorts active streams by triage urgency in attention mode and chronologically in started mode', () => {
+		const mk = (
+			id: string,
+			startedAtMs: number,
+			state: string,
+			technical: {
+				streamDecision: string;
+				hwTranscode?: boolean;
+				throttled?: boolean;
+				transcodeSpeed?: number | null;
+			}
+		) => ({
+			id,
+			state,
+			startedAtMs,
+			media: { mediaType: 'movie' },
+			technical: {
+				hwTranscode: false,
+				throttled: false,
+				...technical
+			}
+		});
+
+		const paused = mk('paused', 100, 'paused', { streamDecision: 'direct_play' });
+		const directPlay = mk('dp', 200, 'playing', { streamDecision: 'direct_play' });
+		const hwTranscode = mk('hw', 300, 'playing', { streamDecision: 'transcode', hwTranscode: true, transcodeSpeed: 2.1 });
+		const swTranscode = mk('sw', 400, 'playing', { streamDecision: 'transcode', hwTranscode: false, transcodeSpeed: 1.4 });
+		const slowTranscode = mk('slow', 500, 'playing', { streamDecision: 'transcode', hwTranscode: true, transcodeSpeed: 0.7 });
+		const buffering = mk('buf', 600, 'buffering', { streamDecision: 'direct_play' });
+
+		expect(streamAttentionRank(buffering)).toBe(0);
+		expect(streamAttentionRank(slowTranscode)).toBe(1);
+		expect(streamAttentionRank(swTranscode)).toBe(2);
+		expect(streamAttentionRank(hwTranscode)).toBe(3);
+		expect(streamAttentionRank(directPlay)).toBe(4);
+		expect(streamAttentionRank(paused)).toBe(5);
+
+		const input = [paused, directPlay, hwTranscode, swTranscode, slowTranscode, buffering];
+		expect(sortActiveStreams(input, 'attention').map((s) => s.id)).toEqual([
+			'buf',
+			'slow',
+			'sw',
+			'hw',
+			'dp',
+			'paused'
+		]);
+		expect(sortActiveStreams(input, 'started').map((s) => s.id)).toEqual([
+			'paused',
+			'dp',
+			'hw',
+			'sw',
+			'slow',
+			'buf'
+		]);
 	});
 });

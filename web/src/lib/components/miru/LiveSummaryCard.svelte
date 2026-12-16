@@ -12,6 +12,8 @@
 		lanBandwidthKbps: number;
 		wanBandwidthKbps: number;
 		stale?: boolean;
+		/** All media servers in the current scope are unreachable, so 0 streams is an outage rather than idle */
+		offline?: boolean;
 	};
 
 	let {
@@ -20,7 +22,8 @@
 		totalBandwidthKbps,
 		lanBandwidthKbps,
 		wanBandwidthKbps,
-		stale = false
+		stale = false,
+		offline = false
 	}: Props = $props();
 
 	const playingCount = $derived(
@@ -86,7 +89,7 @@
 		return [
 			{ label: 'Direct Play', count: dpCount, kbps: dpKbps, pct: sharePct(dpCount, dpKbps), barClass: 'bg-direct-play' },
 			{ label: 'Direct Stream', count: dsCount, kbps: dsKbps, pct: sharePct(dsCount, dsKbps), barClass: 'bg-direct-stream' },
-			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-cyan' },
+			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-direct-stream' },
 			{ label: 'HW Transcode', count: hwCount, kbps: hwKbps, pct: sharePct(hwCount, hwKbps), barClass: 'bg-hw-transcode' },
 			{ label: 'SW Transcode', count: swCount, kbps: swKbps, pct: sharePct(swCount, swKbps), barClass: 'bg-sw-transcode' }
 		].filter((row) => row.count > 0);
@@ -97,9 +100,14 @@
 	use:smoothResize
 	aria-label="Live metrics"
 	data-stale={stale ? 'true' : undefined}
+	data-offline={offline ? 'true' : undefined}
 	class={cn(
 		'overflow-hidden rounded-xl border bg-surface shadow-xs transition-[border-color] duration-150 dark:shadow-none',
-		stale && totalCount > 0 ? 'border-dashed border-border-strong' : 'border-border'
+		offline && totalCount === 0
+			? 'border-dashed border-danger/50'
+			: stale && totalCount > 0
+				? 'border-dashed border-border-strong'
+				: 'border-border'
 	)}
 >
 	<div class="grid grid-cols-2 divide-x divide-border">
@@ -110,16 +118,23 @@
 					<Radio class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 					Streams
 				</span>
-				{#if stale && totalCount > 0}
+				{#if offline && totalCount === 0}
+					<span class="font-heading text-xs font-semibold text-danger">Offline</span>
+				{:else if stale && totalCount > 0}
 					<span class="font-heading text-xs font-medium text-fg-muted">Last seen</span>
 				{/if}
 			</div>
 
 			<p class="leading-none">
 				<span class="font-mono text-2xl font-bold tracking-tight text-fg-primary tabular-nums sm:text-[1.625rem]">
-					{totalCount}
-				</span>{' '}<span class="font-sans text-xs font-medium text-fg-muted">
-					{totalCount === 0 ? 'idle' : 'active'}
+					{offline && totalCount === 0 ? '—' : totalCount}
+				</span>{' '}<span
+					class={cn(
+						'font-sans text-xs font-medium',
+						offline && totalCount === 0 ? 'text-danger' : 'text-fg-muted'
+					)}
+				>
+					{offline && totalCount === 0 ? 'unreachable' : totalCount === 0 ? 'idle' : 'active'}
 				</span>
 			</p>
 
@@ -163,7 +178,7 @@
 
 		<!-- Total Bandwidth + LAN / WAN split -->
 		<div class="flex flex-col gap-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
-			<div class="flex items-center justify-between gap-2">
+			<div class="flex flex-wrap items-center justify-between gap-1.5">
 				<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
 					<Gauge class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 					Bandwidth
@@ -171,7 +186,7 @@
 				{#if wanBandwidthKbps > 0}
 					<span
 						data-testid="wan-share-badge"
-						class="hidden rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums sm:inline-flex"
+						class="inline-flex rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums"
 					>
 						WAN {formatStatPercent(wanPct, 0)}
 					</span>

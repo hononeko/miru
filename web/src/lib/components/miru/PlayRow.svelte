@@ -90,7 +90,6 @@
 		showUser ? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated) : null
 	);
 	const player = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
-	const meta = $derived([titles.secondary, who, player].filter(Boolean).join(' · '));
 	const isWholeCardClickable = $derived(clickableCard && !onopen);
 
 	function openMedia(event: MouseEvent) {
@@ -121,6 +120,25 @@
 			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'
 		)}
 	/>
+{/snippet}
+
+{#snippet playSubtitleAndAttribution()}
+	{#if titles.secondary}
+		<p class="truncate text-xs text-fg-secondary" title={titles.secondary}>{titles.secondary}</p>
+	{/if}
+	{#if who || player}
+		<p class="flex min-w-0 items-center gap-1 text-xs text-fg-muted">
+			{#if who}
+				<span class="shrink-0 font-medium text-fg-secondary" data-testid="play-row-user">{who}</span>
+			{/if}
+			{#if who && player}
+				<span aria-hidden="true" class="shrink-0">·</span>
+			{/if}
+			{#if player}
+				<span class="min-w-0 truncate" title={player}>{player}</span>
+			{/if}
+		</p>
+	{/if}
 {/snippet}
 
 {#snippet rowMetaAndFooter()}
@@ -175,23 +193,22 @@
 		{/if}
 		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
 			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0">
+				<div class="min-w-0 flex-1">
 					<span
 						class="block truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline"
 					>
 						{titles.primary}
 					</span>
-					{#if meta}
-						<p class="truncate text-xs text-fg-secondary">{meta}</p>
-					{/if}
+					{@render playSubtitleAndAttribution()}
 				</div>
 				<span
+					title={`${Math.round(play.completionPercent)}% watched`}
 					class={cn(
 						'shrink-0 font-mono text-xs font-bold tabular-nums',
 						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
 					)}
 				>
-					{Math.round(play.completionPercent)}%
+					{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
 				</span>
 			</div>
 			{@render rowMetaAndFooter()}
@@ -220,7 +237,7 @@
 		{/if}
 		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
 			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0">
+				<div class="min-w-0 flex-1">
 					<button
 						type="button"
 						onclick={openMedia}
@@ -228,17 +245,16 @@
 					>
 						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 					</button>
-					{#if meta}
-						<p class="truncate text-xs text-fg-secondary">{meta}</p>
-					{/if}
+					{@render playSubtitleAndAttribution()}
 				</div>
 				<span
+					title={`${Math.round(play.completionPercent)}% watched`}
 					class={cn(
 						'shrink-0 font-mono text-xs font-bold tabular-nums',
 						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
 					)}
 				>
-					{Math.round(play.completionPercent)}%
+					{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
 				</span>
 			</div>
 			{@render rowMetaAndFooter()}

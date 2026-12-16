@@ -221,6 +221,18 @@ describe('Live Activity page', () => {
 			expect(screen.getByRole('alert').textContent).toContain('Still active:');
 			expect(screen.queryByRole('status')).toBeNull();
 			expect(screen.getByRole('button', { name: /^Terminate$/ })).toHaveProperty('disabled', false);
+
+			// Clicking "Send again" reopens TerminateStreamSheet prefilled with the prior message
+			await fireEvent.click(screen.getByRole('button', { name: 'Send again' }));
+			const textarea = (await screen.findByPlaceholderText(/Optional message shown/i)) as HTMLTextAreaElement;
+			expect(textarea.value).toBe('Maintenance');
+
+			// If the stream stops while the sheet is open, submit disables with an inline notice
+			streamsStore.streams = [];
+			await waitFor(() => {
+				expect(screen.getByTestId('terminate-stream-ended').textContent).toContain('already stopped');
+				expect(screen.getByRole('button', { name: 'Stream Stopped' })).toHaveProperty('disabled', true);
+			});
 		} finally {
 			vi.useRealTimers();
 		}
@@ -334,6 +346,95 @@ describe('Live Activity page', () => {
 		expect(badge.textContent?.trim()).toBe('Offline');
 		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
 		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
+		expect(screen.getByText('All media servers are offline')).toBeTruthy();
+		expect(screen.queryByText('No active streams right now')).toBeNull();
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		expect(liveMetrics.dataset.offline).toBe('true');
+		expect(liveMetrics.textContent).toContain('unreachable');
+		expect(screen.getByRole('link', { name: 'Check in Admin' }).getAttribute('href')).toBe('/admin');
+	});
+
+	it('surfaces a partial-outage banner when one server is offline and shows an explicit offline state when filtered to it', async () => {
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: false,
+				websocketEnabled: true,
+				websocketState: 'BACKOFF'
+			}
+		]);
+
+		render(LiveActivityPage);
+
+		const badge = screen.getByTestId('live-page-connection');
+		expect(badge.textContent?.trim()).toBe('Degraded');
+		const partialNotice = screen.getByTestId('live-partial-outage-notice');
+		expect(partialNotice.textContent).toContain('Studio Jellyfin is offline');
+
+		await fireEvent.click(
+			await screen.findByRole('button', { name: /Studio Jellyfin/ }, { timeout: 5_000 })
+		);
+		await waitFor(() => {
+			expect(badge.textContent?.trim()).toBe('Offline');
+			expect(screen.getByText('Studio Jellyfin is offline')).toBeTruthy();
+			expect(screen.queryByTestId('live-partial-outage-notice')).toBeNull();
+			expect(screen.getByRole('region', { name: 'Live metrics' }).dataset.offline).toBe('true');
+		});
+	});
+
+	it('provides a Reconnect now button during SSE reconnecting backoff that invokes streamsStore.reconnectNow', async () => {
+		const reconnectSpy = vi.spyOn(streamsStore, 'reconnectNow').mockImplementation(() => {});
+		streamsStore.streams = [makeStream('s-1', 'rk-1', 'Ep 1')];
+		streamsStore.status = 'reconnecting';
+		streamsStore.lastEventAtMs = Date.now() - 20_000;
+
+		render(LiveActivityPage);
+
+		const btn = screen.getByRole('button', { name: 'Reconnect now' });
+		await fireEvent.click(btn);
+		expect(reconnectSpy).toHaveBeenCalledOnce();
+	});
+
+	it('sorts buffering and transcoding streams ahead of healthy playing streams and lets admins switch to Started order', async () => {
+		const olderPlaying = { ...makeStream('s-1', 'rk-1', 'Ep 1'), startedAtMs: 1_000, state: 'playing' };
+		const middlePaused = {
+			...makeStream('s-2', 'rk-2', 'Ep 2'),
+			media: { ...makeStream('s-2', 'rk-2', 'Ep 2').media, grandparentTitle: 'Severance' },
+			startedAtMs: 2_000,
+			state: 'paused'
+		};
+		const newestBuffering = {
+			...makeStream('s-3', 'rk-3', 'Ep 3'),
+			media: { ...makeStream('s-3', 'rk-3', 'Ep 3').media, grandparentTitle: 'Dune' },
+			startedAtMs: 3_000,
+			state: 'buffering'
+		};
+		streamsStore.streams = [olderPlaying, middlePaused, newestBuffering];
+		streamsStore.status = 'connected';
+
+		render(LiveActivityPage);
+
+		const headings = () => screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent?.trim());
+		expect(headings()).toEqual(['Dune', 'Archer (2009)', 'Severance']);
+
+		await fireEvent.click(screen.getByRole('radio', { name: 'Started' }));
+		await waitFor(() => {
+			expect(headings()).toEqual(['Archer (2009)', 'Severance', 'Dune']);
+		});
 	});
 
 	it('renders Recently Watched with link to /history and does not render historical analytics charts on Live Activity', async () => {

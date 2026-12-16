@@ -17,6 +17,10 @@
 		open: boolean;
 		onOpenChange: (open: boolean) => void;
 		onTerminated?: (result: TerminateStreamResponse, stream: ActiveStreamDto) => void;
+		/** True when the targeted stream stopped while this sheet was still open */
+		streamEnded?: boolean;
+		/** Optional initial message prefilled when retrying an overdue termination */
+		initialReason?: string;
 	};
 
 	const REASON_PRESETS: ReadonlyArray<{ label: string; text: string }> = [
@@ -38,7 +42,14 @@
 		}
 	];
 
-	let { stream, open = $bindable(), onOpenChange, onTerminated }: Props = $props();
+	let {
+		stream,
+		open = $bindable(),
+		onOpenChange,
+		onTerminated,
+		streamEnded = false,
+		initialReason = ''
+	}: Props = $props();
 
 	let reason = $state('');
 	let submitting = $state(false);
@@ -48,7 +59,7 @@
 	$effect(() => {
 		const nextId = stream ? `${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}` : null;
 		if (open && nextId !== lastStreamId) {
-			reason = '';
+			reason = initialReason;
 			error = null;
 			submitting = false;
 			lastStreamId = nextId;
@@ -92,7 +103,7 @@
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!stream || submitting) return;
+		if (!stream || submitting || streamEnded) return;
 		const targetSessionId = stream.sessionId?.trim() || stream.sessionKey;
 		if (!targetSessionId) return;
 
@@ -130,6 +141,17 @@
 >
 	{#if stream && titles && decision}
 		<form onsubmit={handleSubmit} class="flex flex-col gap-4">
+			{#if streamEnded}
+				<div
+					role="status"
+					data-testid="terminate-stream-ended"
+					transition:modalBanner
+					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-fg-primary"
+				>
+					This stream has already stopped — no action needed.
+				</div>
+			{/if}
+
 			{#if error}
 				<div
 					transition:modalBanner={{ duration: 220 }}
@@ -212,7 +234,7 @@
 								'inline-flex min-h-8 cursor-pointer items-center rounded-lg border px-2.5 py-1.5 font-heading text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								activePreset
 									? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
-									: 'border-border-strong bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
+									: 'border-input-border bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
 							)}
 						>
 							{preset.label}
@@ -251,9 +273,15 @@
 				>
 					Cancel
 				</Button>
-				<Button type="submit" variant="destructive" size="lg" disabled={submitting} class="flex-1">
+				<Button
+					type="submit"
+					variant="destructive"
+					size="lg"
+					disabled={submitting || streamEnded}
+					class="flex-1"
+				>
 					<OctagonX class="h-4 w-4" />
-					{submitting ? 'Terminating…' : 'Terminate Stream'}
+					{submitting ? 'Terminating…' : streamEnded ? 'Stream Stopped' : 'Terminate Stream'}
 				</Button>
 			</div>
 		</form>

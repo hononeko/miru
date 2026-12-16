@@ -100,7 +100,7 @@ describe('HighlightPatternCard', () => {
 		expect(screen.getByText('14 films').className).toContain('truncate');
 	});
 
-	it('clamps unwrapped subtitles with text-pretty and adds an explicit aria-label when headline omits mediaRef title', () => {
+	it('clamps unwrapped subtitles with text-pretty and appends sr-only target details without overriding visible button text', () => {
 		render(HighlightPatternCard, {
 			eyebrow: 'Busiest Day',
 			headline: 'Busiest Day: Nov 18',
@@ -114,7 +114,9 @@ describe('HighlightPatternCard', () => {
 		expect(subtitle.className).toContain('line-clamp-3');
 		expect(subtitle.className).toContain('text-pretty');
 
-		const button = screen.getByRole('button', { name: 'Busiest Day: Nov 18 — View details for The Thing' });
-		expect(button).toBeTruthy();
+		const button = screen.getByRole('button', { name: /Busiest Day: Nov 18.*View details for The Thing/ });
+		expect(button.getAttribute('aria-label')).toBeNull();
+		expect(button.textContent).toContain('Logged 6.2h across 18 plays on Nov 18');
+		expect(button.textContent).toContain('View details for The Thing');
 	});
 });

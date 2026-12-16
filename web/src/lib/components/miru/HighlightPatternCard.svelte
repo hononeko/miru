@@ -51,11 +51,11 @@
 	const posterSrc = $derived(resolvePatternPosterSrc(mediaRef));
 	const isInteractive = $derived(Boolean(mediaRef && onselect));
 	const trimmedSubtitle = $derived(subtitle?.trim() || '');
-	const buttonActionLabel = $derived.by(() => {
-		if (!isInteractive || !mediaRef?.title) return undefined;
+	const detailTargetTitle = $derived.by(() => {
+		if (!isInteractive || !mediaRef?.title) return null;
 		const title = mediaRef.title.trim();
-		if (!title || headline.toLowerCase().includes(title.toLowerCase())) return undefined;
-		return `${headline} — View details for ${title}`;
+		if (!title || headline.toLowerCase().includes(title.toLowerCase())) return null;
+		return title;
 	});
 
 	/**
@@ -169,13 +169,15 @@
 {#if isInteractive && mediaRef && onselect}
 	<button
 		type="button"
-		aria-label={buttonActionLabel}
-		title={buttonActionLabel ? `View details for ${mediaRef.title}` : undefined}
+		title={detailTargetTitle ? `View details for ${detailTargetTitle}` : undefined}
 		data-pattern-theme={theme ?? 'neutral'}
 		onclick={(e) => onselect(mediaRef, e.currentTarget)}
 		class={containerClasses}
 	>
 		{@render cardBody()}
+		{#if detailTargetTitle}
+			<span class="sr-only"> — View details for {detailTargetTitle}</span>
+		{/if}
 	</button>
 {:else}
 	<div data-pattern-theme={theme ?? 'neutral'} class={containerClasses}>

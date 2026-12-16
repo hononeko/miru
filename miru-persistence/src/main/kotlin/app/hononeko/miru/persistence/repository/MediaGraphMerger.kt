@@ -33,19 +33,6 @@ internal fun guidsConflict(
     return false
 }
 
-/**
- * Checks whether `media_entity_guids` exists on the active connection without issuing a failing SQL
- * statement (which would abort a PostgreSQL transaction during pre-V63 upgrades like `V59`).
- */
-internal fun hasEntityGuidsTable(conn: Connection): Boolean {
-    conn.metaData.getTables(null, null, "media_entity_guids", null).use { rs ->
-        if (rs.next()) return true
-    }
-    conn.metaData.getTables(null, null, "MEDIA_ENTITY_GUIDS", null).use { rs ->
-        return rs.next()
-    }
-}
-
 internal fun insertEntityGuids(
     conn: Connection,
     isPostgres: Boolean,
@@ -190,6 +177,7 @@ internal fun mergeDuplicateEntities(
     hasGuidsTable: Boolean,
     rawMergeMap: Map<Long, Long>,
     nowMs: Long,
+    hasSeerrRequestsTable: Boolean = false,
 ): Set<Long> {
     if (rawMergeMap.isEmpty()) return emptySet()
 
@@ -242,7 +230,7 @@ internal fun mergeDuplicateEntities(
         }
     }
 
-    repointEntityReferences(conn, hasGuidsTable, mergeMap)
+    repointEntityReferences(conn, hasGuidsTable, hasSeerrRequestsTable, mergeMap)
     deleteEntitiesByIds(conn, mergeMap.keys)
     applySurvivorEnrichments(conn, survivorMetadataFill, survivorPrimaryFill)
     if (hasGuidsTable && guidsToEnsure.isNotEmpty()) {
@@ -287,6 +275,7 @@ private fun loadMergeEntityMeta(
 private fun repointEntityReferences(
     conn: Connection,
     hasGuidsTable: Boolean,
+    hasSeerrRequestsTable: Boolean,
     mergeMap: Map<Long, Long>,
 ) {
     val simpleStatements =
@@ -299,6 +288,9 @@ private fun repointEntityReferences(
             add("UPDATE monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
             add("UPDATE server_monthly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
             add("UPDATE yearly_media_rollups SET media_entity_id = ? WHERE media_entity_id = ?")
+            if (hasSeerrRequestsTable) {
+                add("UPDATE seerr_requests_cache SET media_entity_id = ? WHERE media_entity_id = ?")
+            }
         }
     for (sql in simpleStatements) {
         for (chunk in mergeMap.entries.chunked(MERGER_CHUNK_SIZE)) {

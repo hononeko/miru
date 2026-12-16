@@ -117,10 +117,11 @@ object MediaGraphStore {
         conn: Connection,
         items: List<MediaItemCacheRecord>,
         nowMs: Long = System.currentTimeMillis(),
+        hasGuidsTable: Boolean = true,
+        hasSeerrRequestsTable: Boolean = true,
     ) {
         if (items.isEmpty()) return
         val isPostgres = isPostgresJdbc(conn)
-        val affectedEntityIds = LinkedHashSet<Long>(items.size * 2)
 
         // Pass 1: resolve/upsert grandparent entities referenced by episodes (show) or tracks (artist).
         val grandparentSpecByIndex = LinkedHashMap<Int, MediaEntitySpec>()
@@ -147,7 +148,15 @@ object MediaGraphStore {
         }
         val grandparentEntityIds =
             if (grandparentSpecByIndex.isNotEmpty()) {
-                resolveOrCreateEntities(conn, isPostgres, grandparentSpecByIndex.values.toList(), nowMs, updateDisplayTitle = true)
+                resolveOrCreateEntities(
+                    conn = conn,
+                    isPostgres = isPostgres,
+                    specs = grandparentSpecByIndex.values.toList(),
+                    nowMs = nowMs,
+                    updateDisplayTitle = true,
+                    hasGuidsTable = hasGuidsTable,
+                    hasSeerrRequestsTable = hasSeerrRequestsTable,
+                )
             } else {
                 emptyMap()
             }
@@ -159,7 +168,16 @@ object MediaGraphStore {
             val spec = buildCacheItemEntitySpec(item, parentEntityId) ?: continue
             itemSpecs += idx to spec
         }
-        val itemEntityIds = resolveOrCreateEntities(conn, isPostgres, itemSpecs.map { it.second }, nowMs, updateDisplayTitle = true)
+        val itemEntityIds =
+            resolveOrCreateEntities(
+                conn = conn,
+                isPostgres = isPostgres,
+                specs = itemSpecs.map { it.second },
+                nowMs = nowMs,
+                updateDisplayTitle = true,
+                hasGuidsTable = hasGuidsTable,
+                hasSeerrRequestsTable = hasSeerrRequestsTable,
+            )
 
         // Pass 3: upsert live media_entity_keys for both items and episode/track grandparents (shows/artists).
         val keyUpserts = LinkedHashMap<Pair<String, String>, MediaEntityKeyUpsert>(items.size * 2)
@@ -167,7 +185,6 @@ object MediaGraphStore {
             val item = items[idx]
             val gpKey = item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() } ?: continue
             val gpEntityId = grandparentEntityIds[gpSpec] ?: continue
-            affectedEntityIds += gpEntityId
             val pair = item.serverId to gpKey
             val incomingThumb = item.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
             val existing = keyUpserts[pair]
@@ -187,7 +204,6 @@ object MediaGraphStore {
             val rk = item.ratingKey.trim()
             if (rk.isEmpty()) continue
             val entityId = itemEntityIds[spec] ?: continue
-            affectedEntityIds += entityId
             val pair = item.serverId to rk
             val incomingThumb = item.thumbPath?.trim()?.takeIf { it.isNotEmpty() }
             val existing = keyUpserts[pair]
@@ -203,10 +219,42 @@ object MediaGraphStore {
                 )
         }
 
-        val previousEntityIds = findExistingKeyEntityIds(conn, keyUpserts.keys)
-        affectedEntityIds.addAll(previousEntityIds)
-        upsertEntityKeys(conn, isPostgres, keyUpserts.values.toList(), preserveLiveFlag = false)
-        refreshEntitiesLiveState(conn, isPostgres, affectedEntityIds, nowMs)
+        syncLiveEntityKeys(conn, isPostgres, keyUpserts, nowMs)
+    }
+
+    private fun syncLiveEntityKeys(
+        conn: Connection,
+        isPostgres: Boolean,
+        keyUpserts: Map<Pair<String, String>, MediaEntityKeyUpsert>,
+        nowMs: Long,
+    ) {
+        if (keyUpserts.isEmpty()) return
+        val existingKeys = findExistingKeyStates(conn, keyUpserts.keys)
+        val changedKeyUpserts = ArrayList<MediaEntityKeyUpsert>(keyUpserts.size)
+        val affectedEntityIds = LinkedHashSet<Long>()
+        for ((pair, row) in keyUpserts) {
+            val existing = existingKeys[pair]
+            val effectiveThumb = row.thumbPath ?: existing?.thumbPath
+            val unchanged =
+                existing != null &&
+                    existing.entityId == row.entityId &&
+                    existing.mediaType == row.mediaType &&
+                    existing.isLive == row.isLive &&
+                    existing.thumbPath == effectiveThumb
+            if (!unchanged) {
+                changedKeyUpserts += row
+                affectedEntityIds += row.entityId
+                if (existing != null && existing.entityId != row.entityId) {
+                    affectedEntityIds += existing.entityId
+                }
+            }
+        }
+        if (changedKeyUpserts.isNotEmpty()) {
+            upsertEntityKeys(conn, isPostgres, changedKeyUpserts, preserveLiveFlag = false)
+        }
+        if (affectedEntityIds.isNotEmpty()) {
+            refreshEntitiesLiveState(conn, isPostgres, affectedEntityIds, nowMs)
+        }
     }
 
     fun markPrunedKeysOffline(
@@ -271,6 +319,8 @@ object MediaGraphStore {
         conn: Connection,
         items: List<HistoryMediaEntityInput>,
         nowMs: Long = System.currentTimeMillis(),
+        hasGuidsTable: Boolean = true,
+        hasSeerrRequestsTable: Boolean = true,
     ): Map<String, Long> {
         if (items.isEmpty()) return emptyMap()
         val isPostgres = isPostgresJdbc(conn)
@@ -282,7 +332,15 @@ object MediaGraphStore {
         }
         if (specByFingerprint.isEmpty()) return emptyMap()
 
-        val entityIdsBySpec = resolveOrCreateEntities(conn, isPostgres, specByFingerprint.values.toList(), nowMs)
+        val entityIdsBySpec =
+            resolveOrCreateEntities(
+                conn = conn,
+                isPostgres = isPostgres,
+                specs = specByFingerprint.values.toList(),
+                nowMs = nowMs,
+                hasGuidsTable = hasGuidsTable,
+                hasSeerrRequestsTable = hasSeerrRequestsTable,
+            )
         val result = HashMap<String, Long>(specByFingerprint.size)
         val keyUpserts = LinkedHashMap<Pair<String, String>, MediaEntityKeyUpsert>(items.size)
 
@@ -332,6 +390,13 @@ object MediaGraphStore {
         return ids
     }
 
+    private data class ExistingEntityLiveState(
+        val liveServerId: String?,
+        val liveRatingKey: String?,
+        val isAvailable: Boolean,
+        val thumbPath: String?,
+    )
+
     fun refreshEntitiesLiveState(
         conn: Connection,
         isPostgres: Boolean,
@@ -341,15 +406,32 @@ object MediaGraphStore {
         val uniqueIds = entityIds.distinct()
         if (uniqueIds.isEmpty()) return
         val primaryLiveByEntity = HashMap<Long, Triple<String, String, String?>>(uniqueIds.size)
+        val currentLiveByEntity = HashMap<Long, ExistingEntityLiveState>(uniqueIds.size)
         for (chunk in uniqueIds.chunked(GRAPH_CHUNK_SIZE)) {
             loadPrimaryLiveKeysChunk(conn, isPostgres, chunk, primaryLiveByEntity)
+            loadCurrentEntitiesLiveStateChunk(conn, chunk, currentLiveByEntity)
         }
+
+        val changedIds =
+            uniqueIds.filter { eid ->
+                val current = currentLiveByEntity[eid] ?: return@filter true
+                val live = primaryLiveByEntity[eid]
+                val targetServerId = live?.first
+                val targetRatingKey = live?.second
+                val targetAvailable = live != null
+                val targetThumb = live?.third ?: current.thumbPath
+                current.liveServerId != targetServerId ||
+                    current.liveRatingKey != targetRatingKey ||
+                    current.isAvailable != targetAvailable ||
+                    current.thumbPath != targetThumb
+            }
+        if (changedIds.isEmpty()) return
 
         val updateSql =
             "UPDATE media_entities SET live_server_id = ?, live_rating_key = ?, is_available = ?, " +
                 "thumb_path = COALESCE(?, thumb_path), last_synced_at_ms = ? WHERE id = ?"
         conn.prepareStatement(updateSql).use { stmt ->
-            for (eid in uniqueIds) {
+            for (eid in changedIds) {
                 val live = primaryLiveByEntity[eid]
                 if (live != null) {
                     stmt.setString(1, live.first)
@@ -367,6 +449,31 @@ object MediaGraphStore {
                 stmt.addBatch()
             }
             stmt.executeBatch()
+        }
+    }
+
+    private fun loadCurrentEntitiesLiveStateChunk(
+        conn: Connection,
+        chunk: List<Long>,
+        currentLiveByEntity: MutableMap<Long, ExistingEntityLiveState>,
+    ) {
+        val placeholders = chunk.joinToString(",") { "?" }
+        val sql =
+            "SELECT id, live_server_id, live_rating_key, is_available, thumb_path " +
+                "FROM media_entities WHERE id IN ($placeholders)"
+        conn.prepareStatement(sql).use { stmt ->
+            chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    currentLiveByEntity[rs.getLong(1)] =
+                        ExistingEntityLiveState(
+                            liveServerId = rs.getString(2),
+                            liveRatingKey = rs.getString(3),
+                            isAvailable = rs.getBoolean(4),
+                            thumbPath = rs.getString(5),
+                        )
+                }
+            }
         }
     }
 
@@ -401,18 +508,20 @@ object MediaGraphStore {
         }
     }
 
+    @Suppress("LongParameterList")
     internal fun resolveOrCreateEntities(
         conn: Connection,
         isPostgres: Boolean,
         specs: List<MediaEntitySpec>,
         nowMs: Long,
         updateDisplayTitle: Boolean = false,
+        hasGuidsTable: Boolean = true,
+        hasSeerrRequestsTable: Boolean = true,
     ): Map<MediaEntitySpec, Long> {
         if (specs.isEmpty()) return emptyMap()
         val uniqueSpecs = specs.distinct()
         val resolved = HashMap<MediaEntitySpec, Long>(uniqueSpecs.size)
         val unresolved = LinkedHashSet(uniqueSpecs)
-        val hasGuidsTable = hasEntityGuidsTable(conn)
         val guidsToPersist = ArrayList<Triple<String, String, Long>>()
         val claimedPrimaryGuids = HashSet<Pair<String, String>>()
 
@@ -420,6 +529,7 @@ object MediaGraphStore {
             conn = conn,
             isPostgres = isPostgres,
             hasGuidsTable = hasGuidsTable,
+            hasSeerrRequestsTable = hasSeerrRequestsTable,
             unresolved = unresolved,
             resolved = resolved,
             guidsToPersist = guidsToPersist,
@@ -470,6 +580,7 @@ object MediaGraphStore {
         conn: Connection,
         isPostgres: Boolean,
         hasGuidsTable: Boolean,
+        hasSeerrRequestsTable: Boolean,
         unresolved: MutableSet<MediaEntitySpec>,
         resolved: MutableMap<MediaEntitySpec, Long>,
         guidsToPersist: MutableList<Triple<String, String, Long>>,
@@ -478,7 +589,8 @@ object MediaGraphStore {
     ) {
         val guidSpecs = unresolved.filter { it.allGuids.isNotEmpty() }
         if (guidSpecs.isEmpty()) return
-        val foundByGuid = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, guidSpecs)
+        val fetched = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, guidSpecs)
+        val foundByGuid = fetched.entityIdByTypeGuid
         if (foundByGuid.isEmpty()) return
 
         val uf = EntityUnionFind()
@@ -495,7 +607,14 @@ object MediaGraphStore {
 
         val mergeMap = uf.toMergeMap()
         if (mergeMap.isNotEmpty()) {
-            mergeDuplicateEntities(conn, isPostgres, hasGuidsTable, mergeMap, nowMs)
+            mergeDuplicateEntities(
+                conn = conn,
+                isPostgres = isPostgres,
+                hasGuidsTable = hasGuidsTable,
+                rawMergeMap = mergeMap,
+                nowMs = nowMs,
+                hasSeerrRequestsTable = hasSeerrRequestsTable,
+            )
         }
 
         val updates = ArrayList<Pair<Long, MediaEntitySpec>>(matched.size)
@@ -505,7 +624,10 @@ object MediaGraphStore {
             unresolved.remove(spec)
             updates += id to spec
             for (g in spec.allGuids) {
-                guidsToPersist += Triple(spec.mediaType, g, id)
+                val typeGuid = spec.mediaType to g
+                if (typeGuid !in fetched.presentInGuidsTable) {
+                    guidsToPersist += Triple(spec.mediaType, g, id)
+                }
             }
         }
         enrichExistingEntities(
@@ -763,7 +885,7 @@ object MediaGraphStore {
             }
         }
         if (stillMissing.isNotEmpty()) {
-            val foundByGuid = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, stillMissing.map { it.second })
+            val foundByGuid = fetchEntityIdsByTypeAndAllGuids(conn, hasGuidsTable, stillMissing.map { it.second }).entityIdByTypeGuid
             for ((cluster, rep) in stillMissing) {
                 val id = rep.allGuids.firstNotNullOfOrNull { foundByGuid[rep.mediaType to it] } ?: continue
                 assignClusterResolution(cluster, rep, id, resolved, guidsToPersist)
@@ -922,12 +1044,18 @@ object MediaGraphStore {
         }
     }
 
+    private class FetchedGuidIndex(
+        val entityIdByTypeGuid: Map<Pair<String, String>, Long>,
+        val presentInGuidsTable: Set<Pair<String, String>>,
+    )
+
     private fun fetchEntityIdsByTypeAndAllGuids(
         conn: Connection,
         hasGuidsTable: Boolean,
         specs: List<MediaEntitySpec>,
-    ): Map<Pair<String, String>, Long> {
+    ): FetchedGuidIndex {
         val result = HashMap<Pair<String, String>, Long>(specs.size * 2)
+        val presentInGuidsTable = HashSet<Pair<String, String>>(specs.size * 2)
         val byType = HashMap<String, MutableSet<String>>()
         for (spec in specs) {
             if (spec.allGuids.isEmpty()) continue
@@ -935,21 +1063,23 @@ object MediaGraphStore {
         }
         for ((type, guids) in byType) {
             for (chunk in guids.chunked(GRAPH_CHUNK_SIZE)) {
-                fetchEntityIdsByTypeAndGuidChunk(conn, hasGuidsTable, type, chunk, result)
+                fetchEntityIdsByTypeAndGuidChunk(conn, hasGuidsTable, type, chunk, result, presentInGuidsTable)
             }
         }
-        return result
+        return FetchedGuidIndex(result, presentInGuidsTable)
     }
 
+    @Suppress("LongParameterList")
     private fun fetchEntityIdsByTypeAndGuidChunk(
         conn: Connection,
         hasGuidsTable: Boolean,
         type: String,
         chunk: List<String>,
         result: MutableMap<Pair<String, String>, Long>,
+        presentInGuidsTable: MutableSet<Pair<String, String>>,
     ) {
-        val placeholders = chunk.joinToString(",") { "?" }
         if (hasGuidsTable) {
+            val placeholders = chunk.joinToString(",") { "?" }
             val guidSql =
                 "SELECT provider_guid, entity_id FROM media_entity_guids " +
                     "WHERE media_type = ? AND provider_guid IN ($placeholders)"
@@ -958,17 +1088,22 @@ object MediaGraphStore {
                 chunk.forEachIndexed { idx, g -> stmt.setString(idx + 2, g) }
                 stmt.executeQuery().use { rs ->
                     while (rs.next()) {
-                        result[type to rs.getString(1)] = rs.getLong(2)
+                        val key = type to rs.getString(1)
+                        result[key] = rs.getLong(2)
+                        presentInGuidsTable += key
                     }
                 }
             }
         }
+        val missing = if (hasGuidsTable) chunk.filter { (type to it) !in result } else chunk
+        if (missing.isEmpty()) return
+        val missingPlaceholders = missing.joinToString(",") { "?" }
         val sql =
             "SELECT provider_guid, id FROM media_entities " +
-                "WHERE media_type = ? AND provider_guid IN ($placeholders)"
+                "WHERE media_type = ? AND provider_guid IN ($missingPlaceholders)"
         conn.prepareStatement(sql).use { stmt ->
             stmt.setString(1, type)
-            chunk.forEachIndexed { idx, g -> stmt.setString(idx + 2, g) }
+            missing.forEachIndexed { idx, g -> stmt.setString(idx + 2, g) }
             stmt.executeQuery().use { rs ->
                 while (rs.next()) {
                     result.putIfAbsent(type to rs.getString(1), rs.getLong(2))
@@ -1059,6 +1194,59 @@ object MediaGraphStore {
         }
     }
 
+    private data class ExistingEntityFields(
+        val id: Long,
+        val title: String,
+        val normTitle: String,
+        val parentTitle: String?,
+        val normParentTitle: String?,
+        val providerGuid: String?,
+        val parentEntityId: Long?,
+        val thumbPath: String?,
+    )
+
+    private data class ExistingEntityKeyState(
+        val entityId: Long,
+        val mediaType: String,
+        val isLive: Boolean,
+        val thumbPath: String?,
+    )
+
+    private fun loadExistingEntityFields(
+        conn: Connection,
+        ids: Collection<Long>,
+    ): Map<Long, ExistingEntityFields> {
+        val uniqueIds = ids.distinct()
+        if (uniqueIds.isEmpty()) return emptyMap()
+        val result = HashMap<Long, ExistingEntityFields>(uniqueIds.size)
+        for (chunk in uniqueIds.chunked(GRAPH_CHUNK_SIZE)) {
+            val placeholders = chunk.joinToString(",") { "?" }
+            val sql =
+                "SELECT id, title, norm_title, parent_title, norm_parent_title, provider_guid, parent_entity_id, thumb_path " +
+                    "FROM media_entities WHERE id IN ($placeholders)"
+            conn.prepareStatement(sql).use { stmt ->
+                chunk.forEachIndexed { idx, id -> stmt.setLong(idx + 1, id) }
+                stmt.executeQuery().use { rs ->
+                    while (rs.next()) {
+                        val id = rs.getLong(1)
+                        result[id] =
+                            ExistingEntityFields(
+                                id = id,
+                                title = rs.getString(2),
+                                normTitle = rs.getString(3),
+                                parentTitle = rs.getString(4),
+                                normParentTitle = rs.getString(5),
+                                providerGuid = rs.getString(6),
+                                parentEntityId = (rs.getObject(7) as? Number)?.toLong(),
+                                thumbPath = rs.getString(8),
+                            )
+                    }
+                }
+            }
+        }
+        return result
+    }
+
     private fun enrichExistingEntities(
         conn: Connection,
         updates: List<Pair<Long, MediaEntitySpec>>,
@@ -1076,6 +1264,58 @@ object MediaGraphStore {
             }
         if (pending.isEmpty()) return
 
+        val existingById = loadExistingEntityFields(conn, pending.map { it.first })
+        val folded = LinkedHashMap<Long, ExistingEntityFields>(existingById.size)
+        for ((id, spec) in pending) {
+            val current = folded[id] ?: existingById[id] ?: continue
+            folded[id] = applyEnrichmentSpec(current, spec, setProviderGuid, updateDisplayTitle)
+        }
+        val changed =
+            folded.values.filter { target ->
+                val orig = existingById[target.id]
+                orig == null || target != orig
+            }
+        if (changed.isEmpty()) return
+
+        executeEnrichmentUpdates(conn, changed, setProviderGuid, updateDisplayTitle, nowMs)
+    }
+
+    private fun applyEnrichmentSpec(
+        current: ExistingEntityFields,
+        spec: MediaEntitySpec,
+        setProviderGuid: Boolean,
+        updateDisplayTitle: Boolean,
+    ): ExistingEntityFields =
+        when {
+            setProviderGuid ->
+                current.copy(
+                    providerGuid = current.providerGuid ?: spec.providerGuid,
+                    parentEntityId = current.parentEntityId ?: spec.parentEntityId,
+                    thumbPath = current.thumbPath ?: spec.thumbPath,
+                )
+            updateDisplayTitle ->
+                current.copy(
+                    title = spec.title,
+                    normTitle = spec.normTitle,
+                    parentTitle = spec.parentTitle ?: current.parentTitle,
+                    normParentTitle = spec.normParentTitle ?: current.normParentTitle,
+                    parentEntityId = current.parentEntityId ?: spec.parentEntityId,
+                    thumbPath = spec.thumbPath ?: current.thumbPath,
+                )
+            else ->
+                current.copy(
+                    parentEntityId = current.parentEntityId ?: spec.parentEntityId,
+                    thumbPath = current.thumbPath ?: spec.thumbPath,
+                )
+        }
+
+    private fun executeEnrichmentUpdates(
+        conn: Connection,
+        changed: List<ExistingEntityFields>,
+        setProviderGuid: Boolean,
+        updateDisplayTitle: Boolean,
+        nowMs: Long,
+    ) {
         if (setProviderGuid) {
             val sql =
                 "UPDATE media_entities SET " +
@@ -1085,13 +1325,13 @@ object MediaGraphStore {
                     "last_synced_at_ms = CASE WHEN last_synced_at_ms < ? THEN ? ELSE last_synced_at_ms END " +
                     "WHERE id = ?"
             conn.prepareStatement(sql).use { stmt ->
-                for ((id, spec) in pending) {
-                    stmt.setNullableString(1, spec.providerGuid)
-                    stmt.setNullableLong(2, spec.parentEntityId)
-                    stmt.setNullableString(3, spec.thumbPath)
+                for (row in changed) {
+                    stmt.setNullableString(1, row.providerGuid)
+                    stmt.setNullableLong(2, row.parentEntityId)
+                    stmt.setNullableString(3, row.thumbPath)
                     stmt.setLong(4, nowMs)
                     stmt.setLong(5, nowMs)
-                    stmt.setLong(6, id)
+                    stmt.setLong(6, row.id)
                     stmt.addBatch()
                 }
                 stmt.executeBatch()
@@ -1108,16 +1348,16 @@ object MediaGraphStore {
                     "last_synced_at_ms = CASE WHEN last_synced_at_ms < ? THEN ? ELSE last_synced_at_ms END " +
                     "WHERE id = ?"
             conn.prepareStatement(sql).use { stmt ->
-                for ((id, spec) in pending) {
-                    stmt.setString(1, spec.title)
-                    stmt.setString(2, spec.normTitle)
-                    stmt.setNullableString(3, spec.parentTitle)
-                    stmt.setNullableString(4, spec.normParentTitle)
-                    stmt.setNullableLong(5, spec.parentEntityId)
-                    stmt.setNullableString(6, spec.thumbPath)
+                for (row in changed) {
+                    stmt.setString(1, row.title)
+                    stmt.setString(2, row.normTitle)
+                    stmt.setNullableString(3, row.parentTitle)
+                    stmt.setNullableString(4, row.normParentTitle)
+                    stmt.setNullableLong(5, row.parentEntityId)
+                    stmt.setNullableString(6, row.thumbPath)
                     stmt.setLong(7, nowMs)
                     stmt.setLong(8, nowMs)
-                    stmt.setLong(9, id)
+                    stmt.setLong(9, row.id)
                     stmt.addBatch()
                 }
                 stmt.executeBatch()
@@ -1129,11 +1369,10 @@ object MediaGraphStore {
                     "thumb_path = COALESCE(thumb_path, ?) " +
                     "WHERE id = ?"
             conn.prepareStatement(sql).use { stmt ->
-                for ((id, spec) in pending) {
-                    if (spec.parentEntityId == null && spec.thumbPath == null) continue
-                    stmt.setNullableLong(1, spec.parentEntityId)
-                    stmt.setNullableString(2, spec.thumbPath)
-                    stmt.setLong(3, id)
+                for (row in changed) {
+                    stmt.setNullableLong(1, row.parentEntityId)
+                    stmt.setNullableString(2, row.thumbPath)
+                    stmt.setLong(3, row.id)
                     stmt.addBatch()
                 }
                 stmt.executeBatch()
@@ -1141,36 +1380,44 @@ object MediaGraphStore {
         }
     }
 
-    private fun findExistingKeyEntityIds(
+    private fun findExistingKeyStates(
         conn: Connection,
         keys: Set<Pair<String, String>>,
-    ): Set<Long> {
-        if (keys.isEmpty()) return emptySet()
-        val existing = LinkedHashSet<Long>()
+    ): Map<Pair<String, String>, ExistingEntityKeyState> {
+        if (keys.isEmpty()) return emptyMap()
+        val existing = HashMap<Pair<String, String>, ExistingEntityKeyState>(keys.size)
         val byServer = keys.groupBy({ it.first }, { it.second })
         for ((serverId, ratingKeys) in byServer) {
             for (chunk in ratingKeys.distinct().chunked(GRAPH_CHUNK_SIZE)) {
-                findExistingKeyEntityIdsChunk(conn, serverId, chunk, existing)
+                findExistingKeyStatesChunk(conn, serverId, chunk, existing)
             }
         }
         return existing
     }
 
-    private fun findExistingKeyEntityIdsChunk(
+    private fun findExistingKeyStatesChunk(
         conn: Connection,
         serverId: String,
         chunk: List<String>,
-        existing: MutableSet<Long>,
+        existing: MutableMap<Pair<String, String>, ExistingEntityKeyState>,
     ) {
         val placeholders = chunk.joinToString(",") { "?" }
         val sql =
-            "SELECT DISTINCT entity_id FROM media_entity_keys " +
+            "SELECT rating_key, entity_id, media_type, is_live, thumb_path FROM media_entity_keys " +
                 "WHERE server_id = ? AND rating_key IN ($placeholders)"
         conn.prepareStatement(sql).use { stmt ->
             stmt.setString(1, serverId)
             chunk.forEachIndexed { idx, rk -> stmt.setString(idx + 2, rk) }
             stmt.executeQuery().use { rs ->
-                while (rs.next()) existing += rs.getLong(1)
+                while (rs.next()) {
+                    existing[serverId to rs.getString(1)] =
+                        ExistingEntityKeyState(
+                            entityId = rs.getLong(2),
+                            mediaType = rs.getString(3),
+                            isLive = rs.getBoolean(4),
+                            thumbPath = rs.getString(5),
+                        )
+                }
             }
         }
     }

@@ -1375,6 +1375,90 @@ class LibraryStatsCollectorTest :
             }
         }
 
+        test("enrichMetadataIfNeeded scans only sections with unenriched items and skips already-enriched sections") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    val sections =
+                        listOf(
+                            LibrarySectionInfo("1", "Movies", LibrarySectionType.MOVIE),
+                            LibrarySectionInfo("2", "Anime", LibrarySectionType.MOVIE),
+                        )
+                    val animeMovie =
+                        LibraryItemInfo(
+                            ratingKey = "anime-1",
+                            sectionKey = "2",
+                            mediaType = MediaType.MOVIE,
+                            title = "Spirited Away",
+                            year = 2001,
+                            durationMs = 7_500_000L,
+                            fileSizeBytes = 5_000_000_000L,
+                            addedAtEpochSeconds = 1_700_000_000L,
+                            genres = listOf("Animation", "Fantasy"),
+                            studio = "Studio Ghibli",
+                        )
+                    val fetchedSections = mutableListOf<String>()
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = sections.right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { sectionKey, start, _, _ ->
+                                fetchedSections += sectionKey
+                                val items = if (sectionKey == "2") listOf(animeMovie) else emptyList()
+                                LibraryItemsPage(totalSize = items.size, offset = start, items = items).right()
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                        )
+
+                    harness.libraryRepository
+                        .upsertMediaItems(
+                            listOf(
+                                // Section 1 is already enriched
+                                MediaItemCacheRecord(
+                                    serverId = harness.serverId,
+                                    ratingKey = "movie-1",
+                                    sectionKey = "1",
+                                    mediaType = "movie",
+                                    title = "Arrival",
+                                    year = 2016,
+                                    addedAtMs = 1_700_000_000_000L,
+                                    updatedAtMs = 1_700_000_000_000L,
+                                    genres = listOf("Sci-Fi"),
+                                    metadataSyncedAtMs = 1_700_000_000_000L,
+                                ),
+                                // Section 2 needs enrichment
+                                MediaItemCacheRecord(
+                                    serverId = harness.serverId,
+                                    ratingKey = "anime-1",
+                                    sectionKey = "2",
+                                    mediaType = "movie",
+                                    title = "Spirited Away",
+                                    year = 2001,
+                                    addedAtMs = 1_700_000_000_000L,
+                                    updatedAtMs = 1_700_000_000_000L,
+                                    metadataSyncedAtMs = null,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    val summary = collector.enrichMetadataIfNeeded().shouldBeRight().shouldNotBeNull()
+                    summary.syncedSections shouldBe 1
+                    summary.totalItemsSynced shouldBe 1
+                    fetchedSections shouldContainExactly listOf("2")
+
+                    val enriched = harness.libraryRepository.findRecentlyAdded(harness.serverId, "2", limit = 5).shouldBeRight().single()
+                    enriched.studio shouldBe "Studio Ghibli"
+                    enriched.metadataSyncedAtMs.shouldNotBeNull()
+                }
+            }
+        }
+
         test("syncDeep propagates show genres, studio, and cast onto cached episodes and invokes onDeepSyncCompleted") {
             createCollectorHarness().use { harness ->
                 runTest {

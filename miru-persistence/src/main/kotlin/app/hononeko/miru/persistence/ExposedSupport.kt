@@ -205,10 +205,11 @@ class ExposedTransactionRunner(
     ): Either<MiruError, T> {
         var postCommitHooks: List<() -> Unit> = emptyList()
         var shouldRunHooks = false
-        val startNanos = System.nanoTime()
+        var execStartNanos = -1L
 
         try {
             return withWriteGateIfApplicable(database = targetDb, isReadOnly = isReadOnly) {
+                execStartNanos = System.nanoTime()
                 withContext(Dispatchers.IO) {
                     val tx =
                         openTransaction(targetDb = targetDb, isReadOnly = isReadOnly, operation = operation).fold(
@@ -278,12 +279,14 @@ class ExposedTransactionRunner(
                 }
             }
         } finally {
-            val elapsedNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
-            DatabaseTelemetryRegistry.forDatabase(targetDb)?.recordDatabaseOperation(
-                operation = operation,
-                isReadOnly = isReadOnly,
-                durationNanos = elapsedNanos,
-            )
+            if (execStartNanos >= 0L) {
+                val elapsedNanos = (System.nanoTime() - execStartNanos).coerceAtLeast(0L)
+                DatabaseTelemetryRegistry.forDatabase(targetDb)?.recordDatabaseOperation(
+                    operation = operation,
+                    isReadOnly = isReadOnly,
+                    durationNanos = elapsedNanos,
+                )
+            }
             if (shouldRunHooks && postCommitHooks.isNotEmpty()) {
                 runPostCommitHooks(postCommitHooks)
             }
@@ -393,26 +396,33 @@ private suspend fun <T> runStandaloneTransaction(
     operation: String,
     block: JdbcTransaction.() -> T,
 ): Either<MiruError.PersistenceError, T> {
-    val startNanos = System.nanoTime()
     val telemetry = DatabaseTelemetryRegistry.forDatabase(database)
     val canRetryBusy = !isReadOnly && database.dialect is SQLiteDialect
     var attempt = 0
+    var totalExecNanos = 0L
+    var executed = false
     try {
         while (true) {
             val result =
                 withWriteGateIfApplicable(database = database, isReadOnly = isReadOnly) {
-                    withContext(Dispatchers.IO) {
-                        try {
-                            Either.Right(transaction(db = database) { block() })
-                        } catch (ex: CancellationException) {
-                            throw ex
-                        } catch (ex: ExposedSQLException) {
-                            persistenceError(operation, ex)
-                        } catch (ex: SQLException) {
-                            persistenceError(operation, ex)
-                        } catch (ex: IllegalStateException) {
-                            persistenceError(operation, ex)
+                    val attemptStartNanos = System.nanoTime()
+                    executed = true
+                    try {
+                        withContext(Dispatchers.IO) {
+                            try {
+                                Either.Right(transaction(db = database) { block() })
+                            } catch (ex: CancellationException) {
+                                throw ex
+                            } catch (ex: ExposedSQLException) {
+                                persistenceError(operation, ex)
+                            } catch (ex: SQLException) {
+                                persistenceError(operation, ex)
+                            } catch (ex: IllegalStateException) {
+                                persistenceError(operation, ex)
+                            }
                         }
+                    } finally {
+                        totalExecNanos += (System.nanoTime() - attemptStartNanos).coerceAtLeast(0L)
                     }
                 }
             val busyCause = (result as? Either.Left)?.value?.cause
@@ -426,12 +436,13 @@ private suspend fun <T> runStandaloneTransaction(
             return result
         }
     } finally {
-        val elapsedNanos = (System.nanoTime() - startNanos).coerceAtLeast(0L)
-        telemetry?.recordDatabaseOperation(
-            operation = operation,
-            isReadOnly = isReadOnly,
-            durationNanos = elapsedNanos,
-        )
+        if (executed) {
+            telemetry?.recordDatabaseOperation(
+                operation = operation,
+                isReadOnly = isReadOnly,
+                durationNanos = totalExecNanos,
+            )
+        }
     }
 }
 

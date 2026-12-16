@@ -161,7 +161,7 @@ class LibraryStatsCollector(
 
     /**
      * Checks whether this server has cached media items with unsynced metadata (`metadata_synced_at_ms IS NULL`)
-     * and runs a deep sync if needed. Returns `null` when all cached items are already enriched.
+     * and runs a deep sync scoped to only those sections. Returns `null` when all cached items are already enriched.
      */
     suspend fun enrichMetadataIfNeeded(): Either<MiruError, LibrarySyncSummary?> =
         syncMutex.withLock {
@@ -169,11 +169,11 @@ class LibraryStatsCollector(
             withBackgroundWritePriority {
                 either {
                     val serverId = serverIdProvider().bind()
-                    val pendingCount = libraryRepository.countItemsNeedingMetadataEnrichment(serverId).bind()
-                    if (pendingCount <= 0L) {
+                    val pendingSections = libraryRepository.findSectionKeysNeedingMetadataEnrichment(serverId).bind()
+                    if (pendingSections.isEmpty()) {
                         null
                     } else {
-                        syncDeepLocked(sectionKeyFilter = null).bind()
+                        syncDeepLocked(sectionKeyFilter = null, sectionKeysFilter = pendingSections).bind()
                     }
                 }
             }
@@ -368,7 +368,10 @@ class LibraryStatsCollector(
             summary
         }
 
-    private suspend fun syncDeepLocked(sectionKeyFilter: String?): Either<MiruError, LibrarySyncSummary> =
+    private suspend fun syncDeepLocked(
+        sectionKeyFilter: String?,
+        sectionKeysFilter: Set<String>? = null,
+    ): Either<MiruError, LibrarySyncSummary> =
         either {
             if (!adapter.capabilities.supportsLibraries) {
                 return@either emptySyncSummary(LibrarySyncMode.DEEP)
@@ -376,7 +379,7 @@ class LibraryStatsCollector(
             val serverId = serverIdProvider().bind()
             val nowMs = clock()
             val targetSections =
-                resolveTargetSections(serverId, sectionKeyFilter).fold(
+                resolveTargetSections(serverId, sectionKeyFilter, sectionKeysFilter).fold(
                     ifLeft = { error ->
                         emitSyncFailed(serverId, LibrarySyncMode.DEEP, syncedSections = 0, failedSections = 1, error, nowMs)
                         raise(error)
@@ -432,7 +435,7 @@ class LibraryStatsCollector(
             }
 
             syncLibraryAccessBestEffort(serverId)
-            if (sectionKeyFilter == null) {
+            if (sectionKeyFilter == null && sectionKeysFilter == null) {
                 compactOldSnapshotsIfDue()
             }
             onLibrarySynced?.invoke()
@@ -834,6 +837,7 @@ class LibraryStatsCollector(
     private suspend fun resolveTargetSections(
         serverId: String,
         sectionKeyFilter: String?,
+        sectionKeysFilter: Set<String>? = null,
     ): Either<MiruError, List<LibrarySectionInfo>> =
         either {
             val normalizedFilter = sectionKeyFilter?.trim()?.takeIf { it.isNotEmpty() }
@@ -842,18 +846,22 @@ class LibraryStatsCollector(
                 raise(MiruError.Conflict("Library section '$normalizedFilter' is excluded from syncing"))
             }
             val allSections = adapter.fetchLibrarySections().bind()
-            if (normalizedFilter == null) {
+            val nonExcluded =
                 if (excludedKeys.isEmpty()) {
                     allSections
                 } else {
                     allSections.filterNot { it.sectionKey in excludedKeys }
                 }
-            } else {
-                val filtered = allSections.filter { it.sectionKey == normalizedFilter }
-                ensure(filtered.isNotEmpty()) {
-                    MiruError.NotFound(resource = "Library section", id = normalizedFilter)
+            when {
+                normalizedFilter != null -> {
+                    val filtered = nonExcluded.filter { it.sectionKey == normalizedFilter }
+                    ensure(filtered.isNotEmpty()) {
+                        MiruError.NotFound(resource = "Library section", id = normalizedFilter)
+                    }
+                    filtered
                 }
-                filtered
+                sectionKeysFilter != null -> nonExcluded.filter { it.sectionKey in sectionKeysFilter }
+                else -> nonExcluded
             }
         }
 

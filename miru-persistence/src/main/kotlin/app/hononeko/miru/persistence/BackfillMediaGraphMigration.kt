@@ -58,7 +58,13 @@ class BackfillMediaGraphMigration : JavaMigration {
         while (true) {
             val batch = loadCacheBatch(conn, lastServerId, lastRatingKey)
             if (batch.isEmpty()) break
-            MediaGraphStore.syncFromCacheItems(conn, batch, nowMs = nowMs)
+            MediaGraphStore.syncFromCacheItems(
+                conn,
+                batch,
+                nowMs = nowMs,
+                hasGuidsTable = false,
+                hasSeerrRequestsTable = false,
+            )
             total += batch.size
             val last = batch.last()
             lastServerId = last.serverId
@@ -81,7 +87,14 @@ class BackfillMediaGraphMigration : JavaMigration {
             if (batch.isEmpty()) break
 
             val inputs = batch.map { it.second }
-            val entityIdsByFp = MediaGraphStore.resolveEntitiesForHistoryMedia(conn, inputs, nowMs = nowMs)
+            val entityIdsByFp =
+                MediaGraphStore.resolveEntitiesForHistoryMedia(
+                    conn,
+                    inputs,
+                    nowMs = nowMs,
+                    hasGuidsTable = false,
+                    hasSeerrRequestsTable = false,
+                )
             conn.prepareStatement("UPDATE history_media_dim SET media_entity_id = ? WHERE id = ?").use { stmt ->
                 var pending = 0
                 for ((dimId, input) in batch) {

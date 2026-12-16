@@ -256,6 +256,7 @@ internal fun libraryExclusionContractSpec(handleProvider: () -> DatabaseHandle):
             // Metadata enrichment counts skip "sec-home" (only rk-keep needs enrichment).
             library.countItemsNeedingMetadataEnrichment(serverId).shouldBeRight() shouldBe 1L
             library.findServerIdsNeedingMetadataEnrichment().shouldBeRight().contains(serverId) shouldBe true
+            library.findSectionKeysNeedingMetadataEnrichment(serverId).shouldBeRight() shouldContainExactly listOf("sec-movies")
 
             // Rating-key lookup still resolves even for excluded items so live session filtering works for Jellyfin/Silo.
             library.findSectionKeyForRatingKey(serverId, "rk-hide").shouldBeRight() shouldBe "sec-home"
@@ -265,6 +266,7 @@ internal fun libraryExclusionContractSpec(handleProvider: () -> DatabaseHandle):
             exclusions.replaceForServer(serverId, setOf("sec-home", "sec-movies"), 6_000L).shouldBeRight()
             library.countItemsNeedingMetadataEnrichment(serverId).shouldBeRight() shouldBe 0L
             library.findServerIdsNeedingMetadataEnrichment().shouldBeRight().contains(serverId) shouldBe false
+            library.findSectionKeysNeedingMetadataEnrichment(serverId).shouldBeRight() shouldBe emptySet()
 
             // Re-enabling makes both sections visible again and preserves historical plays untouched.
             exclusions.replaceForServer(serverId, emptySet(), 7_000L).shouldBeRight()

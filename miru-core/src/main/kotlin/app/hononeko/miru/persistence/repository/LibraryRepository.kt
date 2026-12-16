@@ -266,6 +266,14 @@ interface LibraryRepository {
      */
     suspend fun findServerIdsNeedingMetadataEnrichment(): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 
+    /**
+     * Returns distinct non-excluded `section_key` values for [serverId] that have at least one
+     * cached media item with `metadata_synced_at_ms IS NULL`.
+     */
+    suspend fun findSectionKeysNeedingMetadataEnrichment(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
     suspend fun summarizeBundledCatalog(
         bundleSpecs: List<Triple<String, String, Set<Pair<String, String>>>>,
     ): Either<MiruError.PersistenceError, Map<String, BundledLibrarySummaryRecord>> = Either.Right(emptyMap())

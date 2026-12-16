@@ -177,6 +177,10 @@ internal suspend fun assertQueryIndexesBuildOverExistingRows(config: DatabaseCon
             listOf("entity_id ASC", "is_live ASC", "server_id ASC", "rating_key ASC")
         indexColumns(handle, "idx_history_media_dim_entity") shouldContainExactly listOf("media_entity_id ASC")
         indexColumns(handle, "idx_media_items_cache_provider_guid") shouldContainExactly listOf("media_type ASC", "provider_guid ASC")
+        // V70 added partial media_entity_id indexes on media rollup tables for Canonical Media Graph merges
+        indexColumns(handle, "idx_monthly_media_rollups_entity") shouldContainExactly listOf("media_entity_id ASC")
+        indexColumns(handle, "idx_server_monthly_media_rollups_entity") shouldContainExactly listOf("media_entity_id ASC")
+        indexColumns(handle, "idx_yearly_media_rollups_entity") shouldContainExactly listOf("media_entity_id ASC")
 
         val library = ExposedLibraryRepository(handle)
         library.findSectionKeysByRatingKey("rk-1").shouldBeRight() shouldBe setOf("srv-1" to "sec-1")

@@ -524,6 +524,22 @@ class ExposedLibraryRepository(
                 .mapTo(LinkedHashSet()) { it[MediaItemsCacheTable.serverId] }
         }
 
+    override suspend fun findSectionKeysNeedingMetadataEnrichment(
+        serverId: String,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        val normalizedServerId = serverId.trim().takeIf { it.isNotEmpty() } ?: return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("library_find_sections_needing_metadata_enrichment") {
+            MediaItemsCacheTable
+                .select(MediaItemsCacheTable.sectionKey)
+                .withDistinct()
+                .where {
+                    (MediaItemsCacheTable.serverId eq normalizedServerId) and
+                        MediaItemsCacheTable.metadataSyncedAtMs.isNull() and
+                        cachedItemNotExcluded()
+                }.mapTo(LinkedHashSet()) { it[MediaItemsCacheTable.sectionKey] }
+        }
+    }
+
     private fun MediaItemEnrichedMetadataRecord.hasAnyEnrichedFields(): Boolean =
         listOf(genres, directors, cast).any { it.isNotEmpty() } || !studio.isNullOrBlank()
 

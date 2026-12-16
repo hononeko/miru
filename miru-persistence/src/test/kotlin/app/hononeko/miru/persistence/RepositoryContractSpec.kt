@@ -289,6 +289,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         historyLegacyColumnsWipedParityTests { ctx }
         cqrsPlaybackWriteReadParityTests { ctx }
         enrichedMetadataPersistenceTests { ctx }
+        mediaGraphWriteOptimizationTests { ctx }
         canonicalMediaGuidLookupTests { ctx }
         mediaDetailedStatsAndGrandparentTests { ctx }
         topStatsPushdownParityTests { ctx }
@@ -7976,6 +7977,8 @@ private fun FunSpecRootScope.enrichedMetadataPersistenceTests(ctxProvider: () ->
             ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 1L
             ctx.library.countItemsNeedingMetadataEnrichment().shouldBeRight() shouldBe 1L
             ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldContainExactly setOf("srv-meta")
+            ctx.library.findSectionKeysNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldContainExactly setOf("sec-1")
+            ctx.library.findSectionKeysNeedingMetadataEnrichment("   ").shouldBeRight() shouldBe emptySet()
 
             val loaded =
                 ctx.library
@@ -8043,8 +8046,235 @@ private fun FunSpecRootScope.enrichedMetadataPersistenceTests(ctxProvider: () ->
 
             ctx.library.countItemsNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe 0L
             ctx.library.findServerIdsNeedingMetadataEnrichment().shouldBeRight() shouldBe emptySet()
+            ctx.library.findSectionKeysNeedingMetadataEnrichment("srv-meta").shouldBeRight() shouldBe emptySet()
             ctx.library.findEnrichedMetadata(emptySet()).shouldBeRight() shouldBe emptyMap()
             verifyShowEnrichedMetadata(ctx)
+        }
+    }
+}
+
+private fun FunSpecRootScope.mediaGraphWriteOptimizationTests(ctxProvider: () -> ContractContext) {
+    context("Canonical Media Graph write optimization and merge repointing") {
+        test("MediaGraphStore skips no-op re-sync writes, applies real updates, and repoints Seerr & rollup links on merge") {
+            val ctx = ctxProvider()
+            verifyMediaGraphNoOpReSync(ctx)
+            verifyMediaGraphMergeRepointsSeerrAndRollups(ctx)
+        }
+    }
+}
+
+private suspend fun verifyMediaGraphNoOpReSync(ctx: ContractContext) {
+    ctx.servers.upsert(sampleServer("srv-mg-1", "Plex A", "mach-mg-1")).shouldBeRight()
+    ctx.servers.upsert(sampleServer("srv-mg-2", "Jellyfin B", "mach-mg-2")).shouldBeRight()
+    ctx.users.upsert(sampleUser("u-mg-1", "srv-mg-1", "1", "alice")).shouldBeRight()
+    ctx.library
+        .upsertSection(
+            LibrarySectionRecord(
+                serverId = "srv-mg-1",
+                sectionKey = "1",
+                title = "Movies",
+                sectionType = "movie",
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+    ctx.library
+        .upsertSection(
+            LibrarySectionRecord(
+                serverId = "srv-mg-2",
+                sectionKey = "1",
+                title = "Movies",
+                sectionType = "movie",
+                updatedAtMs = 1_000L,
+            ),
+        ).shouldBeRight()
+
+    val baseMovie =
+        MediaItemCacheRecord(
+            serverId = "srv-mg-1",
+            ratingKey = "rk-noop",
+            sectionKey = "1",
+            mediaType = "movie",
+            title = "Interstellar",
+            year = 2014,
+            thumbPath = "/thumb/interstellar-1",
+            addedAtMs = 1_000L,
+            updatedAtMs = 1_000L,
+            providerGuid = "tmdb://157336",
+            externalGuids = listOf("tmdb://157336", "imdb://tt0816692"),
+            metadataSyncedAtMs = 1_000L,
+        )
+    ctx.library.upsertMediaItems(listOf(baseMovie)).shouldBeRight() shouldBe 1
+
+    fun readEntityTimestamps(providerGuid: String): Pair<Long, Long> =
+        ctx.handle.dataSource.connection.use { conn ->
+            conn
+                .prepareStatement(
+                    "SELECT e.last_synced_at_ms, k.last_seen_at_ms FROM media_entities e " +
+                        "JOIN media_entity_keys k ON k.entity_id = e.id " +
+                        "WHERE e.provider_guid = ? AND k.server_id = 'srv-mg-1' AND k.rating_key = 'rk-noop'",
+                ).use { stmt ->
+                    stmt.setString(1, providerGuid)
+                    stmt.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getLong(1) to rs.getLong(2)
+                    }
+                }
+        }
+
+    val initialTimestamps = readEntityTimestamps("tmdb://157336")
+
+    // Identical re-sync with a much later updatedAtMs must not touch media_entities or media_entity_keys
+    ctx.library.upsertMediaItems(listOf(baseMovie.copy(updatedAtMs = 999_999_999_999L))).shouldBeRight() shouldBe 1
+    readEntityTimestamps("tmdb://157336") shouldBe initialTimestamps
+
+    // Real metadata change (title + thumb) updates media_entities and media_entity_keys
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                baseMovie.copy(
+                    title = "Interstellar (IMAX)",
+                    thumbPath = "/thumb/interstellar-2",
+                    updatedAtMs = 999_999_999_999L,
+                ),
+            ),
+        ).shouldBeRight() shouldBe 1
+    ctx.handle.dataSource.connection.use { conn ->
+        conn
+            .prepareStatement("SELECT title, thumb_path FROM media_entities WHERE provider_guid = 'tmdb://157336'")
+            .use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next() shouldBe true
+                    rs.getString(1) shouldBe "Interstellar (IMAX)"
+                    rs.getString(2) shouldBe "/thumb/interstellar-2"
+                }
+            }
+    }
+}
+
+private suspend fun verifyMediaGraphMergeRepointsSeerrAndRollups(ctx: ContractContext) {
+    // Two separate entities (different primary GUIDs) merge when a later sync carries both GUIDs,
+    // repointing seerr_requests_cache.media_entity_id and media rollups to the canonical survivor.
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                MediaItemCacheRecord(
+                    serverId = "srv-mg-1",
+                    ratingKey = "rk-dup-a",
+                    sectionKey = "1",
+                    mediaType = "movie",
+                    title = "Blade Runner 2049",
+                    year = 2017,
+                    addedAtMs = 2_000L,
+                    updatedAtMs = 2_000L,
+                    providerGuid = "tmdb://335984",
+                    metadataSyncedAtMs = 2_000L,
+                ),
+                MediaItemCacheRecord(
+                    serverId = "srv-mg-2",
+                    ratingKey = "rk-dup-b",
+                    sectionKey = "1",
+                    mediaType = "movie",
+                    title = "BR2049 Alternate",
+                    year = 2017,
+                    addedAtMs = 2_000L,
+                    updatedAtMs = 2_000L,
+                    providerGuid = "imdb://tt1856101",
+                    metadataSyncedAtMs = 2_000L,
+                ),
+            ),
+        ).shouldBeRight() shouldBe 2
+
+    val entityIdA =
+        ctx.library
+            .resolveMediaEntityIdsByExternalGuids("movie", listOf("tmdb://335984"))
+            .shouldBeRight()
+            .getValue("tmdb://335984")
+    val entityIdB =
+        ctx.library
+            .resolveMediaEntityIdsByExternalGuids("movie", listOf("imdb://tt1856101"))
+            .shouldBeRight()
+            .getValue("imdb://tt1856101")
+    val survivorId = minOf(entityIdA, entityIdB)
+    val duplicateId = maxOf(entityIdA, entityIdB)
+    (survivorId < duplicateId) shouldBe true
+
+    val seerrRepo = ExposedSeerrRequestRepository(ctx.handle)
+    seerrRepo
+        .upsertBatch(
+            listOf(
+                SeerrRequestCacheRecord(
+                    requestId = 9001L,
+                    requestStatus = ExternalRequestStatus.APPROVED,
+                    mediaStatus = ExternalMediaAvailabilityStatus.AVAILABLE,
+                    is4k = false,
+                    mediaType = ExternalMediaType.MOVIE,
+                    tmdbId = 335984L,
+                    ratingKey = "rk-dup-b",
+                    mediaEntityId = duplicateId,
+                    requesterDisplayName = "Alice",
+                    requestedAtMs = 2_000L,
+                    syncedAtMs = 2_000L,
+                ),
+            ),
+        ).shouldBeRight()
+    ctx.history
+        .insert(
+            sampleHistory(
+                id = "h-mg-merge",
+                serverId = "srv-mg-1",
+                userId = "u-mg-1",
+                ratingKey = "rk-dup-b",
+                mediaType = "movie",
+                title = "BR2049 Alternate",
+                sectionKey = "1",
+                startedAtMs = 1_750_000_000_000L,
+                stoppedAtMs = 1_750_003_600_000L,
+            ).let {
+                it.copy(
+                    media = it.media.copy(year = 2017, providerGuid = "imdb://tt1856101"),
+                )
+            },
+        ).shouldBeRight()
+
+    // Upsert item linking both GUIDs -> triggers mergeDuplicateEntities(duplicateId -> survivorId)
+    ctx.library
+        .upsertMediaItems(
+            listOf(
+                MediaItemCacheRecord(
+                    serverId = "srv-mg-1",
+                    ratingKey = "rk-dup-a",
+                    sectionKey = "1",
+                    mediaType = "movie",
+                    title = "Blade Runner 2049",
+                    year = 2017,
+                    addedAtMs = 2_000L,
+                    updatedAtMs = 3_000L,
+                    providerGuid = "tmdb://335984",
+                    externalGuids = listOf("tmdb://335984", "imdb://tt1856101"),
+                    metadataSyncedAtMs = 3_000L,
+                ),
+            ),
+        ).shouldBeRight() shouldBe 1
+
+    ctx.handle.dataSource.connection.use { conn ->
+        conn
+            .prepareStatement("SELECT media_entity_id FROM seerr_requests_cache WHERE request_id = 9001")
+            .use { stmt ->
+                stmt.executeQuery().use { rs ->
+                    rs.next() shouldBe true
+                    rs.getLong(1) shouldBe survivorId
+                }
+            }
+        for (table in listOf("monthly_media_rollups", "server_monthly_media_rollups", "yearly_media_rollups")) {
+            conn
+                .prepareStatement("SELECT COUNT(*) FROM $table WHERE media_entity_id = ?")
+                .use { stmt ->
+                    stmt.setLong(1, survivorId)
+                    stmt.executeQuery().use { rs ->
+                        rs.next() shouldBe true
+                        rs.getInt(1) shouldBe 1
+                    }
+                }
         }
     }
 }

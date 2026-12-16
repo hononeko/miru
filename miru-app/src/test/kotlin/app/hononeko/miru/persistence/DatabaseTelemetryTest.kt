@@ -34,7 +34,9 @@ import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.async
+import kotlinx.coroutines.cancelAndJoin
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.long
@@ -46,9 +48,9 @@ import java.util.concurrent.CopyOnWriteArrayList
 
 class DatabaseTelemetryTest :
     FunSpec({
-        fun withCapturedJsonLogs(
+        suspend fun withCapturedJsonLogs(
             loggerName: String,
-            block: (ListAppender<ILoggingEvent>, MiruJsonLogEncoder) -> Unit,
+            block: suspend (ListAppender<ILoggingEvent>, MiruJsonLogEncoder) -> Unit,
         ) {
             val logger = LoggerFactory.getLogger(loggerName) as Logger
             val appender = ListAppender<ILoggingEvent>().also { it.start() }
@@ -279,6 +281,130 @@ class DatabaseTelemetryTest :
                 System.nanoTime() shouldBeGreaterThanOrEqual 0L
             } finally {
                 metrics.close()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
+
+        test("SQLite write-gate wait time is excluded from SlowQuery and core-write execution duration") {
+            val dir = Files.createTempDirectory("miru-db-telemetry-gate-wait-")
+            val handle =
+                DatabaseFactory
+                    .createAndMigrate(DatabaseConfig.Sqlite(path = dir.resolve("gate-wait.db").toString(), slowQueryMs = 80L))
+                    .shouldBeRight()
+            val recordedWaits = CopyOnWriteArrayList<Pair<WritePriority, Long>>()
+            val recordedOps = CopyOnWriteArrayList<Pair<CoreWriteOperation, Long>>()
+            handle.attachTelemetryListener(
+                object : DatabaseTelemetryListener {
+                    override fun onWriteWait(
+                        priority: WritePriority,
+                        durationNanos: Long,
+                    ) {
+                        recordedWaits += priority to durationNanos
+                    }
+
+                    override fun onCoreWrite(
+                        operation: CoreWriteOperation,
+                        durationNanos: Long,
+                    ) {
+                        recordedOps += operation to durationNanos
+                    }
+                },
+            )
+            try {
+                val serverRepo = ExposedMediaServerRepository(handle)
+                serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-wait",
+                            name = "Plex",
+                            serverType = "plex",
+                            machineId = "m-wait",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                val libRepo = ExposedLibraryRepository(handle)
+                libRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-wait",
+                            sectionKey = "sec-1",
+                            title = "Movies",
+                            sectionType = "movie",
+                            itemCount = 1,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                withCapturedJsonLogs("app.hononeko.miru.persistence.SlowQuery") { appender, _ ->
+                    recordedWaits.clear()
+                    recordedOps.clear()
+
+                    val gate = checkNotNull(handle.writeGate)
+                    val holderEntered = CompletableDeferred<Unit>()
+                    val releaseHolder = CompletableDeferred<Unit>()
+                    val holder =
+                        launch {
+                            gate.withPermit(WritePriority.HIGH) {
+                                holderEntered.complete(Unit)
+                                releaseHolder.await()
+                            }
+                        }
+                    holderEntered.await()
+
+                    // Queue a BACKGROUND standalone write and a cancelled waiter while the gate is held > slowQueryMs (80ms)
+                    val bgWrite =
+                        async {
+                            withBackgroundWritePriority {
+                                libRepo.upsertMediaItems(
+                                    listOf(
+                                        MediaItemCacheRecord(
+                                            serverId = "srv-wait",
+                                            sectionKey = "sec-1",
+                                            ratingKey = "rk-wait-1",
+                                            mediaType = "movie",
+                                            title = "Waiting Movie",
+                                            tech = MediaItemTechRecord(fileSizeBytes = 1_000L),
+                                            addedAtMs = 1_000L,
+                                            updatedAtMs = 1_000L,
+                                        ),
+                                    ),
+                                )
+                            }
+                        }
+                    val txRunner = ExposedTransactionRunner(handle)
+                    val cancelledWrite =
+                        launch {
+                            withBackgroundWritePriority {
+                                txRunner.withTransaction("active_session_finalize") {
+                                    Unit
+                                }
+                            }
+                        }
+
+                    delay(140L)
+                    cancelledWrite.cancelAndJoin()
+                    releaseHolder.complete(Unit)
+                    holder.join()
+                    bgWrite.await().shouldBeRight() shouldBe 1
+
+                    // Wait time was recorded (~140ms+), but SlowQuery was NOT triggered because actual execution was fast
+                    val bgWaitMs =
+                        recordedWaits
+                            .filter { it.first == WritePriority.BACKGROUND }
+                            .maxOf { it.second / 1_000_000L }
+                    bgWaitMs shouldBeGreaterThanOrEqual 100L
+                    appender.list.shouldBeEmpty()
+
+                    // Cancelled waiter never acquired the gate, so no SESSION_FINALIZE core write was recorded
+                    recordedOps.none { it.first == CoreWriteOperation.SESSION_FINALIZE }.shouldBeTrue()
+                    val librarySyncNanos =
+                        recordedOps.single { it.first == CoreWriteOperation.LIBRARY_SYNC }.second
+                    (librarySyncNanos / 1_000_000L < 80L).shouldBeTrue()
+                }
+            } finally {
                 handle.close()
                 dir.toFile().deleteRecursively()
             }

@@ -1270,6 +1270,7 @@
 							{#if hasMoreRecentPlays}
 								<a
 									href={historyHref}
+									data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
 									onclick={() => mediaDetailsModal.close()}
 									class="inline-flex min-h-7 shrink-0 items-center gap-1 rounded-md px-1 -mr-1 font-heading text-xs font-semibold text-cyan-hi transition-colors hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
@@ -1525,6 +1526,7 @@
 		<footer class="flex shrink-0 flex-wrap items-center gap-2 border-t border-border bg-surface px-4 py-3 safe-pb sm:px-5 sm:py-3.5">
 			<a
 				href={historyHref}
+				data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
 				onclick={() => mediaDetailsModal.close()}
 				class={cn(
 					buttonVariants({ variant: 'secondary', size: 'sm' }),

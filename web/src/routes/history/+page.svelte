@@ -186,6 +186,10 @@
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
 	let cancelPlaybackLogScroll: (() => void) | null = null;
 	let jumpAbortController: AbortController | null = null;
+	const SCROLL_AFTER_FILTER_MAX_WAIT_MS = 350;
+	let pendingScrollToLog = $state(false);
+	let pendingScrollFallbackTimer: ReturnType<typeof setTimeout> | null = null;
+	let removePendingScrollCancelListeners: (() => void) | null = null;
 
 	function abortJumpRequest() {
 		if (jumpAbortController) {
@@ -194,9 +198,49 @@
 		}
 	}
 
+	function clearPendingScrollToLog() {
+		pendingScrollToLog = false;
+		if (pendingScrollFallbackTimer !== null) {
+			clearTimeout(pendingScrollFallbackTimer);
+			pendingScrollFallbackTimer = null;
+		}
+		removePendingScrollCancelListeners?.();
+		removePendingScrollCancelListeners = null;
+	}
+
 	function scrollToPlaybackLog() {
+		clearPendingScrollToLog();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = quickScrollToElement(playbackLogEl, { duration: 320 });
+	}
+
+	/**
+	 * Waits for the filter-driven playback log query to settle and render its updated row count
+	 * before scrolling, preventing the viewport from overshooting the pre-filter table height
+	 * and snapping back when filtered results shrink the document.
+	 */
+	function scrollToPlaybackLogAfterFilter() {
+		clearPendingScrollToLog();
+		pendingScrollToLog = true;
+		if (typeof window !== 'undefined') {
+			const cancelOnUserScroll = () => clearPendingScrollToLog();
+			window.addEventListener('wheel', cancelOnUserScroll, { passive: true, once: true });
+			window.addEventListener('touchstart', cancelOnUserScroll, { passive: true, once: true });
+			removePendingScrollCancelListeners = () => {
+				window.removeEventListener('wheel', cancelOnUserScroll);
+				window.removeEventListener('touchstart', cancelOnUserScroll);
+			};
+		}
+		void tick().then(() => {
+			if (!pendingScrollToLog) return;
+			if (!historyLogQuery.fetching) {
+				scrollToPlaybackLog();
+				return;
+			}
+			pendingScrollFallbackTimer = setTimeout(() => {
+				if (pendingScrollToLog) scrollToPlaybackLog();
+			}, SCROLL_AFTER_FILTER_MAX_WAIT_MS);
+		});
 	}
 
 	function handlePlaybackLogJump(event: MouseEvent) {
@@ -212,6 +256,7 @@
 	onDestroy(() => {
 		abortJumpRequest();
 		if (debounceTimer) clearTimeout(debounceTimer);
+		clearPendingScrollToLog();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = null;
 	});
@@ -442,7 +487,7 @@
 		}
 
 		pageNum = 1;
-		scrollToPlaybackLog();
+		scrollToPlaybackLogAfterFilter();
 	}
 
 	function applyHeatmapWindow(window: { from: string; to: string }) {
@@ -464,7 +509,7 @@
 		fromIso = window.from;
 		toIso = window.to;
 		pageNum = 1;
-		scrollToPlaybackLog();
+		scrollToPlaybackLogAfterFilter();
 	}
 
 	function goToPage(target: number) {
@@ -803,7 +848,7 @@
 			}
 		}
 		if (jumpToLog && playbackLogEl) {
-			void tick().then(() => scrollToPlaybackLog());
+			scrollToPlaybackLogAfterFilter();
 		}
 	});
 
@@ -1027,6 +1072,16 @@
 				}
 			}
 		};
+	});
+
+	$effect(() => {
+		if (pendingScrollToLog && !historyLogQuery.fetching) {
+			void tick().then(() => {
+				if (pendingScrollToLog && !historyLogQuery.fetching) {
+					scrollToPlaybackLog();
+				}
+			});
+		}
 	});
 
 	const detailQuery = createMiruQuery<HistoryDetailResponse>(() => {

@@ -1056,6 +1056,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 			expect(screen.getByText('Viewers')).toBeTruthy();
 			expect(screen.getByText('Played Media')).toBeTruthy();
 		});
+		expect(screen.getByTestId('daily-played-media-list').className).toContain('miru-overlay-scroll');
 		await fireEvent.click(screen.getByRole('button', { name: /Archer \(2009\)/ }));
 		expect(openSpy).toHaveBeenCalledWith('rk-archer', expect.objectContaining({ preferSeries: true }));
 

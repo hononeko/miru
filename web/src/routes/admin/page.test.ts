@@ -1945,7 +1945,7 @@ describe('Admin console API key revocation', () => {
 	const confirmation = () => screen.queryByRole('dialog', { name: "Revoke API key 'Grafana'?" });
 	const inConfirmation = (name: string) => within(confirmation()!).getByRole('button', { name });
 
-	it('asks before revoking, says what stops working, and keeps the key when cancelled', async () => {
+	it('asks before revoking, requires holding to confirm, and keeps the key when dismissed or released early', async () => {
 		const { del } = setupKeyMocks();
 		render(AdminPage);
 		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
@@ -1955,29 +1955,45 @@ describe('Admin console API key revocation', () => {
 		await waitFor(() => expect(confirmation()).toBeTruthy());
 		expect(confirmation()!.textContent).toContain('Anything that signs in with this admin key stops working at once.');
 		expect(confirmation()!.textContent).toContain('It has not been used yet.');
-		expect(inConfirmation('Revoke').className).toContain('bg-danger-soft');
+		expect(confirmation()!.textContent).toContain('miru_ab12…');
+		const cancelBtn = inConfirmation('Cancel');
+		expect(cancelBtn).toBeTruthy();
+		const holdBtn = inConfirmation('Hold to revoke API key');
+		expect(holdBtn.className).toContain('bg-danger-soft');
+		expect(holdBtn.className).toContain('w-full');
 
-		await fireEvent.click(inConfirmation('Cancel'));
+		// Single click arms (does not revoke) and early pointer release cancels cleanly
+		await fireEvent.click(holdBtn);
+		expect(holdBtn.getAttribute('data-armed')).toBe('true');
+		expect(del).not.toHaveBeenCalled();
+
+		// Cancel closes the popover cleanly
+		await fireEvent.click(cancelBtn);
 		await waitFor(() => expect(confirmation()).toBeNull());
 		expect(del).not.toHaveBeenCalled();
 		expect(trigger()).toBeTruthy();
 	});
 
-	it('revokes the key once confirmed', async () => {
+	it('revokes the key once held to confirm', async () => {
 		const { del } = setupKeyMocks();
 		render(AdminPage);
 		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
 
 		await waitFor(() => expect(trigger()).toBeTruthy());
+		expect(screen.getByText('Active').className).not.toContain('animate-badge-pulse');
 		await fireEvent.click(trigger());
 		await waitFor(() => expect(confirmation()).toBeTruthy());
-		await fireEvent.click(inConfirmation('Revoke'));
+		const holdBtn = inConfirmation('Hold to revoke API key');
+		await fireEvent.pointerDown(holdBtn, { button: 0, pointerType: 'mouse', pointerId: 1 });
 
+		await waitFor(() => expect(del).toHaveBeenCalledTimes(1), { timeout: 2500 });
 		await waitFor(() => expect(confirmation()).toBeNull());
-		expect(del).toHaveBeenCalledTimes(1);
 		expect(del).toHaveBeenCalledWith('/api/v1/admin/api-keys/{id}', { params: { path: { id: 'key-1' } } });
 		await waitFor(() => expect(screen.queryByRole('button', { name: 'Revoke API key Grafana' })).toBeNull());
-		expect(screen.getByText('Revoked')).toBeTruthy();
+		const revokedBadge = screen.getByText('Revoked');
+		expect(revokedBadge).toBeTruthy();
+		expect(revokedBadge.className).toContain('animate-badge-pulse');
+		expect(revokedBadge.getAttribute('data-confirm-pulse')).toBeTruthy();
 	});
 });
 

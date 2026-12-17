@@ -345,6 +345,9 @@ function patchStreamInPlace(target: ActiveStreamDto, next: ActiveStreamDto): voi
 	if (target.startedAtMs !== next.startedAtMs) target.startedAtMs = next.startedAtMs;
 	if (target.lastSeenAtMs !== next.lastSeenAtMs) target.lastSeenAtMs = next.lastSeenAtMs;
 	if (target.pausedDurationSec !== next.pausedDurationSec) target.pausedDurationSec = next.pausedDurationSec;
+	if (target.currentPausedDurationSec !== next.currentPausedDurationSec) {
+		target.currentPausedDurationSec = next.currentPausedDurationSec;
+	}
 	patchFlatFields(target.user as Record<string, unknown>, next.user as Record<string, unknown>);
 	patchFlatFields(target.media as Record<string, unknown>, next.media as Record<string, unknown>);
 	patchFlatFields(target.player as Record<string, unknown>, next.player as Record<string, unknown>);

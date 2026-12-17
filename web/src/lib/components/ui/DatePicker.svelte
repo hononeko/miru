@@ -399,7 +399,7 @@
 							'h-full w-full rounded-[7px] focus-visible:outline-offset-2',
 							value ? 'text-cyan-hi' : 'text-fg-muted hover:text-fg-primary'
 						)
-					: 'mr-1 h-7 w-7 rounded-md text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1'
+					: 'mr-1 h-7 w-7 rounded-sm text-fg-muted hover:bg-elevated hover:text-fg-primary focus-visible:outline-offset-1'
 			)}
 		>
 			<Calendar aria-hidden="true" class={compact ? 'h-4 w-4' : 'h-3.5 w-3.5'} />
@@ -413,7 +413,7 @@
 			sideOffset={6}
 			collisionPadding={12}
 			avoidCollisions
-			class="miru-popover z-[60] w-[18.5rem] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+			class="miru-popover z-[60] w-[18.5rem] rounded-[20px] border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>
 			<!-- Header: Prev · Month/Year Selects · Next -->
 			<div class="flex items-center justify-between gap-1.5 pb-2.5">

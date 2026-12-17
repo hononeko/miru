@@ -239,6 +239,7 @@ class SessionStateEngine(
                 viewOffsetMs = event.viewOffsetMs ?: prev.record.viewOffsetMs,
                 lastSeenAtMs = nowMs,
                 pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                pausedAtMs = resolvePausedAtMs(prev, nextState, nowMs),
                 missedPolls = 0,
             )
         val shouldPersistSession = requiresActiveSessionPersist(prev, updated, nowMs)
@@ -590,6 +591,7 @@ class SessionStateEngine(
                 return null
             }
             val totalPausedMs = accumulatePauseDurationMs(prev, nowMs)
+            val nextState = snapshot.state.name.lowercase()
             val updated =
                 buildActiveSessionRecord(
                     serverId = serverId,
@@ -599,6 +601,7 @@ class SessionStateEngine(
                     startedAtMs = prev.record.startedAtMs,
                     lastSeenAtMs = nowMs,
                     pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                    pausedAtMs = resolvePausedAtMs(prev, nextState, nowMs),
                     fallbackDurationMs = prev.record.media.durationMs,
                 )
             if (requiresActiveSessionPersist(prev, updated, nowMs)) {
@@ -642,6 +645,7 @@ class SessionStateEngine(
         if (nowMs - prev.lastPersistedAtMs >= activeSessionPersistThrottleMs) return true
         return prev.record.state != updated.state ||
             prev.record.pausedDurationSec != updated.pausedDurationSec ||
+            prev.record.pausedAtMs != updated.pausedAtMs ||
             prev.record.missedPolls != updated.missedPolls ||
             prev.record.streamTech != updated.streamTech ||
             prev.record.media != updated.media ||
@@ -683,6 +687,7 @@ class SessionStateEngine(
 
         val userId = resolveUserId(serverId, snapshot.user, nowMs)
         working.lastPersistedUserSeenMs[userId] = nowMs
+        val initialState = snapshot.state.name.lowercase()
         val record =
             buildActiveSessionRecord(
                 serverId = serverId,
@@ -692,6 +697,7 @@ class SessionStateEngine(
                 startedAtMs = nowMs,
                 lastSeenAtMs = nowMs,
                 pausedDurationSec = 0,
+                pausedAtMs = if (initialState == PAUSED_STATE) nowMs else null,
                 fallbackDurationMs = 0L,
             )
         pendingSessionUpserts[key] = record
@@ -735,6 +741,7 @@ class SessionStateEngine(
                     state = STOPPED_STATE,
                     lastSeenAtMs = nowMs,
                     pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                    pausedAtMs = null,
                 )
             return finalizeSession(
                 serverId = serverId,
@@ -754,6 +761,7 @@ class SessionStateEngine(
             working.lastPersistedUserSeenMs[prev.record.userId] = nowMs
         }
 
+        val nextState = snapshot.state.name.lowercase()
         val updated =
             buildActiveSessionRecord(
                 serverId = serverId,
@@ -763,6 +771,7 @@ class SessionStateEngine(
                 startedAtMs = prev.record.startedAtMs,
                 lastSeenAtMs = nowMs,
                 pausedDurationSec = (totalPausedMs / MILLIS_PER_SECOND).toInt(),
+                pausedAtMs = resolvePausedAtMs(prev, nextState, nowMs),
                 fallbackDurationMs = prev.record.media.durationMs,
             )
         val shouldPersist = requiresActiveSessionPersist(prev, updated, nowMs)
@@ -1067,6 +1076,17 @@ class SessionStateEngine(
             prev.pausedDurationMs
         }
 
+    private fun resolvePausedAtMs(
+        prev: TrackedSession,
+        nextState: String,
+        nowMs: Long,
+    ): Long? =
+        when {
+            nextState != PAUSED_STATE -> null
+            prev.record.state != PAUSED_STATE -> nowMs
+            else -> prev.record.pausedAtMs ?: prev.record.lastSeenAtMs
+        }
+
     private fun snapshotKey(
         serverId: String,
         snapshot: ActiveStreamSnapshot,
@@ -1089,6 +1109,7 @@ class SessionStateEngine(
         startedAtMs: Long,
         lastSeenAtMs: Long,
         pausedDurationSec: Int,
+        pausedAtMs: Long?,
         fallbackDurationMs: Long,
     ): ActiveSessionRecord =
         ActiveSessionRecord(
@@ -1104,6 +1125,7 @@ class SessionStateEngine(
             startedAtMs = startedAtMs,
             lastSeenAtMs = lastSeenAtMs,
             pausedDurationSec = pausedDurationSec,
+            pausedAtMs = pausedAtMs,
             missedPolls = 0,
         )
 

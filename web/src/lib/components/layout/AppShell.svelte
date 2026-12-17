@@ -557,7 +557,7 @@
 			aria-hidden="true"
 			data-testid="sidebar-backdrop"
 			onclick={() => void closeTabletDrawer({ restoreFocus: false })}
-			class="animate-fade-in fixed inset-0 z-40 hidden bg-black/50 backdrop-blur-[2px] md:block lg:hidden"
+			class="miru-modal-backdrop animate-fade-in fixed inset-0 z-40 hidden md:block lg:hidden"
 		></div>
 		<div aria-hidden="true" class="hidden w-[68px] shrink-0 md:block lg:hidden"></div>
 	{/if}

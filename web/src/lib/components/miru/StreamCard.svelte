@@ -9,7 +9,7 @@
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { prefersReducedMotion } from '$lib/motion';
+	import { blurCrossfade, easeInOutCubic, easeOutCubic, prefersReducedMotion } from '$lib/motion';
 	import {
 		cn,
 		formatBandwidthKbps,
@@ -42,12 +42,39 @@
 	const stateLower = $derived((stream.state || 'playing').toLowerCase());
 	const isPaused = $derived(stateLower === 'paused');
 	const isBuffering = $derived(stateLower === 'buffering');
+	const playbackBadgeKey = $derived<'stale' | 'paused' | 'buffering' | 'playing'>(
+		stale ? 'stale' : isPaused ? 'paused' : isBuffering ? 'buffering' : 'playing'
+	);
 	const durationMs = $derived(stream.media.durationMs ?? 0);
 	const serverOffsetMs = $derived(stream.viewOffsetMs ?? 0);
 	const progressPct = $derived(Math.min(100, Math.max(0, stream.progressPercent ?? 0)));
 
 	let progressFillEl: HTMLDivElement | undefined = $state();
 	let smoothOffsetMs = $state<number | null>(null);
+	let stateBadgeWidth = $state<number | null>(null);
+	let activeStateBadgeEl: HTMLElement | null = null;
+
+	function trackStateBadgeWidth(node: HTMLElement) {
+		activeStateBadgeEl = node;
+		const measure = () => {
+			if (activeStateBadgeEl !== node) return;
+			// Prefer unscaled layout width (offsetWidth) so enter scale() transforms never skew the slot width.
+			const nextWidth = Math.ceil(node.offsetWidth || node.getBoundingClientRect().width);
+			if (nextWidth > 0) {
+				stateBadgeWidth = nextWidth;
+			}
+		};
+		measure();
+		if (typeof ResizeObserver === 'undefined') return;
+		const ro = new ResizeObserver(measure);
+		ro.observe(node);
+		return () => {
+			ro.disconnect();
+			if (activeStateBadgeEl === node) {
+				activeStateBadgeEl = null;
+			}
+		};
+	}
 
 	const smoothProgressActive = $derived.by(() => {
 		// Read motionPreference reactively so switching Reduced <-> Full toggles interpolation immediately.
@@ -200,7 +227,7 @@
 	});
 
 	const pausedDurationLabel = $derived.by(() => {
-		const sec = stream.pausedDurationSec ?? 0;
+		const sec = stream.currentPausedDurationSec ?? stream.pausedDurationSec ?? 0;
 		if (!isPaused || stale || sec < 60) return null;
 		const totalMin = Math.floor(sec / 60);
 		if (totalMin < 60) return `${totalMin}m`;
@@ -236,7 +263,7 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 ease-[var(--ease-out-quart)] dark:shadow-none',
+		'stream-card-shell flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
 		!isPaused && !isBuffering && !stale && 'stream-card-live',
 		isBuffering && !stale && 'border-warning/60',
 		stale && 'border-dashed border-border-strong bg-canvas',
@@ -249,7 +276,7 @@
 			tabindex={-1}
 			onclick={openMedia}
 			aria-label={`View media details for ${titles.primary}`}
-			class="group shrink-0 cursor-pointer overflow-hidden rounded-lg"
+			class="group shrink-0 cursor-pointer overflow-hidden rounded-sm"
 		>
 			<ProxiedImage
 				src={stream.media.thumbUrl}
@@ -264,6 +291,7 @@
 				eager
 				fetchpriority="high"
 				class={cn(
+					'rounded-sm',
 					isTrack
 						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
 						: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
@@ -306,19 +334,36 @@
 							serverName={stream.serverName}
 						/>
 					{/if}
-					{#if stale}
-						<StatusBadge tone="neutral">
-							{isPaused ? 'Last seen paused' : isBuffering ? 'Last seen buffering' : 'Last seen playing'}
-						</StatusBadge>
-					{:else if isPaused}
-						<StatusBadge tone="neutral">
-							{pausedDurationLabel ? `Paused · ${pausedDurationLabel}` : 'Paused'}
-						</StatusBadge>
-					{:else if isBuffering}
-						<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
-					{:else}
-						<StatusBadge tone="success" pulse>Playing</StatusBadge>
-					{/if}
+					<span
+						data-testid="stream-state-slot"
+						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @lg:justify-end"
+						style:width={stateBadgeWidth !== null ? `${stateBadgeWidth}px` : undefined}
+					>
+						{#key playbackBadgeKey}
+							<span
+								{@attach trackStateBadgeWidth}
+								data-testid="stream-state-badge"
+								data-stream-state={playbackBadgeKey}
+								class="left-0 inline-flex origin-left @lg:left-auto @lg:right-0 @lg:origin-right"
+								in:blurCrossfade={{ duration: 320, delay: 45, easing: easeOutCubic, blurPx: 5, scale: 0.95 }}
+								out:blurCrossfade={{ duration: 240, easing: easeInOutCubic, blurPx: 5, scale: 0.94, pin: true }}
+							>
+								{#if stale}
+									<StatusBadge tone="neutral">
+										{isPaused ? 'Last seen paused' : isBuffering ? 'Last seen buffering' : 'Last seen playing'}
+									</StatusBadge>
+								{:else if isPaused}
+									<StatusBadge tone="neutral">
+										{pausedDurationLabel ? `Paused · ${pausedDurationLabel}` : 'Paused'}
+									</StatusBadge>
+								{:else if isBuffering}
+									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
+								{:else}
+									<StatusBadge tone="success" pulse>Playing</StatusBadge>
+								{/if}
+							</span>
+						{/key}
+					</span>
 				</div>
 			</div>
 
@@ -474,7 +519,7 @@
 				class={cn(
 					'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
 					smoothProgressActive
-						? 'transition-[background-color] duration-200'
+						? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
 						: 'transition-[transform,background-color] duration-500 ease-[var(--ease-out-quart)]',
 					isPaused || stale
 						? 'bg-fg-muted'

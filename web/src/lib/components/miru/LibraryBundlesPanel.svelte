@@ -22,6 +22,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { invalidateMiruQueries } from '$lib/query/createMiruQuery.svelte';
 	import { formatCount, pluralize } from '$lib/utils';
 
@@ -237,6 +238,7 @@
 
 	{#if notice}
 		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="status"
 			class="flex flex-wrap items-center justify-between gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 		>
@@ -259,7 +261,11 @@
 	{/if}
 
 	{#if actionError}
-		<div role="alert" class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger">
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="alert"
+			class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+		>
 			{actionError}
 		</div>
 	{/if}

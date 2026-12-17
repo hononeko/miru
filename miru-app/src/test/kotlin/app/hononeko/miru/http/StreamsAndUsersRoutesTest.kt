@@ -342,6 +342,7 @@ class StreamsAndUsersRoutesTest :
                         startedAtMs = 12_000L,
                         lastSeenAtMs = 22_000L,
                         pausedDurationSec = 15,
+                        pausedAtMs = 18_000L,
                     )
 
                 harness.activeSessionRepo.upsert(movieSession).shouldBeRight()
@@ -411,8 +412,12 @@ class StreamsAndUsersRoutesTest :
                     epDto.technical.bandwidthKbps shouldBe 8_200
                     epDto.technical.throttled shouldBe false
                     epDto.progressPercent.shouldBeWithinPercentageOf(50.0, 0.01)
+                    epDto.pausedDurationSec shouldBe 15
+                    epDto.currentPausedDurationSec shouldBe 4
 
                     val movDto = adminBody.streams[1]
+                    movDto.pausedDurationSec shouldBe 0
+                    movDto.currentPausedDurationSec shouldBe 0
                     movDto.media.mediaType shouldBe "movie"
                     movDto.media.thumbUrl shouldBe "/api/v1/media/mov-55/thumb?serverId=srv-1&v=${shortArtworkVersionHash("1")}"
                     movDto.user.id shouldBe "mu-alice"

@@ -151,7 +151,9 @@ describe('ExcludedLibrariesModal', () => {
 
 		// Keep editing dismisses the banner
 		await fireEvent.click(screen.getByRole('button', { name: 'Keep editing' }));
-		expect(screen.queryByText('Discard unsaved library monitoring changes?')).toBeNull();
+		await waitFor(() =>
+			expect(screen.queryByText('Discard unsaved library monitoring changes?')).toBeNull()
+		);
 
 		// Saving sends PUT /api/v1/admin/servers/{id}/excluded-libraries and invokes onSaved
 		await fireEvent.click(screen.getByRole('button', { name: 'Save changes' }));

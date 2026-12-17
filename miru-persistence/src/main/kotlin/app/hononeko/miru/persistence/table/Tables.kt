@@ -89,6 +89,7 @@ object ActiveSessionsTable : Table("active_sessions") {
     val startedAtMs = long("started_at_ms")
     val lastSeenAtMs = long("last_seen_at_ms")
     val pausedDurationSec = integer("paused_duration_sec").default(0)
+    val pausedAtMs = long("paused_at_ms").nullable()
     val missedPolls = integer("missed_polls").default(0)
     val providerGuid = text("provider_guid").nullable()
     val grandparentProviderGuid = text("grandparent_provider_guid").nullable()

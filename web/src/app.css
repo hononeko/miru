@@ -123,6 +123,10 @@
 	--destructive: #d4174a;
 	--destructive-fg: #ffffff;
 	--destructive-soft: #fff1f2;
+	/* Tonal hold-to-confirm tokens (calm fill + single crimson ink, >= 4.9:1 on both track and fill) */
+	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 25%, var(--destructive-soft));
+	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 68%, #1a0508);
+	--hold-confirm-shimmer: rgb(255 255 255 / 0.35);
 
 	/* Chart series (identity only — never status). Hononeko-anchored, fixed order:
 	   1 tabby (primary hue) · 2 steel · 3 heather · 4 plum.
@@ -140,6 +144,10 @@
 	--heat-2: #476d5d;
 	--heat-3: #1f4d3a;
 	--heat-4: #bb6127;
+
+	/* Modal / sheet overlay scrim: soft blur + noticeable dim so elevated surfaces separate cleanly */
+	--modal-backdrop-bg: rgb(10 18 14 / 0.56);
+	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
 
 	/* Motion tokens */
 	--ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
@@ -195,6 +203,10 @@
 	--destructive: #f43f5e;
 	--destructive-fg: #1a0508;
 	--destructive-soft: #331115;
+	/* Tonal hold-to-confirm tokens (muted wine-crimson fill + soft rose ink, >= 5.5:1 on both track and fill) */
+	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 42%, var(--destructive-soft));
+	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 38%, #ffffff);
+	--hold-confirm-shimmer: rgb(255 228 230 / 0.14);
 
 	--chart-1: #cc7038;
 	--chart-2: #6593eb;
@@ -206,6 +218,9 @@
 	--heat-2: #809c8b;
 	--heat-3: #a9c2b3;
 	--heat-4: #f08a3c;
+
+	--modal-backdrop-bg: rgb(2 5 4 / 0.58);
+	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
 }
 
 @theme inline {
@@ -300,6 +315,9 @@
 	--animate-ping-ring: miru-ping-ring 2s cubic-bezier(0, 0, 0.2, 1) infinite;
 	--animate-logo-breathe: miru-logo-breathe 2.2s ease-in-out infinite;
 	--animate-icon-pop: miru-icon-pop 240ms var(--ease-spring) backwards;
+	--animate-save-pulse: miru-save-pulse 520ms var(--ease-out-quart) both;
+	--animate-save-repulse: miru-save-repulse 520ms var(--ease-out-quart) both;
+	--animate-badge-pulse: miru-badge-pulse 520ms var(--ease-out-quart) both;
 	--animate-indeterminate: miru-indeterminate 1.4s ease-in-out infinite;
 }
 
@@ -627,13 +645,85 @@
 	}
 }
 
+@keyframes miru-save-pulse {
+	0% {
+		opacity: 0;
+		transform: scale(0.92);
+		box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 42%, transparent);
+	}
+	28% {
+		opacity: 1;
+		transform: scale(1.045);
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 26%, transparent);
+	}
+	70% {
+		opacity: 1;
+		transform: scale(0.995);
+		box-shadow: 0 0 0 6px color-mix(in srgb, var(--success) 0%, transparent);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1);
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
+
+@keyframes miru-save-repulse {
+	0% {
+		opacity: 1;
+		transform: scale(1);
+		box-shadow: 0 0 0 0 color-mix(in srgb, var(--success) 42%, transparent);
+	}
+	28% {
+		opacity: 1;
+		transform: scale(1.045);
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--success) 26%, transparent);
+	}
+	70% {
+		opacity: 1;
+		transform: scale(0.995);
+		box-shadow: 0 0 0 6px color-mix(in srgb, var(--success) 0%, transparent);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1);
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
+
+@keyframes miru-badge-pulse {
+	0% {
+		opacity: 1;
+		transform: scale(1);
+		box-shadow: 0 0 0 0 color-mix(in srgb, var(--badge-pulse-color, currentColor) 44%, transparent);
+	}
+	28% {
+		opacity: 1;
+		transform: scale(1.045);
+		box-shadow: 0 0 0 3px color-mix(in srgb, var(--badge-pulse-color, currentColor) 28%, transparent);
+	}
+	70% {
+		opacity: 1;
+		transform: scale(0.995);
+		box-shadow: 0 0 0 6px color-mix(in srgb, var(--badge-pulse-color, currentColor) 0%, transparent);
+	}
+	100% {
+		opacity: 1;
+		transform: scale(1);
+		box-shadow: 0 0 0 0 transparent;
+	}
+}
+
 @keyframes miru-stream-breathe {
 	0%,
 	100% {
-		opacity: 0.12;
+		opacity: 0.52;
 	}
-	50% {
-		opacity: 0.85;
+	38% {
+		opacity: 0.88;
+	}
+	78% {
+		opacity: 0.16;
 	}
 }
 
@@ -702,13 +792,18 @@
 	transform: translateY(-1px);
 }
 
-/* Gentle continuous compositor-only pulse on unpaused (active) stream cards */
-.stream-card-live {
-	position: relative;
-	border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+/* Shared modal & sheet overlay scrim: dims and softly blurs the page behind elevated overlays */
+.miru-modal-backdrop {
+	background-color: var(--modal-backdrop-bg);
+	backdrop-filter: var(--modal-backdrop-filter);
 }
 
-.stream-card-live::before {
+/* Always-mounted live glow layer so Playing <-> Paused fades smoothly in both directions */
+.stream-card-shell {
+	position: relative;
+}
+
+.stream-card-shell::before {
 	content: '';
 	position: absolute;
 	inset: -1px;
@@ -716,7 +811,18 @@
 	pointer-events: none;
 	border: 1px solid color-mix(in srgb, var(--primary) 62%, transparent);
 	box-shadow: 0 0 18px -5px color-mix(in srgb, var(--primary) 34%, transparent);
-	animation: miru-stream-breathe 4s ease-in-out infinite;
+	opacity: 0;
+	transition: opacity 320ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+
+/* Gentle continuous compositor-only pulse on unpaused (active) stream cards */
+.stream-card-live {
+	border-color: color-mix(in srgb, var(--primary) 30%, var(--border));
+}
+
+.stream-card-live::before {
+	opacity: 0.52;
+	animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
 }
 
 /* Quiet forward flow shimmer inside active stream playback progress bars */
@@ -736,6 +842,22 @@
 		transparent 100%
 	);
 	animation: miru-progress-flow 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
+}
+
+/* Full-width indeterminate shimmer while a completed hold-to-confirm destructive action executes */
+.hold-confirm-busy::after {
+	content: '';
+	position: absolute;
+	inset: 0;
+	z-index: 5;
+	pointer-events: none;
+	background: linear-gradient(
+		90deg,
+		transparent 0%,
+		var(--hold-confirm-shimmer) 50%,
+		transparent 100%
+	);
+	animation: miru-progress-flow 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
 /* Subtle lens iris & glint reaction on MiruLogo hover */
@@ -975,6 +1097,8 @@
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
 :root[data-motion='reduced'] [class*='animate-logo-breathe'],
 :root[data-motion='reduced'] [class*='animate-icon-pop'],
+:root[data-motion='reduced'] [class*='animate-save-'],
+:root[data-motion='reduced'] [class*='animate-badge-pulse'],
 :root[data-motion='reduced'] [class*='animate-indeterminate'],
 :root[data-motion='reduced'] .animate-pulse,
 :root[data-motion='reduced'] .animate-spin {
@@ -1007,6 +1131,7 @@
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
 :root[data-motion='reduced'] .btn-sheen::after,
 :root[data-motion='reduced'] .stream-progress-live::after,
+:root[data-motion='reduced'] .hold-confirm-busy::after,
 :root[data-motion='reduced'] .miru-recent-arrived::after,
 :root[data-motion='reduced'] .miru-seasonal-shimmer::after {
 	animation: none !important;
@@ -1026,6 +1151,10 @@
 
 :root[data-motion='reduced'] .miru-card-hover:hover {
 	transform: none !important;
+}
+
+:root[data-motion='reduced'] .stream-card-shell::before {
+	transition: none !important;
 }
 
 :root[data-motion='reduced'] .stream-card-live::before {
@@ -1052,6 +1181,8 @@
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) [class*='animate-logo-breathe'],
 	:root:not([data-motion='full']) [class*='animate-icon-pop'],
+	:root:not([data-motion='full']) [class*='animate-save-'],
+	:root:not([data-motion='full']) [class*='animate-badge-pulse'],
 	:root:not([data-motion='full']) [class*='animate-indeterminate'],
 	:root:not([data-motion='full']) .animate-pulse,
 	:root:not([data-motion='full']) .animate-spin {
@@ -1084,6 +1215,7 @@
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) .btn-sheen::after,
 	:root:not([data-motion='full']) .stream-progress-live::after,
+	:root:not([data-motion='full']) .hold-confirm-busy::after,
 	:root:not([data-motion='full']) .miru-recent-arrived::after,
 	:root:not([data-motion='full']) .miru-seasonal-shimmer::after {
 		animation: none !important;
@@ -1103,6 +1235,10 @@
 
 	:root:not([data-motion='full']) .miru-card-hover:hover {
 		transform: none !important;
+	}
+
+	:root:not([data-motion='full']) .stream-card-shell::before {
+		transition: none !important;
 	}
 
 	:root:not([data-motion='full']) .stream-card-live::before {

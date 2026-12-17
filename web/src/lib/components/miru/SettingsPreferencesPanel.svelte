@@ -73,13 +73,15 @@
 		: 'Auto (Browser)';
 
 	// Appearance & Motion (instant-save)
-	let appearanceStatus = $state<'idle' | 'saving' | 'saved'>('idle');
+	let appearanceStatus = $state<'idle' | 'saved'>('idle');
+	let appearanceSavedPulse = $state(0);
 	let appearanceError = $state<string | null>(null);
 	let appearanceSeq = 0;
 	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
 
 	// Display & Analytics (instant-save with live preview)
-	let displayStatus = $state<'idle' | 'saving' | 'saved'>('idle');
+	let displayStatus = $state<'idle' | 'saved'>('idle');
+	let displaySavedPulse = $state(0);
 	let displayError = $state<string | null>(null);
 	let displaySeq = 0;
 	let displaySavedTimer: ReturnType<typeof setTimeout> | null = null;
@@ -107,19 +109,21 @@
 		const seq = ++appearanceSeq;
 		clearSavedTimer('appearance');
 		appearanceError = null;
-		appearanceStatus = 'saving';
 		try {
 			await preferencesStore.updateImmediate(patch);
 			if (seq !== appearanceSeq) return;
+			appearanceSavedPulse = appearanceStatus === 'saved' ? appearanceSavedPulse + 1 : 1;
 			appearanceStatus = 'saved';
 			appearanceSavedTimer = setTimeout(() => {
 				if (seq === appearanceSeq) {
 					appearanceStatus = 'idle';
+					appearanceSavedPulse = 0;
 				}
 			}, 2500);
 		} catch (err) {
 			if (seq !== appearanceSeq) return;
 			appearanceStatus = 'idle';
+			appearanceSavedPulse = 0;
 			appearanceError =
 				err instanceof MiruApiError
 					? err.detail
@@ -133,7 +137,6 @@
 		const seq = ++displaySeq;
 		clearSavedTimer('display');
 		displayError = null;
-		displayStatus = 'saving';
 		const wasDashboardHighlightsDisabled =
 			patch.showDashboardHighlights === true && !preferencesStore.prefs.showDashboardHighlights;
 		try {
@@ -142,15 +145,18 @@
 				clearDismissedHighlightsWindowKey();
 			}
 			if (seq !== displaySeq) return;
+			displaySavedPulse = displayStatus === 'saved' ? displaySavedPulse + 1 : 1;
 			displayStatus = 'saved';
 			displaySavedTimer = setTimeout(() => {
 				if (seq === displaySeq) {
 					displayStatus = 'idle';
+					displaySavedPulse = 0;
 				}
 			}, 2500);
 		} catch (err) {
 			if (seq !== displaySeq) return;
 			displayStatus = 'idle';
+			displaySavedPulse = 0;
 			displayError =
 				err instanceof MiruApiError
 					? err.detail
@@ -225,20 +231,34 @@
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
 
-<div class="flex flex-col gap-5">
+<div class="@container">
 	{#if showInitialLoading}
-		<section
+		<div
+			role="region"
 			aria-label="Loading preferences"
 			aria-busy="true"
-			class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+			class="grid grid-cols-1 gap-5 @4xl:grid-cols-12 @4xl:items-start"
 		>
-			<div class="flex flex-col gap-1.5">
-				<Skeleton class="h-4 w-44" />
-				<Skeleton class="h-3 w-64" />
+			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-5 dark:shadow-none">
+				<div class="flex flex-col gap-1.5">
+					<Skeleton class="h-4 w-44" />
+					<Skeleton class="h-3 w-56" />
+				</div>
+				<Skeleton class="h-9 w-full rounded-lg" />
+				<Skeleton class="h-9 w-full rounded-lg" />
 			</div>
-			<Skeleton class="h-9 w-full rounded-lg" />
-			<Skeleton class="h-9 w-full rounded-lg" />
-		</section>
+			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none">
+				<div class="flex flex-col gap-1.5">
+					<Skeleton class="h-4 w-40" />
+					<Skeleton class="h-3 w-64" />
+				</div>
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+					<Skeleton class="h-9 w-full rounded-lg" />
+					<Skeleton class="h-9 w-full rounded-lg" />
+				</div>
+				<Skeleton class="h-9 w-full rounded-lg" />
+			</div>
+		</div>
 	{:else if initialLoadError && authStore.principal?.accountId}
 		<div role="alert">
 			<EmptyState
@@ -254,14 +274,14 @@
 			/>
 		</div>
 	{:else}
-
+	<div class="grid grid-cols-1 gap-5 @4xl:grid-cols-12 @4xl:items-start">
 	<!-- Appearance & Motion (instant-save) -->
 	<section
 		aria-labelledby="settings-appearance-heading"
-		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-5 dark:shadow-none"
 	>
-		<div class="flex flex-wrap items-start justify-between gap-2">
-			<div class="flex min-w-0 flex-col gap-1">
+		<div class="flex items-start justify-between gap-3">
+			<div class="flex min-w-0 flex-1 flex-col gap-1">
 				<h2 id="settings-appearance-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 					Appearance &amp; Motion
 				</h2>
@@ -270,18 +290,20 @@
 				</p>
 			</div>
 			<div class="flex min-h-6 shrink-0 items-center" aria-live="polite" aria-atomic="true">
-				{#if appearanceStatus === 'saving'}
-					<span role="status" class="inline-flex min-h-6 shrink-0 items-center text-xs text-fg-muted">
-						Saving…
-					</span>
-				{:else if appearanceStatus === 'saved'}
-					<span
-						role="status"
-						class="animate-fade-in inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success"
-					>
-						<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-						Saved
-					</span>
+				{#if appearanceStatus === 'saved'}
+					{#key appearanceSavedPulse}
+						<span
+							role="status"
+							data-testid="appearance-saved-badge"
+							class={cn(
+								'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
+								appearanceSavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+							)}
+						>
+							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+							Saved
+						</span>
+					{/key}
 				{/if}
 			</div>
 		</div>
@@ -391,10 +413,10 @@
 	<!-- Display & Analytics (instant-save with live Preview) -->
 	<section
 		aria-labelledby="settings-display-heading"
-		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none"
 	>
-		<div class="flex flex-wrap items-start justify-between gap-2">
-			<div class="flex min-w-0 flex-col gap-1">
+		<div class="flex items-start justify-between gap-3">
+			<div class="flex min-w-0 flex-1 flex-col gap-1">
 				<h2 id="settings-display-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 					Display &amp; Analytics
 				</h2>
@@ -403,18 +425,20 @@
 				</p>
 			</div>
 			<div class="flex min-h-6 shrink-0 items-center" aria-live="polite" aria-atomic="true">
-				{#if displayStatus === 'saving'}
-					<span role="status" class="inline-flex min-h-6 shrink-0 items-center text-xs text-fg-muted">
-						Saving…
-					</span>
-				{:else if displayStatus === 'saved'}
-					<span
-						role="status"
-						class="animate-fade-in inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success"
-					>
-						<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-						Saved
-					</span>
+				{#if displayStatus === 'saved'}
+					{#key displaySavedPulse}
+						<span
+							role="status"
+							data-testid="display-saved-badge"
+							class={cn(
+								'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
+								displaySavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+							)}
+						>
+							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+							Saved
+						</span>
+					{/key}
 				{/if}
 			</div>
 		</div>
@@ -630,5 +654,6 @@
 			</div>
 		</div>
 	</section>
+	</div>
 	{/if}
 </div>

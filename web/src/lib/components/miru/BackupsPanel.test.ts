@@ -276,14 +276,17 @@ describe('BackupsPanel', () => {
 		})[0];
 		await fireEvent.click(deleteTrigger);
 
-		const confirmBtn = await screen.findByRole('button', { name: /^Delete backup$/i });
-		await fireEvent.click(confirmBtn);
+		const confirmBtn = await screen.findByRole('button', { name: /^Hold to delete backup$/i });
+		await fireEvent.pointerDown(confirmBtn, { button: 0, pointerType: 'mouse', pointerId: 1 });
 
-		await waitFor(() => {
-			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/backups/{id}', {
-				params: { path: { id: initial.backups[0].id }, query: { location: 'local' } }
-			});
-		});
+		await waitFor(
+			() => {
+				expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/backups/{id}', {
+					params: { path: { id: initial.backups[0].id }, query: { location: 'local' } }
+				});
+			},
+			{ timeout: 2500 }
+		);
 	});
 
 	it('configures automatic backup schedule/retention policy and loads run history', async () => {

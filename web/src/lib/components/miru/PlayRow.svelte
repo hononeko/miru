@@ -116,7 +116,7 @@
 		aspect={isTrack ? 'square' : 'poster'}
 		sizes={isTrack ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
 		class={cn(
-			'transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
+			'rounded-sm transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'
 		)}
 	/>
@@ -180,14 +180,14 @@
 			'group miru-card-hover flex w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
 			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 			inset
-				? 'rounded-lg bg-elevated px-3 py-2.5 hover:bg-subtle/70'
-				: 'rounded-xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
+				? 'rounded-xl bg-elevated p-2 hover:bg-subtle/70'
+				: 'rounded-2xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
 			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
 			className
 		)}
 	>
 		{#if showPoster}
-			<div class="shrink-0 overflow-hidden rounded-lg">
+			<div class="shrink-0 overflow-hidden rounded-sm">
 				{@render posterImage(true)}
 			</div>
 		{/if}
@@ -220,7 +220,7 @@
 		class={cn(
 			'flex w-full text-left transition-colors',
 			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
-			inset ? 'rounded-lg bg-elevated px-3 py-2.5' : 'rounded-xl border p-3 shadow-xs dark:shadow-none',
+			inset ? 'rounded-xl bg-elevated p-2' : 'rounded-2xl border p-3 shadow-xs dark:shadow-none',
 			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
 			className
 		)}
@@ -230,7 +230,7 @@
 				type="button"
 				onclick={openMedia}
 				aria-label={`View media details for ${titles.primary}`}
-				class="group shrink-0 cursor-pointer overflow-hidden rounded-lg focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
 				{@render posterImage(false)}
 			</button>

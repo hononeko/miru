@@ -4,7 +4,7 @@
 
 	/**
 	 * Controlled modal confirmation for destructive actions launched from an overflow menu
-	 * (where an anchored popover trigger unmounts as the menu closes).
+	 * or sheet (where an anchored popover trigger unmounts or would clip).
 	 */
 	type Props = {
 		open: boolean;
@@ -12,9 +12,15 @@
 		/** Unique per page; ties the dialog to its title and description for screen readers */
 		id: string;
 		title: string;
+		target?: string | null;
+		targetMeta?: string | null;
 		description: string;
 		confirmLabel: string;
 		busyLabel: string;
+		/** Opt-in hold-to-confirm for irreversible Tier-2 destructive actions (default false) */
+		holdToConfirm?: boolean;
+		holdLabel?: string;
+		holdDurationMs?: number;
 		/** Runs the action. Resolves to the reason when it did not work, which keeps the dialog open. */
 		onconfirm: () => Promise<string | null>;
 		/** Optional trigger element to return focus to when the confirmation is cancelled */
@@ -26,9 +32,14 @@
 		onOpenChange,
 		id,
 		title,
+		target = null,
+		targetMeta = null,
 		description,
 		confirmLabel,
 		busyLabel,
+		holdToConfirm = false,
+		holdLabel,
+		holdDurationMs,
 		onconfirm,
 		returnFocusTo = null
 	}: Props = $props();
@@ -57,6 +68,8 @@
 		error = null;
 		try {
 			error = await onconfirm();
+		} catch (err) {
+			error = err instanceof Error && err.message ? err.message : 'Action failed. Please try again.';
 		} finally {
 			busy = false;
 		}
@@ -69,7 +82,7 @@
 <Dialog.Root bind:open={() => open, handleOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in"
+			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			bind:ref={contentEl}
@@ -78,7 +91,9 @@
 			escapeKeydownBehavior={busy ? 'ignore' : 'close'}
 			interactOutsideBehavior={busy ? 'ignore' : 'close'}
 			onOpenAutoFocus={(e) => {
-				const cancelBtn = contentEl?.querySelector<HTMLButtonElement>('button');
+				const cancelBtn =
+					contentEl?.querySelector<HTMLButtonElement>('[data-confirm-cancel]') ??
+					contentEl?.querySelector<HTMLButtonElement>('button');
 				if (cancelBtn) {
 					e.preventDefault();
 					cancelBtn.focus();
@@ -90,16 +105,21 @@
 					returnFocusTo.focus();
 				}
 			}}
-			class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-xl border border-border-strong bg-surface p-4 text-fg-primary shadow-2xl outline-none data-[state=open]:animate-popover-in"
+			class="fixed top-1/2 left-1/2 z-50 w-[min(26rem,calc(100vw-2rem))] -translate-x-1/2 -translate-y-1/2 rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-2xl outline-none data-[state=open]:animate-popover-in"
 		>
 			<Confirmation
 				{titleId}
 				{title}
+				{target}
+				{targetMeta}
 				{description}
 				{confirmLabel}
 				{busyLabel}
 				{busy}
 				{error}
+				{holdToConfirm}
+				{holdLabel}
+				{holdDurationMs}
 				oncancel={() => handleOpenChange(false)}
 				onconfirm={confirm}
 			/>

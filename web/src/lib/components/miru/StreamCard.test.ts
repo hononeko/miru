@@ -1,6 +1,7 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ActiveStreamDto } from '$api/types';
+import { blurCrossfade } from '$lib/motion';
 import { authStore } from '$stores/auth.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
@@ -478,5 +479,107 @@ describe('StreamCard layout with a long server name', () => {
 		expect(screen.getByText('Paused · 19m')).toBeTruthy();
 		expect(screen.getByText('4K H264 → H264')).toBeTruthy();
 		expect(screen.getByText('MKV → MP4')).toBeTruthy();
+	});
+
+	it('crossfades with blur between playing and paused without remounting on paused-minute ticks', async () => {
+		const el = document.createElement('span');
+		delete document.documentElement.dataset.motion;
+		const fullMotion = blurCrossfade(el, { duration: 320, delay: 45 });
+		expect(fullMotion.duration).toBe(320);
+		expect(fullMotion.delay).toBe(45);
+		expect(fullMotion.css?.(0, 1)).toContain('blur(5.00px)');
+		expect(fullMotion.css?.(1, 0)).toContain('blur(0.00px)');
+
+		const pinnedExit = blurCrossfade(el, { duration: 240, pin: true });
+		expect(pinnedExit.css?.(0.5, 0.5)).toContain('position: absolute; pointer-events: none;');
+
+		document.documentElement.dataset.motion = 'reduced';
+		const reducedMotion = blurCrossfade(el, { duration: 320, delay: 45, pin: true });
+		expect(reducedMotion.duration).toBe(100);
+		expect(reducedMotion.delay).toBe(0);
+		expect(reducedMotion.css?.(0, 1)).toBe('position: absolute; pointer-events: none; opacity: 0;');
+		delete document.documentElement.dataset.motion;
+
+		const { rerender, container } = render(StreamCard, { props: { stream: makeStream('playing') } });
+		const stateSlot = container.querySelector('[data-testid="stream-state-slot"]') as HTMLElement;
+		expect(stateSlot.className).toContain('transition-[width]');
+		const playingEl = container.querySelector('[data-testid="stream-state-badge"]') as HTMLElement;
+		expect(playingEl.dataset.streamState).toBe('playing');
+
+		await rerender({ stream: { ...makeStream('paused'), pausedDurationSec: 120 } });
+		await waitFor(() => {
+			const badges = container.querySelectorAll('[data-testid="stream-state-badge"]');
+			expect(badges).toHaveLength(1);
+			expect((badges[0] as HTMLElement).dataset.streamState).toBe('paused');
+		});
+		const pausedEl = container.querySelector('[data-testid="stream-state-badge"]') as HTMLElement;
+		expect(pausedEl).not.toBe(playingEl);
+		expect(pausedEl.textContent).toContain('Paused · 2m');
+
+		// Updating paused duration while staying paused keeps the same badge node without re-crossfading
+		await rerender({ stream: { ...makeStream('paused'), pausedDurationSec: 180 } });
+		const pausedElAfterMinute = container.querySelector('[data-testid="stream-state-badge"]') as HTMLElement;
+		expect(pausedElAfterMinute).toBe(pausedEl);
+		expect(pausedElAfterMinute.textContent).toContain('Paused · 3m');
+
+		// Resuming back to playing swaps cleanly back to playing
+		await rerender({ stream: makeStream('playing') });
+		await waitFor(() => {
+			const badges = container.querySelectorAll('[data-testid="stream-state-badge"]');
+			expect(badges).toHaveLength(1);
+			expect((badges[0] as HTMLElement).dataset.streamState).toBe('playing');
+		});
+	});
+
+	it('restarts the paused badge counter from 0 on a subsequent pause using currentPausedDurationSec', async () => {
+		const { rerender, container } = render(StreamCard, {
+			props: {
+				stream: {
+					...makeStream('paused'),
+					pausedDurationSec: 300,
+					currentPausedDurationSec: 300
+				}
+			}
+		});
+		expect(container.querySelector('[data-testid="stream-state-badge"]')?.textContent?.trim()).toBe('Paused · 5m');
+
+		// Resume playback (cumulative stays 300, current pause resets to 0)
+		await rerender({
+			stream: {
+				...makeStream('playing'),
+				pausedDurationSec: 300,
+				currentPausedDurationSec: 0
+			}
+		});
+		await waitFor(() => {
+			const badges = container.querySelectorAll('[data-testid="stream-state-badge"]');
+			expect(badges).toHaveLength(1);
+			expect((badges[0] as HTMLElement).dataset.streamState).toBe('playing');
+		});
+
+		// Pause again: cumulative is still 300s, but currentPausedDurationSec restarts at 0 (<60s hides duration)
+		await rerender({
+			stream: {
+				...makeStream('paused'),
+				pausedDurationSec: 300,
+				currentPausedDurationSec: 0
+			}
+		});
+		await waitFor(() => {
+			const badges = container.querySelectorAll('[data-testid="stream-state-badge"]');
+			expect(badges).toHaveLength(1);
+			expect((badges[0] as HTMLElement).dataset.streamState).toBe('paused');
+		});
+		expect(container.querySelector('[data-testid="stream-state-badge"]')?.textContent?.trim()).toBe('Paused');
+
+		// After 60s of the second pause, badge counts up from 1m (not 6m)
+		await rerender({
+			stream: {
+				...makeStream('paused'),
+				pausedDurationSec: 360,
+				currentPausedDurationSec: 60
+			}
+		});
+		expect(container.querySelector('[data-testid="stream-state-badge"]')?.textContent?.trim()).toBe('Paused · 1m');
 	});
 });

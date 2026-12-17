@@ -822,36 +822,34 @@ type SortableStream = {
 
 /**
  * Ranks an active stream by operational urgency for live triage:
- * 0 = buffering, 1 = lagging (<1.0x) transcode, 2 = SW transcode, 3 = HW transcode, 4 = playing, 5 = paused.
+ * 0 = buffering, 1 = lagging (<1.0x) transcode, 2 = playing (including healthy transcodes), 3 = paused.
  */
 export function streamAttentionRank(stream: SortableStream): number {
 	const state = (stream.state || 'playing').toLowerCase();
 	if (state === 'buffering') return 0;
-	if (state === 'paused') return 5;
+	if (state === 'paused') return 3;
 	if (!stream.technical.throttled && stream.technical.transcodeSpeed != null && stream.technical.transcodeSpeed < 1) {
 		return 1;
 	}
-	const kind = getDecisionMeta(stream.technical.streamDecision, stream.technical.hwTranscode, {
-		videoDecision: stream.technical.videoDecision,
-		audioDecision: stream.technical.audioDecision,
-		mediaType: stream.media.mediaType
-	}).kind;
-	if (kind === 'sw_transcode') return 2;
-	if (kind === 'hw_transcode') return 3;
-	return 4;
+	return 2;
 }
 
-/** Sorts active streams either by triage urgency (`attention`) or start time (`started`), preserving chronological ties. */
+/** Sorts active streams either by triage urgency (`attention`) or start time (`started`), preserving chronological or resumed tie-break order. */
 export function sortActiveStreams<T extends SortableStream>(
 	streams: ReadonlyArray<T>,
-	mode: StreamSortMode = 'attention'
+	mode: StreamSortMode = 'attention',
+	tieBreakOrder?: ReadonlyMap<string, number>,
+	keyOf?: (stream: T) => string
 ): T[] {
 	if (mode === 'started') {
 		return [...streams].sort((a, b) => a.startedAtMs - b.startedAtMs);
 	}
 	return [...streams].sort((a, b) => {
 		const diff = streamAttentionRank(a) - streamAttentionRank(b);
-		return diff !== 0 ? diff : a.startedAtMs - b.startedAtMs;
+		if (diff !== 0) return diff;
+		const aOrder = (tieBreakOrder && keyOf ? tieBreakOrder.get(keyOf(a)) : undefined) ?? a.startedAtMs;
+		const bOrder = (tieBreakOrder && keyOf ? tieBreakOrder.get(keyOf(b)) : undefined) ?? b.startedAtMs;
+		return aOrder !== bOrder ? aOrder - bOrder : a.startedAtMs - b.startedAtMs;
 	});
 }
 

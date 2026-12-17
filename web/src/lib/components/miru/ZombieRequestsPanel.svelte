@@ -990,7 +990,7 @@
 								{@const ageDays = safeDays(item.daysSinceAvailable)}
 								{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
 								<div
-									class="group relative flex w-full items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
+									class="group relative flex w-full items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
 								>
 									<ProxiedImage
 										src={item.thumbUrl}
@@ -1002,14 +1002,14 @@
 										height={80}
 										aspect="poster"
 										sizes="56px"
-										class="h-20 w-14 shrink-0"
+										class="h-20 w-14 shrink-0 rounded-sm"
 									/>
 									<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 										<div class="flex items-start justify-between gap-2">
 											<button
 												type="button"
 												onclick={() => openMediaDetails(item)}
-												class="min-w-0 cursor-pointer truncate rounded-sm text-left font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring after:absolute after:inset-0 after:rounded-xl"
+												class="min-w-0 cursor-pointer truncate rounded-sm text-left font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring after:absolute after:inset-0 after:rounded-2xl"
 											>
 												{item.title}
 											</button>

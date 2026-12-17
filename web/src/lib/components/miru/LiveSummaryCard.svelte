@@ -144,11 +144,11 @@
 						<span
 							aria-hidden="true"
 							class={cn(
-								'h-2 w-2 shrink-0 rounded-full',
+								'h-2 w-2 shrink-0 rounded-full transition-colors duration-200 motion-reduce:transition-none',
 								playingCount > 0 && !stale ? 'bg-chart-1' : 'bg-border-strong'
 							)}
 						></span>
-						<span class={playingCount > 0 ? 'text-fg-primary' : 'text-fg-muted'}>
+						<span class={cn('transition-colors duration-200 motion-reduce:transition-none', playingCount > 0 ? 'text-fg-primary' : 'text-fg-muted')}>
 							<span class="font-mono font-semibold">{playingCount}</span> playing
 						</span>
 					</span>
@@ -156,11 +156,11 @@
 						<span
 							aria-hidden="true"
 							class={cn(
-								'h-2 w-2 shrink-0 rounded-full',
+								'h-2 w-2 shrink-0 rounded-full transition-colors duration-200 motion-reduce:transition-none',
 								pausedCount > 0 ? 'bg-fg-muted' : 'bg-border-strong'
 							)}
 						></span>
-						<span class={pausedCount > 0 ? 'text-fg-secondary' : 'text-fg-muted'}>
+						<span class={cn('transition-colors duration-200 motion-reduce:transition-none', pausedCount > 0 ? 'text-fg-secondary' : 'text-fg-muted')}>
 							<span class="font-mono font-semibold">{pausedCount}</span> paused
 						</span>
 					</span>

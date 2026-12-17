@@ -115,7 +115,7 @@
 			<div role="status" aria-busy="true" class="flex flex-col gap-2">
 				<span class="sr-only">Loading stats…</span>
 				{#each [82, 68, 56, 44, 34] as barPct, idx (idx)}
-					<div class="flex items-center gap-3 rounded-lg bg-elevated px-3 py-2.5">
+					<div class="flex items-center gap-3 rounded-md bg-elevated px-3 py-2.5">
 						<Skeleton class="h-3.5 w-5 shrink-0" />
 						<div class="flex min-w-0 flex-1 flex-col gap-1.5">
 							<Skeleton class="h-3.5 w-3/4 max-w-44" />
@@ -128,7 +128,7 @@
 			</div>
 		{:else if visibleItems.length === 0}
 			<div
-				class="flex flex-1 items-center justify-center rounded-lg bg-elevated/50 py-8 text-xs text-fg-muted"
+				class="flex flex-1 items-center justify-center rounded-md bg-elevated/50 py-8 text-xs text-fg-muted"
 			>
 				{emptyMessage}
 			</div>
@@ -141,7 +141,7 @@
 							type="button"
 							onclick={(e) => onselect({ ...item, kind: activeKind }, e.currentTarget)}
 							title={`View details for ${item.title}`}
-							class="group flex w-full cursor-pointer items-center gap-2.5 rounded-lg bg-elevated px-2.5 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="group flex w-full cursor-pointer items-center gap-2.5 rounded-md bg-elevated px-2.5 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
 							<span
 								class={cn(

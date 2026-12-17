@@ -175,7 +175,8 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		await expect(deleteConfirmation).not.toBeVisible();
 		await expect(deleteBtn).toBeFocused();
 		await deleteBtn.click();
-		await deleteConfirmation.getByRole('button', { name: 'Delete Account' }).click();
+		await deleteConfirmation.getByRole('button', { name: 'Hold to delete account', exact: true }).click();
+		await deleteConfirmation.getByRole('button', { name: 'Click again to delete account', exact: true }).click();
 		await expect(page.getByText("Deleted account 'e2e_member'.")).toBeVisible();
 		await expect(deleteConfirmation).not.toBeVisible();
 		await expect(page.getByTestId('account-only-card').filter({ hasText: 'e2e_member' })).toHaveCount(0);
@@ -208,16 +209,17 @@ test.describe('Admin console: Plex PIN OAuth, Tautulli import, local accounts & 
 		const keyRow = keysSection.locator('> div > div').filter({ hasText: 'E2E Automation Key' });
 		await expect(keyRow).toContainText('Active');
 		await expect(keyRow).toContainText('(in 30d)');
-		// Revoking asks first: cancelling keeps the key, confirming revokes it
+		// Revoking asks first: dismissing keeps the key, holding to confirm revokes it
 		const revokeConfirmation = page.getByRole('dialog', { name: "Revoke API key 'E2E Automation Key'?" });
 		await keyRow.getByRole('button', { name: 'Revoke API key E2E Automation Key' }).click();
 		await expect(revokeConfirmation).toContainText('stops working at once');
-		await revokeConfirmation.getByRole('button', { name: 'Cancel' }).click();
+		await page.keyboard.press('Escape');
 		await expect(revokeConfirmation).toBeHidden();
 		await expect(keyRow).toContainText('Active');
 		await keyRow.getByRole('button', { name: 'Revoke API key E2E Automation Key' }).click();
-		await revokeConfirmation.getByRole('button', { name: 'Revoke', exact: true }).click();
-		await expect(keyRow).toContainText('Revoked');
+		const holdRevoke = revokeConfirmation.getByRole('button', { name: 'Hold to revoke API key', exact: true });
+		await holdRevoke.dispatchEvent('pointerdown', { button: 0, pointerType: 'mouse', pointerId: 1 });
+		await expect(keyRow).toContainText('Revoked', { timeout: 5000 });
 
 		// Revoked API key is immediately rejected
 		const authRevoked = await request.get(`${miru.baseUrl}/api/v1/users`, {

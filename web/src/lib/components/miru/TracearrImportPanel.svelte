@@ -23,6 +23,7 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
+	import { modalBanner } from '$lib/motion';
 	import {
 		cancelTracearrImportJob,
 		inspectTracearrInstance,
@@ -370,7 +371,11 @@
 		</form>
 
 		{#if inspectError}
-			<div role="alert" class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger">
+			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
+				role="alert"
+				class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger"
+			>
 				{inspectError}
 			</div>
 		{/if}
@@ -587,7 +592,11 @@
 	{/if}
 
 	{#if importError}
-		<div role="alert" class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="alert"
+			class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger"
+		>
 			{importError}
 		</div>
 	{/if}

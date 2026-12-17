@@ -60,6 +60,8 @@
 	);
 
 	const canSignOut = $derived(authStore.authMode !== 'none' && authStore.authenticated);
+	const hasCredentialsSection = $derived(canChangePassword || isSsoAccount);
+	const hasSplitSecurityLayout = $derived(hasCredentialsSection && canSignOut);
 	const ssoProviderName = $derived(authStore.oidcDisplayName?.trim() || 'SSO');
 
 	const hasPasswordInput = $derived(
@@ -212,7 +214,7 @@
 
 <svelte:window onkeydown={handleSecurityWindowKeydown} />
 
-<div class="flex flex-col gap-5">
+<div class="@container">
 	<section
 		aria-labelledby="settings-security-heading"
 		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
@@ -226,12 +228,21 @@
 			</p>
 		</div>
 
+		<div
+			class={cn(
+				'grid grid-cols-1 gap-5',
+				hasSplitSecurityLayout && '@4xl:grid-cols-12 @4xl:items-start @4xl:gap-0'
+			)}
+		>
 		{#if canChangePassword}
 			<form
 				bind:this={passwordFormEl}
 				onsubmit={handleChangePassword}
 				aria-label="Change password"
-				class="flex flex-col gap-3"
+				class={cn(
+					'flex min-w-0 flex-col gap-3',
+					hasSplitSecurityLayout ? '@4xl:col-span-7 @4xl:pr-6' : 'max-w-2xl'
+				)}
 			>
 				<div class="flex items-center justify-between gap-2">
 					<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
@@ -440,7 +451,12 @@
 			</form>
 		{:else if isSsoAccount}
 			{@const providerLabel = ssoProviderName === 'SSO' ? 'your SSO provider' : ssoProviderName}
-			<div class="flex flex-col gap-2">
+			<div
+				class={cn(
+					'flex min-w-0 flex-col gap-2',
+					hasSplitSecurityLayout ? '@4xl:col-span-7 @4xl:pr-6' : 'max-w-2xl'
+				)}
+			>
 				<div class="flex items-center justify-between gap-2">
 					<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
 						Sign-in method
@@ -456,10 +472,15 @@
 		{#if canSignOut}
 			<div
 				bind:this={signOutSectionEl}
-				class={cn('flex flex-col', (canChangePassword || isSsoAccount) && 'border-t border-border pt-4')}
+				class={cn(
+					'flex min-w-0 flex-col',
+					hasCredentialsSection && 'border-t border-border pt-4',
+					hasSplitSecurityLayout &&
+						'@4xl:col-span-5 @4xl:border-t-0 @4xl:border-l @4xl:border-border @4xl:pt-0 @4xl:pl-6'
+				)}
 			>
 				<div class="flex flex-wrap items-center justify-between gap-3">
-					<div class="min-w-0">
+					<div class="min-w-0 flex-1 basis-[200px]">
 						<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">Sign out</h3>
 						<p class="text-xs text-fg-muted">
 							{#if isSsoAccount}
@@ -510,5 +531,6 @@
 				</div>
 			</div>
 		{/if}
+		</div>
 	</section>
 </div>

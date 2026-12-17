@@ -839,7 +839,7 @@
 <Dialog.Root {open} onOpenChange={handleDialogOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
-			class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px] data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
+			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			onkeydown={handleDialogKeydown}
@@ -919,9 +919,9 @@
 													collisionPadding={12}
 													aria-labelledby="manage-account-remove-avatar-title"
 													aria-describedby="manage-account-remove-avatar-title-description"
-													class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+													class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 												>
-													<Popover.Arrow class="text-border-strong" width={10} height={5} />
+													<Popover.Arrow class="text-surface" width={10} height={5} />
 													<Confirmation
 														titleId="manage-account-remove-avatar-title"
 														title="Remove custom avatar?"
@@ -1962,8 +1962,9 @@
 		? `Delete unclaimed profile '${targetLabel}'?`
 		: `Delete account '${target?.username ?? ''}'?`}
 	description={target ? deleteAccountDescription(target) : ''}
-	confirmLabel={isUnclaimed ? 'Delete Unclaimed Profile' : 'Delete Account'}
+	confirmLabel={isUnclaimed ? 'Delete unclaimed profile' : 'Delete account'}
 	busyLabel="Deleting…"
+	holdToConfirm
 	onconfirm={handleConfirmDelete}
 	returnFocusTo={deleteTriggerEl}
 />
@@ -1976,8 +1977,9 @@
 	id={`merge-account-${target?.id ?? 'none'}`}
 	title={`Merge '${targetLabel}' into '${selectedMergeTargetLabel}'?`}
 	description={mergeConfirmDescription}
-	confirmLabel="Merge into Account"
+	confirmLabel="Merge into account"
 	busyLabel="Merging…"
+	holdToConfirm
 	onconfirm={handleConfirmMerge}
 	returnFocusTo={mergeTriggerEl}
 />

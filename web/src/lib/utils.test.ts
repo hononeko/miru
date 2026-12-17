@@ -797,17 +797,17 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 		expect(streamAttentionRank(buffering)).toBe(0);
 		expect(streamAttentionRank(slowTranscode)).toBe(1);
 		expect(streamAttentionRank(swTranscode)).toBe(2);
-		expect(streamAttentionRank(hwTranscode)).toBe(3);
-		expect(streamAttentionRank(directPlay)).toBe(4);
-		expect(streamAttentionRank(paused)).toBe(5);
+		expect(streamAttentionRank(hwTranscode)).toBe(2);
+		expect(streamAttentionRank(directPlay)).toBe(2);
+		expect(streamAttentionRank(paused)).toBe(3);
 
 		const input = [paused, directPlay, hwTranscode, swTranscode, slowTranscode, buffering];
 		expect(sortActiveStreams(input, 'attention').map((s) => s.id)).toEqual([
 			'buf',
 			'slow',
-			'sw',
-			'hw',
 			'dp',
+			'hw',
+			'sw',
 			'paused'
 		]);
 		expect(sortActiveStreams(input, 'started').map((s) => s.id)).toEqual([
@@ -818,5 +818,12 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 			'slow',
 			'buf'
 		]);
+
+		// Tie-break order keeps a resumed healthy transcode at the end of playing streams instead of jumping back ahead of direct play
+		const a = mk('a', 100, 'playing', { streamDecision: 'transcode', hwTranscode: true, transcodeSpeed: 12.5 });
+		const b = mk('b', 200, 'playing', { streamDecision: 'direct_play' });
+		const resumedOrder = new Map([['a', 201]]);
+		expect(sortActiveStreams([a, b], 'attention', resumedOrder, (s) => s.id).map((s) => s.id)).toEqual(['b', 'a']);
+		expect(sortActiveStreams([a, b], 'started', resumedOrder, (s) => s.id).map((s) => s.id)).toEqual(['a', 'b']);
 	});
 });

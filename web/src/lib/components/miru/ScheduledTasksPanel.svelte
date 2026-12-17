@@ -9,6 +9,7 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
+	import X from '@lucide/svelte/icons/x';
 	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ScheduledJobDto, ScheduledJobRunDto, ScheduledJobRunStatus } from '$api/types';
@@ -20,12 +21,16 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, invalidateMiruQueries, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { cn, formatTimeZoneShortLabel } from '$lib/utils';
 
+	const badgePulses = createBadgePulseTracker();
 	let actionError = $state<string | null>(null);
 	let notice = $state<string | null>(null);
+	let toggleAnnouncement = $state<string | null>(null);
 	let runningIds = $state<Record<string, boolean>>({});
 	let togglingIds = $state<Record<string, boolean>>({});
 
@@ -194,7 +199,6 @@
 		if (togglingIds[job.id]) return;
 		togglingIds = { ...togglingIds, [job.id]: true };
 		actionError = null;
-		notice = null;
 		try {
 			const updated = unwrap(
 				await api.PATCH('/api/v1/admin/jobs/{id}', {
@@ -203,10 +207,13 @@
 				})
 			);
 			jobsQuery.setData((prev) => (prev ?? []).map((item) => (item.id === updated.id ? updated : item)));
+			if (updated.enabled) {
+				badgePulses.trigger(`job:${updated.id}`);
+			}
 			if (updated.id === 'database_backup') {
 				void invalidateMiruQueries(queryKeys.adminBackups());
 			}
-			notice = `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`;
+			toggleAnnouncement = `${updated.name} ${updated.enabled ? 'enabled' : 'disabled'}.`;
 		} catch (err) {
 			actionError = err instanceof MiruApiError ? err.detail : `Failed to update ${job.name}.`;
 		} finally {
@@ -220,7 +227,6 @@
 		if (runningIds[job.id] || job.isRunning || !job.supportsManualRun) return;
 		runningIds = { ...runningIds, [job.id]: true };
 		actionError = null;
-		notice = null;
 		try {
 			const run = unwrap(
 				await api.POST('/api/v1/admin/jobs/{id}/run', {
@@ -228,11 +234,16 @@
 				})
 			);
 			if (run.status === 'FAILED') {
+				notice = null;
 				actionError = `${job.name} failed: ${run.errorDetail ?? 'Unknown error'}`;
 			} else {
+				toggleAnnouncement = null;
 				notice = run.summary ? `${job.name}: ${run.summary}` : `${job.name} completed.`;
 			}
 			await jobsQuery.refetch();
+			if (run.status === 'SUCCEEDED' || run.status === 'FAILED') {
+				badgePulses.trigger(`job:${job.id}`);
+			}
 			if (job.id === 'release_update_check' && run.status === 'SUCCEEDED') {
 				void invalidateMiruQueries(queryKeys.adminSystemUpdate());
 			}
@@ -354,18 +365,36 @@
 		</Button>
 	</div>
 
+	<div aria-live="polite" aria-atomic="true" class="sr-only">
+		{#if toggleAnnouncement && !notice}
+			<span role="status">{toggleAnnouncement}</span>
+		{/if}
+	</div>
+
 	{#if notice}
 		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="status"
-			class="flex items-center gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
+			class="flex items-center justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 		>
-			<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0" />
-			<span class="min-w-0 break-words">{notice}</span>
+			<div class="flex min-w-0 items-center gap-2">
+				<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0" />
+				<span class="min-w-0 break-words">{notice}</span>
+			</div>
+			<button
+				type="button"
+				aria-label="Dismiss task notice"
+				onclick={() => (notice = null)}
+				class="inline-flex h-6 w-6 shrink-0 cursor-pointer items-center justify-center rounded text-success/80 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				<X class="h-3.5 w-3.5" aria-hidden="true" />
+			</button>
 		</div>
 	{/if}
 
 	{#if error}
 		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="alert"
 			class="flex items-center gap-2 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 		>
@@ -426,7 +455,13 @@
 								<h3 class="font-heading text-sm font-semibold text-fg-primary">
 									{job.name}
 								</h3>
-								<StatusBadge tone={badge.tone} pulse={badge.pulse}>{badge.label}</StatusBadge>
+								<StatusBadge
+									tone={badge.tone}
+									pulse={badge.pulse}
+									confirmPulse={badgePulses.get(`job:${job.id}`)}
+								>
+									{badge.label}
+								</StatusBadge>
 								<Tag tone="neutral">{formatCategory(job.category)}</Tag>
 								{#if job.runOnStartup}
 									<Tag tone="neutral">Runs at startup</Tag>
@@ -528,7 +563,7 @@
 										)}
 									></span>
 								</span>
-								<span>{job.enabled ? 'Enabled' : 'Disabled'}</span>
+								<span class="min-w-[3.5rem] text-left">{job.enabled ? 'Enabled' : 'Disabled'}</span>
 							</button>
 
 							<span aria-hidden="true" class="hidden h-4 w-px bg-border sm:inline-block"></span>
@@ -593,7 +628,11 @@
 	{#if scheduleTarget}
 		<form class="flex flex-col gap-4" onsubmit={saveSchedule}>
 			{#if scheduleError}
-				<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger">
+				<div
+					transition:modalBanner={{ duration: 200 }}
+					role="alert"
+					class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+				>
 					{scheduleError}
 				</div>
 			{/if}
@@ -702,7 +741,11 @@
 	description="Recent scheduled and manual runs, newest first."
 >
 	{#if historyError}
-		<div role="alert" class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger">
+		<div
+			transition:modalBanner={{ duration: 200 }}
+			role="alert"
+			class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+		>
 			{historyError}
 		</div>
 	{:else if historyLoading}

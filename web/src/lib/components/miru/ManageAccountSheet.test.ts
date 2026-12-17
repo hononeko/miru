@@ -620,15 +620,18 @@ describe('ManageAccountSheet', () => {
 			await fireEvent.click(within(tabs1).getByRole('tab', { name: 'Access & Security' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
-			await fireEvent.click(inConfirmation('Delete Account'));
+			// Tier-2 hold button supports accessible click-twice fallback
+			const holdDeleteBtn = inConfirmation('Hold to delete account');
+			await fireEvent.click(holdDeleteBtn);
+			expect(del).not.toHaveBeenCalled();
+			await fireEvent.click(inConfirmation('Click again to delete account'));
 
 			const pending = await waitFor(() => {
 				const btn = inConfirmation('Deleting…');
-				expect(btn.disabled).toBe(true);
+				expect(btn.getAttribute('aria-disabled')).toBe('true');
 				return btn;
 			});
 
-			pending.disabled = false;
 			await fireEvent.click(pending);
 			await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 			await new Promise((r) => setTimeout(r, 40));
@@ -655,9 +658,10 @@ describe('ManageAccountSheet', () => {
 			await fireEvent.click(within(tabs2).getByRole('tab', { name: 'Access & Security' }));
 			await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 			await waitFor(() => expect(confirmation()).toBeTruthy());
-			await fireEvent.click(inConfirmation('Delete Account'));
+			await fireEvent.click(inConfirmation('Hold to delete account'));
+			await fireEvent.click(inConfirmation('Click again to delete account'));
 			await waitFor(() => expect(confirmation()!.querySelector('[role="alert"]')?.textContent).toBe(refused.detail));
-			expect(inConfirmation('Delete Account').disabled).toBe(false);
+			expect(inConfirmation('Hold to delete account').getAttribute('aria-disabled')).toBeNull();
 		});
 	});
 
@@ -815,7 +819,7 @@ describe('ManageAccountSheet', () => {
 			expect(mergeSubmit.disabled).toBe(false);
 			await fireEvent.click(mergeSubmit);
 
-			// Irreversible merge requires explicit ConfirmDialog confirmation
+			// Irreversible merge requires explicit Tier-2 confirmation (hold or click twice)
 			const mergeConfirm = await waitFor(() =>
 				screen.getByRole('dialog', { name: "Merge 'Alex Family' into 'Alex SSO'?" })
 			);
@@ -823,7 +827,9 @@ describe('ManageAccountSheet', () => {
 				'/api/v1/admin/accounts/{id}/merge',
 				expect.anything()
 			);
-			await fireEvent.click(within(mergeConfirm).getByRole('button', { name: 'Merge into Account' }));
+			await fireEvent.click(within(mergeConfirm).getByRole('button', { name: 'Hold to merge into account' }));
+			expect(mergeSpy).not.toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/merge', expect.anything());
+			await fireEvent.click(within(mergeConfirm).getByRole('button', { name: 'Click again to merge into account' }));
 
 			await waitFor(() =>
 				expect(mergeSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/merge', {

@@ -352,16 +352,25 @@ describe('WebhooksPanel', () => {
 		const confirmation = await waitFor(() =>
 			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier Updated'?" })
 		);
+		expect(confirmation.className).toContain('miru-popover');
 		expect(confirmation.textContent).toContain('its delivery log is deleted with it');
+		expect(within(confirmation).getByRole('button', { name: 'Cancel' })).toBeTruthy();
 		expect(deleteSpy).not.toHaveBeenCalled();
-		await fireEvent.click(within(confirmation).getByRole('button', { name: 'Delete' }));
-
-		await waitFor(() => {
-			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
-				params: { path: { id: 'wh-1' } }
-			});
-			expect(screen.getByText('No webhooks yet')).toBeTruthy();
+		await fireEvent.pointerDown(within(confirmation).getByRole('button', { name: 'Hold to delete webhook' }), {
+			button: 0,
+			pointerType: 'mouse',
+			pointerId: 1
 		});
+
+		await waitFor(
+			() => {
+				expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/webhooks/{id}', {
+					params: { path: { id: 'wh-1' } }
+				});
+				expect(screen.getByText('No webhooks yet')).toBeTruthy();
+			},
+			{ timeout: 2500 }
+		);
 	});
 
 	it('allows subscribing to playback.watched and displays it in the delivery log', async () => {
@@ -879,11 +888,18 @@ describe('WebhooksPanel', () => {
 		const dialog = await waitFor(() =>
 			screen.getByRole('dialog', { name: "Delete webhook 'Media Notifier'?" })
 		);
-		await fireEvent.click(within(dialog).getByRole('button', { name: 'Delete' }));
-
-		await waitFor(() => {
-			expect(screen.getByText('No webhooks yet')).toBeTruthy();
+		await fireEvent.pointerDown(within(dialog).getByRole('button', { name: 'Hold to delete webhook' }), {
+			button: 0,
+			pointerType: 'mouse',
+			pointerId: 1
 		});
+
+		await waitFor(
+			() => {
+				expect(screen.getByText('No webhooks yet')).toBeTruthy();
+			},
+			{ timeout: 2500 }
+		);
 		expect(deliveriesSection().querySelectorAll('[data-arrived="true"]')).toHaveLength(0);
 		expect(deliveriesSection().querySelectorAll('[data-updated="true"]')).toHaveLength(0);
 	});

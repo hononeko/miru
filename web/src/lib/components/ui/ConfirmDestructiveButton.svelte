@@ -1,17 +1,23 @@
 <script lang="ts">
 	import type { Snippet } from 'svelte';
-	import { Popover } from 'bits-ui';
+	import { cn } from '$lib/utils';
 	import Button from './Button.svelte';
-	import Confirmation from './Confirmation.svelte';
+	import ConfirmPopover from './ConfirmPopover.svelte';
 
 	/**
-	 * A destructive action that cannot be undone: the trigger opens a confirmation anchored to it that names the
-	 * target, says what happens, and confirms in the destructive style. Actions that can be reversed should not use it.
+	 * A destructive action confirmation anchored to its trigger (popover on desktop,
+	 * dimmed bottom sheet on `< md` mobile).
+	 * Tier 1 (reversible config): default two-step Cancel / Confirm (`holdToConfirm={false}`).
+	 * Tier 2 (irreversible entity deletion): opt-in `holdToConfirm` with click-twice accessible fallback
+	 * and automatic reduced-motion fallback to the classic Cancel / Confirm buttons.
 	 */
 	type Props = {
-		/** Unique per page; ties the popover to its title and description for screen readers */
+		/** Unique per page; ties the overlay to its title and description for screen readers */
 		id: string;
 		title: string;
+		/** Optional monospace identifier (e.g. filename or key prefix) for fast target verification */
+		target?: string | null;
+		targetMeta?: string | null;
 		description: string;
 		confirmLabel: string;
 		busyLabel: string;
@@ -19,6 +25,10 @@
 		onconfirm: () => Promise<string | null>;
 		/** Accessible name of the trigger when its visible label is not specific enough */
 		triggerLabel?: string;
+		/** Opt-in hold-to-confirm for irreversible Tier-2 destructive actions (default false) */
+		holdToConfirm?: boolean;
+		holdLabel?: string;
+		holdDurationMs?: number;
 		disabled?: boolean;
 		class?: string;
 		children: Snippet;
@@ -27,11 +37,16 @@
 	let {
 		id,
 		title,
+		target = null,
+		targetMeta = null,
 		description,
 		confirmLabel,
 		busyLabel,
 		onconfirm,
 		triggerLabel,
+		holdToConfirm = false,
+		holdLabel,
+		holdDurationMs,
 		disabled = false,
 		class: className = '',
 		children
@@ -39,6 +54,7 @@
 
 	const titleId = $derived(`confirm-${id}`);
 
+	let triggerEl = $state<HTMLButtonElement | null>(null);
 	let open = $state(false);
 	let busy = $state(false);
 	let error = $state<string | null>(null);
@@ -50,12 +66,14 @@
 	}
 
 	async function confirm() {
-		// A second press can land before the button is disabled
+		// A second press can land before the button is locked
 		if (busy) return;
 		busy = true;
 		error = null;
 		try {
 			error = await onconfirm();
+		} catch (err) {
+			error = err instanceof Error && err.message ? err.message : 'Action failed. Please try again.';
 		} finally {
 			busy = false;
 		}
@@ -63,43 +81,35 @@
 	}
 </script>
 
-<Popover.Root bind:open={() => open, handleOpenChange}>
-	<Popover.Trigger>
-		{#snippet child({ props })}
-			<Button
-				{...props}
-				variant="destructive"
-				size="sm"
-				disabled={disabled || busy}
-				class={className}
-				aria-label={triggerLabel}
-			>
-				{@render children()}
-			</Button>
-		{/snippet}
-	</Popover.Trigger>
-	<Popover.Portal>
-		<Popover.Content
-			side="top"
-			align="end"
-			sideOffset={8}
-			collisionPadding={12}
-			aria-labelledby={titleId}
-			aria-describedby={`${titleId}-description`}
-			class="miru-popover z-50 w-72 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+<ConfirmPopover
+	bind:open={() => open, handleOpenChange}
+	onOpenChange={handleOpenChange}
+	{titleId}
+	{title}
+	{target}
+	{targetMeta}
+	{description}
+	{confirmLabel}
+	{busyLabel}
+	{busy}
+	{error}
+	{holdToConfirm}
+	{holdLabel}
+	{holdDurationMs}
+	onconfirm={confirm}
+	returnFocusTo={triggerEl}
+>
+	{#snippet trigger({ props })}
+		<Button
+			{...props}
+			bind:ref={triggerEl}
+			variant="destructive"
+			size="sm"
+			disabled={disabled || busy}
+			class={cn('min-h-11 min-w-11 md:min-h-0 md:min-w-0', className)}
+			aria-label={triggerLabel}
 		>
-			<Popover.Arrow class="text-border-strong" width={10} height={5} />
-			<Confirmation
-				{titleId}
-				{title}
-				{description}
-				{confirmLabel}
-				{busyLabel}
-				{busy}
-				{error}
-				oncancel={() => handleOpenChange(false)}
-				onconfirm={confirm}
-			/>
-		</Popover.Content>
-	</Popover.Portal>
-</Popover.Root>
+			{@render children()}
+		</Button>
+	{/snippet}
+</ConfirmPopover>

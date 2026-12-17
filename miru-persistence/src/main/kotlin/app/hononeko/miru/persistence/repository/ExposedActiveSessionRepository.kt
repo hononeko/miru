@@ -117,6 +117,7 @@ class ExposedActiveSessionRepository(
         statement[ActiveSessionsTable.startedAtMs] = session.startedAtMs
         statement[ActiveSessionsTable.lastSeenAtMs] = session.lastSeenAtMs
         statement[ActiveSessionsTable.pausedDurationSec] = session.pausedDurationSec
+        statement[ActiveSessionsTable.pausedAtMs] = session.pausedAtMs
         statement[ActiveSessionsTable.missedPolls] = session.missedPolls
         statement[ActiveSessionsTable.providerGuid] = session.media.providerGuid
         statement[ActiveSessionsTable.grandparentProviderGuid] = session.media.grandparentProviderGuid

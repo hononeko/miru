@@ -70,11 +70,11 @@
 	});
 
 	const containerClasses = $derived.by(() => {
-		const spacing = compact ? 'gap-2.5 px-3 py-2.5' : surface === 'row' ? 'gap-3 px-3.5 py-3' : 'gap-3 p-4';
+		const spacing = compact ? 'gap-2.5 p-2.5' : surface === 'row' ? 'gap-3 p-2' : 'gap-3 p-3';
 		const alignment = compact ? 'items-start' : 'items-stretch';
 		if (surface === 'card') {
 			return cn(
-				'flex min-w-0 rounded-xl border bg-surface shadow-xs dark:shadow-none',
+				'flex min-w-0 rounded-2xl border bg-surface shadow-xs dark:shadow-none',
 				alignment,
 				spacing,
 				accent.borderClass,
@@ -84,7 +84,7 @@
 			);
 		}
 		return cn(
-			'flex min-w-0 rounded-lg bg-elevated',
+			'flex min-w-0 rounded-xl bg-elevated',
 			alignment,
 			spacing,
 			isInteractive &&
@@ -105,13 +105,16 @@
 			height={54}
 			aspect="poster"
 			sizes="36px"
-			class="h-[54px] w-9 shrink-0 self-start overflow-hidden rounded-md ring-1 ring-border/70"
+			class={cn(
+				'h-[54px] w-9 shrink-0 self-start overflow-hidden ring-1 ring-border/70',
+				compact ? 'rounded-md' : 'rounded-sm'
+			)}
 		/>
 	{:else}
 		<span
 			class={cn(
 				'flex shrink-0 self-start items-center justify-center',
-				compact ? 'h-7 w-7 rounded-md' : 'h-8 w-8 rounded-lg',
+				compact ? 'h-7 w-7 rounded-md' : 'h-8 w-8 rounded-sm',
 				iconWrapClass
 			)}
 		>

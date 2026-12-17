@@ -70,9 +70,9 @@
 			{#each [0, 1, 2, 3] as idx (idx)}
 				<div
 					aria-hidden="true"
-					class="flex items-start gap-3 rounded-xl border border-border bg-surface p-3"
+					class="flex items-start gap-3 rounded-2xl border border-border bg-surface p-3"
 				>
-					<Skeleton rounded="lg" class="h-[78px] w-[52px] shrink-0 sm:h-[84px] sm:w-14" />
+					<Skeleton rounded="sm" class="h-[78px] w-[52px] shrink-0 sm:h-[84px] sm:w-14" />
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="flex items-center justify-between gap-2">
 							<Skeleton class="h-4 w-2/5" />

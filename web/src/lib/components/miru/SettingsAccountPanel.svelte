@@ -391,11 +391,12 @@
 <svelte:window onkeydown={handleAccountWindowKeydown} />
 
 {#if authStore.principal}
-	<div class="flex flex-col gap-5">
-		<section
-			aria-labelledby="settings-identity-heading"
-			class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
-		>
+	<div class="@container">
+		<div class="grid grid-cols-1 gap-5 @4xl:grid-cols-12 @4xl:items-start">
+			<section
+				aria-labelledby="settings-identity-heading"
+				class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none"
+			>
 			<div class="flex flex-col gap-1">
 				<h2 id="settings-identity-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 					Identity &amp; Account
@@ -531,6 +532,7 @@
 										description="Your profile will revert to your media server avatar or initials."
 										confirmLabel="Remove photo"
 										busyLabel="Removing…"
+										holdToConfirm={false}
 										disabled={avatarBusy}
 										onconfirm={handleRemoveAvatar}
 									>
@@ -658,9 +660,9 @@
 		<!-- Media Server Links -->
 		<section
 			aria-labelledby="settings-media-links-heading"
-			class="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 dark:shadow-none"
+			class="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-5 dark:shadow-none"
 		>
-			<div class="flex flex-wrap items-center justify-between gap-3">
+			<div class="flex flex-wrap items-start justify-between gap-3">
 				<div class="flex min-w-0 flex-1 basis-[220px] flex-col gap-1">
 					<h2 id="settings-media-links-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
 						Media Server Links
@@ -724,6 +726,7 @@
 				</div>
 			{/if}
 		</section>
+		</div>
 	</div>
 {/if}
 

@@ -23,6 +23,7 @@
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { modalBanner, stepSlide } from '$lib/motion';
@@ -888,26 +889,11 @@
 					Deliver matching events to this endpoint
 				</p>
 			</div>
-			<button
-				type="button"
-				role="switch"
-				aria-checked={formEnabled}
+			<Switch
+				size="md"
+				bind:checked={formEnabled}
 				aria-labelledby="webhook-enabled-label"
-				onclick={() => (formEnabled = !formEnabled)}
-				class={cn(
-					'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-					formEnabled
-						? 'border-switch-on bg-switch-on'
-						: 'border-border-strong bg-subtle'
-				)}
-			>
-				<span
-					class={cn(
-						'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						formEnabled ? 'translate-x-5.5 bg-switch-knob-on' : 'translate-x-1 bg-white'
-					)}
-				></span>
-			</button>
+			/>
 		</div>
 
 		<!-- Server Scope -->

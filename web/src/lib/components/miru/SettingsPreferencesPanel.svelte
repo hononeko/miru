@@ -18,6 +18,7 @@
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { cn, formatPreferencePreview, formatTimeZoneShortLabel } from '$lib/utils';
 	import { useMediaQuery } from '$lib/viewport';
@@ -378,34 +379,18 @@
 						Advance active stream progress smoothly between updates. Pauses in reduced motion or background tabs.
 					</span>
 				</label>
-				<button
+				<Switch
 					id="settings-smooth-live-progress"
-					type="button"
-					role="switch"
-					aria-checked={preferencesStore.prefs.smoothLiveProgress}
+					size="md"
+					checked={preferencesStore.prefs.smoothLiveProgress}
+					onCheckedChange={(next) =>
+						void updateAppearancePref({
+							smoothLiveProgress: next
+						})}
 					aria-labelledby="settings-smooth-live-progress-label"
 					aria-describedby="settings-smooth-live-progress-desc"
-					onclick={() =>
-						void updateAppearancePref({
-							smoothLiveProgress: !preferencesStore.prefs.smoothLiveProgress
-						})}
-					class={cn(
-						'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-						preferencesStore.prefs.smoothLiveProgress
-							? 'border-switch-on bg-switch-on'
-							: 'border-border-strong bg-subtle',
-						smoothProgressPausedByMotion && 'opacity-55'
-					)}
-				>
-					<span
-						class={cn(
-							'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-							preferencesStore.prefs.smoothLiveProgress
-								? 'translate-x-5.5 bg-switch-knob-on'
-								: 'translate-x-1 bg-white'
-						)}
-					></span>
-				</button>
+					class={smoothProgressPausedByMotion ? 'opacity-55' : ''}
+				/>
 			</div>
 		</div>
 	</section>
@@ -524,33 +509,17 @@
 							Show relative times like "5m ago" within the last 24 hours (full timestamp on hover).
 						</span>
 					</label>
-					<button
+					<Switch
 						id="settings-relative-ts"
-						type="button"
-						role="switch"
-						aria-checked={preferencesStore.prefs.relativeTimestamps}
+						size="md"
+						checked={preferencesStore.prefs.relativeTimestamps}
+						onCheckedChange={(next) =>
+							void updateDisplayPref({
+								relativeTimestamps: next
+							})}
 						aria-labelledby="settings-relative-ts-label"
 						aria-describedby="settings-relative-ts-desc"
-						onclick={() =>
-							void updateDisplayPref({
-								relativeTimestamps: !preferencesStore.prefs.relativeTimestamps
-							})}
-						class={cn(
-							'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-							preferencesStore.prefs.relativeTimestamps
-								? 'border-switch-on bg-switch-on'
-								: 'border-border-strong bg-subtle'
-						)}
-					>
-						<span
-							class={cn(
-								'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-								preferencesStore.prefs.relativeTimestamps
-									? 'translate-x-5.5 bg-switch-knob-on'
-									: 'translate-x-1 bg-white'
-							)}
-						></span>
-					</button>
+					/>
 				</div>
 
 				<div class="flex flex-wrap items-center gap-x-3 gap-y-1 rounded-lg bg-elevated px-3.5 py-2.5">
@@ -622,33 +591,17 @@
 								Display timely personal highlights below Recently Watched on Live Activity.
 							</span>
 						</label>
-						<button
+						<Switch
 							id="settings-dashboard-highlights"
-							type="button"
-							role="switch"
-							aria-checked={preferencesStore.prefs.showDashboardHighlights}
+							size="md"
+							checked={preferencesStore.prefs.showDashboardHighlights}
+							onCheckedChange={(next) =>
+								void updateDisplayPref({
+									showDashboardHighlights: next
+								})}
 							aria-labelledby="settings-dashboard-highlights-label"
 							aria-describedby="settings-dashboard-highlights-desc"
-							onclick={() =>
-								void updateDisplayPref({
-									showDashboardHighlights: !preferencesStore.prefs.showDashboardHighlights
-								})}
-							class={cn(
-								'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-								preferencesStore.prefs.showDashboardHighlights
-									? 'border-switch-on bg-switch-on'
-									: 'border-border-strong bg-subtle'
-							)}
-						>
-							<span
-								class={cn(
-									'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-									preferencesStore.prefs.showDashboardHighlights
-										? 'translate-x-5.5 bg-switch-knob-on'
-										: 'translate-x-1 bg-white'
-								)}
-							></span>
-						</button>
+						/>
 					</div>
 				{/if}
 			</div>

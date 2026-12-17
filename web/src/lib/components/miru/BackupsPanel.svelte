@@ -23,7 +23,6 @@
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		BackupOverviewResponse,
@@ -42,6 +41,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
@@ -1206,17 +1206,12 @@ docker compose start miru`;
 								</div>
 
 								<label class="inline-flex cursor-pointer items-center gap-2 font-heading text-xs font-semibold text-fg-secondary">
-									<Switch.Root
+									<Switch
 										checked={schedule.enabled}
 										disabled={togglingAuto}
 										onCheckedChange={handleToggleAutomatic}
 										aria-label="Enable automatic backups"
-										class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-									>
-										<Switch.Thumb
-											class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-										/>
-									</Switch.Root>
+									/>
 									<span>{schedule.enabled ? 'Enabled' : 'Disabled'}</span>
 								</label>
 							</div>
@@ -1609,17 +1604,12 @@ docker compose start miru`;
 						Also trigger a scheduled backup shortly after Miru starts.
 					</div>
 				</div>
-				<Switch.Root
+				<Switch
 					checked={policyRunOnStartup}
 					disabled={policySaving}
 					onCheckedChange={(v) => (policyRunOnStartup = v)}
 					aria-label="Run backup on startup"
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-				>
-					<Switch.Thumb
-						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-					/>
-				</Switch.Root>
+				/>
 			</div>
 
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

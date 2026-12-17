@@ -26,6 +26,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
@@ -1427,29 +1428,13 @@
 											</p>
 										</div>
 										<div class="flex min-h-11 shrink-0 items-center">
-											<button
-												type="button"
-												role="switch"
-												aria-checked={manageDisabled}
-												aria-labelledby="manage-account-disabled-label"
+											<Switch
+												size="md"
+												tone="danger"
+												bind:checked={manageDisabled}
 												disabled={disableGuard !== null && !manageDisabled}
-												onclick={() => (manageDisabled = !manageDisabled)}
-												class={cn(
-													'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-													manageDisabled
-														? 'border-danger bg-danger'
-														: 'border-border-strong bg-subtle'
-												)}
-											>
-												<span
-													class={cn(
-														'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-														manageDisabled
-															? 'translate-x-5.5 bg-danger-fg'
-															: 'translate-x-1 bg-white'
-													)}
-												></span>
-											</button>
+												aria-labelledby="manage-account-disabled-label"
+											/>
 										</div>
 									</section>
 

@@ -275,7 +275,7 @@
 			class={cn(
 				'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
 				animateIndicator &&
-					'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
+					'transition-[transform,width,height] duration-[240ms] ease-[var(--ease-in-out)] motion-reduce:transition-none'
 			)}
 			style:width={`${indicator.width}px`}
 			style:height={`${indicator.height}px`}
@@ -299,11 +299,11 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
 				size === 'md' ? 'min-h-[30px]' : 'min-h-8 sm:min-h-7',
 				indicator
-					? 'transition-[color,transform]'
-					: 'transition-[background-color,border-color,color,transform]',
+					? 'transition-[color,scale]'
+					: 'transition-[background-color,border-color,color,scale]',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active

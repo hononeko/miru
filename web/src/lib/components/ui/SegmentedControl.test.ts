@@ -203,4 +203,36 @@ describe('SegmentedControl', () => {
 		expect(screen.queryByTestId('segmented-scroll-left')).toBeNull();
 		expect(screen.queryByTestId('segmented-scroll-right')).toBeNull();
 	});
+
+	it('uses symmetric ease-in/ease-out animation on the sliding indicator and scale transition on segments', async () => {
+		const rafQueue: FrameRequestCallback[] = [];
+		const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+			rafQueue.push(cb);
+			return rafQueue.length;
+		});
+		try {
+			const { rerender } = render(SegmentedControl, {
+				props: { options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range' }
+			});
+			const radios = screen.getAllByRole('radio');
+			for (const [i, btn] of radios.entries()) {
+				Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: i * 60 });
+				Object.defineProperty(btn, 'offsetTop', { configurable: true, value: 2 });
+				Object.defineProperty(btn, 'offsetWidth', { configurable: true, value: 56 });
+				Object.defineProperty(btn, 'offsetHeight', { configurable: true, value: 28 });
+			}
+			await rerender({ options: OPTIONS, value: '30d', onchange: vi.fn(), label: 'Range' });
+			while (rafQueue.length > 0) rafQueue.shift()?.(16);
+			await rerender({ options: OPTIONS, value: '90d', onchange: vi.fn(), label: 'Range' });
+
+			const indicator = screen.getByTestId('segmented-indicator');
+			expect(indicator.className).toContain('duration-[240ms]');
+			expect(indicator.className).toContain('ease-[var(--ease-in-out)]');
+			expect(indicator.className).toContain('motion-reduce:transition-none');
+			expect(radios[0].className).toContain('transition-[color,scale]');
+			expect(radios[0].className).toContain('ease-[var(--ease-in-out)]');
+		} finally {
+			rafSpy.mockRestore();
+		}
+	});
 });

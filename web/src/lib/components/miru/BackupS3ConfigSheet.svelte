@@ -5,12 +5,12 @@
 	import Lock from '@lucide/svelte/icons/lock';
 	import PlugZap from '@lucide/svelte/icons/plug-zap';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { BackupS3ConfigResponse, BackupS3TestResponse } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { modalBanner } from '$lib/motion';
 	import { cn } from '$lib/utils';
@@ -312,17 +312,12 @@
 					Upload manual and scheduled verified backups to S3 automatically.
 				</div>
 			</div>
-			<Switch.Root
+			<Switch
 				checked={enabled}
 				disabled={envManaged || saving}
 				onCheckedChange={(v) => (enabled = v)}
 				aria-label="Enable off-site S3 uploads"
-				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-			>
-				<Switch.Thumb
-					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-				/>
-			</Switch.Root>
+			/>
 		</div>
 
 		<label class="flex flex-col gap-1.5 text-xs">
@@ -418,17 +413,12 @@
 					Use <code class="font-mono">endpoint/bucket/key</code> (required for MinIO, Garage, Ceph RGW).
 				</div>
 			</div>
-			<Switch.Root
+			<Switch
 				checked={forcePathStyle}
 				disabled={envManaged || saving}
 				onCheckedChange={(v) => (forcePathStyle = v)}
 				aria-label="Force path-style URLs"
-				class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-			>
-				<Switch.Thumb
-					class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-				/>
-			</Switch.Root>
+			/>
 		</div>
 
 		<div class="flex flex-col gap-1.5 text-xs">
@@ -476,17 +466,12 @@
 						Encrypt archives (<code class="font-mono">.db.gz.enc</code>) before uploading to S3.
 					</div>
 				</div>
-				<Switch.Root
+				<Switch
 					checked={clientEncryption}
 					disabled={envManaged || saving || !encryptionKeyConfigured}
 					onCheckedChange={(v) => (clientEncryption = v)}
 					aria-label="Enable client-side archive encryption"
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-				>
-					<Switch.Thumb
-						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-					/>
-				</Switch.Root>
+				/>
 			</div>
 			{#if !encryptionKeyConfigured}
 				<p class="text-xs text-warning">

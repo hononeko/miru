@@ -9,7 +9,6 @@
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import X from '@lucide/svelte/icons/x';
-	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ExternalIntegrationTestResponse, SeerrConfigResponse } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -17,6 +16,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
@@ -583,7 +583,7 @@
 						Pull new and updated requests automatically. Pause anytime without deleting saved credentials.
 					</p>
 				</div>
-				<Switch.Root
+				<Switch
 					id="seerr-enabled-switch"
 					checked={enabled}
 					disabled={saving || testing}
@@ -593,12 +593,7 @@
 					}}
 					aria-labelledby="seerr-enabled-label"
 					aria-describedby="seerr-enabled-desc"
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-				>
-					<Switch.Thumb
-						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-					/>
-				</Switch.Root>
+				/>
 			</div>
 
 			<div class="grid gap-4 sm:grid-cols-2">
@@ -755,7 +750,7 @@
 							{/if}
 						</p>
 					</div>
-					<Switch.Root
+					<Switch
 						id="seerr-show-external-url-to-viewers-switch"
 						checked={hasExternalUrlInput && showExternalUrlToViewers}
 						disabled={!hasExternalUrlInput || saving || testing}
@@ -765,12 +760,7 @@
 						}}
 						aria-labelledby="seerr-show-external-url-to-viewers-label"
 						aria-describedby="seerr-show-external-url-to-viewers-desc"
-						class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-					>
-						<Switch.Thumb
-							class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-						/>
-					</Switch.Root>
+					/>
 				</div>
 			</div>
 

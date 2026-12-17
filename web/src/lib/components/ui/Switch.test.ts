@@ -27,9 +27,9 @@ describe('Switch', () => {
 
 		const thumb = toggle.querySelector('[data-switch-thumb]') as HTMLElement;
 		expect(thumb).toBeTruthy();
-		expect(thumb.className).toContain('transition-[transform,translate,background-color]');
-		expect(thumb.className).toContain('duration-[220ms]');
-		expect(thumb.className).toContain('ease-[var(--ease-in-out)]');
+		expect(thumb.className).toContain('miru-switch-thumb');
+		expect(thumb.getAttribute('data-size')).toBe('sm');
+		expect(thumb.getAttribute('data-state')).toBe('unchecked');
 		expect(thumb.className).toContain('motion-reduce:transition-none');
 
 		await fireEvent.click(toggle);
@@ -67,7 +67,8 @@ describe('Switch', () => {
 		expect(toggle.className).toContain('data-[state=checked]:bg-danger');
 
 		const thumb = toggle.querySelector('[data-switch-thumb]') as HTMLElement;
-		expect(thumb.className).toContain('h-4');
+		expect(thumb.className).toContain('miru-switch-thumb');
+		expect(thumb.getAttribute('data-size')).toBe('md');
 		expect(thumb.className).toContain('data-[state=checked]:bg-danger-fg');
 
 		await fireEvent.click(toggle);

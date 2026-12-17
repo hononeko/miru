@@ -204,7 +204,7 @@ describe('SegmentedControl', () => {
 		expect(screen.queryByTestId('segmented-scroll-right')).toBeNull();
 	});
 
-	it('uses symmetric ease-in/ease-out animation on the sliding indicator and scale transition on segments', async () => {
+	it('tracks horizontal travel direction for trailing-edge squeeze animation and scale transition on segments', async () => {
 		const rafQueue: FrameRequestCallback[] = [];
 		const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
 			rafQueue.push(cb);
@@ -214,6 +214,8 @@ describe('SegmentedControl', () => {
 			const { rerender } = render(SegmentedControl, {
 				props: { options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range' }
 			});
+			const group = screen.getByRole('radiogroup', { name: 'Range' });
+			Object.defineProperty(group, 'clientWidth', { configurable: true, value: 240 });
 			const radios = screen.getAllByRole('radio');
 			for (const [i, btn] of radios.entries()) {
 				Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: i * 60 });
@@ -223,12 +225,22 @@ describe('SegmentedControl', () => {
 			}
 			await rerender({ options: OPTIONS, value: '30d', onchange: vi.fn(), label: 'Range' });
 			while (rafQueue.length > 0) rafQueue.shift()?.(16);
-			await rerender({ options: OPTIONS, value: '90d', onchange: vi.fn(), label: 'Range' });
 
+			// Moving right sets data-direction="right" so the right edge leads and the left trails
+			await rerender({ options: OPTIONS, value: '90d', onchange: vi.fn(), label: 'Range' });
 			const indicator = screen.getByTestId('segmented-indicator');
-			expect(indicator.className).toContain('duration-[240ms]');
-			expect(indicator.className).toContain('ease-[var(--ease-in-out)]');
-			expect(indicator.className).toContain('motion-reduce:transition-none');
+			expect(indicator.className).toContain('miru-segmented-indicator');
+			expect(indicator.getAttribute('data-animate')).toBe('true');
+			expect(indicator.getAttribute('data-direction')).toBe('right');
+			expect(indicator.style.left).toBe('120px');
+			expect(indicator.style.right).toBe('64px');
+
+			// Moving left flips data-direction="left" so the left edge leads and the right trails
+			await rerender({ options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range' });
+			expect(indicator.getAttribute('data-direction')).toBe('left');
+			expect(indicator.style.left).toBe('0px');
+			expect(indicator.style.right).toBe('184px');
+
 			expect(radios[0].className).toContain('transition-[color,scale]');
 			expect(radios[0].className).toContain('ease-[var(--ease-in-out)]');
 		} finally {

@@ -64,11 +64,10 @@
 	)}
 >
 	<BitsSwitch.Thumb
+		data-size={size}
 		class={cn(
-			'pointer-events-none block rounded-full bg-white transition-[transform,translate,background-color] duration-[220ms] ease-[var(--ease-in-out)] motion-reduce:transition-none',
-			size === 'md'
-				? 'h-4 w-4 translate-x-1 shadow data-[state=checked]:translate-x-[22px]'
-				: 'h-3.5 w-3.5 translate-x-0.5 shadow-xs data-[state=checked]:translate-x-[18px]',
+			'miru-switch-thumb pointer-events-none block rounded-full bg-white motion-reduce:transition-none',
+			size === 'md' ? 'shadow' : 'shadow-xs',
 			tone === 'danger'
 				? 'data-[state=checked]:bg-danger-fg'
 				: 'data-[state=checked]:bg-switch-knob-on'

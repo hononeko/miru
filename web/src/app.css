@@ -861,6 +861,78 @@
 	animation: miru-progress-flow 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Trailing-edge squeeze for SegmentedControl pill & Switch thumb:
+   the leading edge moves immediately while the trailing edge lags slightly then catches up. */
+.miru-segmented-indicator {
+	transition: none;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='right'] {
+	transition:
+		right 230ms var(--ease-in-out) 0ms,
+		left 230ms var(--ease-in-out) 45ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
+	transition:
+		left 230ms var(--ease-in-out) 0ms,
+		right 230ms var(--ease-in-out) 45ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
+	transition:
+		left 230ms var(--ease-in-out) 0ms,
+		right 230ms var(--ease-in-out) 0ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-switch-thumb {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+}
+
+.miru-switch-thumb[data-size='sm'] {
+	height: 0.875rem;
+	left: 2px;
+	right: 18px;
+}
+
+.miru-switch-thumb[data-size='sm'][data-state='checked'] {
+	left: 18px;
+	right: 2px;
+}
+
+.miru-switch-thumb[data-size='md'] {
+	height: 1rem;
+	left: 3px;
+	right: 23px;
+}
+
+.miru-switch-thumb[data-size='md'][data-state='checked'] {
+	left: 23px;
+	right: 3px;
+}
+
+.miru-switch-thumb[data-state='checked'] {
+	transition:
+		right 210ms var(--ease-in-out) 0ms,
+		left 210ms var(--ease-in-out) 45ms,
+		background-color 210ms var(--ease-in-out) 0ms;
+}
+
+.miru-switch-thumb[data-state='unchecked'] {
+	transition:
+		left 210ms var(--ease-in-out) 0ms,
+		right 210ms var(--ease-in-out) 45ms,
+		background-color 210ms var(--ease-in-out) 0ms;
+}
+
 /* Subtle lens iris & glint reaction on MiruLogo hover */
 .miru-logo-iris,
 .miru-logo-glint {
@@ -1154,7 +1226,9 @@
 	transform: none !important;
 }
 
-:root[data-motion='reduced'] .stream-card-shell::before {
+:root[data-motion='reduced'] .stream-card-shell::before,
+:root[data-motion='reduced'] .miru-segmented-indicator,
+:root[data-motion='reduced'] .miru-switch-thumb {
 	transition: none !important;
 }
 
@@ -1238,7 +1312,9 @@
 		transform: none !important;
 	}
 
-	:root:not([data-motion='full']) .stream-card-shell::before {
+	:root:not([data-motion='full']) .stream-card-shell::before,
+	:root:not([data-motion='full']) .miru-segmented-indicator,
+	:root:not([data-motion='full']) .miru-switch-thumb {
 		transition: none !important;
 	}
 

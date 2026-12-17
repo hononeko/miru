@@ -557,9 +557,11 @@
 									)}
 								>
 									<span
+										data-size="sm"
+										data-state={job.enabled ? 'checked' : 'unchecked'}
 										class={cn(
-											'inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-[transform,translate,background-color] duration-[220ms] ease-[var(--ease-in-out)] motion-reduce:transition-none',
-											job.enabled ? 'translate-x-[18px] bg-switch-knob-on' : 'translate-x-0.5 bg-white'
+											'miru-switch-thumb inline-block rounded-full shadow-xs motion-reduce:transition-none',
+											job.enabled ? 'bg-switch-knob-on' : 'bg-white'
 										)}
 									></span>
 								</span>

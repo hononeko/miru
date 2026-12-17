@@ -44,6 +44,10 @@ describe('HoldToConfirmButton', () => {
 		await fireEvent.pointerDown(btn, { button: 0, pointerType: 'mouse', pointerId: 2 });
 		expect(btn.getAttribute('data-holding')).toBe('true');
 		await vi.advanceTimersByTimeAsync(HOLD_TO_CONFIRM_DURATION_MS / 2);
+		// Ease-in curve starts slower and finishes fast: halfway through hold duration, fill is ~25% (< 50%)
+		const midProgress = Number(btn.getAttribute('data-hold-progress'));
+		expect(midProgress).toBeGreaterThan(0.15);
+		expect(midProgress).toBeLessThan(0.35);
 		await fireEvent.pointerUp(btn, { button: 0, pointerType: 'mouse', pointerId: 2 });
 		await fireEvent.click(btn);
 		expect(btn.getAttribute('data-holding')).toBeNull();

@@ -31,6 +31,7 @@ import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
 
+private const val MILLIS_PER_SECOND = 1_000L
 private const val PERCENT_SCALE = 100.0
 private const val RECENT_PLAYS_LIMIT = 10
 private const val TOP_STATS_LIMIT = 10
@@ -361,7 +362,16 @@ class StreamsAndUsersService(
             startedAtMs = session.startedAtMs,
             lastSeenAtMs = session.lastSeenAtMs,
             pausedDurationSec = session.pausedDurationSec,
+            currentPausedDurationSec = computeCurrentPausedDurationSec(session),
         )
+    }
+
+    private fun computeCurrentPausedDurationSec(session: ActiveSessionRecord): Int {
+        if (!session.state.equals("paused", ignoreCase = true)) return 0
+        val pausedAtMs = session.pausedAtMs ?: return session.pausedDurationSec.coerceAtLeast(0)
+        return ((session.lastSeenAtMs - pausedAtMs).coerceAtLeast(0L) / MILLIS_PER_SECOND)
+            .coerceAtMost(Int.MAX_VALUE.toLong())
+            .toInt()
     }
 
     suspend fun listUsers(

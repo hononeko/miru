@@ -132,7 +132,8 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await mergeDialog.getByRole('button', { name: 'Merge into Account' }).click();
 		const mergeConfirm = page.getByRole('dialog', { name: /Merge 'Merge Me' into/i });
 		await expect(mergeConfirm).toBeVisible();
-		await mergeConfirm.getByRole('button', { name: 'Merge into Account' }).click();
+		// Reduced motion is emulated above, so Tier-2 confirmation falls back to classic Cancel / Confirm
+		await mergeConfirm.getByRole('button', { name: 'Merge into account', exact: true }).click();
 		await expect(mergeDialog).toBeHidden();
 		await expect(page.getByTestId('user-card').filter({ hasText: 'Merge Me' })).toHaveCount(0);
 	});

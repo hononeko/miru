@@ -1020,7 +1020,21 @@ private fun FunSpecRootScope.activeSessionTests(ctxProvider: () -> ContractConte
             ctx.sessions.findByServer("srv-1").shouldBeRight() shouldContainExactly listOf(ep2, ep1)
             ctx.sessions.findAll().shouldBeRight() shouldContainExactly listOf(ep2, srv2Session, ep1)
 
-            val updatedEp2 = ep2.copy(viewOffsetMs = 120_000L, state = "paused", pausedDurationSec = 15, missedPolls = 1)
+            val updatedEp2 =
+                ep2.copy(
+                    viewOffsetMs = 120_000L,
+                    state = "paused",
+                    pausedDurationSec = 15,
+                    pausedAtMs = 4_000L,
+                    missedPolls = 1,
+                )
+            ctx.sessions.upsert(updatedEp2).shouldBeRight()
+            ctx.sessions.findByKey(ep2.key).shouldBeRight() shouldBe updatedEp2
+
+            val resumedEp2 = updatedEp2.copy(state = "playing", pausedAtMs = null, missedPolls = 0)
+            ctx.sessions.upsert(resumedEp2).shouldBeRight()
+            ctx.sessions.findByKey(ep2.key).shouldBeRight() shouldBe resumedEp2
+
             ctx.sessions.upsert(updatedEp2).shouldBeRight()
             ctx.sessions.findByKey(ep2.key).shouldBeRight() shouldBe updatedEp2
 

@@ -1065,7 +1065,7 @@
 							<button
 								type="button"
 								onclick={() => openStaleItemDetails(item)}
-								class="group flex w-full cursor-pointer items-center gap-3 rounded-xl border border-border bg-surface p-3 text-left shadow-xs transition-colors hover:border-cyan/60 hover:bg-elevated/60 dark:shadow-none"
+								class="group flex w-full cursor-pointer items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-colors hover:border-cyan/60 hover:bg-elevated/60 dark:shadow-none"
 							>
 								<ProxiedImage
 									src={item.thumbUrl}
@@ -1077,7 +1077,7 @@
 									height={isMusicItem ? 64 : 80}
 									aspect={isMusicItem ? 'square' : 'poster'}
 									sizes={isMusicItem ? '64px' : '56px'}
-									class={cn('shrink-0', isMusicItem ? 'h-16 w-16' : 'h-20 w-14')}
+									class={cn('shrink-0 rounded-sm', isMusicItem ? 'h-16 w-16' : 'h-20 w-14')}
 								/>
 								<div class="flex min-w-0 flex-1 flex-col gap-1">
 									<div class="flex items-start justify-between gap-2">

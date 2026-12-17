@@ -253,7 +253,7 @@
 								<button
 									type="button"
 									onclick={(e) => onSelectItem(item, e.currentTarget)}
-									class="group flex min-h-[56px] w-full cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+									class="group flex min-h-[56px] w-full cursor-pointer items-center gap-3 rounded-xl bg-elevated p-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 								>
 									{#if item.thumbUrl}
 										<span aria-hidden="true" class="shrink-0">
@@ -266,13 +266,13 @@
 												height={48}
 												aspect="poster"
 												sizes="32px"
-												class="h-12 w-8 shrink-0 rounded-md"
+												class="h-12 w-8 shrink-0 rounded-sm"
 											/>
 										</span>
 									{:else}
 										<span
 											aria-hidden="true"
-											class="flex h-12 w-8 shrink-0 items-center justify-center rounded-md bg-surface text-fg-muted"
+											class="flex h-12 w-8 shrink-0 items-center justify-center rounded-sm bg-surface text-fg-muted"
 										>
 											{#if item.mediaType === 'tv'}
 												<Tv class="h-4 w-4" />

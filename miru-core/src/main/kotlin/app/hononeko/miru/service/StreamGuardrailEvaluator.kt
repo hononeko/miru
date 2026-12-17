@@ -143,7 +143,7 @@ class StreamGuardrailEvaluator(
 
         for (session in activeSessions) {
             if (session.state.equals("paused", ignoreCase = true)) {
-                pausedSinceMs.putIfAbsent(session.key, nowMs)
+                pausedSinceMs.putIfAbsent(session.key, session.pausedAtMs ?: nowMs)
             } else {
                 pausedSinceMs.remove(session.key)
             }

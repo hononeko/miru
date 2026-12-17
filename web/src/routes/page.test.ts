@@ -409,7 +409,7 @@ describe('Live Activity page', () => {
 		expect(reconnectSpy).toHaveBeenCalledOnce();
 	});
 
-	it('sorts buffering and transcoding streams ahead of healthy playing streams and lets admins switch to Started order', async () => {
+	it('sorts buffering and lagging transcoding streams ahead of healthy playing streams and lets admins switch to Started order', async () => {
 		const olderPlaying = { ...makeStream('s-1', 'rk-1', 'Ep 1'), startedAtMs: 1_000, state: 'playing' };
 		const middlePaused = {
 			...makeStream('s-2', 'rk-2', 'Ep 2'),
@@ -435,6 +435,49 @@ describe('Live Activity page', () => {
 		await waitFor(() => {
 			expect(headings()).toEqual(['Archer (2009)', 'Severance', 'Dune']);
 		});
+	});
+
+	it('keeps a stream (including a healthy transcode) at the end of active playing streams when unpaused instead of jumping back to its original slot', async () => {
+		const firstBase = makeStream('s-1', 'rk-1', 'Ep 1');
+		const first = {
+			...firstBase,
+			media: { ...firstBase.media, grandparentTitle: 'Futurama' },
+			technical: {
+				...firstBase.technical,
+				streamDecision: 'transcode',
+				hwTranscode: true,
+				transcodeSpeed: 12.5
+			},
+			startedAtMs: 1_000,
+			state: 'playing'
+		};
+		const secondBase = makeStream('s-2', 'rk-2', 'Ep 2');
+		const second = {
+			...secondBase,
+			media: { ...secondBase.media, grandparentTitle: 'Severance' },
+			startedAtMs: 2_000,
+			state: 'playing'
+		};
+		streamsStore.streams = [first, second];
+		streamsStore.status = 'connected';
+
+		render(LiveActivityPage);
+
+		const headings = () => screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent?.trim());
+		expect(headings()).toEqual(['Futurama', 'Severance']);
+
+		// Pausing the first stream moves it to the end
+		streamsStore.streams[0].state = 'paused';
+		await waitFor(() => {
+			expect(headings()).toEqual(['Severance', 'Futurama']);
+		});
+
+		// Unpausing keeps it at the end instead of jumping back ahead of Severance
+		streamsStore.streams[0].state = 'playing';
+		await waitFor(() => {
+			expect(screen.getAllByText('Playing').length).toBe(2);
+		});
+		expect(headings()).toEqual(['Severance', 'Futurama']);
 	});
 
 	it('renders Recently Watched with link to /history and does not render historical analytics charts on Live Activity', async () => {

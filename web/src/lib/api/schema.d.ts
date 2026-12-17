@@ -2664,8 +2664,16 @@ export interface components {
             startedAtMs: number;
             /** Format: int64 */
             lastSeenAtMs: number;
-            /** Format: int32 */
+            /**
+             * Format: int32
+             * @description Cumulative paused duration in seconds across the active session.
+             */
             pausedDurationSec: number;
+            /**
+             * Format: int32
+             * @description Continuous paused duration in seconds for the current pause (`0` when not paused; resets on resume).
+             */
+            currentPausedDurationSec?: number;
         };
         StreamUserDto: {
             id: string;

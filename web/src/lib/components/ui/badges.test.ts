@@ -27,4 +27,39 @@ describe('StatusBadge and Tag', () => {
 		expect(tag.className).toContain('font-mono');
 		expect(tag.querySelector('.bg-current')).toBeNull();
 	});
+
+	it('applies a one-shot confirmation pulse only to success and danger StatusBadges when confirmPulse > 0', () => {
+		const successRes = render(StatusBadge, {
+			props: { tone: 'success', confirmPulse: 1, children: text('Enabled') }
+		});
+		const successBadge = successRes.container.querySelector('[data-badge="status"]') as HTMLElement;
+		expect(successBadge.className).toContain('animate-badge-pulse');
+		expect(successBadge.dataset.confirmPulse).toBe('1');
+		expect(successBadge.style.getPropertyValue('--badge-pulse-color')).toBe('var(--success)');
+
+		cleanup();
+		const dangerRes = render(StatusBadge, {
+			props: { tone: 'danger', confirmPulse: 2, children: text('Revoked') }
+		});
+		const dangerBadge = dangerRes.container.querySelector('[data-badge="status"]') as HTMLElement;
+		expect(dangerBadge.className).toContain('animate-badge-pulse');
+		expect(dangerBadge.dataset.confirmPulse).toBe('2');
+		expect(dangerBadge.style.getPropertyValue('--badge-pulse-color')).toBe('var(--destructive)');
+
+		cleanup();
+		const neutralRes = render(StatusBadge, {
+			props: { tone: 'neutral', confirmPulse: 3, children: text('Disabled') }
+		});
+		const neutralBadge = neutralRes.container.querySelector('[data-badge="status"]') as HTMLElement;
+		expect(neutralBadge.className).not.toContain('animate-badge-pulse');
+		expect(neutralBadge.dataset.confirmPulse).toBeUndefined();
+
+		cleanup();
+		const idleRes = render(StatusBadge, {
+			props: { tone: 'danger', confirmPulse: 0, children: text('Revoked') }
+		});
+		const idleBadge = idleRes.container.querySelector('[data-badge="status"]') as HTMLElement;
+		expect(idleBadge.className).not.toContain('animate-badge-pulse');
+		expect(idleBadge.dataset.confirmPulse).toBeUndefined();
+	});
 });

@@ -189,16 +189,19 @@ describe('IntegrationsPanel', () => {
 			});
 		});
 
-		// Remove integration via ConfirmDestructiveButton naming exact cached request count
+		// Remove integration via Tier-1 Cancel / Remove popover (Seerr instance is untouched)
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr integration' }));
 		expect(await screen.findByText(/clears 42 cached requests from Miru/i)).toBeTruthy();
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove Seerr' }));
 
-		await waitFor(() => {
-			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
-				params: { query: { clearCache: true } }
-			});
-		});
+		await waitFor(
+			() => {
+				expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/integrations/seerr', {
+					params: { query: { clearCache: true } }
+				});
+			},
+			{ timeout: 2500 }
+		);
 		await waitFor(() => {
 			expect(screen.getByTestId('seerr-notice').textContent).toContain(
 				'Seerr integration removed and cached requests cleared.'

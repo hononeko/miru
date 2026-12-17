@@ -8881,6 +8881,11 @@ components:
         pausedDurationSec:
           type: integer
           format: int32
+          description: Cumulative paused duration in seconds across the active session.
+        currentPausedDurationSec:
+          type: integer
+          format: int32
+          description: Continuous paused duration in seconds for the current pause (`0` when not paused; resets on resume).
 
     StreamUserDto:
       type: object

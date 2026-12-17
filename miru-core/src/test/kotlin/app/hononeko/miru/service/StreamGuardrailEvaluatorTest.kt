@@ -253,6 +253,22 @@ class StreamGuardrailEvaluatorTest :
             evaluator.evaluate(listOf(paused), rules, nowMs = 80_000L).shouldBeEmpty()
         }
 
+        test("seeds continuous pause tracking from session.pausedAtMs and resets on resume") {
+            val evaluator = StreamGuardrailEvaluator()
+            val rules = rulesMap(pausedTimeout = GuardrailMode.WARN to 5)
+
+            // Session was already paused 4 minutes before this evaluator first observed it (e.g. after restart)
+            val paused = testSession("1", state = "paused").copy(pausedAtMs = 60_000L)
+            evaluator.evaluate(listOf(paused), rules, nowMs = 300_000L).shouldBeEmpty()
+            evaluator.evaluate(listOf(paused), rules, nowMs = 360_000L) shouldHaveSize 1
+
+            // Resuming clears pause tracking; pausing again starts a fresh 5-minute window
+            evaluator.evaluate(listOf(paused.copy(state = "playing", pausedAtMs = null)), rules, nowMs = 370_000L).shouldBeEmpty()
+            val repaused = paused.copy(state = "paused", pausedAtMs = 400_000L)
+            evaluator.evaluate(listOf(repaused), rules, nowMs = 699_999L).shouldBeEmpty()
+            evaluator.evaluate(listOf(repaused), rules, nowMs = 700_000L) shouldHaveSize 1
+        }
+
         test("CONCURRENT_STREAMS evaluates per media server user independently across servers") {
             val evaluator = StreamGuardrailEvaluator()
             val rules =

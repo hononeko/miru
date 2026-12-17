@@ -172,6 +172,7 @@ data class ActiveSessionRecord(
     val startedAtMs: Long,
     val lastSeenAtMs: Long,
     val pausedDurationSec: Int = 0,
+    val pausedAtMs: Long? = null,
     val missedPolls: Int = 0,
 ) {
     val key: ActiveSessionKey

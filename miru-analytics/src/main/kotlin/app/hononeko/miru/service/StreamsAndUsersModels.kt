@@ -41,6 +41,7 @@ data class ActiveStreamItem(
     val startedAtMs: Long,
     val lastSeenAtMs: Long,
     val pausedDurationSec: Int,
+    val currentPausedDurationSec: Int = 0,
 )
 
 data class StreamUserInfo(

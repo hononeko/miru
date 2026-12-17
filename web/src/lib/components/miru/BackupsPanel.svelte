@@ -37,6 +37,7 @@
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import HoldToConfirmButton, { type HoldConfirmStatus } from '$components/ui/HoldToConfirmButton.svelte';
 	import Modal from '$components/ui/Modal.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -44,7 +45,9 @@
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
+	import { modalBanner, prefersReducedMotion, watchReducedMotion } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -53,6 +56,7 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { cn, formatBytes, formatTimeZoneShortLabel } from '$lib/utils';
 
+	const badgePulses = createBadgePulseTracker();
 	const DISK_HEADROOM_BYTES = 32 * 1024 * 1024;
 	const MAX_NOTE_LENGTH = 200;
 	const DATABASE_BACKUP_JOB_ID = 'database_backup';
@@ -114,6 +118,29 @@ docker compose start miru`;
 	let deleteScopeChoice = $state<'all' | 'local' | 's3'>('all');
 	let deleteScopeBusy = $state(false);
 	let deleteScopeError = $state<string | null>(null);
+	let deleteScopeHoldStatus = $state<HoldConfirmStatus>('idle');
+	let reducedMotion = $state(prefersReducedMotion());
+
+	$effect(() => {
+		return watchReducedMotion((next) => {
+			reducedMotion = next;
+		});
+	});
+
+	const deleteScopeHintText = $derived.by(() => {
+		switch (deleteScopeHoldStatus) {
+			case 'armed':
+				return 'Click again to confirm';
+			case 'released':
+				return 'Hold until full, or click twice';
+			case 'holding':
+				return 'Keep holding…';
+			case 'busy':
+				return 'Deleting…';
+			default:
+				return 'Hold 1s or click twice';
+		}
+	});
 
 	const backupsQuery = createMiruQuery<BackupOverviewResponse>(() => ({
 		key: queryKeys.adminBackups(),
@@ -201,6 +228,7 @@ docker compose start miru`;
 			createModalOpen = false;
 			createNoteInput = '';
 			notice = `Created and verified backup ${created.filename} (${formatBytes(created.compressedSizeBytes)}).`;
+			badgePulses.trigger(`backup:${created.id}`);
 			await invalidateMiruQueries(queryKeys.adminBackups());
 		} catch (err) {
 			createError =
@@ -230,6 +258,9 @@ docker compose start miru`;
 						? 'SHA-256 checksum mismatch'
 						: result.quickCheckMessage
 				}.`;
+			}
+			if (result.valid) {
+				badgePulses.trigger(`backup:${backup.id}`);
 			}
 			await invalidateMiruQueries(queryKeys.adminBackups());
 		} catch (err) {
@@ -317,20 +348,31 @@ docker compose start miru`;
 		deleteScopeTarget = backup;
 		deleteScopeChoice = 'all';
 		deleteScopeError = null;
+		deleteScopeHoldStatus = 'idle';
+	}
+
+	async function executeScopedDelete() {
+		if (!deleteScopeTarget || deleteScopeBusy) return;
+		deleteScopeBusy = true;
+		deleteScopeError = null;
+		try {
+			const err = await handleDeleteBackup(deleteScopeTarget, deleteScopeChoice);
+			if (err) {
+				deleteScopeError = err;
+			} else {
+				deleteScopeTarget = null;
+			}
+		} catch (err) {
+			deleteScopeError =
+				err instanceof Error && err.message ? err.message : 'Failed to delete backup.';
+		} finally {
+			deleteScopeBusy = false;
+		}
 	}
 
 	async function handleConfirmScopedDelete(e: SubmitEvent) {
 		e.preventDefault();
-		if (!deleteScopeTarget || deleteScopeBusy) return;
-		deleteScopeBusy = true;
-		deleteScopeError = null;
-		const err = await handleDeleteBackup(deleteScopeTarget, deleteScopeChoice);
-		deleteScopeBusy = false;
-		if (err) {
-			deleteScopeError = err;
-		} else {
-			deleteScopeTarget = null;
-		}
+		await executeScopedDelete();
 	}
 
 	function locationLabel(location: BackupRecordDto['location']): string {
@@ -417,7 +459,6 @@ docker compose start miru`;
 		if (!schedule || togglingAuto) return;
 		togglingAuto = true;
 		actionError = null;
-		notice = null;
 		try {
 			const updated = await api
 				.PATCH('/api/v1/admin/backups/policy', {
@@ -425,6 +466,9 @@ docker compose start miru`;
 				})
 				.then(unwrap);
 			backupsQuery.setData(() => updated);
+			if (nextEnabled) {
+				badgePulses.trigger('backup-schedule');
+			}
 			notice = `Automatic database backups ${nextEnabled ? 'enabled' : 'disabled'}.`;
 			void invalidateMiruQueries(queryKeys.adminJobs());
 		} catch (err) {
@@ -561,6 +605,7 @@ docker compose start miru`;
 
 		{#if error}
 			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="alert"
 				class="flex items-start gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 			>
@@ -571,6 +616,7 @@ docker compose start miru`;
 
 		{#if notice}
 			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="status"
 				class="flex items-start gap-2.5 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 			>
@@ -581,6 +627,7 @@ docker compose start miru`;
 
 		{#if overview?.s3DegradedReason}
 			<div
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="alert"
 				class="flex flex-col gap-2.5 border-b border-border bg-warning-soft px-4 py-3 text-xs text-warning sm:flex-row sm:items-center sm:justify-between"
 			>
@@ -848,7 +895,10 @@ docker compose start miru`;
 										{/if}
 									</td>
 									<td class="whitespace-nowrap px-4 py-3 align-top">
-										<StatusBadge tone={backup.verified ? 'success' : 'warning'}>
+										<StatusBadge
+											tone={backup.verified ? 'success' : 'warning'}
+											confirmPulse={badgePulses.get(`backup:${backup.id}`)}
+										>
 											{backup.verified ? 'Verified' : 'Unverified'}
 										</StatusBadge>
 										{#if backup.verifiedAtMs}
@@ -927,8 +977,9 @@ docker compose start miru`;
 											{/if}
 											{#if backup.location === 'both'}
 												<Button
-													variant="ghost"
+													variant="destructive"
 													size="sm"
+													class="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
 													onclick={() => openDeleteScopeModal(backup)}
 													aria-label={`Delete ${backup.filename}`}
 												>
@@ -938,10 +989,13 @@ docker compose start miru`;
 												<ConfirmDestructiveButton
 													id={`delete-backup-${backup.id}`}
 													title="Delete backup?"
-													description={`Permanently delete ${backup.filename} from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
+													target={backup.filename}
+													targetMeta={`${locationLabel(backup.location)} · ${formatBytes(backup.compressedSizeBytes)}`}
+													description={`Permanently delete from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
 													confirmLabel="Delete backup"
 													busyLabel="Deleting…"
 													triggerLabel={`Delete ${backup.filename}`}
+													holdToConfirm
 													onconfirm={() =>
 														handleDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}
 												>
@@ -980,7 +1034,10 @@ docker compose start miru`;
 										{backup.filename}
 									</div>
 								</div>
-								<StatusBadge tone={backup.verified ? 'success' : 'warning'}>
+								<StatusBadge
+									tone={backup.verified ? 'success' : 'warning'}
+									confirmPulse={badgePulses.get(`backup:${backup.id}`)}
+								>
 									{backup.verified ? 'Verified' : 'Unverified'}
 								</StatusBadge>
 							</div>
@@ -1084,8 +1141,9 @@ docker compose start miru`;
 								{/if}
 								{#if backup.location === 'both'}
 									<Button
-										variant="ghost"
+										variant="destructive"
 										size="sm"
+										class="min-h-11 min-w-11 md:min-h-0 md:min-w-0"
 										onclick={() => openDeleteScopeModal(backup)}
 										aria-label={`Delete ${backup.filename}`}
 									>
@@ -1095,10 +1153,13 @@ docker compose start miru`;
 									<ConfirmDestructiveButton
 										id={`delete-backup-mobile-${backup.id}`}
 										title="Delete backup?"
-										description={`Permanently delete ${backup.filename} from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
+										target={backup.filename}
+										targetMeta={`${locationLabel(backup.location)} · ${formatBytes(backup.compressedSizeBytes)}`}
+										description={`Permanently delete from ${backup.location === 's3' ? 'S3' : 'disk'}. This cannot be undone.`}
 										confirmLabel="Delete backup"
 										busyLabel="Deleting…"
 										triggerLabel={`Delete ${backup.filename}`}
+										holdToConfirm
 										onconfirm={() =>
 											handleDeleteBackup(backup, backup.location === 's3' ? 's3' : 'local')}
 									>
@@ -1131,7 +1192,9 @@ docker compose start miru`;
 									{#if schedule.isRunning}
 										<StatusBadge tone="primary" pulse>Running</StatusBadge>
 									{:else if schedule.enabled}
-										<StatusBadge tone="success">Scheduled</StatusBadge>
+										<StatusBadge tone="success" confirmPulse={badgePulses.get('backup-schedule')}>
+											Scheduled
+										</StatusBadge>
 									{:else}
 										<StatusBadge tone="neutral">Disabled</StatusBadge>
 									{/if}
@@ -1221,7 +1284,9 @@ docker compose start miru`;
 							<Cloud class="h-4 w-4 shrink-0 text-fg-secondary" aria-hidden="true" />
 							<h3 class="font-heading text-sm font-semibold text-fg-primary">Off-Site S3 Storage</h3>
 							{#if s3Config?.enabled}
-								<StatusBadge tone="success">Enabled</StatusBadge>
+								<StatusBadge tone="success" confirmPulse={badgePulses.get('backup-s3')}>
+									Enabled
+								</StatusBadge>
 							{:else if s3Config?.configured}
 								<StatusBadge tone="neutral">Disabled</StatusBadge>
 							{:else}
@@ -1284,6 +1349,7 @@ docker compose start miru`;
 
 						{#if s3QuickTestResult}
 							<div
+								transition:modalBanner={{ duration: 220 }}
 								role="status"
 								class={cn(
 									'flex items-start gap-2 rounded-lg px-3 py-2 text-xs',
@@ -1721,6 +1787,9 @@ docker compose start miru`;
 		notice = saved.enabled
 			? `Saved off-site S3 target s3://${saved.bucket}/${saved.prefix}.`
 			: 'Saved off-site S3 target (currently disabled).';
+		if (saved.enabled) {
+			badgePulses.trigger('backup-s3');
+		}
 		await invalidateMiruQueries(queryKeys.adminBackups());
 	}}
 	onDeleted={async () => {
@@ -1740,15 +1809,14 @@ docker compose start miru`;
 		if (!next && !deleteScopeBusy) {
 			deleteScopeTarget = null;
 			deleteScopeError = null;
+			deleteScopeHoldStatus = 'idle';
 		}
 	}}
 	title="Delete Mirrored Backup"
-	description={deleteScopeTarget
-		? `Choose where to delete ${deleteScopeTarget.filename}. This action cannot be undone.`
-		: ''}
+	description="Choose which copies to remove. This action cannot be undone."
 	size="sm"
 	busy={deleteScopeBusy}
-	onsubmit={handleConfirmScopedDelete}
+	onsubmit={reducedMotion ? handleConfirmScopedDelete : undefined}
 >
 	{#snippet banner()}
 		{#if deleteScopeError}
@@ -1761,6 +1829,15 @@ docker compose start miru`;
 			</div>
 		{/if}
 	{/snippet}
+
+	{#if deleteScopeTarget}
+		<div class="mb-3 rounded-md border border-border bg-elevated px-2.5 py-1.5">
+			<p class="font-mono text-xs text-fg-primary break-all">{deleteScopeTarget.filename}</p>
+			<p class="mt-0.5 font-mono text-xs text-fg-muted">
+				Local + S3 · {formatBytes(deleteScopeTarget.compressedSizeBytes)}
+			</p>
+		</div>
+	{/if}
 
 	<fieldset class="flex flex-col gap-2 text-xs">
 		<legend class="sr-only">Deletion scope</legend>
@@ -1809,25 +1886,68 @@ docker compose start miru`;
 	</fieldset>
 
 	{#snippet footer()}
-		<div class="flex items-center justify-end gap-2">
-			<Button
-				type="button"
-				variant="ghost"
-				size="sm"
-				disabled={deleteScopeBusy}
-				onclick={() => (deleteScopeTarget = null)}
-			>
-				Cancel
-			</Button>
-			<Button type="submit" variant="destructive" size="sm" disabled={deleteScopeBusy}>
-				{#if deleteScopeBusy}
-					<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
-					<span>Deleting…</span>
-				{:else}
-					<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
-					<span>Delete</span>
-				{/if}
-			</Button>
-		</div>
+		{#if reducedMotion}
+			<div class="flex items-center justify-end gap-2">
+				<Button
+					type="button"
+					data-confirm-cancel="true"
+					variant="ghost"
+					size="sm"
+					disabled={deleteScopeBusy}
+					onclick={() => (deleteScopeTarget = null)}
+				>
+					Cancel
+				</Button>
+				<Button type="submit" variant="destructive" size="sm" disabled={deleteScopeBusy}>
+					{#if deleteScopeBusy}
+						<Loader2 class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" aria-hidden="true" />
+						<span>Deleting…</span>
+					{:else}
+						<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+						<span>Delete</span>
+					{/if}
+				</Button>
+			</div>
+		{:else}
+			<div class="flex flex-col gap-2">
+				<HoldToConfirmButton
+					label={deleteScopeChoice === 'all'
+						? 'Hold to delete both copies'
+						: deleteScopeChoice === 'local'
+							? 'Hold to delete local copy'
+							: 'Hold to delete S3 copy'}
+					busyLabel="Deleting…"
+					busy={deleteScopeBusy}
+					describedBy="delete-scope-hold-hint"
+					onstatuschange={(next) => {
+						deleteScopeHoldStatus = next;
+					}}
+					onconfirm={() => void executeScopedDelete()}
+				/>
+				<div class="flex items-center justify-between gap-2">
+					<p
+						id="delete-scope-hold-hint"
+						role="status"
+						aria-live="polite"
+						class={deleteScopeHoldStatus === 'armed' || deleteScopeHoldStatus === 'released'
+							? 'min-w-0 text-xs font-medium text-pretty text-danger'
+							: 'min-w-0 text-xs text-pretty text-fg-muted'}
+					>
+						{deleteScopeHintText}
+					</p>
+					<Button
+						type="button"
+						data-confirm-cancel="true"
+						variant="ghost"
+						size="sm"
+						class="min-h-10 shrink-0 md:min-h-8"
+						disabled={deleteScopeBusy}
+						onclick={() => (deleteScopeTarget = null)}
+					>
+						Cancel
+					</Button>
+				</div>
+			</div>
+		{/if}
 	{/snippet}
 </Modal>

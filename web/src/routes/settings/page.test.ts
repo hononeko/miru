@@ -90,6 +90,7 @@ describe('Settings page (/settings)', () => {
 		render(SettingsPage);
 
 		const header = screen.getByTestId('page-header');
+		expect(header.parentElement?.className).not.toContain('max-w-3xl');
 		expect(within(header).getByRole('heading', { level: 1, name: 'Settings' })).toBeTruthy();
 		expect(within(header).getByRole('link', { name: 'Profile' }).getAttribute('href')).toBe('/profile');
 
@@ -163,23 +164,31 @@ describe('Settings page (/settings)', () => {
 		const appearance = screen.getByRole('region', { name: 'Appearance & Motion' });
 		expect(appearance.textContent).toContain('System (full)');
 
-		// Change Color Theme -> saves immediately and shows inline Saved badge
+		// Change Color Theme -> saves immediately and shows inline Saved badge with confirmation pulse
 		await fireEvent.click(within(appearance).getByRole('radio', { name: 'Light' }));
+		let firstSavedBadge: HTMLElement | null = null;
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ theme: 'light' })
 			});
-			expect(within(appearance).getByRole('status').textContent).toContain('Saved');
+			const badge = within(appearance).getByTestId('appearance-saved-badge');
+			expect(badge.textContent).toContain('Saved');
+			expect(badge.className).toContain('animate-save-pulse');
+			firstSavedBadge = badge;
 		});
 		expect(preferencesStore.prefs.theme).toBe('light');
 
-		// Change Animations (accessible name matches visible label verbatim) -> applies data-motion, shows paused cue on Smooth live progress, and saves immediately
+		// Change Animations (accessible name matches visible label verbatim) -> applies data-motion, keeps Saved badge without intermediary "Saving…" flash, replays pulse on consecutive save, shows paused cue on Smooth live progress, and saves immediately
 		const animationsGroup = within(appearance).getByRole('radiogroup', { name: 'Animations' });
 		await fireEvent.click(within(animationsGroup).getByRole('radio', { name: 'Reduced' }));
+		expect(within(appearance).queryByText('Saving…')).toBeNull();
 		await waitFor(() => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ theme: 'light', motionPreference: 'reduced' })
 			});
+			const nextSavedBadge = within(appearance).getByTestId('appearance-saved-badge');
+			expect(nextSavedBadge).not.toBe(firstSavedBadge);
+			expect(nextSavedBadge.className).toContain('animate-save-repulse');
 		});
 		expect(document.documentElement.dataset.motion).toBe('reduced');
 		expect(within(appearance).getByText('Paused in reduced motion')).toBeTruthy();
@@ -226,7 +235,9 @@ describe('Settings page (/settings)', () => {
 			expect(putSpy).toHaveBeenLastCalledWith('/api/v1/auth/me/preferences', {
 				body: expect.objectContaining({ timeFormat: '12h' })
 			});
-			expect(within(display).getByRole('status').textContent).toContain('Saved');
+			const badge = within(display).getByTestId('display-saved-badge');
+			expect(badge.textContent).toContain('Saved');
+			expect(badge.className).toContain('animate-save-pulse');
 		});
 		expect(screen.queryByRole('tab', { name: /Preferences.*unsaved changes/i })).toBeNull();
 

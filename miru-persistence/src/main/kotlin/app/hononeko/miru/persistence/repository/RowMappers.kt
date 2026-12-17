@@ -135,6 +135,7 @@ internal fun ResultRow.toActiveSessionRecord(): ActiveSessionRecord =
         startedAtMs = this[ActiveSessionsTable.startedAtMs],
         lastSeenAtMs = this[ActiveSessionsTable.lastSeenAtMs],
         pausedDurationSec = this[ActiveSessionsTable.pausedDurationSec],
+        pausedAtMs = this[ActiveSessionsTable.pausedAtMs],
         missedPolls = this[ActiveSessionsTable.missedPolls],
     )
 

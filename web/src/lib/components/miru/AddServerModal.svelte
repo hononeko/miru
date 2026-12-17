@@ -1351,6 +1351,7 @@
 
 		{#if probedLibrariesUnavailable}
 			<div
+				transition:modalBanner={{ duration: 220 }}
 				role="status"
 				class="flex flex-wrap items-start justify-between gap-3 rounded-lg border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs leading-relaxed text-fg-primary"
 			>
@@ -1437,7 +1438,7 @@
 	{#snippet banner()}
 		{#if activeBannerError}
 			<div
-				transition:modalBanner={{ duration: 220 }}
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="alert"
 				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
 			>
@@ -1907,8 +1908,11 @@
 		{:else if plexStep === 'libraries'}
 			{@render librarySelectionStep(() => void handleProbePlexLibraries(true))}
 		{:else if plexStep === 'done' && plexSelectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
-				<CheckCircle2 class="h-8 w-8 text-success" />
+			<div
+				in:modalBanner={{ duration: 240 }}
+				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+			>
+				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{plexSelectResult.serverName} Saved
@@ -2068,7 +2072,10 @@
 				</div>
 			</div>
 		{:else if jellyfinStep === 'error'}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center">
+			<div
+				in:modalBanner={{ duration: 220 }}
+				class="flex flex-col items-center gap-3 rounded-xl bg-danger-soft px-5 py-6 text-center"
+			>
 				<AlertTriangle class="h-6 w-6 text-danger" />
 				<div class="max-w-sm">
 					<p class="font-heading text-sm font-semibold text-fg-primary">Jellyfin Authorization Failed</p>
@@ -2092,8 +2099,11 @@
 				</div>
 			</div>
 		{:else if jellyfinStep === 'done' && jellyfinConnectResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
-				<CheckCircle2 class="h-8 w-8 text-success" />
+			<div
+				in:modalBanner={{ duration: 240 }}
+				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+			>
+				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{jellyfinConnectResult.serverName ?? jellyfinServerName} Connected
@@ -2139,8 +2149,11 @@
 				</div>
 			</div>
 		{:else if manualStep === 'done' && manualResult}
-			<div class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center">
-				<CheckCircle2 class="h-8 w-8 text-success" />
+			<div
+				in:modalBanner={{ duration: 240 }}
+				class="flex flex-col items-center gap-3 rounded-xl bg-success-soft px-5 py-6 text-center"
+			>
+				<CheckCircle2 class="animate-icon-pop h-8 w-8 text-success" />
 				<div class="max-w-md">
 					<p class="font-heading text-sm font-semibold text-fg-primary">
 						{manualResult.serverName} Connected

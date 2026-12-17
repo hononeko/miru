@@ -19,6 +19,8 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { cn, formatCount } from '$lib/utils';
 
@@ -28,6 +30,7 @@
 
 	let { onOpenTasks }: Props = $props();
 
+	const badgePulses = createBadgePulseTracker();
 	let baseUrl = $state('');
 	let externalUrl = $state('');
 	let showExternalUrlToViewers = $state(false);
@@ -292,6 +295,9 @@
 				.then(unwrap);
 			seerrQuery.setData(saved);
 			hydrateFromConfig(saved, true);
+			if (saved.enabled) {
+				badgePulses.trigger('seerr-status');
+			}
 			notice = saved.enabled
 				? 'Seerr settings saved. Requests will sync on the Tasks schedule.'
 				: 'Seerr settings saved. Scheduled sync is paused.';
@@ -356,7 +362,12 @@
 					Seerr
 				</h2>
 				{#if config}
-					<StatusBadge tone={statusBadge.tone}>{statusBadge.label}</StatusBadge>
+					<StatusBadge
+						tone={statusBadge.tone}
+						confirmPulse={badgePulses.get('seerr-status')}
+					>
+						{statusBadge.label}
+					</StatusBadge>
 					{#if config.configured}
 						<Tag tone="neutral" mono>
 							{formatCount(config.cachedRequestCount, 'cached request', 'cached requests')}
@@ -398,6 +409,7 @@
 
 	{#if loadError && config}
 		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="alert"
 			data-testid="seerr-load-error"
 			class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
@@ -436,6 +448,7 @@
 
 	{#if notice}
 		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
 			role="status"
 			data-testid="seerr-notice"
 			class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
@@ -519,6 +532,7 @@
 		>
 			{#if formError}
 				<div
+					transition:modalBanner={{ duration: 220 }}
 					role="alert"
 					data-testid="seerr-form-error"
 					class="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2.5 text-xs text-danger"
@@ -530,6 +544,7 @@
 
 			{#if testResult}
 				<div
+					transition:modalBanner={{ duration: 220 }}
 					role="status"
 					data-testid="seerr-test-result"
 					class={cn(

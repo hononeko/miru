@@ -55,6 +55,7 @@ data class ActiveStreamDto(
     val startedAtMs: Long,
     val lastSeenAtMs: Long,
     val pausedDurationSec: Int,
+    val currentPausedDurationSec: Int = 0,
 )
 
 @Serializable
@@ -317,6 +318,7 @@ fun ActiveStreamItem.toDto(): ActiveStreamDto =
         startedAtMs = startedAtMs,
         lastSeenAtMs = lastSeenAtMs,
         pausedDurationSec = pausedDurationSec,
+        currentPausedDurationSec = currentPausedDurationSec,
     )
 
 fun ActiveStreamsSummary.toDto(): ActiveStreamsSummaryDto =

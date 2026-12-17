@@ -21,6 +21,7 @@
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
+	import { modalBanner } from '$lib/motion';
 	import { formatDisambiguatedServerName } from '$lib/serverLabels';
 	import {
 		deleteStagedTautulliUpload,
@@ -403,7 +404,11 @@
 	{/if}
 
 	{#if importError}
-		<div role="alert" class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div
+			transition:modalBanner={{ duration: 220, slideY: 0 }}
+			role="alert"
+			class="border-t border-border bg-danger-soft px-4 py-3 text-xs text-danger"
+		>
 			{importError}
 		</div>
 	{/if}

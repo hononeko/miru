@@ -91,7 +91,7 @@ describe('StreamsStore SSE state transitions', () => {
 
 		store.applyUpdated({
 			timestampMs: 4000,
-			stream: { ...second, state: 'paused', progressPercent: 55 },
+			stream: { ...second, state: 'paused', progressPercent: 55, pausedDurationSec: 300, currentPausedDurationSec: 60 },
 			previousState: 'playing',
 			previousStreamDecision: 'transcode',
 			streamDecisionChanged: false
@@ -99,6 +99,7 @@ describe('StreamsStore SSE state transitions', () => {
 		expect(store.totalCount).toBe(2);
 		expect(store.streams.map((s) => s.sessionKey)).toEqual(['sess-1', 'sess-2']);
 		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.state).toBe('paused');
+		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.currentPausedDurationSec).toBe(60);
 
 		// Re-applying a snapshot out of order preserves oldest-first ordering matching live append order
 		store.applySnapshot({

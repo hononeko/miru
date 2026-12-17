@@ -12,6 +12,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import Modal from '$components/ui/Modal.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { formatCount, pluralize } from '$lib/utils';
 
 	type Props = {
@@ -202,6 +203,7 @@
 	{#snippet banner()}
 		{#if confirmDiscard}
 			<div
+				transition:modalBanner={{ duration: 200, slideY: 0 }}
 				role="alert"
 				class="flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning-soft px-5 py-2.5 text-xs"
 			>
@@ -218,6 +220,7 @@
 		{/if}
 		{#if saveError}
 			<div
+				transition:modalBanner={{ duration: 200, slideY: 0 }}
 				role="alert"
 				class="border-b border-danger/40 bg-danger-soft px-5 py-2.5 text-xs text-danger"
 			>

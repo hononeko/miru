@@ -26,10 +26,11 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Button from '$components/ui/Button.svelte';
 	import ActionMenu, { type ActionMenuItem } from '$components/ui/ActionMenu.svelte';
-	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
+	import ConfirmPopover from '$components/ui/ConfirmPopover.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
 	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
@@ -57,6 +58,7 @@
 		totalCount: number;
 	}
 
+	const badgePulses = createBadgePulseTracker();
 	let mutationError = $state<string | null>(null);
 	let saveNotice = $state<string | null>(null);
 	let saveNoticeTimer: ReturnType<typeof setTimeout> | null = null;
@@ -271,15 +273,42 @@
 		);
 	}
 
-	// Delete confirmation dialog state
+	// Delete confirmation popover state (anchored to the row's overflow trigger)
 	let deleteTarget = $state<WebhookTargetDto | null>(null);
 	let deleteOpen = $state(false);
+	let deleteBusy = $state(false);
+	let deleteError = $state<string | null>(null);
 	let deleteTriggerEl = $state<HTMLButtonElement | null>(null);
+	const deleteTitleId = $derived(`confirm-delete-webhook-${deleteTarget?.id ?? 'none'}`);
 
 	function openDeleteConfirm(target: WebhookTargetDto) {
 		deleteTarget = target;
 		deleteTriggerEl = menuTriggerRefs[target.id] ?? null;
+		deleteError = null;
 		deleteOpen = true;
+	}
+
+	function handleDeleteOpenChange(next: boolean) {
+		if (deleteBusy) return;
+		deleteOpen = next;
+		deleteError = null;
+	}
+
+	async function confirmDeleteTarget() {
+		if (deleteBusy || !deleteTarget) return;
+		deleteBusy = true;
+		deleteError = null;
+		try {
+			deleteError = await handleDeleteTarget(deleteTarget.id);
+		} catch (err) {
+			deleteError =
+				err instanceof Error && err.message ? err.message : 'Failed to delete webhook.';
+		} finally {
+			deleteBusy = false;
+		}
+		if (deleteError === null) {
+			deleteOpen = false;
+		}
 	}
 
 	function webhookMenuItems(target: WebhookTargetDto): ActionMenuItem[] {
@@ -347,10 +376,16 @@
 			}));
 			showSaveNotice(`Created webhook '${saved.name}'.`);
 		}
+		if (saved.enabled) {
+			badgePulses.trigger(`webhook:${saved.id}`);
+		}
 	}
 
 	function handleComposerTestDelivered(targetId: string, delivery: WebhookDeliveryDto) {
 		setTargetTestResult(targetId, delivery);
+		if (delivery?.id && (delivery.status === 'DELIVERED' || delivery.status === 'FAILED')) {
+			badgePulses.trigger(`delivery:${delivery.id}`);
+		}
 		const wasLaterPage = deliveryOffset > 0;
 		void loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0, {
 			animate: true,
@@ -373,6 +408,9 @@
 				targets: (prev?.targets ?? []).map((t) => (t.id === updated.id ? updated : t)),
 				encryptionKeyConfigured: prev?.encryptionKeyConfigured ?? true
 			}));
+			if (updated.enabled) {
+				badgePulses.trigger(`webhook:${updated.id}`);
+			}
 		} catch (err) {
 			mutationError = err instanceof MiruApiError ? err.detail : 'Failed to toggle webhook target';
 		} finally {
@@ -391,6 +429,9 @@
 				})
 			);
 			setTargetTestResult(target.id, delivery);
+			if (delivery?.id && (delivery.status === 'DELIVERED' || delivery.status === 'FAILED')) {
+				badgePulses.trigger(`delivery:${delivery.id}`);
+			}
 			const wasLaterPage = deliveryOffset > 0;
 			await loadDeliveries(deliveryStatusFilter, deliveryTargetFilter, 0, {
 				animate: true,
@@ -478,7 +519,7 @@
 
 		{#if panelError}
 			<div
-				transition:modalBanner={{ duration: 220 }}
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="alert"
 				class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
 			>
@@ -488,7 +529,7 @@
 
 		{#if saveNotice}
 			<div
-				transition:modalBanner={{ duration: 220 }}
+				transition:modalBanner={{ duration: 220, slideY: 0 }}
 				role="status"
 				aria-live="polite"
 				class="flex items-center gap-2 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
@@ -560,7 +601,10 @@
 							<div class="min-w-0 flex-1">
 								<div class="flex flex-wrap items-center gap-1.5">
 									<h3 class="font-heading text-sm font-semibold text-fg-primary">{target.name}</h3>
-									<StatusBadge tone={target.enabled ? 'success' : 'neutral'}>
+									<StatusBadge
+										tone={target.enabled ? 'success' : 'neutral'}
+										confirmPulse={badgePulses.get(`webhook:${target.id}`)}
+									>
 										{target.enabled ? 'Enabled' : 'Disabled'}
 									</StatusBadge>
 									{#if target.hasSigningSecret}
@@ -786,7 +830,10 @@
 					>
 						<div class="flex flex-wrap items-center justify-between gap-2">
 							<div class="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-1">
-								<StatusBadge tone={deliveryStatusTone(item.status)}>
+								<StatusBadge
+									tone={deliveryStatusTone(item.status)}
+									confirmPulse={badgePulses.get(`delivery:${item.id}`)}
+								>
 									{deliveryStatusLabel(item.status)}
 								</StatusBadge>
 								<Tag tone="neutral" mono>{item.eventType}</Tag>
@@ -901,16 +948,18 @@
 	onTestDelivered={handleComposerTestDelivered}
 />
 
-<ConfirmDialog
-	bind:open={deleteOpen}
-	onOpenChange={(next) => {
-		deleteOpen = next;
-	}}
-	id={`delete-webhook-${deleteTarget?.id ?? 'none'}`}
+<ConfirmPopover
+	bind:open={() => deleteOpen, handleDeleteOpenChange}
+	onOpenChange={handleDeleteOpenChange}
+	customAnchor={deleteTriggerEl}
+	returnFocusTo={deleteTriggerEl}
+	titleId={deleteTitleId}
 	title={`Delete webhook '${deleteTarget?.name ?? ''}'?`}
 	description="Miru stops sending events to it, and its delivery log is deleted with it. This can't be undone."
-	confirmLabel="Delete"
+	confirmLabel="Delete webhook"
 	busyLabel="Deleting…"
-	onconfirm={() => (deleteTarget ? handleDeleteTarget(deleteTarget.id) : Promise.resolve(null))}
-	returnFocusTo={deleteTriggerEl}
+	busy={deleteBusy}
+	error={deleteError}
+	holdToConfirm
+	onconfirm={() => void confirmDeleteTarget()}
 />

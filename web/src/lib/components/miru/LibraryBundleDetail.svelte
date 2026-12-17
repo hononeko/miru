@@ -781,7 +781,7 @@
 									const sid = item.serverId ?? undefined;
 									void mediaDetailsModal.open(item.ratingKey, sid ? { serverId: sid } : undefined);
 								}}
-								class="flex cursor-pointer items-start gap-3 rounded-lg bg-elevated/55 p-3 text-left transition-colors hover:bg-elevated"
+								class="flex cursor-pointer items-start gap-3 rounded-xl bg-elevated/55 p-2 text-left transition-colors hover:bg-elevated"
 							>
 								<ProxiedImage
 									src={item.thumbUrl}
@@ -790,7 +790,7 @@
 									fallbackLabel={item.title}
 									variant="poster"
 									width={96}
-									class="h-16 w-11 shrink-0 rounded"
+									class="h-16 w-11 shrink-0 rounded-sm"
 								/>
 								<div class="min-w-0 flex-1">
 									<p class="truncate font-heading text-xs font-semibold text-fg-primary">

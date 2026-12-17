@@ -59,13 +59,16 @@
 
 	const RECENT_PLAYS_LIMIT = 6;
 	const STREAM_SORT_OPTIONS: ReadonlyArray<SegmentOption<StreamSortMode>> = [
-		{ value: 'attention', label: 'Needs attention', title: 'Sort buffering and transcoding streams first' },
+		{ value: 'attention', label: 'Needs attention', title: 'Sort buffering and lagging transcode streams first' },
 		{ value: 'started', label: 'Started', title: 'Sort streams in the order playback started' }
 	];
 
 	let recentArrivals = $state<ReadonlySet<string>>(new Set());
 	let selectedServerId = $state<string | null>(page.url.searchParams.get('serverId')?.trim() || null);
 	let streamSortMode = $state<StreamSortMode>('attention');
+	let streamTieBreakOrder = $state<ReadonlyMap<string, number>>(new Map());
+	const prevPausedStateByKey = new Map<string, boolean>();
+	let nextTieBreakSeq = 0;
 	let terminateTargetKey = $state<string | null>(null);
 	let terminateFallbackStream = $state<ActiveStreamDto | null>(null);
 	let terminateInitialReason = $state('');
@@ -283,11 +286,58 @@
 		}
 	});
 
+	$effect.pre(() => {
+		const streams = streamsStore.streams;
+		const currentKeys = new Set<string>();
+		let maxOrder = nextTieBreakSeq;
+		const existingOrder = untrack(() => streamTieBreakOrder);
+		for (const s of streams) {
+			const key = streamKey(s);
+			currentKeys.add(key);
+			const ord = existingOrder.get(key) ?? s.startedAtMs;
+			if (ord > maxOrder) maxOrder = ord;
+		}
+
+		let changed = false;
+		let nextOrder: Map<string, number> | null = null;
+		const ensureMutable = () => {
+			if (!nextOrder) nextOrder = new Map(existingOrder);
+			return nextOrder;
+		};
+
+		for (const s of streams) {
+			const key = streamKey(s);
+			const isPaused = (s.state || 'playing').toLowerCase() === 'paused';
+			const prevPaused = prevPausedStateByKey.get(key);
+			if (prevPaused !== undefined && prevPaused !== isPaused) {
+				maxOrder += 1;
+				nextTieBreakSeq = maxOrder;
+				ensureMutable().set(key, maxOrder);
+				changed = true;
+			}
+			prevPausedStateByKey.set(key, isPaused);
+		}
+
+		for (const key of prevPausedStateByKey.keys()) {
+			if (!currentKeys.has(key)) {
+				prevPausedStateByKey.delete(key);
+				if (existingOrder.has(key)) {
+					ensureMutable().delete(key);
+					changed = true;
+				}
+			}
+		}
+
+		if (changed && nextOrder) {
+			streamTieBreakOrder = nextOrder;
+		}
+	});
+
 	const visibleStreams = $derived.by(() => {
 		const scoped = selectedServerId
 			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
 			: streamsStore.streams;
-		return sortActiveStreams(scoped, streamSortMode);
+		return sortActiveStreams(scoped, streamSortMode, streamTieBreakOrder, streamKey);
 	});
 	const visibleBandwidth = $derived.by(() => {
 		if (!selectedServerId) {

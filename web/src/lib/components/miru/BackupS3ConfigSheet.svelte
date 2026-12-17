@@ -12,6 +12,7 @@
 	import ConfirmDestructiveButton from '$components/ui/ConfirmDestructiveButton.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import { modalBanner } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	interface Props {
@@ -245,6 +246,7 @@
 
 		{#if formError}
 			<div
+				transition:modalBanner={{ duration: 220 }}
 				role="alert"
 				class="flex items-start gap-2 rounded-lg bg-danger-soft px-3 py-2 text-xs text-danger"
 			>
@@ -255,6 +257,7 @@
 
 		{#if testResult}
 			<div
+				transition:modalBanner={{ duration: 220 }}
 				role="status"
 				class={cn(
 					'flex items-start gap-2 rounded-lg px-3 py-2 text-xs',

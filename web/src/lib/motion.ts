@@ -23,9 +23,50 @@ export function prefersReducedMotion(): boolean {
 	);
 }
 
+/**
+ * Subscribes to changes in effective reduced-motion state (both Miru's `data-motion`
+ * attribute override and the OS `prefers-reduced-motion: reduce` media query).
+ */
+export function watchReducedMotion(onChange: (reduced: boolean) => void): () => void {
+	onChange(prefersReducedMotion());
+	if (typeof window === 'undefined') return () => {};
+
+	const cleanups: Array<() => void> = [];
+
+	if (typeof window.matchMedia === 'function') {
+		const mq = window.matchMedia('(prefers-reduced-motion: reduce)');
+		const handleMediaChange = () => onChange(prefersReducedMotion());
+		mq.addEventListener?.('change', handleMediaChange);
+		cleanups.push(() => mq.removeEventListener?.('change', handleMediaChange));
+	}
+
+	if (typeof document !== 'undefined' && typeof MutationObserver === 'function') {
+		const observer = new MutationObserver(() => onChange(prefersReducedMotion()));
+		observer.observe(document.documentElement, {
+			attributes: true,
+			attributeFilter: ['data-motion']
+		});
+		cleanups.push(() => observer.disconnect());
+	}
+
+	return () => {
+		for (const cleanup of cleanups) cleanup();
+	};
+}
+
 /** Returns 0 when reduced motion is active (in-app data-motion="reduced" or OS prefers-reduced-motion), otherwise the requested duration in ms. */
 export function motionDuration(ms: number): number {
 	return prefersReducedMotion() ? 0 : ms;
+}
+
+/** Smooth cubic deceleration curve for fluid UI crossfades. */
+export function easeOutCubic(t: number): number {
+	return 1 - (1 - t) ** 3;
+}
+
+/** Symmetric cubic ease-in-out curve for gentle exits without abrupt initial drops. */
+export function easeInOutCubic(t: number): number {
+	return t < 0.5 ? 4 * t * t * t : 1 - (-2 * t + 2) ** 3 / 2;
 }
 
 /** Matches Miru's --ease-out-quart deceleration curve. */
@@ -240,6 +281,47 @@ export function modalBanner(
 		easing: easeOutQuart,
 		css: (t, u) =>
 			`overflow: hidden; min-height: 0; height: ${(t * height).toFixed(2)}px; padding-top: ${(t * paddingTop).toFixed(2)}px; padding-bottom: ${(t * paddingBottom).toFixed(2)}px; margin-top: ${(t * marginTop).toFixed(2)}px; margin-bottom: ${(t * marginBottom).toFixed(2)}px; border-top-width: ${(t * borderTopWidth).toFixed(2)}px; border-bottom-width: ${(t * borderBottomWidth).toFixed(2)}px; opacity: ${t};${slideY !== 0 ? ` transform: translateY(${(-u * slideY).toFixed(2)}px);` : ''}`
+	};
+}
+
+export interface BlurCrossfadeOptions {
+	duration?: number;
+	delay?: number;
+	blurPx?: number;
+	scale?: number;
+	easing?: (t: number) => number;
+	/** Pulls the exiting node out of document flow (`position: absolute`) so the parent can smoothly animate width to the incoming node. */
+	pin?: boolean;
+}
+
+/**
+ * Overlapping optical blur crossfade for in-place state switches (e.g. Playing <-> Paused on StreamCard);
+ * falls back to an opacity-only crossfade under reduced motion.
+ */
+export function blurCrossfade(
+	_node: Element,
+	options: BlurCrossfadeOptions = {}
+): TransitionConfig {
+	const reduced = prefersReducedMotion();
+	const requested = options.duration ?? 300;
+	const easing = options.easing ?? easeOutCubic;
+	const pinCss = options.pin ? 'position: absolute; pointer-events: none; ' : '';
+	if (reduced) {
+		return {
+			delay: 0,
+			duration: Math.min(requested, 100),
+			easing,
+			css: (t) => `${pinCss}opacity: ${t};`
+		};
+	}
+	const blurPx = options.blurPx ?? 5;
+	const startScale = options.scale ?? 0.95;
+	return {
+		delay: options.delay ?? 0,
+		duration: requested,
+		easing,
+		css: (t, u) =>
+			`${pinCss}will-change: opacity, filter, transform; opacity: ${t}; filter: blur(${(u * blurPx).toFixed(2)}px); transform: scale(${(startScale + (1 - startScale) * t).toFixed(4)});`
 	};
 }
 

@@ -71,6 +71,7 @@
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import { createBadgePulseTracker } from '$lib/badgePulse.svelte';
 	import { copyToClipboard } from '$lib/clipboard';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
@@ -175,6 +176,7 @@
 		return fromHash ?? 'servers';
 	}
 
+	const badgePulses = createBadgePulseTracker();
 	const initialSection = readSectionFromUrl();
 	let activeSection = $state<AdminSectionId>(initialSection);
 	let animateTabPanel = $state(false);
@@ -306,6 +308,7 @@
 
 	let releaseNotesOpen = $state(false);
 	let serverNotice = $state<string | null>(null);
+	let pendingServerNotice = $state<string | null>(null);
 	let copiedTautulliServerId = $state<string | null>(null);
 	let addServerOpen = $state(false);
 	let addServerMode = $state<AddServerMode>({ kind: 'add' });
@@ -720,17 +723,25 @@
 		initialProvider?: 'plex' | 'jellyfin' | 'silo',
 		initialMethod?: 'oauth' | 'quick-connect' | 'manual'
 	) {
+		serverNotice = null;
+		pendingServerNotice = null;
 		addServerMode = { kind: 'add', initialProvider, initialMethod };
 		addServerOpen = true;
 	}
 
 	function openReconnectServerModal(srv: AdminServerStatusDto) {
+		serverNotice = null;
+		pendingServerNotice = null;
 		addServerMode = { kind: 'reconnect', server: srv };
 		addServerOpen = true;
 	}
 
 	async function handleServerConnected(notice: string) {
-		serverNotice = notice;
+		if (addServerOpen) {
+			pendingServerNotice = notice;
+		} else {
+			serverNotice = notice;
+		}
 		void streamsStore.refresh();
 		await Promise.all([
 			serversStore.refresh(true),
@@ -920,6 +931,9 @@
 					: prev
 			);
 			guardrailNotice = `Updated ${guardrailTitle(updated.ruleType)} (${guardrailModeLabel(updated.mode)}).`;
+			if (updated.mode === 'ENFORCE') {
+				badgePulses.trigger(`guardrail:${updated.ruleType}`);
+			}
 			editRuleTarget = null;
 		} catch (err) {
 			editRuleError = err instanceof MiruApiError ? err.detail : 'Failed to update guardrail rule';
@@ -1256,6 +1270,7 @@
 			newKeyRole = 'USER';
 			newKeyExpiryPreset = 'never';
 			newKeyCustomDate = '';
+			badgePulses.trigger(`api-key:${res.apiKey.id}`);
 			await loadAll();
 		} catch (err) {
 			createKeyError = err instanceof MiruApiError ? err.detail : 'Failed to create API key';
@@ -1271,6 +1286,7 @@
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
+			badgePulses.trigger(`api-key:${id}`);
 			await loadAll();
 			return null;
 		} catch (err) {
@@ -1314,7 +1330,11 @@
 	/>
 
 	{#if error}
-		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
+		<div
+			transition:modalBanner={{ duration: 220 }}
+			role="alert"
+			class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+		>
 			{error}
 		</div>
 	{/if}
@@ -1377,6 +1397,7 @@
 
 				{#if adminServersError && adminServers.length > 0}
 					<div
+						transition:modalBanner={{ duration: 220, slideY: 0 }}
 						role="alert"
 						data-testid="admin-servers-error"
 						class="flex flex-wrap items-center justify-between gap-2.5 border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
@@ -1399,6 +1420,7 @@
 
 				{#if serverNotice}
 					<div
+						transition:modalBanner={{ duration: 220, slideY: 0 }}
 						role="status"
 						class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 					>
@@ -1818,7 +1840,10 @@
 				</div>
 
 				{#if createdRawKey}
-					<div class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
+					<div
+						transition:modalBanner={{ duration: 220, slideY: 0 }}
+						class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+					>
 						<div class="min-w-0 flex-1">
 							<p class="font-heading text-xs font-semibold text-success text-pretty">
 								API key created — copy it now, it won't be shown again
@@ -1893,17 +1918,22 @@
 									</p>
 								</div>
 								<div class="flex shrink-0 items-center gap-2">
-									<StatusBadge tone={revoked ? 'danger' : expired ? 'warning' : 'success'}>
+									<StatusBadge
+										tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
+										confirmPulse={badgePulses.get(`api-key:${key.id}`)}
+									>
 										{apiKeyStatusLabel(status)}
 									</StatusBadge>
 									{#if !revoked}
 										<ConfirmDestructiveButton
 											id={`revoke-key-${key.id}`}
 											title={`Revoke API key '${key.name}'?`}
+											target={`${key.keyPrefix}…`}
 											description={revokeKeyDescription(key)}
-											confirmLabel="Revoke"
+											confirmLabel="Revoke API key"
 											busyLabel="Revoking…"
 											triggerLabel={`Revoke API key ${key.name}`}
+											holdToConfirm
 											onconfirm={() => handleRevokeKey(key.id)}
 										>
 											Revoke
@@ -1932,6 +1962,7 @@
 
 				{#if guardrailNotice}
 					<div
+						transition:modalBanner={{ duration: 220, slideY: 0 }}
 						role="status"
 						class="flex items-start justify-between gap-3 border-b border-border bg-success-soft px-4 py-2.5 text-xs text-success"
 					>
@@ -1948,7 +1979,11 @@
 				{/if}
 
 				{#if guardrailError}
-					<div role="alert" class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger">
+					<div
+						transition:modalBanner={{ duration: 220, slideY: 0 }}
+						role="alert"
+						class="border-b border-border bg-danger-soft px-4 py-2.5 text-xs text-danger"
+					>
 						{guardrailError}
 					</div>
 				{/if}
@@ -1970,7 +2005,10 @@
 											<h3 class="font-heading text-sm font-semibold text-fg-primary">
 												{guardrailTitle(rule.ruleType)}
 											</h3>
-											<StatusBadge tone={guardrailModeTone(rule.mode)}>
+											<StatusBadge
+												tone={guardrailModeTone(rule.mode)}
+												confirmPulse={badgePulses.get(`guardrail:${rule.ruleType}`)}
+											>
 												{guardrailModeLabel(rule.mode)}
 											</StatusBadge>
 											<Tag tone="neutral">{guardrailThresholdLabel(rule)}</Tag>
@@ -2024,7 +2062,11 @@
 											class="flex flex-col gap-3.5"
 										>
 											{#if editRuleError}
-												<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger">
+												<div
+													transition:modalBanner={{ duration: 200 }}
+													role="alert"
+													class="rounded-lg border border-danger/50 bg-danger-soft px-3 py-2 text-xs text-danger"
+												>
 													{editRuleError}
 												</div>
 											{/if}
@@ -2424,6 +2466,10 @@
 		activeCount={activeServerCount}
 		onOpenChange={(nextOpen) => {
 			addServerOpen = nextOpen;
+			if (!nextOpen && pendingServerNotice) {
+				serverNotice = pendingServerNotice;
+				pendingServerNotice = null;
+			}
 		}}
 		onConnected={handleServerConnected}
 	/>

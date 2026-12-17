@@ -379,6 +379,133 @@ class SessionStateEngineTest :
             }
         }
 
+        test("resets pausedAtMs on resume while preserving cumulative pausedDurationSec across multiple pauses") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine =
+                        env.createEngine(
+                            config = SessionConfig(minPlayDurationSeconds = 1, resumeMergeWindowSeconds = 0),
+                        )
+
+                    // Start playing at t=0
+                    env.nowMs = 0L
+                    val started =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PLAYING)), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStarted>()
+                    started.session.pausedAtMs shouldBe null
+                    started.session.pausedDurationSec shouldBe 0
+
+                    // First pause at t=10s for 120s (until t=130s)
+                    env.nowMs = 10_000L
+                    val firstPause =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PAUSED)), ReconcileTrigger.NOTIFICATION)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    firstPause.session.pausedAtMs shouldBe 10_000L
+                    firstPause.session.pausedDurationSec shouldBe 0
+
+                    env.nowMs = 130_000L
+                    val firstPauseTick =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PAUSED)), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    firstPauseTick.session.pausedAtMs shouldBe 10_000L
+                    firstPauseTick.session.pausedDurationSec shouldBe 120
+
+                    // Resume at t=140s (130s cumulative paused, current pause cleared)
+                    env.nowMs = 140_000L
+                    val resumed =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PLAYING)), ReconcileTrigger.NOTIFICATION)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    resumed.session.pausedAtMs shouldBe null
+                    resumed.session.pausedDurationSec shouldBe 130
+
+                    // Pause a second time at t=200s -> pausedAtMs restarts at 200_000L while cumulative stays 130s
+                    env.nowMs = 200_000L
+                    val secondPause =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PAUSED)), ReconcileTrigger.NOTIFICATION)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    secondPause.session.pausedAtMs shouldBe 200_000L
+                    secondPause.session.pausedDurationSec shouldBe 130
+
+                    // Fast-path paused tick at t=230s keeps second pause start timestamp
+                    env.nowMs = 230_000L
+                    val fastHandled =
+                        engine.tryApplyPlayingEvent(
+                            app.hononeko.miru.adapter.MediaServerEvent.PlayingEvent(
+                                sessionKey = "10",
+                                ratingKey = "movie-1",
+                                state = PlaybackState.PAUSED,
+                                viewOffsetMs = 60_000L,
+                            ),
+                        )
+                    fastHandled shouldBe true
+                    val afterFastTick = engine.currentSessions().single()
+                    afterFastTick.pausedAtMs shouldBe 200_000L
+                    afterFastTick.pausedDurationSec shouldBe 160
+
+                    // Full reconcile at t=260s -> 60s into second pause, 190s cumulative
+                    env.nowMs = 260_000L
+                    val secondPauseTick =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PAUSED)), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    secondPauseTick.session.pausedAtMs shouldBe 200_000L
+                    secondPauseTick.session.pausedDurationSec shouldBe 190
+
+                    // Stopping records full cumulative pause duration in playback_history
+                    env.nowMs = 260_000L
+                    val stopped =
+                        engine
+                            .reconcile(
+                                listOf(sampleSnapshot(state = PlaybackState.STOPPED, viewOffsetMs = 70_000L)),
+                                ReconcileTrigger.NOTIFICATION,
+                            ).shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStopped>()
+                    stopped.session.pausedAtMs shouldBe null
+                    val history = stopped.historyRecord.shouldNotBeNull()
+                    history.pausedDurationSec shouldBe 190
+                    history.watchedDurationSec shouldBe 70
+                }
+            }
+        }
+
+        test("initializes pausedAtMs when a new session starts already paused") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine = env.createEngine()
+
+                    env.nowMs = 50_000L
+                    val startedPaused =
+                        engine
+                            .reconcile(listOf(sampleSnapshot(state = PlaybackState.PAUSED)), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStarted>()
+                    startedPaused.session.pausedAtMs shouldBe 50_000L
+                    startedPaused.session.pausedDurationSec shouldBe 0
+                }
+            }
+        }
+
         test("detects stream decision transition from DIRECT_PLAY to TRANSCODE") {
             runTest {
                 newEnv().use { env ->

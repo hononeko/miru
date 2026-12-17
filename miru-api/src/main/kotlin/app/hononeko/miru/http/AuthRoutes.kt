@@ -19,11 +19,13 @@ import app.hononeko.miru.webhook.WebhookEvent
 import arrow.core.Either
 import arrow.core.raise.either
 import arrow.core.raise.ensure
+import io.ktor.http.ContentType
 import io.ktor.http.Cookie
 import io.ktor.http.HttpHeaders
 import io.ktor.http.HttpStatusCode
 import io.ktor.server.application.ApplicationCall
 import io.ktor.server.request.contentLength
+import io.ktor.server.request.contentType
 import io.ktor.server.request.receive
 import io.ktor.server.request.receiveChannel
 import io.ktor.server.response.header
@@ -771,6 +773,24 @@ private fun Route.adminApiKeyRoutes(authService: AuthService) {
             call.respondEither(result, HttpStatusCode.Created)
         }
 
+        post("/{id}/rotate") {
+            val targetId = call.parameters["id"].orEmpty()
+            val request = call.receiveOptionalRotateApiKeyRequest()
+            val result: Either<MiruError, CreateApiKeyResponse> =
+                authService
+                    .rotateApiKey(
+                        id = targetId,
+                        expiresAtMs = request.expiresAtMs,
+                        expiresIn = request.expiresIn,
+                    ).map { created ->
+                        CreateApiKeyResponse(
+                            apiKey = created.record.toResponse(),
+                            rawKey = created.rawKey,
+                        )
+                    }
+            call.respondEither(result, HttpStatusCode.Created)
+        }
+
         delete("/{id}") {
             val targetId = call.parameters["id"].orEmpty()
             authService.revokeApiKey(targetId).fold(
@@ -779,6 +799,18 @@ private fun Route.adminApiKeyRoutes(authService: AuthService) {
             )
         }
     }
+}
+
+private suspend fun ApplicationCall.receiveOptionalRotateApiKeyRequest(): RotateApiKeyRequest {
+    val contentLength = request.contentLength()
+    val hasContentType = request.contentType() != ContentType.Any
+    if ((contentLength == null || contentLength == 0L) && !hasContentType) {
+        return RotateApiKeyRequest()
+    }
+    if (contentLength == 0L) {
+        return RotateApiKeyRequest()
+    }
+    return receive<RotateApiKeyRequest?>() ?: RotateApiKeyRequest()
 }
 
 internal fun ApplicationCall.shouldUseSecureCookies(

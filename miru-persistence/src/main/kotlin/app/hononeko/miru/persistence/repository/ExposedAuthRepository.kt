@@ -811,8 +811,9 @@ class ExposedApiKeyRepository(
                     ApiKeysTable.selectAll()
                 }
             query
-                .orderBy(ApiKeysTable.createdAtMs to SortOrder.ASC, ApiKeysTable.id to SortOrder.ASC)
+                .orderBy(ApiKeysTable.createdAtMs to SortOrder.DESC, ApiKeysTable.id to SortOrder.DESC)
                 .map { it.toApiKeyRecord() }
+                .sortedBy { it.revokedAtMs != null }
         }
 
     override suspend fun updateLastUsed(

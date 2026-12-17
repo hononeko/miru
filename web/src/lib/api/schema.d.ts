@@ -497,6 +497,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/admin/api-keys/{id}/rotate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Rotate an active or expired API key (issues a fresh raw key once and revokes the previous key) */
+        post: operations["rotateApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/admin/imports/tautulli": {
         parameters: {
             query?: never;
@@ -2583,6 +2600,18 @@ export interface components {
             accountId?: string | null;
             name: string;
             role?: components["schemas"]["MiruRole"];
+            /**
+             * Format: int64
+             * @description Optional expiration timestamp in epoch milliseconds, in the future. Must not be combined with expiresIn.
+             */
+            expiresAtMs?: number | null;
+            /**
+             * @description Optional preset expiration interval. Must not be combined with expiresAtMs.
+             * @enum {string|null}
+             */
+            expiresIn?: "7d" | "30d" | "90d" | "365d" | "never" | null;
+        };
+        RotateApiKeyRequest: {
             /**
              * Format: int64
              * @description Optional expiration timestamp in epoch milliseconds, in the future. Must not be combined with expiresIn.
@@ -7294,6 +7323,78 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
+        };
+    };
+    rotateApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["RotateApiKeyRequest"];
+            };
+        };
+        responses: {
+            /** @description Replacement API key created and previous key revoked */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["CreateApiKeyResponse"];
+                };
+            };
+            /** @description Validation error */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Authentication required */
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Administrator role required */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description API key or target account not found */
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            /** @description Key is already revoked or target account is disabled/unclaimed */
+            409: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/problem+json": components["schemas"]["ProblemDetails"];
+                };
+            };
+            413: components["responses"]["PayloadTooLarge"];
         };
     };
     importTautulliDatabase: {

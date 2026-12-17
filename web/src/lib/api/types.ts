@@ -29,6 +29,7 @@ export type UpdateAccountRequest = Schemas['UpdateAccountRequest'];
 export type ApiKeyResponse = Schemas['ApiKeyResponse'];
 export type ApiKeyListResponse = Schemas['ApiKeyListResponse'];
 export type CreateApiKeyRequest = Schemas['CreateApiKeyRequest'];
+export type RotateApiKeyRequest = Schemas['RotateApiKeyRequest'];
 export type CreateApiKeyResponse = Schemas['CreateApiKeyResponse'];
 
 export type ActiveStreamsResponse = Schemas['ActiveStreamsResponse'];

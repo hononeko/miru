@@ -8,6 +8,7 @@
 <script lang="ts">
 	import Loader2 from '@lucide/svelte/icons/loader-2';
 	import { onDestroy } from 'svelte';
+	import { easeInQuad } from '$lib/motion';
 	import { cn } from '$lib/utils';
 
 	const SHORT_PRESS_THRESHOLD_MS = 250;
@@ -153,8 +154,9 @@
 		if (typeof requestAnimationFrame === 'function') {
 			const tick = () => {
 				if (!holding) return;
-				progress = Math.min(1, Math.max(0, (nowMs() - holdStartMs) / effectiveDuration));
-				if (progress < 1) {
+				const elapsed = Math.min(1, Math.max(0, (nowMs() - holdStartMs) / effectiveDuration));
+				progress = easeInQuad(elapsed);
+				if (elapsed < 1) {
 					rafId = requestAnimationFrame(tick);
 				} else {
 					rafId = null;

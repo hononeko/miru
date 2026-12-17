@@ -19,7 +19,7 @@ shadow = "9.6.1"
 detekt = "2.0.0-alpha.7"
 kover = "0.9.11"
 bcprov = "1.87"
-micrometer = "1.18.0"
+micrometer = "1.18.1"
 
 [libraries]
 # Kotlin, Coroutines & Serialization

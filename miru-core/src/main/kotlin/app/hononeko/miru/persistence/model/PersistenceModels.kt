@@ -402,6 +402,16 @@ data class HistoryFilter(
     val limit: Int = 50,
     val offset: Int = 0,
     val ratingKeys: Set<String>? = null,
+    /**
+     * Grandparent container `rating_key` values (e.g. show or artist) matched directly against
+     * `playback_history.rating_key` OR via `media_items_cache.grandparent_rating_key` (correlated by `server_id`).
+     */
+    val grandparentRatingKeys: Set<String>? = null,
+    /**
+     * Optional extra leaf `rating_key` values resolved via live server fallback for uncached
+     * [grandparentRatingKeys], OR'd into the [grandparentRatingKeys] match predicate.
+     */
+    val grandparentExtraRatingKeys: Set<String>? = null,
     val librarySectionKeys: Set<String>? = null,
     val mediaTypes: Set<String>? = null,
     /** Plays started at or after this time. */

@@ -1975,6 +1975,30 @@ class ExposedLibraryRepository(
         }
     }
 
+    override suspend fun findCachedGrandparentKeys(
+        serverId: String,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> {
+        val normalizedServerId = serverId.trim()
+        val normalizedKeys = grandparentRatingKeys.mapNotNull { it.trim().takeIf(String::isNotEmpty) }.toSet()
+        if (normalizedServerId.isEmpty() || normalizedKeys.isEmpty()) return Either.Right(emptySet())
+        return readDatabase.exposedReadQuery("library_find_cached_grandparent_keys") {
+            val found = LinkedHashSet<String>()
+            for (chunk in normalizedKeys.chunked(BATCH_SIZE)) {
+                MediaItemsCacheTable
+                    .select(MediaItemsCacheTable.grandparentRatingKey)
+                    .withDistinct()
+                    .where {
+                        (MediaItemsCacheTable.serverId eq normalizedServerId) and
+                            (MediaItemsCacheTable.grandparentRatingKey inList chunk)
+                    }.forEach { row ->
+                        row[MediaItemsCacheTable.grandparentRatingKey]?.let { found += it }
+                    }
+            }
+            found
+        }
+    }
+
     private companion object {
         const val BATCH_SIZE = 500
         const val RECENT_UNION_CHUNK_SIZE = 50

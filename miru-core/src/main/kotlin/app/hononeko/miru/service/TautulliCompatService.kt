@@ -39,6 +39,7 @@ private const val DEFAULT_SERVER_INFO_CACHE_TTL_MS = 60_000L
 private const val HTTP_DEFAULT_PORT = 80
 private const val HTTPS_DEFAULT_PORT = 443
 private const val MAX_SERVER_REF_LENGTH = 128
+private const val MAX_LIVE_DESCENDANT_KEYS = 5_000
 private val SERVER_REF_REGEX = Regex("^[A-Za-z0-9_-]+$")
 private val WATCH_TIME_MEDIA_TYPES = setOf("movie", "episode", "track")
 private val SECTION_KEY_ORDER: Comparator<String> =
@@ -396,17 +397,38 @@ class TautulliCompatService(
     ): Either<MiruError, TautulliHistory> =
         either {
             val serverId = resolvePlexServer(serverRef).bind().id
+            val requestedGrandparentKeys = query.grandparentRatingKeys
+            val cachedGrandparentKeys =
+                if (requestedGrandparentKeys != null) {
+                    libraryRepository.findCachedGrandparentKeys(serverId, requestedGrandparentKeys).bind()
+                } else {
+                    emptySet()
+                }
+            val uncachedGrandparentKeys = requestedGrandparentKeys?.let { it - cachedGrandparentKeys }.orEmpty()
+            val liveGrandparentLeaves =
+                if (uncachedGrandparentKeys.isNotEmpty()) {
+                    descendantKeys(serverId, uncachedGrandparentKeys, allLeaves = true)
+                } else {
+                    null
+                }
             val ratingKeys =
                 listOfNotNull(
                     query.ratingKeys,
                     query.parentRatingKeys?.let { descendantKeys(serverId, it, allLeaves = false) },
-                    query.grandparentRatingKeys?.let { descendantKeys(serverId, it, allLeaves = true) },
+                    if (cachedGrandparentKeys.isEmpty()) liveGrandparentLeaves else null,
                 ).reduceOrNull { left, right -> left.intersect(right) }
             val filter =
                 HistoryFilter(
                     serverId = serverId,
                     userIds = query.userIds?.let { resolveUserIds(serverId, it) },
                     ratingKeys = ratingKeys,
+                    grandparentRatingKeys = cachedGrandparentKeys.takeIf { it.isNotEmpty() },
+                    grandparentExtraRatingKeys =
+                        if (cachedGrandparentKeys.isNotEmpty()) {
+                            liveGrandparentLeaves?.takeIf { it.isNotEmpty() }
+                        } else {
+                            null
+                        },
                     librarySectionKeys = query.sectionIds,
                     mediaTypes = query.mediaTypes,
                     startedFromMs = query.after?.startOfDayMs(),
@@ -449,9 +471,18 @@ class TautulliCompatService(
         allLeaves: Boolean,
     ): Set<String> {
         val adapter = requirePlex(serverId)
-        return keys.flatMapTo(linkedSetOf()) { key ->
-            adapter.fetchMediaChildren(key, allLeaves).bind().map { it.ratingKey }
+        val expanded = linkedSetOf<String>()
+        for (key in keys) {
+            for (child in adapter.fetchMediaChildren(key, allLeaves).bind()) {
+                expanded += child.ratingKey
+                ensure(expanded.size <= MAX_LIVE_DESCENDANT_KEYS) {
+                    MiruError.ValidationError(
+                        "History hierarchy filter exceeds maximum supported live child expansion ($MAX_LIVE_DESCENDANT_KEYS)",
+                    )
+                }
+            }
         }
+        return expanded
     }
 
     suspend fun metadata(

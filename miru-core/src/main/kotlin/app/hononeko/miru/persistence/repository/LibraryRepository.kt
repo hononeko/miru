@@ -88,6 +88,12 @@ interface LibraryRepository {
         grandparentRatingKeys: Set<String>,
     ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
 
+    /** Subset of [grandparentRatingKeys] that have at least one cached child item in `media_items_cache` for [serverId]. */
+    suspend fun findCachedGrandparentKeys(
+        serverId: String,
+        grandparentRatingKeys: Set<String>,
+    ): Either<MiruError.PersistenceError, Set<String>> = Either.Right(emptySet())
+
     /** Every show and artist that has cached items. */
     suspend fun findGrandparents(
         serverId: String,

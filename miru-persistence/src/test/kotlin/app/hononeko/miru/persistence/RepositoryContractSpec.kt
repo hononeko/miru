@@ -293,6 +293,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         canonicalMediaGuidLookupTests { ctx }
         mediaDetailedStatsAndGrandparentTests { ctx }
         topStatsPushdownParityTests { ctx }
+        grandparentHistoryFilterTests { ctx }
         userDetailParityTests { ctx.handle }
         authSessionTests { ctx }
         authSessionContextTests { ctx }
@@ -11610,6 +11611,106 @@ private fun FunSpecRootScope.topStatsPushdownParityTests(ctxProvider: () -> Cont
                     .queryTopStats(TopStatsQuery(entity = TopStatsEntity.MOVIES, sortBy = TopStatsSortBy.UNIQUE_VIEWERS))
                     .shouldBeRight()
             byViewers.items.map { it.title to it.uniqueViewers } shouldBe listOf("Arrival" to 2, "Dune" to 1)
+        }
+    }
+}
+
+private suspend fun seedLargeGrandparentHistoryFixture(
+    ctx: ContractContext,
+    nowMs: Long,
+) {
+    ctx.servers.upsert(sampleServer(id = "srv-1", name = "Plex 1")).shouldBeRight()
+    ctx.servers.upsert(sampleServer(id = "srv-2", name = "Plex 2")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", username = "alice")).shouldBeRight()
+    ctx.users.upsert(sampleUser(id = "u-2", serverId = "srv-2", username = "bob")).shouldBeRight()
+    ctx.library.upsertSection(LibrarySectionRecord("srv-1", "1", "TV", "show", 1, 1, 5_005, 0L, 0L, nowMs, nowMs)).shouldBeRight()
+    ctx.library.upsertSection(LibrarySectionRecord("srv-2", "1", "Movies", "movie", 1, 0, 1, 0L, 0L, nowMs, nowMs)).shouldBeRight()
+    val cachedItems =
+        buildList(5_006) {
+            add(MediaItemCacheRecord("srv-1", "123", "1", "show", "Long Running Series", addedAtMs = nowMs, updatedAtMs = nowMs))
+            for (n in 1..5_005) {
+                add(
+                    MediaItemCacheRecord(
+                        serverId = "srv-1",
+                        ratingKey = "9${n.toString().padStart(4, '0')}",
+                        sectionKey = "1",
+                        mediaType = "episode",
+                        title = "Episode $n",
+                        grandparentTitle = "Long Running Series",
+                        grandparentRatingKey = "123",
+                        addedAtMs = nowMs,
+                        updatedAtMs = nowMs,
+                    ),
+                )
+            }
+        }
+    ctx.library.upsertMediaItems(cachedItems).shouldBeRight()
+    listOf(
+        sampleHistory(
+            "play-ep-5005", "srv-1", "u-1", "95005",
+            mediaType = "episode", title = "Episode 5005", grandparentTitle = "Long Running Series", sectionKey = "1",
+            startedAtMs = nowMs - 60_000L, stoppedAtMs = nowMs,
+        ),
+        sampleHistory(
+            "play-srv2-collision", "srv-2", "u-2", "95005",
+            mediaType = "movie", title = "Unrelated Movie", sectionKey = "1",
+            startedAtMs = nowMs - 120_000L, stoppedAtMs = nowMs - 60_000L,
+        ),
+        sampleHistory(
+            "play-live-extra", "srv-1", "u-1", "ep-uncached-1",
+            mediaType = "episode", title = "Uncached Episode", grandparentTitle = "Uncached Show", sectionKey = "1",
+            startedAtMs = nowMs - 180_000L, stoppedAtMs = nowMs - 120_000L,
+        ),
+    ).forEach { ctx.history.insert(it).shouldBeRight() }
+}
+
+private fun FunSpecRootScope.grandparentHistoryFilterTests(ctxProvider: () -> ContractContext) {
+    context("HistoryFilter grandparentRatingKeys SQL pushdown parity") {
+        test("HistoryFilter grandparentRatingKeys matches plays beyond 5,000 cached episodes and correlates server_id") {
+            val ctx = ctxProvider()
+            seedLargeGrandparentHistoryFixture(ctx, nowMs = 1_710_000_000_000L)
+
+            ctx.library.findCachedGrandparentKeys("srv-1", setOf("123", "999", "  ")).shouldBeRight() shouldBe setOf("123")
+            ctx.library.findCachedGrandparentKeys("srv-2", setOf("123")).shouldBeRight() shouldBe emptySet()
+
+            // Server-scoped query finds the 5,005th episode play
+            val scopedPage =
+                ctx.history.query(HistoryFilter(serverId = "srv-1", grandparentRatingKeys = setOf("123"), limit = 10)).shouldBeRight()
+            scopedPage.totalCount shouldBe 1L
+            scopedPage.items.map { it.id } shouldBe listOf("play-ep-5005")
+
+            // Unscoped (serverId = null) query correlates server_id and does NOT leak srv-2's colliding ratingKey
+            val unscopedPage =
+                ctx.history.query(HistoryFilter(serverId = null, grandparentRatingKeys = setOf("123"), limit = 10)).shouldBeRight()
+            unscopedPage.totalCount shouldBe 1L
+            unscopedPage.items.map { it.id } shouldBe listOf("play-ep-5005")
+
+            // Intersection with ratingKeys works in SQL
+            val intersectedEmpty =
+                ctx.history
+                    .query(HistoryFilter(serverId = "srv-1", ratingKeys = setOf("90001"), grandparentRatingKeys = setOf("123")))
+                    .shouldBeRight()
+            intersectedEmpty.totalCount shouldBe 0L
+            intersectedEmpty.items shouldBe emptyList()
+
+            // Union with grandparentExtraRatingKeys matches both cached and live-fallback leaves
+            val mixedPage =
+                ctx.history
+                    .query(
+                        HistoryFilter(
+                            serverId = "srv-1",
+                            grandparentRatingKeys = setOf("123", "uncached-show"),
+                            grandparentExtraRatingKeys = setOf("ep-uncached-1"),
+                        ),
+                    ).shouldBeRight()
+            mixedPage.totalCount shouldBe 2L
+            mixedPage.items.map { it.id } shouldBe listOf("play-ep-5005", "play-live-extra")
+
+            // Empty grandparentRatingKeys short-circuits cleanly
+            val emptyPage =
+                ctx.history.query(HistoryFilter(serverId = "srv-1", grandparentRatingKeys = emptySet())).shouldBeRight()
+            emptyPage.totalCount shouldBe 0L
+            emptyPage.items shouldBe emptyList()
         }
     }
 }

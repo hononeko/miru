@@ -14,7 +14,7 @@ COPY web/ ./
 RUN bun run build
 
 # Bytecode is platform-independent: build natively, even for a cross-platform image
-FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS build
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210 AS build
 WORKDIR /src
 
 # Copy only the build scripts and version catalog, then download every jar the build needs. This layer changes only
@@ -60,7 +60,7 @@ FROM ${BACKEND_STAGE} AS backend-artifacts
 # Pre-extract the target architecture's SQLite native library into a read-only directory and strip
 # unused cross-platform native libraries (other OS/arches + Netty HTTP/3 Quiche) from the container JAR.
 # This lets runtime containers mount /tmp with noexec,nosuid,nodev while shrinking the image.
-FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS app-prepare
+FROM --platform=$BUILDPLATFORM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210 AS app-prepare
 ARG TARGETARCH
 WORKDIR /work
 COPY --from=backend-artifacts /miru-all.jar /in/miru-all.jar
@@ -81,7 +81,7 @@ RUN set -eu; \
     chmod 0444 /out/miru-all.jar; \
     rm -rf /work/* /in /tmp/MANIFEST.MF
 
-FROM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:e1a6ad3d4280bd8c0e501c240b51c85534caf2322a2ae9156fc64ed263f3892f AS jre-build
+FROM eclipse-temurin:25.0.5.1_2-jdk-noble@sha256:0538ad255ad3893e3598b0b46f0314ae258481d483428c28f0ec3743602ac210 AS jre-build
 RUN jlink \
     --add-modules java.base,java.logging,java.management,java.naming,java.net.http,java.security.jgss,java.security.sasl,java.sql,java.xml,jdk.charsets,jdk.crypto.ec,jdk.management,jdk.unsupported,jdk.zipfs \
     --strip-debug \

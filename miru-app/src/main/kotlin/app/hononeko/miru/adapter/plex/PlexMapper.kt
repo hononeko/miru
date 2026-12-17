@@ -65,7 +65,7 @@ object PlexMapper {
         val videoStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_VIDEO)
         val audioStream = selectPrimaryStream(selectedPart?.stream, STREAM_TYPE_AUDIO)
         val subtitleStream = selectSelectedSubtitleStream(selectedPart?.stream)
-        val location = mapStreamLocation(metadata.session?.location, metadata.player?.local)
+        val location = mapStreamLocation(metadata.player?.local, metadata.session?.location)
 
         return ActiveStreamSnapshot(
             sessionId = metadata.session?.id?.takeIf { it.isNotBlank() },
@@ -555,7 +555,7 @@ private fun mapStreamPlayer(
         title = player?.title?.takeIf { it.isNotBlank() },
         address = player?.address?.takeIf { it.isNotBlank() },
         location = location,
-        isLocal = player?.local ?: (location == StreamLocation.LAN),
+        isLocal = location == StreamLocation.LAN,
     )
 
 @Suppress("LongParameterList")
@@ -776,14 +776,24 @@ private fun mapPlaybackState(raw: String?): PlaybackState =
         else -> PlaybackState.PLAYING
     }
 
+/**
+ * Prefers Plex's `<Player local="1|0" />` over `<Session location="lan|wan" />`:
+ * Plex updates `Player.local` (and `Player.address`) when a client roams between LAN and WAN
+ * mid-session, whereas `Session.location` stays sticky at the session's initial network.
+ */
 private fun mapStreamLocation(
-    rawLocation: String?,
     playerLocal: Boolean?,
+    rawLocation: String?,
 ): StreamLocation =
-    when (rawLocation?.trim()?.lowercase()) {
-        "lan" -> StreamLocation.LAN
-        "wan" -> StreamLocation.WAN
-        else -> if (playerLocal == true) StreamLocation.LAN else StreamLocation.WAN
+    when (playerLocal) {
+        true -> StreamLocation.LAN
+        false -> StreamLocation.WAN
+        null ->
+            when (rawLocation?.trim()?.lowercase()) {
+                "lan" -> StreamLocation.LAN
+                "wan" -> StreamLocation.WAN
+                else -> StreamLocation.WAN
+            }
     }
 
 private fun parseStreamDecision(raw: String?): StreamDecision? =

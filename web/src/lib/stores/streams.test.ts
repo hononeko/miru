@@ -101,6 +101,29 @@ describe('StreamsStore SSE state transitions', () => {
 		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.state).toBe('paused');
 		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.currentPausedDurationSec).toBe(60);
 
+		// Roaming WAN -> LAN and LAN -> WAN updates player.location in place and shifts bandwidth totals
+		store.applyUpdated({
+			timestampMs: 4500,
+			stream: { ...second, player: { ...second.player, location: 'lan', ipAddress: '192.168.1.145' } },
+			previousState: 'paused',
+			previousStreamDecision: 'transcode',
+			streamDecisionChanged: false
+		});
+		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.player.location).toBe('lan');
+		expect(store.lanBandwidthKbps).toBe(32_800);
+		expect(store.wanBandwidthKbps).toBe(0);
+
+		store.applyUpdated({
+			timestampMs: 4600,
+			stream: { ...second, player: { ...second.player, location: 'wan', ipAddress: '185.32.2.114' } },
+			previousState: 'paused',
+			previousStreamDecision: 'transcode',
+			streamDecisionChanged: false
+		});
+		expect(store.streams.find((s) => s.sessionKey === 'sess-2')?.player.location).toBe('wan');
+		expect(store.lanBandwidthKbps).toBe(24_800);
+		expect(store.wanBandwidthKbps).toBe(8_000);
+
 		// Re-applying a snapshot out of order preserves oldest-first ordering matching live append order
 		store.applySnapshot({
 			totalCount: 2,

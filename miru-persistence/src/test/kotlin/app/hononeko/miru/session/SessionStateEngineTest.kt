@@ -2160,4 +2160,61 @@ class SessionStateEngineTest :
                 }
             }
         }
+
+        test("updates persisted location and emits SessionUpdated when a live session roams WAN <-> LAN") {
+            runTest {
+                newEnv().use { env ->
+                    env.seedServer()
+                    val engine = env.createEngine()
+
+                    val baseSnap = sampleSnapshot(sessionKey = "roam-1", ratingKey = "mov-roam")
+                    val wanSnap =
+                        baseSnap.copy(
+                            player = baseSnap.player.copy(location = StreamLocation.WAN, isLocal = false, address = "185.32.2.114"),
+                        )
+                    env.nowMs = 10_000L
+                    val started =
+                        engine
+                            .reconcile(listOf(wanSnap), ReconcileTrigger.NOTIFICATION)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionStarted>()
+                    started.session.player.location shouldBe "wan"
+
+                    // Switch WAN -> LAN within throttle window: player change must bypass progress-only fast path and persist
+                    val lanSnap =
+                        wanSnap.copy(
+                            viewOffsetMs = wanSnap.viewOffsetMs + 5_000L,
+                            player = wanSnap.player.copy(location = StreamLocation.LAN, isLocal = true, address = "192.168.1.145"),
+                        )
+                    env.nowMs = 15_000L
+                    val toLan =
+                        engine
+                            .reconcile(listOf(lanSnap), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    toLan.session.player.location shouldBe "lan"
+                    toLan.session.player.ipAddress shouldBe "192.168.1.145"
+                    env.sessions.findAll().shouldBeRight().single().player.location shouldBe "lan"
+
+                    // Switch LAN -> WAN
+                    val backToWanSnap =
+                        lanSnap.copy(
+                            viewOffsetMs = lanSnap.viewOffsetMs + 5_000L,
+                            player = lanSnap.player.copy(location = StreamLocation.WAN, isLocal = false, address = "185.32.2.114"),
+                        )
+                    env.nowMs = 20_000L
+                    val toWan =
+                        engine
+                            .reconcile(listOf(backToWanSnap), ReconcileTrigger.PERIODIC)
+                            .shouldBeRight()
+                            .single()
+                            .shouldBeInstanceOf<SessionEvent.SessionUpdated>()
+                    toWan.session.player.location shouldBe "wan"
+                    toWan.session.player.ipAddress shouldBe "185.32.2.114"
+                    env.sessions.findAll().shouldBeRight().single().player.location shouldBe "wan"
+                }
+            }
+        }
     })

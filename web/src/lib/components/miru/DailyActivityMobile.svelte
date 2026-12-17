@@ -2,6 +2,7 @@
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import Tag from '$components/ui/Tag.svelte';
@@ -72,6 +73,12 @@
 	let windowEnd = $state(0);
 	let selectedDate = $state<string | null>(null);
 	let pageDirection = $state<'left' | 'right' | null>(null);
+	let playedMediaScrollEl: HTMLDivElement | undefined = $state();
+
+	$effect(() => {
+		void selectedDate;
+		if (playedMediaScrollEl) playedMediaScrollEl.scrollTop = 0;
+	});
 
 	function dayValue(day: DailyPlayStatDto): number {
 		return metric === 'duration' ? day.watchDurationSec : day.playCount;
@@ -545,45 +552,55 @@
 					{/if}
 
 					{#if selectedDay.media.length > 0}
-						<div class="flex max-h-44 flex-col divide-y divide-border/70 overflow-y-auto border-t border-border/70 pt-1">
-							{#each selectedDay.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
-								{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
-									? `${item.grandparentTitle} · ${item.title}`
-									: item.title}
-								<button
-									type="button"
-									onclick={(e) => {
-										const sid = item.serverId?.trim() || selectedServerId || null;
-										void mediaDetailsModal.open(item.ratingKey, {
-											preferSeries: item.mediaType === 'show',
-											...(sid ? { serverId: sid } : {}),
-											mediaAvailable: item.mediaAvailable,
-											title: displayTitle,
-											...(item.mediaType.toLowerCase() === 'track' ? { historyQuery: item.title } : {}),
-											serverName: sid ? serversStore.byId(sid)?.name : null,
-											anchorEl: e.currentTarget
-										});
-									}}
-									class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1.5 text-left transition-colors hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						<div class="border-t border-border/70">
+							<div class="relative -mr-2.5">
+								<div
+									bind:this={playedMediaScrollEl}
+									data-testid="daily-mobile-played-media-list"
+									class="miru-overlay-scroll flex max-h-48 flex-col divide-y divide-border/70 overflow-y-auto overscroll-contain pt-1 pr-2.5"
 								>
-									<div class="min-w-0">
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-											{displayTitle}
-										</p>
-										<p class="truncate text-xs text-fg-muted">
-											{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
-										</p>
-									</div>
-									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-										{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
-									</span>
-								</button>
-							{/each}
+									{#each selectedDay.media as item, itemIdx (`${item.serverId ?? ''}:${item.mediaType}:${item.ratingKey}:${item.grandparentTitle ?? ''}:${item.title}:${itemIdx}`)}
+										{@const displayTitle = item.mediaType.toLowerCase() === 'track' && item.grandparentTitle
+											? `${item.grandparentTitle} · ${item.title}`
+											: item.title}
+										<button
+											type="button"
+											onclick={(e) => {
+												const sid = item.serverId?.trim() || selectedServerId || null;
+												void mediaDetailsModal.open(item.ratingKey, {
+													preferSeries: item.mediaType === 'show',
+													...(sid ? { serverId: sid } : {}),
+													mediaAvailable: item.mediaAvailable,
+													title: displayTitle,
+													...(item.mediaType.toLowerCase() === 'track' ? { historyQuery: item.title } : {}),
+													serverName: sid ? serversStore.byId(sid)?.name : null,
+													anchorEl: e.currentTarget
+												});
+											}}
+											class="group flex min-h-9 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1.5 text-left transition-colors hover:text-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+										>
+											<div class="min-w-0">
+												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+													{displayTitle}
+												</p>
+												<p class="truncate text-xs text-fg-muted">
+													{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
+												</p>
+											</div>
+											<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
+												{formatCount(item.playCount, 'play', 'plays')} · {formatDurationSec(item.watchDurationSec)}
+											</span>
+										</button>
+									{/each}
+								</div>
+								<OverlayScrollbar target={playedMediaScrollEl} />
+							</div>
 						</div>
 					{:else}
 						<div class="border-t border-border/70 pt-1.5">
 							<a
 								href={bucketHistoryHref(selectedDay)}
+								data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
 								class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<span>View plays in log</span>

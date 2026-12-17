@@ -54,7 +54,7 @@
 </script>
 
 <script lang="ts">
-	import { tick } from 'svelte';
+	import { onDestroy, tick } from 'svelte';
 	import { DropdownMenu } from 'bits-ui';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -76,6 +76,7 @@
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import FilterFacetPill from './FilterFacetPill.svelte';
 	import { searchShortcut } from '$lib/actions/searchShortcut';
+	import { modalBanner, prefersReducedMotion } from '$lib/motion';
 	import { useMediaQuery } from '$lib/viewport';
 	import { cn, formatTranscodeCauseLabel } from '$lib/utils';
 
@@ -279,17 +280,51 @@
 		}
 	}
 
+	const FACET_BAR_ENTER_MS = 180;
+	const FACET_BAR_EXIT_MS = 150;
+	let pendingOpenFacet: FacetKey | null = null;
+	let pendingOpenTimer: ReturnType<typeof setTimeout> | null = null;
+
+	function clearPendingFacetOpen() {
+		pendingOpenFacet = null;
+		if (pendingOpenTimer !== null) {
+			clearTimeout(pendingOpenTimer);
+			pendingOpenTimer = null;
+		}
+	}
+
+	function flushPendingFacetOpen() {
+		const next = pendingOpenFacet;
+		clearPendingFacetOpen();
+		if (next && (pendingFacet === next || isFacetActive(next))) {
+			openFacet = next;
+		}
+	}
+
+	onDestroy(() => {
+		clearPendingFacetOpen();
+	});
+
 	async function activateFacet(key: FacetKey) {
 		if (key === 'transcodeCause' && decisions.length > 0 && decisions.every((d) => d === 'direct_play')) {
 			onDecisionsChange([]);
 		}
+		const barWasHidden = !hasFacetRow;
+		clearPendingFacetOpen();
 		suppressMenuCloseFocus = true;
 		menuOpen = false;
 		if (!isFacetActive(key)) {
 			pendingFacet = key;
 		}
 		await tick();
-		openFacet = key;
+		if (barWasHidden && !prefersReducedMotion()) {
+			pendingOpenFacet = key;
+			pendingOpenTimer = setTimeout(() => {
+				flushPendingFacetOpen();
+			}, FACET_BAR_ENTER_MS + 30);
+		} else {
+			openFacet = key;
+		}
 	}
 
 	function handleFacetOpenChange(key: FacetKey, nextOpen: boolean) {
@@ -306,6 +341,7 @@
 	}
 
 	function removeFacet(key: FacetKey) {
+		if (pendingOpenFacet === key) clearPendingFacetOpen();
 		if (openFacet === key) openFacet = null;
 		if (pendingFacet === key) pendingFacet = null;
 		switch (key) {
@@ -331,13 +367,14 @@
 	}
 
 	function handleClearAll() {
+		clearPendingFacetOpen();
 		pendingFacet = null;
 		openFacet = null;
 		onClearFilters();
 	}
 </script>
 
-<div class="flex flex-col gap-2.5">
+<div class="flex flex-col">
 	<!-- Primary Bar: Search, Range, + Filter, Jump to date, Clear -->
 	<div class="flex flex-col gap-2.5 lg:flex-row lg:flex-wrap lg:items-center">
 		<div class="relative min-w-[13rem] flex-1">
@@ -650,7 +687,10 @@
 	<!-- Interactive Facet Row: only rendered when >= 1 facet or custom time window is active -->
 	{#if hasFacetRow}
 		<div
-			class="flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
+			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
+			onintroend={flushPendingFacetOpen}
+			class="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
 			aria-label="Active playback log filters"
 			data-testid="history-active-filters"
 		>

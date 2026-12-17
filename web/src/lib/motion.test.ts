@@ -81,6 +81,12 @@ describe('motion helpers', () => {
 		rafCb!(startNow + 150);
 		expect(scrollToSpy).toHaveBeenLastCalledWith(0, 600 * easeOutQuart(0.5));
 
+		// If the document shrinks mid-scroll (e.g. filtered log has fewer rows), target clamps live to new maxScroll
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 1100 });
+		rafCb!(startNow + 225);
+		expect(scrollToSpy).toHaveBeenLastCalledWith(0, 300 * easeOutQuart(0.75));
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 2000 });
+
 		// Manual wheel input immediately yields control
 		window.dispatchEvent(new Event('wheel'));
 		expect(cancelRaf).toHaveBeenCalledWith(42);

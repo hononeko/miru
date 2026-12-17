@@ -249,6 +249,7 @@
 				{#if historyHref}
 					<a
 						href={historyHref}
+						data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
 						onclick={() => mediaDetailsModal.dismissUnavailable()}
 						class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'px-2.5')}
 					>

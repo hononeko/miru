@@ -349,9 +349,12 @@ export function quickScrollToElement(
 			? Number.parseFloat(getComputedStyle(el).scrollMarginTop) || 0
 			: 0;
 	const docEl = document.documentElement;
-	const maxScroll = Math.max(0, (docEl?.scrollHeight ?? 0) - window.innerHeight);
-	const rawTarget = el.getBoundingClientRect().top + window.scrollY - scrollMarginTop;
-	const targetY = Math.min(Math.max(0, rawTarget), maxScroll);
+	const readTargetY = () => {
+		const liveMaxScroll = Math.max(0, (docEl?.scrollHeight ?? 0) - window.innerHeight);
+		const liveRawTarget = el.getBoundingClientRect().top + window.scrollY - scrollMarginTop;
+		return Math.min(Math.max(0, liveRawTarget), liveMaxScroll);
+	};
+	const targetY = readTargetY();
 	const startY = window.scrollY;
 	const delta = targetY - startY;
 
@@ -398,8 +401,9 @@ export function quickScrollToElement(
 
 	const step = (now: number) => {
 		if (stopped) return;
+		const liveTargetY = readTargetY();
 		const progress = Math.min(1, Math.max(0, (now - startTime) / duration));
-		window.scrollTo(0, startY + delta * easeOutQuart(progress));
+		window.scrollTo(0, startY + (liveTargetY - startY) * easeOutQuart(progress));
 		if (progress < 1) {
 			rafId = requestAnimationFrame(step);
 		} else {

@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
-	import Check from '@lucide/svelte/icons/check';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import Film from '@lucide/svelte/icons/film';
 	import Folder from '@lucide/svelte/icons/folder';
@@ -16,6 +15,7 @@
 	} from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Modal from '$components/ui/Modal.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
@@ -431,17 +431,12 @@
 											)}
 										>
 											<div class="flex min-w-0 flex-1 items-center gap-2.5">
-												<span
-													aria-hidden="true"
-													class={cn(
-														'flex h-5 w-5 shrink-0 items-center justify-center rounded border transition-colors',
-														selected
-															? 'border-cyan bg-cyan text-base'
-															: 'border-border-strong bg-surface text-transparent'
-													)}
-												>
-													<Check class="h-3.5 w-3.5" />
-												</span>
+												<Checkbox
+													decorative
+													checked={selected}
+													disabled={reason != null || submitting}
+													size="lg"
+												/>
 												<Icon class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
 												<div class="min-w-0 flex-1">
 													<div class="flex flex-wrap items-center gap-1.5">

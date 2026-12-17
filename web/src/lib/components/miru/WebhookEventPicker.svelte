@@ -5,6 +5,7 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import type { WebhookEventType } from '$api/types';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { cn } from '$lib/utils';
@@ -192,12 +193,7 @@
 		)}
 	>
 		<label class="flex cursor-pointer items-start gap-3 px-3.5 py-2.5">
-			<input
-				type="checkbox"
-				{checked}
-				onchange={() => toggleEvent(ev.key)}
-				class="mt-0.5 h-4 w-4 shrink-0 cursor-pointer accent-cyan"
-			/>
+			<Checkbox {checked} onCheckedChange={() => toggleEvent(ev.key)} />
 			<div class="min-w-0 flex-1">
 				<div class="flex flex-wrap items-center gap-x-2 gap-y-1">
 					<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -225,23 +221,15 @@
 							{#if ev.key === 'transcode.started'}
 								<div class="flex flex-col gap-0.5 sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-5">
 									<label
-										class="flex min-h-11 cursor-pointer items-center gap-2 py-1.5 text-xs text-fg-primary md:min-h-8"
+										class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5 text-xs text-fg-primary md:min-h-8"
 									>
-										<input
-											type="checkbox"
-											bind:checked={transcode4kOnly}
-											class="h-4 w-4 shrink-0 cursor-pointer accent-cyan"
-										/>
+										<Checkbox bind:checked={transcode4kOnly} />
 										<span class="font-heading font-semibold">4K Video Transcodes Only</span>
 									</label>
 									<label
-										class="flex min-h-11 cursor-pointer items-center gap-2 py-1.5 text-xs text-fg-primary md:min-h-8"
+										class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5 text-xs text-fg-primary md:min-h-8"
 									>
-										<input
-											type="checkbox"
-											bind:checked={transcodeSwOnly}
-											class="h-4 w-4 shrink-0 cursor-pointer accent-cyan"
-										/>
+										<Checkbox bind:checked={transcodeSwOnly} />
 										<span class="font-heading font-semibold">Software Transcodes Only</span>
 									</label>
 								</div>
@@ -367,13 +355,9 @@
 										<span class="font-mono text-xs text-fg-muted tabular-nums">(1–10000)</span>
 									</label>
 									<label
-										class="flex min-h-11 cursor-pointer items-center gap-2 py-1.5 text-xs text-fg-primary md:min-h-8"
+										class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5 text-xs text-fg-primary md:min-h-8"
 									>
-										<input
-											type="checkbox"
-											bind:checked={bandwidthWanOnly}
-											class="h-4 w-4 shrink-0 cursor-pointer accent-cyan"
-										/>
+										<Checkbox bind:checked={bandwidthWanOnly} />
 										<span class="font-heading font-semibold">WAN Only</span>
 									</label>
 								</div>

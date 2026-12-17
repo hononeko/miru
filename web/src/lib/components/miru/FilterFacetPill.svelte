@@ -1,8 +1,8 @@
 <script lang="ts" generics="T extends string">
 	import { Select as BitsSelect } from 'bits-ui';
-	import Check from '@lucide/svelte/icons/check';
 	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import X from '@lucide/svelte/icons/x';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import type { SelectOption } from '$components/ui/Select.svelte';
 	import { cn } from '$lib/utils';
 
@@ -145,24 +145,12 @@
 								label={option.label}
 								disabled={option.disabled}
 								class={cn(
-									'flex w-full cursor-pointer select-none items-center gap-2 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-cyan-hi',
+									'flex w-full cursor-pointer select-none items-center gap-2.5 rounded-lg px-2.5 py-2 text-xs text-fg-primary outline-none transition-colors data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50 data-[highlighted]:bg-elevated data-[selected]:font-medium data-[selected]:text-cyan-hi',
 									mono && 'font-mono tabular-nums'
 								)}
 							>
 								{#snippet children({ selected })}
-									<span
-										aria-hidden="true"
-										class={cn(
-											'inline-flex h-3.5 w-3.5 shrink-0 items-center justify-center rounded-[3px] border transition-colors',
-											selected
-												? 'border-cyan bg-cyan/20 text-cyan-hi'
-												: 'border-border-strong bg-surface'
-										)}
-									>
-										{#if selected}
-											<Check class="h-2.5 w-2.5" strokeWidth={3} />
-										{/if}
-									</span>
+									<Checkbox decorative checked={selected} disabled={option.disabled} size="sm" />
 									<span class="truncate">{option.label}</span>
 								{/snippet}
 							</BitsSelect.Item>

@@ -20,6 +20,7 @@
 		WebhookTargetDto
 	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -1100,15 +1101,13 @@
 								</p>
 								{#if editingTarget?.hasSigningSecret}
 									<label
-										class="flex min-h-11 cursor-pointer items-center gap-2 py-1.5 text-xs text-fg-secondary md:min-h-8"
+										class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5 text-xs text-fg-secondary md:min-h-8"
 									>
-										<input
-											type="checkbox"
+										<Checkbox
 											bind:checked={formClearSigningSecret}
-											onchange={() => {
-												if (formClearSigningSecret) formSigningSecret = '';
+											onCheckedChange={(next) => {
+												if (next) formSigningSecret = '';
 											}}
-											class="h-4 w-4 shrink-0 accent-cyan"
 										/>
 										<span>Clear existing signing secret</span>
 									</label>
@@ -1160,20 +1159,18 @@
 								</div>
 								{#if editingTarget?.hasAuthHeader}
 									<label
-										class="flex min-h-11 cursor-pointer items-center gap-2 py-1.5 text-xs text-fg-secondary md:min-h-8"
+										class="flex min-h-11 cursor-pointer items-center gap-2.5 py-1.5 text-xs text-fg-secondary md:min-h-8"
 									>
-										<input
-											type="checkbox"
+										<Checkbox
 											bind:checked={formClearAuthHeader}
-											onchange={() => {
-												if (formClearAuthHeader) {
+											onCheckedChange={(next) => {
+												if (next) {
 													formAuthHeaderName = '';
 													formAuthHeaderValue = '';
 												} else {
 													formAuthHeaderName = editingTarget?.authHeaderName ?? '';
 												}
 											}}
-											class="h-4 w-4 shrink-0 accent-cyan"
 										/>
 										<span>Clear existing auth header</span>
 									</label>

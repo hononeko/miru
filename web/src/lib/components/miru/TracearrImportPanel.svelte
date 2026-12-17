@@ -18,6 +18,7 @@
 	} from '$api/types';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import DatePicker from '$components/ui/DatePicker.svelte';
 	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -414,18 +415,16 @@
 							{@const checked = Boolean(selectedByServerId[server.tracearrServerId])}
 							<div class="flex flex-col gap-2 rounded-lg bg-elevated/55 p-3 sm:flex-row sm:items-center sm:justify-between">
 								<label class="flex min-w-0 flex-1 cursor-pointer items-center gap-2.5">
-									<input
-										type="checkbox"
+									<Checkbox
 										aria-label={`Include ${server.name}`}
-										checked={checked}
+										{checked}
 										disabled={submitting}
-										onchange={(e) => {
+										onCheckedChange={(next) => {
 											selectedByServerId = {
 												...selectedByServerId,
-												[server.tracearrServerId]: (e.currentTarget as HTMLInputElement).checked
+												[server.tracearrServerId]: next
 											};
 										}}
-										class="h-4 w-4 rounded border-input-border accent-cyan"
 									/>
 									<div class="flex min-w-0 flex-wrap items-center gap-2">
 										<span class="truncate font-heading text-xs font-semibold text-fg-primary">

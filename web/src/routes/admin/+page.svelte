@@ -18,6 +18,7 @@
 	import ArrowUpCircle from '@lucide/svelte/icons/arrow-up-circle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Check from '@lucide/svelte/icons/check';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import Copy from '@lucide/svelte/icons/copy';
 	import DatabaseBackup from '@lucide/svelte/icons/database-backup';
 	import ExternalLink from '@lucide/svelte/icons/external-link';
@@ -75,7 +76,7 @@
 	import { copyToClipboard } from '$lib/clipboard';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { createLogArrivalsTracker } from '$lib/logArrivals.svelte';
-	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration } from '$lib/motion';
+	import { easeOutQuart, logEventIn, logEventOut, modalBanner, motionDuration, prefersReducedMotion } from '$lib/motion';
 	import {
 		createMiruQuery,
 		invalidateMiruQueries,
@@ -447,7 +448,140 @@
 			api.GET('/api/v1/admin/system/update', { signal }).then((res) => res.data ?? null)
 	}));
 
-	const apiKeys = $derived(adminConsoleQuery.data?.apiKeys ?? []);
+	/** Grace period before a freshly revoked API key glides down into the revoked group at the bottom. */
+	const API_KEY_REVOKE_SETTLE_MS = 1100;
+	let pinnedRevokedKeyIds = $state<Record<string, true>>({});
+	let revokedKeysExpanded = $state(false);
+	let revokedKeysToggleEl: HTMLButtonElement | undefined = $state();
+	let cancelRevokedRevealScroll: (() => void) | null = null;
+	const revokeSettleTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+	function scrollToRevealRevokedKeys() {
+		cancelRevokedRevealScroll?.();
+		cancelRevokedRevealScroll = null;
+		if (!revokedKeysToggleEl || typeof window === 'undefined' || typeof window.scrollTo !== 'function') return;
+
+		const toggleRect = revokedKeysToggleEl.getBoundingClientRect();
+		const rowCount = settledRevokedApiKeys.length;
+		const rowHeightPx = 71;
+		const bottomInset = window.innerWidth < 768 ? 90 : 0;
+		const visibleViewportBottom = window.innerHeight - bottomInset;
+		const estimatedRevealPx = rowCount > 5 ? 5.5 * rowHeightPx : rowCount * rowHeightPx + 16;
+		const neededScroll = Math.max(0, toggleRect.bottom + estimatedRevealPx - visibleViewportBottom);
+		const maxScrollKeepingHeader = Math.max(0, toggleRect.top - 72);
+		const delta = Math.min(neededScroll, maxScrollKeepingHeader);
+		if (delta < 4) return;
+
+		const startY = window.scrollY;
+		if (prefersReducedMotion() || typeof requestAnimationFrame !== 'function') {
+			window.scrollTo(0, startY + delta);
+			return;
+		}
+
+		const duration = 260;
+		const startTime = performance.now();
+		let rafId: number | null = null;
+		let stopped = false;
+
+		const stop = () => {
+			if (stopped) return;
+			stopped = true;
+			if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+				cancelAnimationFrame(rafId);
+				rafId = null;
+			}
+			window.removeEventListener('wheel', stop);
+			window.removeEventListener('touchstart', stop);
+			if (cancelRevokedRevealScroll === stop) cancelRevokedRevealScroll = null;
+		};
+
+		window.addEventListener('wheel', stop, { passive: true });
+		window.addEventListener('touchstart', stop, { passive: true });
+		cancelRevokedRevealScroll = stop;
+
+		const step = (now: number) => {
+			if (stopped) return;
+			const progress = Math.min(1, Math.max(0, (now - startTime) / duration));
+			window.scrollTo(0, startY + delta * easeOutQuart(progress));
+			if (progress < 1) {
+				rafId = requestAnimationFrame(step);
+			} else {
+				stop();
+			}
+		};
+
+		rafId = requestAnimationFrame(step);
+	}
+
+	function toggleRevokedKeys() {
+		const next = !revokedKeysExpanded;
+		revokedKeysExpanded = next;
+		if (next) {
+			scrollToRevealRevokedKeys();
+		} else {
+			cancelRevokedRevealScroll?.();
+		}
+	}
+
+	function clearRevokeSettleTimers() {
+		for (const timer of revokeSettleTimers.values()) clearTimeout(timer);
+		revokeSettleTimers.clear();
+		pinnedRevokedKeyIds = {};
+	}
+
+	function pinRevokedKey(id: string) {
+		const existing = revokeSettleTimers.get(id);
+		if (existing) {
+			clearTimeout(existing);
+			revokeSettleTimers.delete(id);
+		}
+		pinnedRevokedKeyIds = { ...pinnedRevokedKeyIds, [id]: true };
+	}
+
+	function scheduleRevokedKeySettle(id: string) {
+		const existing = revokeSettleTimers.get(id);
+		if (existing) clearTimeout(existing);
+		const timer = setTimeout(() => {
+			revokeSettleTimers.delete(id);
+			if (!(id in pinnedRevokedKeyIds)) return;
+			const next = { ...pinnedRevokedKeyIds };
+			delete next[id];
+			pinnedRevokedKeyIds = next;
+		}, API_KEY_REVOKE_SETTLE_MS);
+		revokeSettleTimers.set(id, timer);
+	}
+
+	const apiKeys = $derived.by(() =>
+		[...(adminConsoleQuery.data?.apiKeys ?? [])].sort((a, b) => {
+			const aRevoked = a.revokedAtMs != null && !pinnedRevokedKeyIds[a.id] ? 1 : 0;
+			const bRevoked = b.revokedAtMs != null && !pinnedRevokedKeyIds[b.id] ? 1 : 0;
+			if (aRevoked !== bRevoked) return aRevoked - bRevoked;
+			if (a.createdAtMs !== b.createdAtMs) return b.createdAtMs - a.createdAtMs;
+			return b.id.localeCompare(a.id);
+		})
+	);
+	const primaryApiKeys = $derived(
+		apiKeys.filter((k) => k.revokedAtMs == null || Boolean(pinnedRevokedKeyIds[k.id]))
+	);
+	const settledRevokedApiKeys = $derived(
+		apiKeys.filter((k) => k.revokedAtMs != null && !pinnedRevokedKeyIds[k.id])
+	);
+	const apiKeySummaryLabel = $derived.by(() => {
+		if (!hasLoaded || apiKeys.length === 0) return null;
+		let active = 0;
+		let expired = 0;
+		let revoked = 0;
+		for (const key of apiKeys) {
+			const status = getApiKeyStatus(key);
+			if (status === 'REVOKED') revoked += 1;
+			else if (status === 'EXPIRED') expired += 1;
+			else active += 1;
+		}
+		const parts = [`${active} active`];
+		if (expired > 0) parts.push(`${expired} expired`);
+		if (revoked > 0) parts.push(`${revoked} revoked`);
+		return parts.join(' · ');
+	});
 	const health = $derived(adminConsoleQuery.data?.health ?? null);
 	const readiness = $derived(adminConsoleQuery.data?.readiness ?? null);
 	const systemUpdate = $derived(systemUpdateQuery.data ?? null);
@@ -673,6 +807,52 @@
 	let newKeyCustomDate = $state('');
 	let createKeyError = $state<string | null>(null);
 	let keySubmitting = $state(false);
+	let createdRawKeyMode = $state<'created' | 'rotated'>('created');
+
+	// Rotate API Key Modal
+	let rotateKeyOpen = $state(false);
+	let rotateKeyTarget = $state<ApiKeyResponse | null>(null);
+	let rotateKeyExpiryPreset = $state<ApiKeyExpiryPreset>('never');
+	let rotateKeyCustomDate = $state('');
+	let rotateKeyError = $state<string | null>(null);
+	let rotateKeySubmitting = $state(false);
+
+	function inferApiKeyExpiryPreset(key: ApiKeyResponse): ApiKeyExpiryPreset {
+		if (key.expiresAtMs == null) return 'never';
+		const lifetimeDays = Math.round((key.expiresAtMs - key.createdAtMs) / 86_400_000);
+		if (Math.abs(lifetimeDays - 7) <= 1) return '7d';
+		if (Math.abs(lifetimeDays - 30) <= 2) return '30d';
+		if (Math.abs(lifetimeDays - 90) <= 2) return '90d';
+		if (Math.abs(lifetimeDays - 365) <= 3) return '365d';
+		return '90d';
+	}
+
+	function openRotateKeyModal(key: ApiKeyResponse) {
+		rotateKeyTarget = key;
+		rotateKeyExpiryPreset = inferApiKeyExpiryPreset(key);
+		rotateKeyCustomDate = '';
+		rotateKeyError = null;
+		rotateKeyOpen = true;
+	}
+
+	const rotateKeyExpiryPreview = $derived.by(() => {
+		if (rotateKeyExpiryPreset === 'never') {
+			return { text: 'Never expires — revoke manually at any time.', timestamp: null as string | null };
+		}
+		if (rotateKeyExpiryPreset === 'custom' && !rotateKeyCustomDate) {
+			return { text: 'Pick a future calendar date in your configured time zone.', timestamp: null as string | null };
+		}
+		const resolved = resolveApiKeyExpiresAtMs(
+			rotateKeyExpiryPreset,
+			rotateKeyCustomDate,
+			Date.now(),
+			preferencesStore.prefs.timeZone
+		);
+		if (resolved === null || Number.isNaN(resolved)) {
+			return { text: 'Choose a future date.', timestamp: null as string | null };
+		}
+		return { text: 'Expires', timestamp: formatTimestamp(resolved, preferencesStore.prefs) };
+	});
 
 	const newKeyRoleDescription = $derived(
 		newKeyRole === 'ADMIN'
@@ -757,8 +937,17 @@
 		}
 	}
 
+	$effect(() => {
+		if (activeSection !== 'api-keys' && Object.keys(pinnedRevokedKeyIds).length > 0) {
+			clearRevokeSettleTimers();
+		}
+	});
+
 	onDestroy(() => {
 		auditArrivals.dispose();
+		clearRevokeSettleTimers();
+		cancelRevokedRevealScroll?.();
+		cancelRevokedRevealScroll = null;
 	});
 
 	async function loadAll() {
@@ -1264,6 +1453,7 @@
 				})
 			);
 			createdRawKey = res.rawKey;
+			createdRawKeyMode = 'created';
 			copied = false;
 			createKeyOpen = false;
 			newKeyName = '';
@@ -1279,6 +1469,45 @@
 		}
 	}
 
+	async function handleRotateKey(e: SubmitEvent) {
+		e.preventDefault();
+		const target = rotateKeyTarget;
+		if (!target || rotateKeySubmitting) return;
+		rotateKeyError = null;
+		const expiresAtMs = resolveApiKeyExpiresAtMs(
+			rotateKeyExpiryPreset,
+			rotateKeyCustomDate,
+			Date.now(),
+			preferencesStore.prefs.timeZone
+		);
+		if (Number.isNaN(expiresAtMs)) {
+			rotateKeyError = 'Expiration date must be a valid future date.';
+			return;
+		}
+		rotateKeySubmitting = true;
+		try {
+			const res = unwrap(
+				await api.POST('/api/v1/admin/api-keys/{id}/rotate', {
+					params: { path: { id: target.id } },
+					body: { expiresAtMs }
+				})
+			);
+			createdRawKey = res.rawKey;
+			createdRawKeyMode = 'rotated';
+			copied = false;
+			rotateKeyOpen = false;
+			pinRevokedKey(target.id);
+			badgePulses.trigger(`api-key:${res.apiKey.id}`);
+			badgePulses.trigger(`api-key:${target.id}`);
+			await loadAll();
+			scheduleRevokedKeySettle(target.id);
+		} catch (err) {
+			rotateKeyError = err instanceof MiruApiError ? err.detail : 'Failed to rotate API key';
+		} finally {
+			rotateKeySubmitting = false;
+		}
+	}
+
 	/** Revokes the key. Resolves to the reason when that did not work, which keeps the confirmation open. */
 	async function handleRevokeKey(id: string): Promise<string | null> {
 		try {
@@ -1286,8 +1515,10 @@
 				params: { path: { id } }
 			});
 			if (res.error) throw new MiruApiError(res.response.status, res.error);
+			pinRevokedKey(id);
 			badgePulses.trigger(`api-key:${id}`);
 			await loadAll();
+			scheduleRevokedKeySettle(id);
 			return null;
 		} catch (err) {
 			return err instanceof MiruApiError ? err.detail : 'Failed to revoke API key';
@@ -1819,11 +2050,19 @@
 			<section class="overflow-hidden rounded-xl border border-border bg-surface shadow-xs dark:shadow-none">
 				<div class="flex flex-col gap-3 border-b border-border px-4 py-3.5 sm:flex-row sm:items-start sm:justify-between">
 					<div class="min-w-0 flex-1">
-						<div class="flex items-center gap-2">
+						<div class="flex flex-wrap items-center gap-2">
 							<KeyRound class="h-4 w-4 shrink-0 text-fg-secondary" />
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
 								API Keys
 							</h2>
+							{#if apiKeySummaryLabel}
+								<span
+									data-testid="api-keys-summary"
+									class="rounded-md bg-elevated px-2 py-0.5 font-mono text-xs text-fg-muted tabular-nums"
+								>
+									{apiKeySummaryLabel}
+								</span>
+							{/if}
 						</div>
 						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 							Authenticate scripts, widgets, or integrations via the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header. Keys are hashed at rest and shown once.
@@ -1850,7 +2089,9 @@
 					>
 						<div class="min-w-0 flex-1">
 							<p class="font-heading text-xs font-semibold text-success text-pretty">
-								API key created — copy it now, it won't be shown again
+								{createdRawKeyMode === 'rotated'
+									? "API key rotated — copy the new secret now, it won't be shown again"
+									: "API key created — copy it now, it won't be shown again"}
 							</p>
 							<p class="mt-2 break-all select-all rounded-lg border border-success/25 bg-surface/85 px-3 py-2 font-mono text-xs font-semibold text-fg-primary">
 								{createdRawKey}
@@ -1906,51 +2147,141 @@
 						<EmptyState compact title="No API keys yet" description="Tools like Kometa, Seerr, or Grafana authenticate with an API key." />
 					</div>
 				{:else}
-					<div class="divide-y divide-border">
-						{#each apiKeys as key (key.id)}
-							{@const status = getApiKeyStatus(key)}
-							{@const revoked = status === 'REVOKED'}
-							{@const expired = status === 'EXPIRED'}
-							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
-								<div class="min-w-0 flex-1">
-									<div class="flex flex-wrap items-center gap-1.5">
-										<p class={revoked || expired ? 'font-heading text-sm font-semibold text-fg-muted line-through' : 'font-heading text-sm font-semibold text-fg-primary'}>
-											{key.name}
+					{#if primaryApiKeys.length > 0}
+						<div class="divide-y divide-border">
+							{#each primaryApiKeys as key (key.id)}
+								{@const status = getApiKeyStatus(key)}
+								{@const revoked = status === 'REVOKED'}
+								{@const expired = status === 'EXPIRED'}
+								<div
+									animate:flip={{
+										duration: (d) => motionDuration(Math.min(380, Math.max(240, Math.sqrt(d) * 16))),
+										easing: easeOutQuart
+									}}
+									out:modalBanner={{ duration: 220, slideY: 0 }}
+									class="flex flex-wrap items-center justify-between gap-3 bg-surface px-4 py-3.5"
+								>
+									<div class="min-w-0 flex-1">
+										<div class="flex flex-wrap items-center gap-1.5">
+											<p class={revoked || expired ? 'font-heading text-sm font-semibold text-fg-muted line-through' : 'font-heading text-sm font-semibold text-fg-primary'}>
+												{key.name}
+											</p>
+											<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
+												{key.role === 'ADMIN' ? 'Admin' : 'User'}
+											</Tag>
+										</div>
+										<p class="mt-1 text-xs text-fg-muted text-pretty">
+											<span class="font-mono">{key.keyPrefix}…</span> · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
 										</p>
-										<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
-											{key.role === 'ADMIN' ? 'Admin' : 'User'}
-										</Tag>
 									</div>
-									<p class="mt-1 text-xs text-fg-muted text-pretty">
-										<span class="font-mono">{key.keyPrefix}…</span> · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
-									</p>
-								</div>
-								<div class="flex shrink-0 items-center gap-2">
-									<StatusBadge
-										tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
-										confirmPulse={badgePulses.get(`api-key:${key.id}`)}
-									>
-										{apiKeyStatusLabel(status)}
-									</StatusBadge>
-									{#if !revoked}
-										<ConfirmDestructiveButton
-											id={`revoke-key-${key.id}`}
-											title={`Revoke API key '${key.name}'?`}
-											target={`${key.keyPrefix}…`}
-											description={revokeKeyDescription(key)}
-											confirmLabel="Revoke API key"
-											busyLabel="Revoking…"
-											triggerLabel={`Revoke API key ${key.name}`}
-											holdToConfirm
-											onconfirm={() => handleRevokeKey(key.id)}
+									<div class="flex shrink-0 items-center gap-2">
+										<StatusBadge
+											tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
+											confirmPulse={badgePulses.get(`api-key:${key.id}`)}
 										>
-											Revoke
-										</ConfirmDestructiveButton>
-									{/if}
+											{apiKeyStatusLabel(status)}
+										</StatusBadge>
+										{#if !revoked}
+											<Button
+												type="button"
+												variant="outline"
+												size="sm"
+												aria-label={`Rotate API key ${key.name}`}
+												onclick={() => openRotateKeyModal(key)}
+											>
+												<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+												Rotate
+											</Button>
+											<ConfirmDestructiveButton
+												id={`revoke-key-${key.id}`}
+												title={`Revoke API key '${key.name}'?`}
+												target={`${key.keyPrefix}…`}
+												description={revokeKeyDescription(key)}
+												confirmLabel="Revoke API key"
+												busyLabel="Revoking…"
+												triggerLabel={`Revoke API key ${key.name}`}
+												holdToConfirm
+												onconfirm={() => handleRevokeKey(key.id)}
+											>
+												Revoke
+											</ConfirmDestructiveButton>
+										{/if}
+									</div>
 								</div>
-							</div>
-						{/each}
-					</div>
+							{/each}
+						</div>
+					{:else if settledRevokedApiKeys.length > 0}
+						<div class="px-4 py-4 text-xs text-fg-muted">
+							No active API keys. Create a new key above, or inspect previously revoked keys below.
+						</div>
+					{/if}
+
+					{#if settledRevokedApiKeys.length > 0}
+						<div class={cn(primaryApiKeys.length > 0 || settledRevokedApiKeys.length > 0 ? 'border-t border-border' : '')}>
+							<button
+								bind:this={revokedKeysToggleEl}
+								type="button"
+								data-testid="revoked-api-keys-toggle"
+								aria-expanded={revokedKeysExpanded}
+								aria-controls="admin-revoked-api-keys"
+								onclick={toggleRevokedKeys}
+								class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 bg-elevated/40 px-4 py-2.5 text-left transition-colors hover:bg-elevated/75 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring md:min-h-9"
+							>
+								<span class="flex items-center gap-2">
+									<span class="font-heading text-xs font-semibold text-fg-secondary">
+										Revoked keys
+									</span>
+									<span class="rounded-md bg-subtle px-1.5 py-0.5 font-mono text-xs text-fg-muted tabular-nums">
+										{settledRevokedApiKeys.length}
+									</span>
+								</span>
+								<span class="inline-flex items-center gap-1.5 text-xs font-medium text-fg-muted">
+									<span>{revokedKeysExpanded ? 'Hide' : 'Show'}</span>
+									<ChevronDown
+										aria-hidden="true"
+										class={cn(
+											'h-3.5 w-3.5 transition-transform duration-200 ease-[var(--ease-in-out)] motion-reduce:transition-none',
+											revokedKeysExpanded && 'rotate-180'
+										)}
+									/>
+								</span>
+							</button>
+
+							{#if revokedKeysExpanded}
+								<div
+									id="admin-revoked-api-keys"
+									transition:modalBanner={{ duration: 220, slideY: 0 }}
+									class="divide-y divide-border border-t border-border"
+								>
+									{#each settledRevokedApiKeys as key (key.id)}
+										<div
+											in:modalBanner={{ duration: 220, slideY: 0 }}
+											class="flex flex-wrap items-center justify-between gap-3 bg-elevated/20 px-4 py-3.5"
+										>
+											<div class="min-w-0 flex-1">
+												<div class="flex flex-wrap items-center gap-1.5">
+													<p class="font-heading text-sm font-semibold text-fg-muted line-through">
+														{key.name}
+													</p>
+													<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
+														{key.role === 'ADMIN' ? 'Admin' : 'User'}
+													</Tag>
+												</div>
+												<p class="mt-1 text-xs text-fg-muted text-pretty">
+													<span class="font-mono">{key.keyPrefix}…</span> · Revoked <Timestamp at={key.revokedAtMs} /> · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+												</p>
+											</div>
+											<div class="flex shrink-0 items-center gap-2">
+												<StatusBadge tone="danger">
+													{apiKeyStatusLabel('REVOKED')}
+												</StatusBadge>
+											</div>
+										</div>
+									{/each}
+								</div>
+							{/if}
+						</div>
+					{/if}
 				{/if}
 			</section>
 		{:else if activeSection === 'guardrails'}
@@ -2596,6 +2927,133 @@
 			</Button>
 			<Button type="submit" variant="primary" size="sm" disabled={keySubmitting}>
 				{keySubmitting ? 'Generating…' : 'Generate API Key'}
+			</Button>
+		</div>
+	{/snippet}
+</Modal>
+
+<!-- Rotate API Key Modal -->
+<Modal
+	bind:open={rotateKeyOpen}
+	onOpenChange={(v) => {
+		if (rotateKeySubmitting) return;
+		rotateKeyOpen = v;
+	}}
+	onOpenChangeComplete={(v) => {
+		if (!v && !rotateKeyOpen) {
+			rotateKeyError = null;
+			rotateKeyTarget = null;
+		}
+	}}
+	size="md"
+	busy={rotateKeySubmitting}
+	onsubmit={handleRotateKey}
+	title="Rotate API Key"
+	description={rotateKeyTarget
+		? `Issue a new secret for '${rotateKeyTarget.name}' and revoke the current key`
+		: 'Issue a new secret and revoke the current key'}
+>
+	{#snippet banner()}
+		{#if rotateKeyError}
+			<div
+				transition:modalBanner={{ duration: 220 }}
+				role="alert"
+				class="shrink-0 border-b border-danger/35 bg-danger-soft px-5 py-2.5 text-xs text-danger"
+			>
+				{rotateKeyError}
+			</div>
+		{/if}
+	{/snippet}
+
+	{#if rotateKeyTarget}
+		{@const rotateTargetStatus = getApiKeyStatus(rotateKeyTarget)}
+		<div class="flex flex-col gap-4">
+			<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated/55 px-3.5 py-2.5">
+				<div class="min-w-0">
+					<div class="flex flex-wrap items-center gap-1.5">
+						<p class="font-heading text-sm font-semibold text-fg-primary">
+							{rotateKeyTarget.name}
+						</p>
+						<Tag tone={rotateKeyTarget.role === 'ADMIN' ? 'primary' : 'neutral'}>
+							{rotateKeyTarget.role === 'ADMIN' ? 'Admin' : 'User'}
+						</Tag>
+					</div>
+					<p class="mt-0.5 font-mono text-xs text-fg-muted">
+						{rotateKeyTarget.keyPrefix}…
+					</p>
+				</div>
+				<StatusBadge tone={rotateTargetStatus === 'EXPIRED' ? 'warning' : 'success'}>
+					{apiKeyStatusLabel(rotateTargetStatus)}
+				</StatusBadge>
+			</div>
+
+			{#if rotateTargetStatus === 'EXPIRED'}
+				<div
+					role="note"
+					class="rounded-xl border border-border bg-elevated/40 px-3.5 py-2.5 text-xs text-fg-secondary text-pretty"
+				>
+					This key has expired. Rotating issues a fresh active secret with the same name and role, and archives the expired key under <strong class="font-heading font-semibold text-fg-primary">Revoked keys</strong>.
+				</div>
+			{:else}
+				<div
+					role="note"
+					class="flex items-start gap-2.5 rounded-xl border border-warning/35 bg-warning-soft px-3.5 py-2.5 text-xs text-fg-secondary"
+				>
+					<AlertTriangle aria-hidden="true" class="mt-0.5 h-4 w-4 shrink-0 text-warning" />
+					<p class="text-pretty">
+						<strong class="font-heading font-semibold text-fg-primary">Current key stops working immediately.</strong>
+						Rotating revokes <code class="font-mono text-fg-primary">{rotateKeyTarget.keyPrefix}…</code> as soon as the replacement is generated — update any integrations using it with the new secret.
+					</p>
+				</div>
+			{/if}
+
+			<div class="flex flex-col gap-1">
+				<label for="rotate-api-key-expiry" class="font-heading text-xs font-semibold text-fg-primary">
+					New Expiration
+				</label>
+				<Select
+					id="rotate-api-key-expiry"
+					options={API_KEY_EXPIRY_PRESETS}
+					bind:value={rotateKeyExpiryPreset}
+					openUpOnMobile
+				/>
+				<span class="text-xs text-fg-muted">
+					{#if rotateKeyExpiryPreview.timestamp}
+						{rotateKeyExpiryPreview.text} <span class="font-mono tabular-nums">{rotateKeyExpiryPreview.timestamp}</span>.
+					{:else}
+						{rotateKeyExpiryPreview.text}
+					{/if}
+				</span>
+			</div>
+
+			{#if rotateKeyExpiryPreset === 'custom'}
+				<label class="flex flex-col gap-1">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Custom Expiration Date</span>
+					<input
+						type="date"
+						required
+						bind:value={rotateKeyCustomDate}
+						class="rounded-lg border border-input-border bg-canvas px-3 py-2 font-mono text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					/>
+				</label>
+			{/if}
+		</div>
+	{/if}
+
+	{#snippet footer()}
+		<span class="text-xs text-fg-muted">The new raw key is shown once after rotation.</span>
+		<div class="ml-auto flex items-center gap-2">
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={rotateKeySubmitting}
+				onclick={() => (rotateKeyOpen = false)}
+			>
+				Cancel
+			</Button>
+			<Button type="submit" variant="primary" size="sm" disabled={rotateKeySubmitting}>
+				{rotateKeySubmitting ? 'Rotating…' : 'Rotate API Key'}
 			</Button>
 		</div>
 	{/snippet}

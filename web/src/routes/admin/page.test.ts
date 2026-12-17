@@ -1995,6 +1995,234 @@ describe('Admin console API key revocation', () => {
 		expect(revokedBadge.className).toContain('animate-badge-pulse');
 		expect(revokedBadge.getAttribute('data-confirm-pulse')).toBeTruthy();
 	});
+
+	it('orders API keys newest first with all revoked keys at the bottom', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const unsortedKeys: ApiKeyResponse[] = [
+			{ ...activeKey, id: 'k-old-active', name: 'Old Active', createdAtMs: 1_000, revokedAtMs: null },
+			{ ...activeKey, id: 'k-new-revoked', name: 'Newest Revoked', createdAtMs: 4_000, revokedAtMs: 4_500 },
+			{ ...activeKey, id: 'k-new-active', name: 'Newest Active', createdAtMs: 3_000, revokedAtMs: null },
+			{ ...activeKey, id: 'k-old-revoked', name: 'Old Revoked', createdAtMs: 2_000, revokedAtMs: 2_500 }
+		];
+		const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') return ok({ accounts: makeAccounts(), emailLinkingEnabled: false });
+			if (url === '/api/v1/admin/api-keys') return ok({ apiKeys: unsortedKeys });
+			if (url === '/api/v1/users') return ok({ users: [] });
+			if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
+			if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
+			if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			if (url === '/api/v1/admin/system/update') return ok({ currentVersion: '1.6.0', updateAvailable: false });
+			return ok({});
+		}) as never);
+
+		render(AdminPage);
+		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
+
+		await waitFor(() => expect(screen.getByText('Newest Active')).toBeTruthy());
+		expect(screen.getByTestId('api-keys-summary').textContent?.trim()).toBe('2 active · 2 revoked');
+
+		// Active keys render newest-first; revoked keys start collapsed behind the footer toggle
+		expect(
+			Boolean(
+				screen.getByText('Newest Active').compareDocumentPosition(screen.getByText('Old Active')) &
+					Node.DOCUMENT_POSITION_FOLLOWING
+			)
+		).toBe(true);
+		expect(screen.queryByText('Newest Revoked')).toBeNull();
+		const toggle = screen.getByTestId('revoked-api-keys-toggle');
+		expect(toggle.getAttribute('aria-expanded')).toBe('false');
+		expect(toggle.textContent).toContain('2');
+
+		// Expanding the revoked group reveals revoked keys newest-first below active keys
+		await fireEvent.click(toggle);
+		expect(toggle.getAttribute('aria-expanded')).toBe('true');
+		const names = ['Newest Active', 'Old Active', 'Newest Revoked', 'Old Revoked'];
+		const nodes = names.map((name) => screen.getByText(name));
+		for (let i = 0; i < nodes.length - 1; i++) {
+			expect(
+				Boolean(nodes[i].compareDocumentPosition(nodes[i + 1]) & Node.DOCUMENT_POSITION_FOLLOWING)
+			).toBe(true);
+		}
+	});
+
+	it('keeps a freshly revoked API key in place for a brief grace period before moving it into the revoked group', async () => {
+		vi.useFakeTimers();
+		try {
+			authStore.principal = {
+				accountId: 'acc-1',
+				username: 'admin',
+				email: null,
+				role: 'ADMIN',
+				linkedMediaUserIds: [],
+				authSource: 'SESSION_COOKIE',
+				authProvider: 'LOCAL',
+				avatarUrl: null
+			};
+			let keys: ApiKeyResponse[] = [
+				{ ...activeKey, id: 'k-newest', name: 'Newest Active', createdAtMs: 3_000, revokedAtMs: null },
+				{ ...activeKey, id: 'k-older', name: 'Older Active', createdAtMs: 1_000, revokedAtMs: null }
+			];
+			const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+			vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+				if (url === '/api/v1/admin/accounts') return ok({ accounts: makeAccounts(), emailLinkingEnabled: false });
+				if (url === '/api/v1/admin/api-keys') return ok({ apiKeys: keys });
+				if (url === '/api/v1/users') return ok({ users: [] });
+				if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
+				if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+				if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
+				if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+				if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+				if (url === '/api/v1/admin/system/update') return ok({ currentVersion: '1.6.0', updateAvailable: false });
+				return ok({});
+			}) as never);
+			vi.spyOn(api, 'DELETE').mockImplementation((async () => {
+				keys = keys.map((k) => (k.id === 'k-newest' ? { ...k, revokedAtMs: 4_000 } : k));
+				return { data: undefined, response: new Response(null, { status: 204 }) };
+			}) as never);
+
+			render(AdminPage);
+			await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
+			await vi.advanceTimersByTimeAsync(0);
+
+			const isBefore = (first: string, second: string) =>
+				Boolean(
+					screen.getByText(first).compareDocumentPosition(screen.getByText(second)) &
+						Node.DOCUMENT_POSITION_FOLLOWING
+				);
+
+			expect(isBefore('Newest Active', 'Older Active')).toBe(true);
+
+			// Revoke the newest key via two-click arm + confirm
+			await fireEvent.click(screen.getByRole('button', { name: 'Revoke API key Newest Active' }));
+			await vi.advanceTimersByTimeAsync(0);
+			const dialog = screen.getByRole('dialog', { name: "Revoke API key 'Newest Active'?" });
+			const holdBtn = within(dialog).getByRole('button', { name: 'Hold to revoke API key' });
+			await fireEvent.click(holdBtn);
+			await fireEvent.click(holdBtn);
+			await vi.advanceTimersByTimeAsync(0);
+
+			// Immediately after revoking, the Revoked badge appears while the row stays pinned in place
+			expect(screen.getByText('Revoked')).toBeTruthy();
+			expect(isBefore('Newest Active', 'Older Active')).toBe(true);
+			expect(screen.queryByTestId('revoked-api-keys-toggle')).toBeNull();
+
+			// Still pinned partway through the grace period
+			await vi.advanceTimersByTimeAsync(600);
+			expect(isBefore('Newest Active', 'Older Active')).toBe(true);
+
+			// Once the grace period elapses, it tucks into the collapsed Revoked keys group at the bottom
+			await vi.advanceTimersByTimeAsync(600);
+			vi.useRealTimers();
+			const revokedToggle = screen.getByTestId('revoked-api-keys-toggle');
+			expect(revokedToggle.textContent).toContain('1');
+			await waitFor(() => expect(screen.queryByText('Newest Active')).toBeNull());
+
+			await fireEvent.click(revokedToggle);
+			expect(isBefore('Older Active', 'Newest Active')).toBe(true);
+		} finally {
+			vi.useRealTimers();
+		}
+	});
+
+	it('rotates both active and expired API keys, shows the new secret banner, and moves the old key to Revoked keys', async () => {
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const now = Date.now();
+		const dayMs = 86_400_000;
+		const expiredKey: ApiKeyResponse = {
+			...activeKey,
+			id: 'k-expired',
+			name: 'Kometa',
+			keyPrefix: 'miru_ex99',
+			role: 'USER',
+			createdAtMs: now - 40 * dayMs,
+			expiresAtMs: now - 10 * dayMs,
+			revokedAtMs: null
+		};
+		let keys: ApiKeyResponse[] = [
+			{ ...activeKey, id: 'k-active', name: 'Grafana', keyPrefix: 'miru_ac11', createdAtMs: now - dayMs },
+			expiredKey
+		];
+		const ok = (data: unknown) => ({ data, response: new Response(null, { status: 200 }) });
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') return ok({ accounts: makeAccounts(), emailLinkingEnabled: false });
+			if (url === '/api/v1/admin/api-keys') return ok({ apiKeys: keys });
+			if (url === '/api/v1/users') return ok({ users: [] });
+			if (url === '/api/v1/admin/guardrails') return ok({ rules: makeRules() });
+			if (url === '/api/v1/admin/guardrails/audit') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/webhooks') return ok({ targets: [], encryptionKeyConfigured: true });
+			if (url === '/api/v1/admin/webhooks/deliveries') return ok({ items: [], totalCount: 0, limit: 20, offset: 0 });
+			if (url === '/api/v1/admin/servers') return ok({ servers: [] });
+			if (url === '/api/v1/admin/system/update') return ok({ currentVersion: '1.6.0', updateAvailable: false });
+			return ok({});
+		}) as never);
+		const postSpy = vi.spyOn(api, 'POST').mockImplementation((async (url: string, opts?: { params?: { path?: { id?: string } }; body?: { expiresAtMs?: number | null } }) => {
+			if (url === '/api/v1/admin/api-keys/{id}/rotate') {
+				const oldId = opts?.params?.path?.id;
+				const old = keys.find((k) => k.id === oldId)!;
+				const replacement: ApiKeyResponse = {
+					...old,
+					id: `${oldId}-rotated`,
+					keyPrefix: 'miru_new1',
+					expiresAtMs: opts?.body?.expiresAtMs ?? null,
+					revokedAtMs: null,
+					createdAtMs: now + 1_000
+				};
+				keys = [replacement, ...keys.map((k) => (k.id === oldId ? { ...k, revokedAtMs: now + 1_000 } : k))];
+				return {
+					data: { apiKey: replacement, rawKey: 'miru_new1_super_secret_value' },
+					response: new Response(null, { status: 201 })
+				};
+			}
+			return ok({});
+		}) as never);
+
+		render(AdminPage);
+		await fireEvent.click(screen.getByRole('tab', { name: 'API Keys' }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Rotate API key Grafana' })).toBeTruthy());
+		expect(screen.getByRole('button', { name: 'Rotate API key Kometa' })).toBeTruthy();
+
+		// 1. Opening Rotate on an active key warns that the current secret stops working immediately
+		await fireEvent.click(screen.getByRole('button', { name: 'Rotate API key Grafana' }));
+		const activeDialog = await screen.findByRole('dialog', { name: 'Rotate API Key' });
+		expect(activeDialog.textContent).toContain('Current key stops working immediately.');
+		await fireEvent.click(within(activeDialog).getByRole('button', { name: 'Cancel' }));
+		await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Rotate API Key' })).toBeNull());
+
+		// 2. Rotating an expired key shows the expired note, calls /rotate, and displays the one-time raw key banner
+		await fireEvent.click(screen.getByRole('button', { name: 'Rotate API key Kometa' }));
+		const expiredDialog = await screen.findByRole('dialog', { name: 'Rotate API Key' });
+		expect(expiredDialog.textContent).toContain('This key has expired.');
+		await fireEvent.click(within(expiredDialog).getByRole('button', { name: 'Rotate API Key' }));
+
+		await waitFor(() => expect(postSpy).toHaveBeenCalledTimes(1));
+		expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/api-keys/{id}/rotate', {
+			params: { path: { id: 'k-expired' } },
+			body: { expiresAtMs: expect.any(Number) }
+		});
+		await waitFor(() => expect(screen.getByText('miru_new1_super_secret_value')).toBeTruthy());
+		expect(screen.getByText(/API key rotated — copy the new secret now/i)).toBeTruthy();
+	});
 });
 
 describe('Admin console System Status release update badge & sheet', () => {

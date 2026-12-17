@@ -1366,6 +1366,67 @@ paths:
               schema:
                 $ref: '#/components/schemas/ProblemDetails'
 
+  /api/v1/admin/api-keys/{id}/rotate:
+    post:
+      tags: [Admin]
+      operationId: rotateApiKey
+      summary: Rotate an active or expired API key (issues a fresh raw key once and revokes the previous key)
+      security:
+        - CookieAuth: []
+        - ApiKeyAuth: []
+        - BearerAuth: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RotateApiKeyRequest'
+      responses:
+        '201':
+          description: Replacement API key created and previous key revoked
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CreateApiKeyResponse'
+        '400':
+          description: Validation error
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '401':
+          description: Authentication required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '403':
+          description: Administrator role required
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '404':
+          description: API key or target account not found
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '409':
+          description: Key is already revoked or target account is disabled/unclaimed
+          content:
+            application/problem+json:
+              schema:
+                $ref: '#/components/schemas/ProblemDetails'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+
   /api/v1/admin/imports/tautulli:
     post:
       tags: [Admin]
@@ -8712,6 +8773,20 @@ components:
           maxLength: 100
         role:
           $ref: '#/components/schemas/MiruRole'
+        expiresAtMs:
+          type: integer
+          format: int64
+          nullable: true
+          description: Optional expiration timestamp in epoch milliseconds, in the future. Must not be combined with expiresIn.
+        expiresIn:
+          type: string
+          enum: [7d, 30d, 90d, 365d, never]
+          nullable: true
+          description: Optional preset expiration interval. Must not be combined with expiresAtMs.
+
+    RotateApiKeyRequest:
+      type: object
+      properties:
         expiresAtMs:
           type: integer
           format: int64

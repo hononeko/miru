@@ -20,6 +20,7 @@ import app.hononeko.miru.http.CreateApiKeyResponse
 import app.hononeko.miru.http.LoginRequest
 import app.hononeko.miru.http.PrincipalResponse
 import app.hononeko.miru.http.ProblemDetails
+import app.hononeko.miru.http.RotateApiKeyRequest
 import app.hononeko.miru.http.SetLinkedMediaUsersRequest
 import app.hononeko.miru.http.SetupAdminRequest
 import app.hononeko.miru.http.UpdateAccountRequest
@@ -54,6 +55,7 @@ import io.kotest.matchers.collections.shouldHaveSize
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.shouldNotBe
 import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.string.shouldStartWith
@@ -1026,6 +1028,162 @@ class AuthRoutesTest :
                         }
                     expiredAuth.status shouldBe HttpStatusCode.Unauthorized
                     MiruJson.decodeFromString<ProblemDetails>(expiredAuth.bodyAsText()).detail shouldContain "expired"
+                }
+            }
+        }
+
+        test("rotates active and expired API keys, revokes old secrets, and enforces validation & conflict rules") {
+            createHarness().use { harness ->
+                testApplication {
+                    application {
+                        miruModule(config = harness.appConfig, authService = harness.authService)
+                    }
+
+                    val baseNow = harness.nowMs.get()
+                    val dayMs = 86_400_000L
+
+                    val adminLogin = harness.authService.setupInitialAdmin("admin", "AdminSecret123!").shouldBeRight()
+                    val viewer =
+                        harness.authService
+                            .createAccount(username = "viewer", password = "ViewerSecret123!", role = MiruRole.USER)
+                            .shouldBeRight()
+                    val viewerLogin = harness.authService.login("viewer", "ViewerSecret123!").shouldBeRight()
+
+                    // Create an active ADMIN key and an expiring USER key at distinct timestamps
+                    val activeKey =
+                        harness.authService
+                            .createApiKey(
+                                accountId = adminLogin.principal.accountId,
+                                name = "Grafana",
+                                role = MiruRole.ADMIN,
+                                expiresIn = "30d",
+                            ).shouldBeRight()
+                    harness.nowMs.set(baseNow + 1_000L)
+                    val expiringKey =
+                        harness.authService
+                            .createApiKey(
+                                accountId = viewer.account.id,
+                                name = "Kometa",
+                                role = MiruRole.USER,
+                                expiresAtMs = baseNow + 5_000L,
+                            ).shouldBeRight()
+
+                    // Unauthenticated and non-admin callers are rejected
+                    client.post("/api/v1/admin/api-keys/${activeKey.record.id}/rotate").status shouldBe
+                        HttpStatusCode.Unauthorized
+                    client
+                        .post("/api/v1/admin/api-keys/${activeKey.record.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, viewerLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Non-existent key -> 404
+                    client
+                        .post("/api/v1/admin/api-keys/does-not-exist/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(RotateApiKeyRequest(expiresIn = "30d")))
+                        }.status shouldBe HttpStatusCode.NotFound
+
+                    // Invalid expiration -> 400 ValidationError
+                    val badRotateResp =
+                        client.post("/api/v1/admin/api-keys/${activeKey.record.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(
+                                MiruJson.encodeToString(
+                                    RotateApiKeyRequest(expiresAtMs = baseNow - 1L),
+                                ),
+                            )
+                        }
+                    badRotateResp.status shouldBe HttpStatusCode.BadRequest
+                    MiruJson
+                        .decodeFromString<ProblemDetails>(badRotateResp.bodyAsText())
+                        .errors
+                        .shouldNotBeNull() shouldBe mapOf("expiresAtMs" to "must be in the future")
+
+                    // Rotate active key -> 201 Created, new rawKey works, old rawKey immediately 401
+                    harness.nowMs.set(baseNow + 2_000L)
+                    val rotateActiveResp =
+                        client.post("/api/v1/admin/api-keys/${activeKey.record.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(RotateApiKeyRequest(expiresIn = "90d")))
+                        }
+                    rotateActiveResp.status shouldBe HttpStatusCode.Created
+                    val rotatedActive = MiruJson.decodeFromString<CreateApiKeyResponse>(rotateActiveResp.bodyAsText())
+                    rotatedActive.apiKey.id shouldNotBe activeKey.record.id
+                    rotatedActive.apiKey.name shouldBe "Grafana"
+                    rotatedActive.apiKey.role shouldBe MiruRole.ADMIN
+                    rotatedActive.apiKey.accountId shouldBe adminLogin.principal.accountId
+                    rotatedActive.apiKey.expiresAtMs shouldBe (baseNow + 2_000L + 90L * dayMs)
+                    rotatedActive.rawKey shouldNotBe activeKey.rawKey
+
+                    client
+                        .get("/api/v1/auth/me") { header("X-Api-Key", activeKey.rawKey) }
+                        .status shouldBe HttpStatusCode.Unauthorized
+                    client
+                        .get("/api/v1/auth/me") { header("X-Api-Key", rotatedActive.rawKey) }
+                        .status shouldBe HttpStatusCode.OK
+
+                    // Rotating an already-revoked key -> 409 Conflict
+                    client
+                        .post("/api/v1/admin/api-keys/${activeKey.record.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(RotateApiKeyRequest()))
+                        }.status shouldBe HttpStatusCode.Conflict
+
+                    // Advance past expiringKey's expiration and rotate the expired key (empty body -> never expires)
+                    harness.nowMs.set(baseNow + 10_000L)
+                    client
+                        .get("/api/v1/auth/me") { header("X-Api-Key", expiringKey.rawKey) }
+                        .status shouldBe HttpStatusCode.Unauthorized
+
+                    val rotateExpiredResp =
+                        client.post("/api/v1/admin/api-keys/${expiringKey.record.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    rotateExpiredResp.status shouldBe HttpStatusCode.Created
+                    val rotatedExpired = MiruJson.decodeFromString<CreateApiKeyResponse>(rotateExpiredResp.bodyAsText())
+                    rotatedExpired.apiKey.name shouldBe "Kometa"
+                    rotatedExpired.apiKey.role shouldBe MiruRole.USER
+                    rotatedExpired.apiKey.accountId shouldBe viewer.account.id
+                    rotatedExpired.apiKey.expiresAtMs shouldBe null
+
+                    client
+                        .get("/api/v1/auth/me") { header("X-Api-Key", rotatedExpired.rawKey) }
+                        .status shouldBe HttpStatusCode.OK
+
+                    // Verify newest-first ordering with all revoked keys at the bottom
+                    val listed =
+                        MiruJson
+                            .decodeFromString<ApiKeyListResponse>(
+                                client
+                                    .get("/api/v1/admin/api-keys") {
+                                        cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                    }.bodyAsText(),
+                            ).apiKeys
+                    listed.map { it.id } shouldContainExactly
+                        listOf(
+                            rotatedExpired.apiKey.id,
+                            rotatedActive.apiKey.id,
+                            expiringKey.record.id,
+                            activeKey.record.id,
+                        )
+
+                    // Disabled owner account cannot rotate its key -> 409 Conflict
+                    harness.authService
+                        .updateAccount(
+                            id = viewer.account.id,
+                            actingAccountId = adminLogin.principal.accountId,
+                            disabled = true,
+                        ).shouldBeRight()
+                    client
+                        .post("/api/v1/admin/api-keys/${rotatedExpired.apiKey.id}/rotate") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            contentType(ContentType.Application.Json)
+                            setBody(MiruJson.encodeToString(RotateApiKeyRequest(expiresIn = "7d")))
+                        }.status shouldBe HttpStatusCode.Conflict
                 }
             }
         }

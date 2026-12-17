@@ -5798,14 +5798,19 @@ private fun FunSpecRootScope.apiKeyTests(ctxProvider: () -> ContractContext) {
 
             ctx.apiKeys.findByKeyHash("key-hash-1").shouldBeRight() shouldBe k1
             ctx.apiKeys.findById("key-2").shouldBeRight() shouldBe k2
-            ctx.apiKeys.findAll().shouldBeRight() shouldContainExactly listOf(k1, k2)
+            ctx.apiKeys.findAll().shouldBeRight() shouldContainExactly listOf(k2, k1)
             ctx.apiKeys.findAll(accountId = "acc-k2").shouldBeRight() shouldContainExactly listOf(k2)
 
             ctx.apiKeys.updateLastUsed("key-1", 4_000L).shouldBeRight() shouldBe true
             ctx.apiKeys.findById("key-1").shouldBeRight()?.lastUsedAtMs shouldBe 4_000L
 
+            // Revoking the newest key moves it below active keys; revoked keys stay newest-first at the bottom
+            ctx.apiKeys.revoke("key-2", 4_500L).shouldBeRight() shouldBe true
+            ctx.apiKeys.findAll().shouldBeRight().map { it.id } shouldContainExactly listOf("key-1", "key-2")
+
             ctx.apiKeys.revoke("key-1", 5_000L).shouldBeRight() shouldBe true
             ctx.apiKeys.findById("key-1").shouldBeRight()?.revokedAtMs shouldBe 5_000L
+            ctx.apiKeys.findAll().shouldBeRight().map { it.id } shouldContainExactly listOf("key-2", "key-1")
             ctx.apiKeys.updateLastUsed("key-1", 6_000L).shouldBeRight() shouldBe false
 
             ctx.apiKeys.delete("key-1").shouldBeRight() shouldBe true

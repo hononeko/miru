@@ -193,6 +193,12 @@ data class CreateApiKeyRequest(
 )
 
 @Serializable
+data class RotateApiKeyRequest(
+    val expiresAtMs: Long? = null,
+    val expiresIn: String? = null,
+)
+
+@Serializable
 data class ApiKeyResponse(
     val id: String,
     val accountId: String,

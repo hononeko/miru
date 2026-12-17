@@ -1955,6 +1955,74 @@ class AuthService(
             emitInvalidation(AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.API_KEY, existing.keyHash))
         }
 
+    suspend fun rotateApiKey(
+        id: String,
+        expiresAtMs: Long? = null,
+        expiresIn: String? = null,
+    ): Either<MiruError, CreatedApiKey> =
+        either {
+            val existing =
+                apiKeyRepository.findById(id).bind()
+                    ?: raise(MiruError.NotFound(resource = "ApiKey", id = id))
+            ensure(existing.revokedAtMs == null) {
+                MiruError.Conflict("Revoked API keys cannot be rotated; create a new key instead")
+            }
+
+            val now = clock()
+            val errors = linkedMapOf<String, String>()
+            val resolvedExpiresAtMs = resolveApiKeyExpiration(now, expiresAtMs, expiresIn, errors)
+            ensure(errors.isEmpty()) {
+                MiruError.ValidationError("Invalid API key rotation request", fieldErrors = errors)
+            }
+
+            val account =
+                accountRepository.findById(existing.accountId).bind()
+                    ?: raise(MiruError.NotFound(resource = "Account", id = existing.accountId))
+            ensure(!account.isUnclaimed()) {
+                MiruError.Conflict("API keys cannot be rotated for unclaimed profiles")
+            }
+            ensure(!account.disabled) {
+                MiruError.Conflict("API keys cannot be rotated for disabled accounts")
+            }
+            val role = parseRole(existing.role)
+            ensure(role != MiruRole.ADMIN || parseRole(account.role) == MiruRole.ADMIN) {
+                MiruError.ValidationError(
+                    message = "Cannot rotate an ADMIN API key for a non-admin account",
+                    fieldErrors = mapOf("role" to "cannot exceed target account role"),
+                )
+            }
+
+            val (rawKey, prefix) = TokenCrypto.generateApiKey()
+            val record =
+                ApiKeyRecord(
+                    id = idGenerator(),
+                    accountId = existing.accountId,
+                    name = existing.name,
+                    keyPrefix = prefix,
+                    keyHash = TokenCrypto.sha256Hex(rawKey),
+                    role = role.name,
+                    lastUsedAtMs = null,
+                    expiresAtMs = resolvedExpiresAtMs,
+                    revokedAtMs = null,
+                    createdAtMs = now,
+                )
+            apiKeyRepository.insert(record).bind()
+            val revoked = apiKeyRepository.revoke(existing.id, now)
+            revoked.fold(
+                ifLeft = { err ->
+                    apiKeyRepository.delete(record.id)
+                    raise(err)
+                },
+                ifRight = {
+                    principalCache.invalidateByKey(CachedCredentialKind.API_KEY, existing.keyHash)
+                    emitInvalidation(
+                        AuthInvalidationEvent.CredentialRevoked(CachedCredentialKind.API_KEY, existing.keyHash),
+                    )
+                },
+            )
+            CreatedApiKey(record = record, rawKey = rawKey)
+        }
+
     suspend fun getPreferences(principal: MiruPrincipal): Either<MiruError, UserPreferencesResponse> =
         either {
             if (preferencesRepository == null) {

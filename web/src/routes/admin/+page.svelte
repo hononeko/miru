@@ -566,7 +566,7 @@
 	const settledRevokedApiKeys = $derived(
 		apiKeys.filter((k) => k.revokedAtMs != null && !pinnedRevokedKeyIds[k.id])
 	);
-	const apiKeySummaryLabel = $derived.by(() => {
+	const apiKeySummaryParts = $derived.by(() => {
 		if (!hasLoaded || apiKeys.length === 0) return null;
 		let active = 0;
 		let expired = 0;
@@ -577,10 +577,10 @@
 			else if (status === 'EXPIRED') expired += 1;
 			else active += 1;
 		}
-		const parts = [`${active} active`];
-		if (expired > 0) parts.push(`${expired} expired`);
-		if (revoked > 0) parts.push(`${revoked} revoked`);
-		return parts.join(' · ');
+		const parts: Array<{ count: number; label: string }> = [{ count: active, label: 'active' }];
+		if (expired > 0) parts.push({ count: expired, label: 'expired' });
+		if (revoked > 0) parts.push({ count: revoked, label: 'revoked' });
+		return parts;
 	});
 	const health = $derived(adminConsoleQuery.data?.health ?? null);
 	const readiness = $derived(adminConsoleQuery.data?.readiness ?? null);
@@ -2055,16 +2055,16 @@
 							<h2 class="font-heading text-sm font-semibold text-fg-primary">
 								API Keys
 							</h2>
-							{#if apiKeySummaryLabel}
+							{#if apiKeySummaryParts}
 								<span
 									data-testid="api-keys-summary"
-									class="rounded-md bg-elevated px-2 py-0.5 font-mono text-xs text-fg-muted tabular-nums"
+									class="rounded-md bg-elevated px-2 py-0.5 text-xs text-fg-muted"
 								>
-									{apiKeySummaryLabel}
+									{#each apiKeySummaryParts as part, idx (part.label)}{#if idx > 0}{' · '}{/if}<span class="font-mono font-medium text-fg-secondary tabular-nums">{part.count}</span>{' '}{part.label}{/each}
 								</span>
 							{/if}
 						</div>
-						<p class="mt-0.5 text-xs text-fg-muted text-pretty">
+						<p class="mt-1 text-xs text-fg-muted text-pretty">
 							Authenticate scripts, widgets, or integrations via the <code class="font-mono">X-Api-Key</code> or <code class="font-mono">Authorization: Bearer</code> header. Keys are hashed at rest and shown once.
 						</p>
 					</div>
@@ -2085,7 +2085,7 @@
 				{#if createdRawKey}
 					<div
 						transition:modalBanner={{ duration: 220, slideY: 0 }}
-						class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
+						class="flex flex-col gap-3 border-b border-border bg-success-soft px-4 py-3.5 sm:flex-row sm:items-end sm:justify-between"
 					>
 						<div class="min-w-0 flex-1">
 							<p class="font-heading text-xs font-semibold text-success text-pretty">
@@ -2098,7 +2098,7 @@
 							</p>
 						</div>
 						<div class="flex shrink-0 items-center gap-2">
-							<Button variant="outline" size="sm" onclick={copyKey} class="flex-1 sm:flex-none">
+							<Button variant="outline" size="sm" onclick={copyKey} class="min-h-11 flex-1 sm:flex-none md:min-h-8">
 								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
 									<span class="miru-icon-swap-layer" data-active={copied ? 'true' : 'false'}>
 										<Check class="h-3.5 w-3.5 text-success" />
@@ -2117,6 +2117,7 @@
 									copied = false;
 								}}
 								aria-label="Dismiss API key banner"
+								class="min-h-11 md:min-h-8"
 							>
 								<X class="h-3.5 w-3.5" />
 								Dismiss
@@ -2129,16 +2130,19 @@
 					<div role="status" aria-busy="true" class="divide-y divide-border">
 						<span class="sr-only">Loading API keys…</span>
 						{#each [0, 1, 2] as idx (idx)}
-							<div class="flex flex-wrap items-center justify-between gap-3 px-4 py-3.5">
+							<div class="flex flex-col gap-3 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between">
 								<div class="flex min-w-0 flex-1 flex-col gap-2">
 									<div class="flex flex-wrap items-center gap-2">
 										<Skeleton class="h-4 w-32" />
-										<Skeleton rounded="full" class="h-5 w-16" />
-										<Skeleton tone="muted" rounded="md" class="h-5 w-20" />
+										<Skeleton tone="muted" rounded="md" class="h-5 w-14" />
 									</div>
-									<Skeleton tone="muted" class="h-3.5 w-52 max-w-full" />
+									<Skeleton tone="muted" class="h-3.5 w-56 max-w-full" />
 								</div>
-								<Skeleton tone="muted" rounded="lg" class="h-8 w-20 shrink-0" />
+								<div class="flex items-center gap-2">
+									<Skeleton rounded="full" class="h-6 w-16" />
+									<Skeleton tone="muted" rounded="lg" class="h-8 w-20 shrink-0" />
+									<Skeleton tone="muted" rounded="lg" class="h-8 w-16 shrink-0" />
+								</div>
 							</div>
 						{/each}
 					</div>
@@ -2159,11 +2163,11 @@
 										easing: easeOutQuart
 									}}
 									out:modalBanner={{ duration: 220, slideY: 0 }}
-									class="flex flex-wrap items-center justify-between gap-3 bg-surface px-4 py-3.5"
+									class="flex flex-col gap-3 bg-surface px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between"
 								>
 									<div class="min-w-0 flex-1">
 										<div class="flex flex-wrap items-center gap-1.5">
-											<p class={revoked || expired ? 'font-heading text-sm font-semibold text-fg-muted line-through' : 'font-heading text-sm font-semibold text-fg-primary'}>
+											<p class={cn('font-heading text-sm font-semibold text-pretty', revoked || expired ? 'text-fg-muted line-through' : 'text-fg-primary')}>
 												{key.name}
 											</p>
 											<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
@@ -2171,10 +2175,10 @@
 											</Tag>
 										</div>
 										<p class="mt-1 text-xs text-fg-muted text-pretty">
-											<span class="font-mono">{key.keyPrefix}…</span> · {#if revoked}Revoked <Timestamp at={key.revokedAtMs} />{:else if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+											<span class="font-mono">{key.keyPrefix}…</span>{#if revoked} · Revoked <Timestamp at={key.revokedAtMs} />{#if key.lastUsedAtMs} · Last used <Timestamp at={key.lastUsedAtMs} />{/if}{:else} · {#if key.lastUsedAtMs}Last used <Timestamp at={key.lastUsedAtMs} />{:else}Never used{/if} · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}{/if}
 										</p>
 									</div>
-									<div class="flex shrink-0 items-center gap-2">
+									<div class="flex flex-wrap items-center justify-between gap-2 sm:shrink-0 sm:justify-end">
 										<StatusBadge
 											tone={revoked ? 'danger' : expired ? 'warning' : 'success'}
 											confirmPulse={badgePulses.get(`api-key:${key.id}`)}
@@ -2182,29 +2186,32 @@
 											{apiKeyStatusLabel(status)}
 										</StatusBadge>
 										{#if !revoked}
-											<Button
-												type="button"
-												variant="outline"
-												size="sm"
-												aria-label={`Rotate API key ${key.name}`}
-												onclick={() => openRotateKeyModal(key)}
-											>
-												<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
-												Rotate
-											</Button>
-											<ConfirmDestructiveButton
-												id={`revoke-key-${key.id}`}
-												title={`Revoke API key '${key.name}'?`}
-												target={`${key.keyPrefix}…`}
-												description={revokeKeyDescription(key)}
-												confirmLabel="Revoke API key"
-												busyLabel="Revoking…"
-												triggerLabel={`Revoke API key ${key.name}`}
-												holdToConfirm
-												onconfirm={() => handleRevokeKey(key.id)}
-											>
-												Revoke
-											</ConfirmDestructiveButton>
+											<div class="flex items-center gap-2">
+												<Button
+													type="button"
+													variant="outline"
+													size="sm"
+													aria-label={`Rotate API key ${key.name}`}
+													onclick={() => openRotateKeyModal(key)}
+													class="min-h-11 md:min-h-8"
+												>
+													<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+													Rotate
+												</Button>
+												<ConfirmDestructiveButton
+													id={`revoke-key-${key.id}`}
+													title={`Revoke API key '${key.name}'?`}
+													target={`${key.keyPrefix}…`}
+													description={revokeKeyDescription(key)}
+													confirmLabel="Revoke API key"
+													busyLabel="Revoking…"
+													triggerLabel={`Revoke API key ${key.name}`}
+													holdToConfirm
+													onconfirm={() => handleRevokeKey(key.id)}
+												>
+													Revoke
+												</ConfirmDestructiveButton>
+											</div>
 										{/if}
 									</div>
 								</div>
@@ -2217,7 +2224,7 @@
 					{/if}
 
 					{#if settledRevokedApiKeys.length > 0}
-						<div class={cn(primaryApiKeys.length > 0 || settledRevokedApiKeys.length > 0 ? 'border-t border-border' : '')}>
+						<div class="border-t border-border">
 							<button
 								bind:this={revokedKeysToggleEl}
 								type="button"
@@ -2256,11 +2263,11 @@
 									{#each settledRevokedApiKeys as key (key.id)}
 										<div
 											in:modalBanner={{ duration: 220, slideY: 0 }}
-											class="flex flex-wrap items-center justify-between gap-3 bg-elevated/20 px-4 py-3.5"
+											class="flex flex-col gap-2.5 bg-elevated/20 px-4 py-3.5 sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 										>
 											<div class="min-w-0 flex-1">
 												<div class="flex flex-wrap items-center gap-1.5">
-													<p class="font-heading text-sm font-semibold text-fg-muted line-through">
+													<p class="font-heading text-sm font-semibold text-fg-muted line-through text-pretty">
 														{key.name}
 													</p>
 													<Tag tone={key.role === 'ADMIN' ? 'primary' : 'neutral'}>
@@ -2268,7 +2275,7 @@
 													</Tag>
 												</div>
 												<p class="mt-1 text-xs text-fg-muted text-pretty">
-													<span class="font-mono">{key.keyPrefix}…</span> · Revoked <Timestamp at={key.revokedAtMs} /> · {formatApiKeyExpiry(key.expiresAtMs, Date.now(), preferencesStore.prefs)}
+													<span class="font-mono">{key.keyPrefix}…</span> · Revoked <Timestamp at={key.revokedAtMs} />{#if key.lastUsedAtMs} · Last used <Timestamp at={key.lastUsedAtMs} />{/if}
 												</p>
 											</div>
 											<div class="flex shrink-0 items-center gap-2">
@@ -2949,9 +2956,9 @@
 	busy={rotateKeySubmitting}
 	onsubmit={handleRotateKey}
 	title="Rotate API Key"
-	description={rotateKeyTarget
-		? `Issue a new secret for '${rotateKeyTarget.name}' and revoke the current key`
-		: 'Issue a new secret and revoke the current key'}
+	description={rotateKeyTarget && getApiKeyStatus(rotateKeyTarget) === 'EXPIRED'
+		? "Issue a fresh active secret using this key's name and role."
+		: 'Issue a replacement secret and immediately revoke the current key.'}
 >
 	{#snippet banner()}
 		{#if rotateKeyError}
@@ -2968,10 +2975,10 @@
 	{#if rotateKeyTarget}
 		{@const rotateTargetStatus = getApiKeyStatus(rotateKeyTarget)}
 		<div class="flex flex-col gap-4">
-			<div class="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-border bg-elevated/55 px-3.5 py-2.5">
-				<div class="min-w-0">
+			<div class="flex items-start justify-between gap-3 rounded-xl bg-elevated/60 px-3.5 py-2.5">
+				<div class="min-w-0 flex-1">
 					<div class="flex flex-wrap items-center gap-1.5">
-						<p class="font-heading text-sm font-semibold text-fg-primary">
+						<p class="font-heading text-sm font-semibold text-fg-primary text-pretty">
 							{rotateKeyTarget.name}
 						</p>
 						<Tag tone={rotateKeyTarget.role === 'ADMIN' ? 'primary' : 'neutral'}>
@@ -2982,7 +2989,7 @@
 						{rotateKeyTarget.keyPrefix}…
 					</p>
 				</div>
-				<StatusBadge tone={rotateTargetStatus === 'EXPIRED' ? 'warning' : 'success'}>
+				<StatusBadge tone={rotateTargetStatus === 'EXPIRED' ? 'warning' : 'success'} class="shrink-0">
 					{apiKeyStatusLabel(rotateTargetStatus)}
 				</StatusBadge>
 			</div>
@@ -2990,7 +2997,7 @@
 			{#if rotateTargetStatus === 'EXPIRED'}
 				<div
 					role="note"
-					class="rounded-xl border border-border bg-elevated/40 px-3.5 py-2.5 text-xs text-fg-secondary text-pretty"
+					class="rounded-xl bg-elevated/45 px-3.5 py-2.5 text-xs text-fg-secondary text-pretty"
 				>
 					This key has expired. Rotating issues a fresh active secret with the same name and role, and archives the expired key under <strong class="font-heading font-semibold text-fg-primary">Revoked keys</strong>.
 				</div>

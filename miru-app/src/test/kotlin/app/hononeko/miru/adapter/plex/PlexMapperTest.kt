@@ -761,4 +761,52 @@ class PlexMapperTest :
             trackSession.technical.audioCodec shouldBe "flac"
             trackSession.technical.container shouldBe "flac"
         }
+
+        test("prefers Player.local over stale Session.location when a stream roams between LAN and WAN") {
+            val lanToWan =
+                MiruJson
+                    .decodeFromString<PlexSessionsResponse>(PlexFixtures.movieDirectPlayLanJson)
+                    .mediaContainer
+                    .metadata
+                    .orEmpty()
+                    .single()
+            lanToWan.player = lanToWan.player?.copy(local = false, address = "185.32.2.114")
+            // Session.location stays sticky at "lan" after a LAN -> WAN handoff
+            val roamedToWan = PlexMapper.mapSession(lanToWan)
+            roamedToWan.player.location shouldBe StreamLocation.WAN
+            roamedToWan.player.isLocal shouldBe false
+            roamedToWan.player.address shouldBe "185.32.2.114"
+
+            val wanToLan =
+                MiruJson
+                    .decodeFromString<PlexSessionsResponse>(PlexFixtures.episodeHwTranscodeWanJson)
+                    .mediaContainer
+                    .metadata
+                    .orEmpty()
+                    .single()
+            wanToLan.player = wanToLan.player?.copy(local = true, address = "192.168.1.145")
+            // Session.location stays sticky at "wan" after a WAN -> LAN handoff
+            val roamedToLan = PlexMapper.mapSession(wanToLan)
+            roamedToLan.player.location shouldBe StreamLocation.LAN
+            roamedToLan.player.isLocal shouldBe true
+            roamedToLan.player.address shouldBe "192.168.1.145"
+
+            // Falls back to Session.location when Player.local is omitted
+            val missingPlayerLocal =
+                MiruJson
+                    .decodeFromString<PlexSessionsResponse>(PlexFixtures.movieDirectPlayLanJson)
+                    .mediaContainer
+                    .metadata
+                    .orEmpty()
+                    .single()
+            missingPlayerLocal.player = missingPlayerLocal.player?.copy(local = null)
+            val fallbackLan = PlexMapper.mapSession(missingPlayerLocal)
+            fallbackLan.player.location shouldBe StreamLocation.LAN
+            fallbackLan.player.isLocal shouldBe true
+
+            missingPlayerLocal.session = missingPlayerLocal.session?.copy(location = "wan")
+            val fallbackWan = PlexMapper.mapSession(missingPlayerLocal)
+            fallbackWan.player.location shouldBe StreamLocation.WAN
+            fallbackWan.player.isLocal shouldBe false
+        }
     })

@@ -493,7 +493,7 @@
 					data-testid="server-filter-trigger"
 					onclick={() => (pickerOpen = true)}
 					class={cn(
-						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 						selectedServer
 							? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
 							: 'border-input-border bg-surface hover:border-cyan'
@@ -518,7 +518,7 @@
 						aria-expanded={pickerOpen}
 						data-testid="server-filter-trigger"
 						class={cn(
-							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
+							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
 							selectedServer
 								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
 								: 'border-border bg-surface hover:border-border-strong'

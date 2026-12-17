@@ -404,7 +404,7 @@
 								aria-expanded={isActive}
 								onclick={() => openBlockSheet(day, block)}
 								class={cn(
-									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.96] motion-reduce:active:scale-100',
+									'h-9 w-full cursor-pointer rounded-md border transition-[border-color,box-shadow,transform,translate,scale] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.96] motion-reduce:active:scale-100',
 									heatmapBlockIntensityClass(blockCells, heatmap, metric),
 									isActive && 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface'
 								)}

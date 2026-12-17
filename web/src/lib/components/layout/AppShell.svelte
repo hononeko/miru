@@ -628,11 +628,14 @@
 						isCollapsed ? 'right-[3.5px] translate-y-[42px]' : 'right-0 translate-y-0'
 					)}
 				>
-					{#if isCollapsed}
-						<PanelLeftOpen aria-hidden="true" class="h-4 w-4" />
-					{:else}
-						<PanelLeftClose aria-hidden="true" class="h-4 w-4" />
-					{/if}
+					<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+						<span class="miru-icon-swap-layer" data-active={isCollapsed ? 'true' : 'false'}>
+							<PanelLeftOpen class="h-4 w-4" />
+						</span>
+						<span class="miru-icon-swap-layer" data-active={!isCollapsed ? 'true' : 'false'}>
+							<PanelLeftClose class="h-4 w-4" />
+						</span>
+					</span>
 				</button>
 			</div>
 
@@ -672,7 +675,7 @@
 						aria-label={isCollapsed ? collapsedAriaLabel : undefined}
 						title={isCollapsed ? collapsedTitle : item.updateAvailable ? updateTitle : undefined}
 						class={cn(
-							'group relative flex h-9 w-full items-center rounded-lg pl-3 font-heading text-[13px] transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none motion-reduce:active:scale-100',
+							'group relative flex h-9 w-full items-center rounded-lg pl-3 font-heading text-[13px] transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none motion-reduce:active:scale-100',
 							isCollapsed ? 'pr-0 active:scale-95' : 'pr-2.5 active:scale-[0.985]',
 							active
 								? isCollapsed
@@ -773,7 +776,7 @@
 						data-testid="collapsed-server-status-trigger"
 						data-degraded={collapsedStatus.degraded ? 'true' : 'false'}
 						class={cn(
-							'inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg border transition-[border-color,background-color,color,transform] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+							'inline-flex h-9 cursor-pointer items-center justify-center gap-1 rounded-lg border transition-[border-color,background-color,color,transform,translate,scale] duration-150 active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
 							collapsedStatus.compactCount ? 'min-w-10 px-1.5' : 'w-9',
 							collapsedStatus.degraded
 								? 'border-danger/40 bg-danger-soft text-danger hover:border-danger/60'
@@ -857,7 +860,7 @@
 					aria-label="Settings"
 					title="Settings"
 					class={cn(
-						'inline-flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform] duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+						'inline-flex h-9 w-9 items-center justify-center rounded-lg transition-[background-color,color,transform,translate,scale] duration-150 active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 						settingsRouteActive
 							? 'bg-primary-soft text-primary-text'
 							: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
@@ -912,7 +915,7 @@
 							type="button"
 							aria-label="Sign out"
 							title="Sign out"
-							class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+							class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 						>
 							<LogOut aria-hidden="true" class="h-4 w-4" />
 						</Popover.Trigger>
@@ -1029,7 +1032,7 @@
 						<ChevronRight
 							aria-hidden="true"
 							class={cn(
-								'h-3.5 w-3.5 shrink-0 transition-[transform,color] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+								'h-3.5 w-3.5 shrink-0 transition-[transform,translate,scale,color] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
 								profileRouteActive
 									? 'text-primary-text'
 									: 'text-fg-muted group-hover:translate-x-0.5 group-hover:text-fg-primary'
@@ -1044,7 +1047,7 @@
 							aria-current={settingsRouteActive ? 'page' : undefined}
 							title="Settings"
 							class={cn(
-								'inline-flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 font-heading text-xs font-medium transition-[background-color,color,transform] duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								'inline-flex h-8 min-w-0 flex-1 items-center gap-2 rounded-md px-2.5 font-heading text-xs font-medium transition-[background-color,color,transform,translate,scale] duration-150 active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 								settingsRouteActive
 									? 'bg-primary-soft font-semibold text-primary-text'
 									: 'text-fg-secondary hover:bg-elevated hover:text-fg-primary'
@@ -1075,7 +1078,7 @@
 									type="button"
 									aria-label="Sign out"
 									title="Sign out"
-									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
+									class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:bg-danger-soft data-[state=open]:text-danger"
 								>
 									<LogOut aria-hidden="true" class="h-4 w-4" />
 								</Popover.Trigger>
@@ -1153,7 +1156,7 @@
 							title={`${wrappedSeasonYear} Year in Review`}
 							data-testid="mobile-header-wrapped-link"
 							class={cn(
-								'inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 font-mono text-xs font-semibold tabular-nums transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								'inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 font-mono text-xs font-semibold tabular-nums transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 								wrappedRouteActive
 									? 'border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
 									: 'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80'
@@ -1197,7 +1200,7 @@
 				>
 					<span
 						class={cn(
-							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 							active
 								? 'bg-primary-soft text-primary-text'
 								: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
@@ -1236,7 +1239,7 @@
 				>
 					<span
 						class={cn(
-							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+							'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 							manageActive
 								? 'bg-primary-soft text-primary-text'
 								: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
@@ -1274,7 +1277,7 @@
 			>
 				<span
 					class={cn(
-						'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
+						'relative flex h-8 w-12 items-center justify-center rounded-full transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-active:scale-95 sm:w-14 motion-reduce:transition-none motion-reduce:group-active:scale-100',
 						mobileProfileActive
 							? 'bg-primary-soft text-primary-text'
 							: 'text-fg-muted group-hover:bg-elevated group-hover:text-fg-primary'
@@ -1331,7 +1334,7 @@
 						title={showUpdate ? updateTitle : undefined}
 						onclick={() => (manageSheetOpen = false)}
 						class={cn(
-							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+							'group flex min-h-[56px] items-center justify-between gap-3 rounded-lg px-3 py-2.5 transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 							active
 								? 'bg-primary-soft text-fg-primary'
 								: 'text-fg-primary hover:bg-surface/80'
@@ -1387,7 +1390,7 @@
 							aria-current={sectionActive ? 'location' : undefined}
 							onclick={() => (manageSheetOpen = false)}
 							class={cn(
-								'flex min-h-[44px] items-center gap-2.5 rounded-lg px-3 py-2 font-heading text-xs font-semibold transition-[background-color,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								'flex min-h-[44px] items-center gap-2.5 rounded-lg px-3 py-2 font-heading text-xs font-semibold transition-[background-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.98] focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 								sectionActive
 									? 'bg-primary-soft text-primary-text'
 									: 'bg-elevated/70 text-fg-secondary hover:bg-elevated hover:text-fg-primary'

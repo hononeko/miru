@@ -292,7 +292,7 @@
 								player: takeaway.player,
 								platform: takeaway.platform
 							})}
-						class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-cyan-soft/70 px-3 py-2 text-left text-xs text-fg-primary transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+						class="group flex min-h-10 w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-cyan-soft/70 px-3 py-2 text-left text-xs text-fg-primary transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-cyan-soft active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 					>
 						<span class="flex min-w-0 items-center gap-2">
 							<Info class="h-3.5 w-3.5 shrink-0 text-cyan-hi" aria-hidden="true" />
@@ -322,7 +322,7 @@
 							aria-current={active ? 'true' : undefined}
 							onclick={() => inspect({ transcodeCause: item.cause })}
 							class={cn(
-								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-[background-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 								active
 									? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
 									: 'bg-elevated/55 hover:bg-elevated'
@@ -413,7 +413,7 @@
 											platform: cc.platform
 										})}
 									class={cn(
-										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,box-shadow,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 										active
 											? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
 											: 'hover:bg-elevated'

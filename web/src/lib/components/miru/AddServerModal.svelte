@@ -1460,7 +1460,7 @@
 						onclick={() => selectProvider('plex')}
 						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'plex'
 								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1492,7 +1492,7 @@
 						onclick={() => selectProvider('jellyfin')}
 						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'jellyfin'
 								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1528,7 +1528,7 @@
 						onclick={() => selectProvider('silo')}
 						onkeydown={(e) => moveRadioSelection(e, PROVIDERS, selectedProvider, selectProvider)}
 						class={cn(
-							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer flex-col gap-2 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedProvider === 'silo'
 								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1569,7 +1569,7 @@
 							onclick={() => (selectedMethod = 'oauth')}
 							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'oauth'
 									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1598,7 +1598,7 @@
 							onclick={() => (selectedMethod = 'quick-connect')}
 							onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 							class={cn(
-								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 								selectedMethod === 'quick-connect'
 									? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 									: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1628,7 +1628,7 @@
 						onclick={() => (selectedMethod = 'manual')}
 						onkeydown={(e) => moveRadioSelection(e, availableMethods, selectedMethod, (next) => (selectedMethod = next))}
 						class={cn(
-							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+							'flex cursor-pointer items-start justify-between gap-3 rounded-xl border p-3.5 text-left transition-[border-color,background-color,transform,translate,scale] duration-150 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 							selectedMethod === 'manual'
 								? 'border-cyan bg-cyan-soft/75 ring-1 ring-cyan'
 								: 'border-border bg-elevated/50 hover:border-border-strong hover:bg-elevated'
@@ -1719,11 +1719,15 @@
 						Open app.plex.tv Sign-In
 					</a>
 					<Button variant="outline" size="md" onclick={copyAuthUrl} class="w-full shrink-0 sm:w-auto">
-						{#if authUrlCopied}
-							<Check class="h-3.5 w-3.5 text-success" /> Link Copied
-						{:else}
-							<Copy class="h-3.5 w-3.5" /> Copy Sign-In URL
-						{/if}
+						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+							<span class="miru-icon-swap-layer" data-active={authUrlCopied ? 'true' : 'false'}>
+								<Check class="h-3.5 w-3.5 text-success" />
+							</span>
+							<span class="miru-icon-swap-layer" data-active={!authUrlCopied ? 'true' : 'false'}>
+								<Copy class="h-3.5 w-3.5" />
+							</span>
+						</span>
+						<span>{authUrlCopied ? 'Link Copied' : 'Copy Sign-In URL'}</span>
 					</Button>
 				</div>
 				<p class="break-all rounded-lg border border-border/70 bg-canvas px-3 py-2 font-mono text-xs text-fg-muted">
@@ -2030,11 +2034,15 @@
 						{jellyfinCode}
 					</p>
 					<Button variant="outline" size="sm" onclick={copyJellyfinCode}>
-						{#if jellyfinCodeCopied}
-							<Check class="h-3.5 w-3.5 text-success" /> Code Copied
-						{:else}
-							<Copy class="h-3.5 w-3.5" /> Copy Code
-						{/if}
+						<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+							<span class="miru-icon-swap-layer" data-active={jellyfinCodeCopied ? 'true' : 'false'}>
+								<Check class="h-3.5 w-3.5 text-success" />
+							</span>
+							<span class="miru-icon-swap-layer" data-active={!jellyfinCodeCopied ? 'true' : 'false'}>
+								<Copy class="h-3.5 w-3.5" />
+							</span>
+						</span>
+						<span>{jellyfinCodeCopied ? 'Code Copied' : 'Copy Code'}</span>
 					</Button>
 				</div>
 
@@ -2223,11 +2231,14 @@
 							onclick={() => (manualShowToken = !manualShowToken)}
 							class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
-							{#if manualShowToken}
-								<EyeOff class="h-4 w-4" />
-							{:else}
-								<Eye class="h-4 w-4" />
-							{/if}
+							<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+								<span class="miru-icon-swap-layer" data-active={manualShowToken ? 'true' : 'false'}>
+									<EyeOff class="h-4 w-4" />
+								</span>
+								<span class="miru-icon-swap-layer" data-active={!manualShowToken ? 'true' : 'false'}>
+									<Eye class="h-4 w-4" />
+								</span>
+							</span>
 						</button>
 					</div>
 					<span class="text-xs text-fg-muted text-pretty">

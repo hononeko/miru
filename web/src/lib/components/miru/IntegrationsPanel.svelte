@@ -667,11 +667,14 @@
 								onclick={() => (showApiKey = !showApiKey)}
 								class="absolute right-1 top-1 inline-flex h-7 w-7 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:opacity-50 motion-reduce:transition-none"
 							>
-								{#if showApiKey}
-									<EyeOff class="h-3.5 w-3.5" aria-hidden="true" />
-								{:else}
-									<Eye class="h-3.5 w-3.5" aria-hidden="true" />
-								{/if}
+								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+									<span class="miru-icon-swap-layer" data-active={showApiKey ? 'true' : 'false'}>
+										<EyeOff class="h-3.5 w-3.5" />
+									</span>
+									<span class="miru-icon-swap-layer" data-active={!showApiKey ? 'true' : 'false'}>
+										<Eye class="h-3.5 w-3.5" />
+									</span>
+								</span>
 							</button>
 						{/if}
 					</div>

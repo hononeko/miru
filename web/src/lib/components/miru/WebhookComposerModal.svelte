@@ -936,7 +936,7 @@
 									aria-pressed={selected}
 									onclick={() => toggleServer(srv.id)}
 									class={cn(
-										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left transition-[background-color,border-color,box-shadow,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2 text-left transition-[background-color,border-color,box-shadow,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 										selected
 											? 'border-cyan bg-surface text-fg-primary shadow-xs ring-1 ring-cyan/25 dark:bg-cyan-soft dark:ring-cyan/40'
 											: cn(
@@ -981,7 +981,7 @@
 									<Check
 										aria-hidden="true"
 										class={cn(
-											'h-4 w-4 shrink-0 text-cyan-hi transition-[opacity,transform] duration-150 motion-reduce:transition-none',
+											'h-4 w-4 shrink-0 text-cyan-hi transition-[opacity,transform,translate,scale] duration-150 motion-reduce:transition-none',
 											selected ? 'scale-100 opacity-100' : 'scale-75 opacity-0'
 										)}
 									/>
@@ -1231,7 +1231,7 @@
 							type="button"
 							aria-label="Close panel"
 							onclick={requestClose}
-							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<X class="h-4 w-4" />
 						</button>

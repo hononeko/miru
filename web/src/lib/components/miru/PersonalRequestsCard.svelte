@@ -253,7 +253,7 @@
 								<button
 									type="button"
 									onclick={(e) => onSelectItem(item, e.currentTarget)}
-									class="group flex min-h-[56px] w-full cursor-pointer items-center gap-3 rounded-xl bg-elevated p-2 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
+									class="group flex min-h-[56px] w-full cursor-pointer items-center gap-3 rounded-xl bg-elevated p-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]"
 								>
 									{#if item.thumbUrl}
 										<span aria-hidden="true" class="shrink-0">
@@ -310,7 +310,7 @@
 
 									<ChevronRight
 										aria-hidden="true"
-										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
+										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 									/>
 								</button>
 							</li>

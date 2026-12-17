@@ -196,7 +196,7 @@
 									aria-pressed={selected}
 									onclick={() => ontoggle(mu.id)}
 									class={cn(
-										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 										selected
 											? otherOwner
 												? 'border-warning bg-surface text-fg-primary shadow-xs ring-1 ring-warning/30 dark:bg-warning-soft/45 dark:ring-warning/40'
@@ -254,7 +254,7 @@
 									<Check
 										aria-hidden="true"
 										class={cn(
-											'h-4 w-4 shrink-0 transition-[opacity,transform] duration-150 motion-reduce:transition-none',
+											'h-4 w-4 shrink-0 transition-[opacity,transform,translate,scale] duration-150 motion-reduce:transition-none',
 											selected
 												? otherOwner
 													? 'scale-100 text-warning opacity-100'

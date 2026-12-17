@@ -295,11 +295,14 @@
 								onclick={() => (showCurrentPassword = !showCurrentPassword)}
 								class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 							>
-								{#if showCurrentPassword}
-									<EyeOff class="h-4 w-4" aria-hidden="true" />
-								{:else}
-									<Eye class="h-4 w-4" aria-hidden="true" />
-								{/if}
+								<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+									<span class="miru-icon-swap-layer" data-active={showCurrentPassword ? 'true' : 'false'}>
+										<EyeOff class="h-4 w-4" />
+									</span>
+									<span class="miru-icon-swap-layer" data-active={!showCurrentPassword ? 'true' : 'false'}>
+										<Eye class="h-4 w-4" />
+									</span>
+								</span>
 							</button>
 						</div>
 						{#if invalidField === 'current' && passwordError}
@@ -337,11 +340,14 @@
 									onclick={() => (showNewPassword = !showNewPassword)}
 									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 								>
-									{#if showNewPassword}
-										<EyeOff class="h-4 w-4" aria-hidden="true" />
-									{:else}
-										<Eye class="h-4 w-4" aria-hidden="true" />
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+										<span class="miru-icon-swap-layer" data-active={showNewPassword ? 'true' : 'false'}>
+											<EyeOff class="h-4 w-4" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={!showNewPassword ? 'true' : 'false'}>
+											<Eye class="h-4 w-4" />
+										</span>
+									</span>
 								</button>
 							</div>
 							{#if invalidField === 'new' && passwordError}
@@ -403,11 +409,14 @@
 									onclick={() => (showConfirmPassword = !showConfirmPassword)}
 									class="absolute top-1/2 right-1.5 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 								>
-									{#if showConfirmPassword}
-										<EyeOff class="h-4 w-4" aria-hidden="true" />
-									{:else}
-										<Eye class="h-4 w-4" aria-hidden="true" />
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+										<span class="miru-icon-swap-layer" data-active={showConfirmPassword ? 'true' : 'false'}>
+											<EyeOff class="h-4 w-4" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={!showConfirmPassword ? 'true' : 'false'}>
+											<Eye class="h-4 w-4" />
+										</span>
+									</span>
 								</button>
 							</div>
 							{#if invalidField === 'confirm' && passwordError}

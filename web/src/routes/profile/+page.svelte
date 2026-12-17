@@ -437,7 +437,7 @@
 							type="button"
 							aria-label="Sign out"
 							title="Sign out"
-							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,transform] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
+							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,transform,translate,scale] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
 						>
 							<LogOut aria-hidden="true" class="h-4 w-4" />
 						</Popover.Trigger>

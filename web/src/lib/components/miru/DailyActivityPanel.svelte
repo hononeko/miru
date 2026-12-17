@@ -300,7 +300,7 @@
 						aria-pressed={byViewer}
 						onclick={toggleByViewer}
 						class={cn(
-							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+							'inline-flex min-h-7 cursor-pointer items-center rounded-lg border px-2.5 py-1 font-heading text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 							byViewer
 								? 'border-cyan/60 bg-cyan-soft text-cyan-hi'
 								: 'border-border bg-surface text-fg-secondary hover:border-border-strong hover:text-fg-primary'
@@ -327,7 +327,7 @@
 								aria-pressed={active}
 								onclick={() => toggleHighlightViewer(entry.label)}
 								class={cn(
-									'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+									'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 									active
 										? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 										: highlightedViewer !== null

@@ -708,13 +708,15 @@ docker compose start miru`;
 									onclick={() => copyText('pg-dump', PG_DUMP_SNIPPET)}
 									aria-label="Copy pg_dump command"
 								>
-									{#if copiedKey === 'pg-dump'}
-										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										<span>Copied</span>
-									{:else}
-										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+										<span class="miru-icon-swap-layer" data-active={copiedKey === 'pg-dump' ? 'true' : 'false'}>
+											<Check class="h-3.5 w-3.5 text-success" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={copiedKey !== 'pg-dump' ? 'true' : 'false'}>
+											<Copy class="h-3.5 w-3.5" />
+										</span>
+									</span>
+									<span>{copiedKey === 'pg-dump' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
 							<pre
@@ -734,13 +736,15 @@ docker compose start miru`;
 									onclick={() => copyText('cnpg', CNPG_SNIPPET)}
 									aria-label="Copy CloudNativePG manifest"
 								>
-									{#if copiedKey === 'cnpg'}
-										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										<span>Copied</span>
-									{:else}
-										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+										<span class="miru-icon-swap-layer" data-active={copiedKey === 'cnpg' ? 'true' : 'false'}>
+											<Check class="h-3.5 w-3.5 text-success" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={copiedKey !== 'cnpg' ? 'true' : 'false'}>
+											<Copy class="h-3.5 w-3.5" />
+										</span>
+									</span>
+									<span>{copiedKey === 'cnpg' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
 							<pre
@@ -919,11 +923,14 @@ docker compose start miru`;
 													onclick={() => copyText(`sha-${backup.id}`, backup.sha256!)}
 													aria-label={`Copy SHA-256 for ${backup.filename}`}
 												>
-													{#if copiedKey === `sha-${backup.id}`}
-														<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-													{:else}
-														<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-													{/if}
+													<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+														<span class="miru-icon-swap-layer" data-active={copiedKey === `sha-${backup.id}` ? 'true' : 'false'}>
+															<Check class="h-3.5 w-3.5 text-success" />
+														</span>
+														<span class="miru-icon-swap-layer" data-active={copiedKey !== `sha-${backup.id}` ? 'true' : 'false'}>
+															<Copy class="h-3.5 w-3.5" />
+														</span>
+													</span>
 												</button>
 											</div>
 										{:else}
@@ -1087,11 +1094,14 @@ docker compose start miru`;
 										onclick={() => copyText(`sha-m-${backup.id}`, backup.sha256!)}
 										aria-label={`Copy SHA-256 for ${backup.filename}`}
 									>
-										{#if copiedKey === `sha-m-${backup.id}`}
-											<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										{:else}
-											<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										{/if}
+										<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+											<span class="miru-icon-swap-layer" data-active={copiedKey === `sha-m-${backup.id}` ? 'true' : 'false'}>
+												<Check class="h-3.5 w-3.5 text-success" />
+											</span>
+											<span class="miru-icon-swap-layer" data-active={copiedKey !== `sha-m-${backup.id}` ? 'true' : 'false'}>
+												<Copy class="h-3.5 w-3.5" />
+											</span>
+										</span>
 									</Button>
 								</div>
 							{/if}
@@ -1438,13 +1448,15 @@ docker compose start miru`;
 							onclick={() => copyText('docker-restore', DOCKER_RESTORE_SNIPPET)}
 							aria-label="Copy offline restore commands"
 						>
-							{#if copiedKey === 'docker-restore'}
-								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-								<span>Copied</span>
-							{:else}
-								<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-								<span>Copy</span>
-							{/if}
+							<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+								<span class="miru-icon-swap-layer" data-active={copiedKey === 'docker-restore' ? 'true' : 'false'}>
+									<Check class="h-3.5 w-3.5 text-success" />
+								</span>
+								<span class="miru-icon-swap-layer" data-active={copiedKey !== 'docker-restore' ? 'true' : 'false'}>
+									<Copy class="h-3.5 w-3.5" />
+								</span>
+							</span>
+							<span>{copiedKey === 'docker-restore' ? 'Copied' : 'Copy'}</span>
 						</Button>
 					</div>
 					<pre

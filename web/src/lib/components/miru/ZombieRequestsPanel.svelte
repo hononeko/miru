@@ -990,7 +990,7 @@
 								{@const ageDays = safeDays(item.daysSinceAvailable)}
 								{@const seerrUrl = safeHttpUrl(item.seerrUrl)}
 								<div
-									class="group relative flex w-full items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
+									class="group relative flex w-full items-center gap-3 rounded-2xl border border-border bg-surface p-3 text-left shadow-xs transition-[colors,transform,translate,scale] duration-150 hover:-translate-y-px hover:border-border-strong hover:bg-elevated/60 focus-within:border-border-strong motion-reduce:transition-none motion-reduce:hover:translate-y-0 dark:shadow-none"
 								>
 									<ProxiedImage
 										src={item.thumbUrl}

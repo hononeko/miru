@@ -975,6 +975,40 @@
 	filter: blur(2px);
 }
 
+/* Smooth in-place scale + blur crossfade for dual-state icon swaps (Copy/Check, Eye/EyeOff, PanelLeft) */
+.miru-icon-swap {
+	position: relative;
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+}
+
+.miru-icon-swap-layer {
+	position: absolute;
+	inset: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition:
+		transform 200ms var(--ease-in-out),
+		opacity 180ms var(--ease-in-out),
+		filter 180ms var(--ease-in-out);
+	will-change: transform, opacity;
+}
+
+.miru-icon-swap-layer[data-active='true'] {
+	opacity: 1;
+	transform: scale(1);
+	filter: blur(0px);
+}
+
+.miru-icon-swap-layer[data-active='false'] {
+	opacity: 0;
+	transform: scale(0.55);
+	filter: blur(1.5px);
+}
+
 /* Subtle lens iris & glint reaction on MiruLogo hover */
 .miru-logo-iris,
 .miru-logo-glint {
@@ -1274,7 +1308,8 @@
 	transition: none !important;
 }
 
-:root[data-motion='reduced'] .miru-theme-icon-layer {
+:root[data-motion='reduced'] .miru-theme-icon-layer,
+:root[data-motion='reduced'] .miru-icon-swap-layer {
 	transition: none !important;
 	transform: none !important;
 	filter: none !important;
@@ -1366,7 +1401,8 @@
 		transition: none !important;
 	}
 
-	:root:not([data-motion='full']) .miru-theme-icon-layer {
+	:root:not([data-motion='full']) .miru-theme-icon-layer,
+	:root:not([data-motion='full']) .miru-icon-swap-layer {
 		transition: none !important;
 		transform: none !important;
 		filter: none !important;

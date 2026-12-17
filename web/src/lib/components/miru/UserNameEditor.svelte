@@ -166,7 +166,7 @@
 			aria-label="Edit name"
 			title="Edit name"
 			onclick={() => void startEditing()}
-			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-95 motion-reduce:active:scale-100"
+			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-95 motion-reduce:active:scale-100"
 		>
 			<Pencil class="h-3.5 w-3.5" />
 		</button>

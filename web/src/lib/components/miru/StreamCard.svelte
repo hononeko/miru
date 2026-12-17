@@ -520,7 +520,7 @@
 					'absolute inset-0 origin-left rounded-full motion-reduce:transition-none',
 					smoothProgressActive
 						? 'transition-[background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)]'
-						: 'transition-[transform,background-color] duration-500 ease-[var(--ease-out-quart)]',
+						: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
 					isPaused || stale
 						? 'bg-fg-muted'
 						: isBuffering

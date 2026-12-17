@@ -101,7 +101,7 @@
 							type="button"
 							aria-label="Close panel"
 							onclick={() => handleOpenChange(false)}
-							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<X class="h-4 w-4" />
 						</button>
@@ -258,7 +258,7 @@
 													open = false;
 													onselectaccount(acc, mediaUser);
 												}}
-												class="group flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-border-strong/75 bg-transparent px-3 py-2 text-left transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-surface/80 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 dark:border-border/90 dark:bg-surface/75 dark:hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+												class="group flex min-h-12 w-full cursor-pointer items-center justify-between gap-3 rounded-lg border border-border-strong/75 bg-transparent px-3 py-2 text-left transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-border-strong hover:bg-surface/80 active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 dark:border-border/90 dark:bg-surface/75 dark:hover:bg-surface focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>
 												<div class="flex min-w-0 items-center gap-2.5">
 													<ProxiedImage

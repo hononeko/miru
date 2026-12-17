@@ -295,7 +295,7 @@
 					<button
 						type="button"
 						onclick={openPeakCell}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
 						<span class="font-medium">Peak</span>
 						<span class="font-mono font-semibold tabular-nums">

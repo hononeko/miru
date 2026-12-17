@@ -1559,13 +1559,17 @@
 												aria-label={`Copy Tautulli base path for ${srv.name}`}
 												class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-border px-2 py-0.5 font-heading text-xs font-medium text-fg-secondary transition-colors hover:border-border-strong hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 											>
-												{#if copiedTautulliServerId === tautulliCopyKey}
-													<Check class="h-3 w-3 text-success" />
-													<span class="text-success">Copied</span>
-												{:else}
-													<Copy class="h-3 w-3" />
-													<span>Copy</span>
-												{/if}
+												<span aria-hidden="true" class="miru-icon-swap h-3 w-3">
+													<span class="miru-icon-swap-layer" data-active={copiedTautulliServerId === tautulliCopyKey ? 'true' : 'false'}>
+														<Check class="h-3 w-3 text-success" />
+													</span>
+													<span class="miru-icon-swap-layer" data-active={copiedTautulliServerId !== tautulliCopyKey ? 'true' : 'false'}>
+														<Copy class="h-3 w-3" />
+													</span>
+												</span>
+												<span class={copiedTautulliServerId === tautulliCopyKey ? 'text-success' : ''}>
+													{copiedTautulliServerId === tautulliCopyKey ? 'Copied' : 'Copy'}
+												</span>
 											</button>
 										</div>
 									{/if}
@@ -1792,7 +1796,7 @@
 							<button
 								type="button"
 								onclick={() => (releaseNotesOpen = true)}
-								class="inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-full border border-primary/50 bg-primary-soft px-2.5 py-0.5 font-mono text-xs font-semibold text-primary-text transition-[background-color,border-color,transform] duration-150 hover:border-primary hover:bg-primary/20 active:scale-[0.97] motion-reduce:active:scale-100"
+								class="inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-full border border-primary/50 bg-primary-soft px-2.5 py-0.5 font-mono text-xs font-semibold text-primary-text transition-[background-color,border-color,transform,translate,scale] duration-150 hover:border-primary hover:bg-primary/20 active:scale-[0.97] motion-reduce:active:scale-100"
 							>
 								<ArrowUpCircle class="h-3.5 w-3.5 shrink-0" />
 								v{latestRelease.version} available
@@ -1854,11 +1858,15 @@
 						</div>
 						<div class="flex shrink-0 items-center gap-2">
 							<Button variant="outline" size="sm" onclick={copyKey} class="flex-1 sm:flex-none">
-								{#if copied}
-									<Check class="h-3.5 w-3.5 text-success" /> Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" /> Copy Key
-								{/if}
+								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+									<span class="miru-icon-swap-layer" data-active={copied ? 'true' : 'false'}>
+										<Check class="h-3.5 w-3.5 text-success" />
+									</span>
+									<span class="miru-icon-swap-layer" data-active={!copied ? 'true' : 'false'}>
+										<Copy class="h-3.5 w-3.5" />
+									</span>
+								</span>
+								<span>{copied ? 'Copied' : 'Copy Key'}</span>
 							</Button>
 							<Button
 								variant="ghost"

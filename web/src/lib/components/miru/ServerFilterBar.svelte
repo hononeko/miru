@@ -38,10 +38,11 @@
 	let scrollerEl: HTMLDivElement | undefined = $state();
 	let canScrollRight = $state(false);
 	let buttons = $state<(HTMLButtonElement | null)[]>([]);
-	let indicator = $state<{ x: number; y: number; width: number; height: number } | null>(null);
+	let indicator = $state<{ x: number; right: number; y: number; height: number } | null>(null);
+	let indicatorDirection = $state<'left' | 'right' | 'none'>('none');
 	let animateIndicator = $state(false);
 	let hasMeasured = false;
-	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
+	let lastRect: { x: number; right: number; y: number; height: number } | null = null;
 
 	// Adaptive picker state (mobile any 2+ servers, desktop 4+ servers)
 	let pickerOpen = $state(false);
@@ -161,34 +162,38 @@
 	}
 
 	function measureIndicator(allowAnimate: boolean) {
+		const el = scrollerEl;
 		const btn = buttons[activeIndex];
-		if (!btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
+		if (!el || !btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
 			if (lastRect !== null) {
 				lastRect = null;
 				indicator = null;
+				indicatorDirection = 'none';
 			}
 			hasMeasured = false;
 			return;
 		}
 		const next = {
 			x: btn.offsetLeft,
+			right: el.clientWidth - (btn.offsetLeft + btn.offsetWidth),
 			y: btn.offsetTop,
-			width: btn.offsetWidth,
 			height: btn.offsetHeight
 		};
 		if (
 			lastRect &&
 			lastRect.x === next.x &&
+			lastRect.right === next.right &&
 			lastRect.y === next.y &&
-			lastRect.width === next.width &&
 			lastRect.height === next.height
 		) {
 			return;
 		}
+		const prevX = lastRect?.x ?? next.x;
 		lastRect = next;
 		if (!hasMeasured) {
 			hasMeasured = true;
 			animateIndicator = false;
+			indicatorDirection = 'none';
 			indicator = next;
 			if (typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
@@ -196,6 +201,12 @@
 				});
 			}
 		} else {
+			indicatorDirection =
+				allowAnimate && next.x > prevX
+					? 'right'
+					: allowAnimate && next.x < prevX
+						? 'left'
+						: 'none';
 			animateIndicator = allowAnimate;
 			indicator = next;
 			if (!allowAnimate && typeof requestAnimationFrame === 'function') {
@@ -210,6 +221,7 @@
 		if (usePicker) {
 			lastRect = null;
 			indicator = null;
+			indicatorDirection = 'none';
 			hasMeasured = false;
 			return;
 		}
@@ -481,7 +493,7 @@
 					data-testid="server-filter-trigger"
 					onclick={() => (pickerOpen = true)}
 					class={cn(
-						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+						'flex min-h-11 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-3 py-2 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 						selectedServer
 							? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
 							: 'border-input-border bg-surface hover:border-cyan'
@@ -506,7 +518,7 @@
 						aria-expanded={pickerOpen}
 						data-testid="server-filter-trigger"
 						class={cn(
-							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
+							'inline-flex min-h-9 min-w-56 max-w-sm cursor-pointer items-center justify-between gap-3 rounded-lg border px-3 py-1.5 text-left shadow-xs transition-[border-color,background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100',
 							selectedServer
 								? 'border-cyan/60 bg-cyan-soft/75 hover:border-cyan'
 								: 'border-border bg-surface hover:border-border-strong'
@@ -547,14 +559,13 @@
 					<span
 						aria-hidden="true"
 						data-testid="server-filter-indicator"
-						class={cn(
-							'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
-							animateIndicator &&
-								'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-						)}
-						style:width={`${indicator.width}px`}
+						data-animate={animateIndicator ? 'true' : 'false'}
+						data-direction={indicatorDirection}
+						class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-cyan/60 bg-cyan-soft"
+						style:left={`${indicator.x}px`}
+						style:right={`${indicator.right}px`}
+						style:top={`${indicator.y}px`}
 						style:height={`${indicator.height}px`}
-						style:transform={`translate3d(${indicator.x}px, ${indicator.y}px, 0)`}
 					></span>
 				{/if}
 				<button
@@ -564,10 +575,10 @@
 					onclick={() => onchange(null)}
 					onkeydown={(e) => handleInlineKeydown(e, 0)}
 					class={cn(
-						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+						'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-in-out)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
 						indicator
-							? 'transition-[color,transform]'
-							: 'transition-[color,background-color,border-color,transform]',
+							? 'transition-[color,scale]'
+							: 'transition-[color,background-color,border-color,scale]',
 						selectedServerId === null
 							? indicator
 								? 'border-transparent text-cyan-hi'
@@ -589,10 +600,10 @@
 						onclick={() => onchange(server.id)}
 						onkeydown={(e) => handleInlineKeydown(e, i + 1)}
 						class={cn(
-							'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-out-quart)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
+							'relative z-[1] inline-flex min-h-8 sm:min-h-7 shrink-0 cursor-pointer items-center gap-1.5 whitespace-nowrap rounded-md border px-2.5 py-1 font-heading text-xs font-semibold duration-150 ease-[var(--ease-in-out)] active:scale-[0.97] motion-reduce:transition-none motion-reduce:active:scale-100',
 							indicator
-								? 'transition-[color,transform]'
-								: 'transition-[color,background-color,border-color,transform]',
+								? 'transition-[color,scale]'
+								: 'transition-[color,background-color,border-color,scale]',
 							active
 								? indicator
 									? 'border-transparent text-cyan-hi'

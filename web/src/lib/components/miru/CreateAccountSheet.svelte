@@ -252,7 +252,7 @@
 							type="button"
 							aria-label="Close panel"
 							onclick={requestClose}
-							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 						>
 							<X class="h-4 w-4" />
 						</button>
@@ -412,11 +412,14 @@
 										onclick={() => (showPassword = !showPassword)}
 										class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 									>
-										{#if showPassword}
-											<EyeOff aria-hidden="true" class="h-4 w-4" />
-										{:else}
-											<Eye aria-hidden="true" class="h-4 w-4" />
-										{/if}
+										<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+											<span class="miru-icon-swap-layer" data-active={showPassword ? 'true' : 'false'}>
+												<EyeOff class="h-4 w-4" />
+											</span>
+											<span class="miru-icon-swap-layer" data-active={!showPassword ? 'true' : 'false'}>
+												<Eye class="h-4 w-4" />
+											</span>
+										</span>
 									</button>
 								</div>
 								{#if password.length > 0}

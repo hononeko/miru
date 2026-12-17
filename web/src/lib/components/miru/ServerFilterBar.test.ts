@@ -295,4 +295,47 @@ describe('ServerFilterBar', () => {
 		await fireEvent.keyDown(listbox, { key: 'ArrowUp' });
 		expect(document.activeElement).toBe(options[options.length - 1]);
 	});
+
+	it('applies ease-in-out trailing-edge squeeze direction on the inline desktop server switcher', async () => {
+		mockViewport(false);
+		serversStore.servers = [
+			makeServer('srv-1', 'Home Plex', 'plex'),
+			makeServer('srv-2', 'Studio Jellyfin', 'jellyfin')
+		];
+		serversStore.loaded = true;
+
+		const rafQueue: FrameRequestCallback[] = [];
+		const rafSpy = vi.spyOn(window, 'requestAnimationFrame').mockImplementation((cb) => {
+			rafQueue.push(cb);
+			return rafQueue.length;
+		});
+		try {
+			const { rerender } = render(ServerFilterBar, {
+				props: { selectedServerId: null, onchange: vi.fn() }
+			});
+			const group = screen.getByRole('group', { name: 'Filter by media server' });
+			Object.defineProperty(group, 'clientWidth', { configurable: true, value: 360 });
+			const buttons = within(group).getAllByRole('button');
+			for (const [i, btn] of buttons.entries()) {
+				Object.defineProperty(btn, 'offsetLeft', { configurable: true, value: i * 110 });
+				Object.defineProperty(btn, 'offsetTop', { configurable: true, value: 2 });
+				Object.defineProperty(btn, 'offsetWidth', { configurable: true, value: 104 });
+				Object.defineProperty(btn, 'offsetHeight', { configurable: true, value: 28 });
+			}
+
+			await rerender({ selectedServerId: 'srv-1', onchange: vi.fn() });
+			while (rafQueue.length > 0) rafQueue.shift()?.(16);
+
+			await rerender({ selectedServerId: 'srv-2', onchange: vi.fn() });
+			const indicator = screen.getByTestId('server-filter-indicator');
+			expect(indicator.className).toContain('miru-segmented-indicator');
+			expect(indicator.getAttribute('data-animate')).toBe('true');
+			expect(indicator.getAttribute('data-direction')).toBe('right');
+
+			await rerender({ selectedServerId: null, onchange: vi.fn() });
+			expect(indicator.getAttribute('data-direction')).toBe('left');
+		} finally {
+			rafSpy.mockRestore();
+		}
+	});
 });

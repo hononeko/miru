@@ -36,7 +36,7 @@
 		type="button"
 		aria-label={summaryLabel}
 		class={cn(
-			'group inline-flex min-h-10 sm:h-8 sm:min-h-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 transition-[border-color,transform] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
+			'group inline-flex min-h-10 sm:h-8 sm:min-h-0 shrink-0 cursor-pointer items-center gap-1 rounded-full border px-2 transition-[border-color,transform,translate,scale] duration-150 active:scale-95 motion-reduce:active:scale-100 data-[state=open]:border-border-strong',
 			degraded
 				? 'border-danger/60 bg-danger-soft hover:border-danger'
 				: 'border-input-border bg-elevated hover:border-cyan',

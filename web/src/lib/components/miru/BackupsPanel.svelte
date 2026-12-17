@@ -23,7 +23,6 @@
 	import ShieldCheck from '@lucide/svelte/icons/shield-check';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
-	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
 		BackupOverviewResponse,
@@ -42,6 +41,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
@@ -708,13 +708,15 @@ docker compose start miru`;
 									onclick={() => copyText('pg-dump', PG_DUMP_SNIPPET)}
 									aria-label="Copy pg_dump command"
 								>
-									{#if copiedKey === 'pg-dump'}
-										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										<span>Copied</span>
-									{:else}
-										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+										<span class="miru-icon-swap-layer" data-active={copiedKey === 'pg-dump' ? 'true' : 'false'}>
+											<Check class="h-3.5 w-3.5 text-success" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={copiedKey !== 'pg-dump' ? 'true' : 'false'}>
+											<Copy class="h-3.5 w-3.5" />
+										</span>
+									</span>
+									<span>{copiedKey === 'pg-dump' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
 							<pre
@@ -734,13 +736,15 @@ docker compose start miru`;
 									onclick={() => copyText('cnpg', CNPG_SNIPPET)}
 									aria-label="Copy CloudNativePG manifest"
 								>
-									{#if copiedKey === 'cnpg'}
-										<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										<span>Copied</span>
-									{:else}
-										<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										<span>Copy</span>
-									{/if}
+									<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+										<span class="miru-icon-swap-layer" data-active={copiedKey === 'cnpg' ? 'true' : 'false'}>
+											<Check class="h-3.5 w-3.5 text-success" />
+										</span>
+										<span class="miru-icon-swap-layer" data-active={copiedKey !== 'cnpg' ? 'true' : 'false'}>
+											<Copy class="h-3.5 w-3.5" />
+										</span>
+									</span>
+									<span>{copiedKey === 'cnpg' ? 'Copied' : 'Copy'}</span>
 								</Button>
 							</div>
 							<pre
@@ -919,11 +923,14 @@ docker compose start miru`;
 													onclick={() => copyText(`sha-${backup.id}`, backup.sha256!)}
 													aria-label={`Copy SHA-256 for ${backup.filename}`}
 												>
-													{#if copiedKey === `sha-${backup.id}`}
-														<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-													{:else}
-														<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-													{/if}
+													<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+														<span class="miru-icon-swap-layer" data-active={copiedKey === `sha-${backup.id}` ? 'true' : 'false'}>
+															<Check class="h-3.5 w-3.5 text-success" />
+														</span>
+														<span class="miru-icon-swap-layer" data-active={copiedKey !== `sha-${backup.id}` ? 'true' : 'false'}>
+															<Copy class="h-3.5 w-3.5" />
+														</span>
+													</span>
 												</button>
 											</div>
 										{:else}
@@ -1087,11 +1094,14 @@ docker compose start miru`;
 										onclick={() => copyText(`sha-m-${backup.id}`, backup.sha256!)}
 										aria-label={`Copy SHA-256 for ${backup.filename}`}
 									>
-										{#if copiedKey === `sha-m-${backup.id}`}
-											<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-										{:else}
-											<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-										{/if}
+										<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+											<span class="miru-icon-swap-layer" data-active={copiedKey === `sha-m-${backup.id}` ? 'true' : 'false'}>
+												<Check class="h-3.5 w-3.5 text-success" />
+											</span>
+											<span class="miru-icon-swap-layer" data-active={copiedKey !== `sha-m-${backup.id}` ? 'true' : 'false'}>
+												<Copy class="h-3.5 w-3.5" />
+											</span>
+										</span>
 									</Button>
 								</div>
 							{/if}
@@ -1206,17 +1216,12 @@ docker compose start miru`;
 								</div>
 
 								<label class="inline-flex cursor-pointer items-center gap-2 font-heading text-xs font-semibold text-fg-secondary">
-									<Switch.Root
+									<Switch
 										checked={schedule.enabled}
 										disabled={togglingAuto}
 										onCheckedChange={handleToggleAutomatic}
 										aria-label="Enable automatic backups"
-										class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-									>
-										<Switch.Thumb
-											class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-										/>
-									</Switch.Root>
+									/>
 									<span>{schedule.enabled ? 'Enabled' : 'Disabled'}</span>
 								</label>
 							</div>
@@ -1443,13 +1448,15 @@ docker compose start miru`;
 							onclick={() => copyText('docker-restore', DOCKER_RESTORE_SNIPPET)}
 							aria-label="Copy offline restore commands"
 						>
-							{#if copiedKey === 'docker-restore'}
-								<Check class="h-3.5 w-3.5 text-success" aria-hidden="true" />
-								<span>Copied</span>
-							{:else}
-								<Copy class="h-3.5 w-3.5" aria-hidden="true" />
-								<span>Copy</span>
-							{/if}
+							<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+								<span class="miru-icon-swap-layer" data-active={copiedKey === 'docker-restore' ? 'true' : 'false'}>
+									<Check class="h-3.5 w-3.5 text-success" />
+								</span>
+								<span class="miru-icon-swap-layer" data-active={copiedKey !== 'docker-restore' ? 'true' : 'false'}>
+									<Copy class="h-3.5 w-3.5" />
+								</span>
+							</span>
+							<span>{copiedKey === 'docker-restore' ? 'Copied' : 'Copy'}</span>
 						</Button>
 					</div>
 					<pre
@@ -1609,17 +1616,12 @@ docker compose start miru`;
 						Also trigger a scheduled backup shortly after Miru starts.
 					</div>
 				</div>
-				<Switch.Root
+				<Switch
 					checked={policyRunOnStartup}
 					disabled={policySaving}
 					onCheckedChange={(v) => (policyRunOnStartup = v)}
 					aria-label="Run backup on startup"
-					class="relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border border-border-strong bg-subtle transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring data-[state=checked]:border-switch-on data-[state=checked]:bg-switch-on disabled:cursor-not-allowed disabled:opacity-50"
-				>
-					<Switch.Thumb
-						class="pointer-events-none block h-3.5 w-3.5 translate-x-0.5 rounded-full bg-white shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none data-[state=checked]:translate-x-[18px] data-[state=checked]:bg-switch-knob-on"
-					/>
-				</Switch.Root>
+				/>
 			</div>
 
 			<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">

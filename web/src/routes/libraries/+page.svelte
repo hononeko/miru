@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Switch } from 'bits-ui';
 	import Archive from '@lucide/svelte/icons/archive';
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
@@ -39,6 +38,7 @@
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
@@ -944,7 +944,7 @@
 			</div>
 			<ChevronRight
 				aria-hidden="true"
-				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
 			/>
 		</div>
 
@@ -1036,7 +1036,7 @@
 			</div>
 			<ChevronRight
 				aria-hidden="true"
-				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
+				class="mt-1 h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] motion-reduce:transition-none group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:group-hover:translate-x-0"
 			/>
 		</div>
 
@@ -1143,21 +1143,7 @@
 		<div
 			class="inline-flex min-h-9 items-center gap-2.5 rounded-lg border border-border bg-surface px-3 py-1.5 text-xs text-fg-secondary shadow-xs transition-colors hover:border-border-strong motion-reduce:transition-none dark:shadow-none"
 		>
-			<Switch.Root
-				id="libraries-hide-zero-size-switch"
-				bind:checked={hideZeroSize}
-				class={cn(
-					'relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring [-webkit-tap-highlight-color:transparent]',
-					hideZeroSize ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
-				)}
-			>
-				<Switch.Thumb
-					class={cn(
-						'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-						hideZeroSize ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
-					)}
-				/>
-			</Switch.Root>
+			<Switch id="libraries-hide-zero-size-switch" bind:checked={hideZeroSize} />
 			<label
 				for="libraries-hide-zero-size-switch"
 				class="cursor-pointer select-none font-heading font-medium text-fg-primary"

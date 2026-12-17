@@ -26,6 +26,7 @@
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import Select from '$components/ui/Select.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
@@ -993,7 +994,7 @@
 								type="button"
 								aria-label="Close panel"
 								onclick={requestClose}
-								class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+								class="-mt-1 -mr-1 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:active:scale-100 md:h-9 md:w-9 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 							>
 								<X class="h-4 w-4" />
 							</button>
@@ -1427,29 +1428,13 @@
 											</p>
 										</div>
 										<div class="flex min-h-11 shrink-0 items-center">
-											<button
-												type="button"
-												role="switch"
-												aria-checked={manageDisabled}
-												aria-labelledby="manage-account-disabled-label"
+											<Switch
+												size="md"
+												tone="danger"
+												bind:checked={manageDisabled}
 												disabled={disableGuard !== null && !manageDisabled}
-												onclick={() => (manageDisabled = !manageDisabled)}
-												class={cn(
-													'relative inline-flex h-6 w-11 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
-													manageDisabled
-														? 'border-danger bg-danger'
-														: 'border-border-strong bg-subtle'
-												)}
-											>
-												<span
-													class={cn(
-														'inline-block h-4 w-4 rounded-full shadow transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-														manageDisabled
-															? 'translate-x-5.5 bg-danger-fg'
-															: 'translate-x-1 bg-white'
-													)}
-												></span>
-											</button>
+												aria-labelledby="manage-account-disabled-label"
+											/>
 										</div>
 									</section>
 
@@ -1484,11 +1469,14 @@
 													onclick={() => (showManagePassword = !showManagePassword)}
 													class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 												>
-													{#if showManagePassword}
-														<EyeOff aria-hidden="true" class="h-4 w-4" />
-													{:else}
-														<Eye aria-hidden="true" class="h-4 w-4" />
-													{/if}
+													<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+														<span class="miru-icon-swap-layer" data-active={showManagePassword ? 'true' : 'false'}>
+															<EyeOff class="h-4 w-4" />
+														</span>
+														<span class="miru-icon-swap-layer" data-active={!showManagePassword ? 'true' : 'false'}>
+															<Eye class="h-4 w-4" />
+														</span>
+													</span>
 												</button>
 											</div>
 											{#if managePassword.length > 0}
@@ -1651,11 +1639,14 @@
 																		onclick={() => (showActivatePassword = !showActivatePassword)}
 																		class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 																	>
-																		{#if showActivatePassword}
-																			<EyeOff aria-hidden="true" class="h-4 w-4" />
-																		{:else}
-																			<Eye aria-hidden="true" class="h-4 w-4" />
-																		{/if}
+																		<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
+																			<span class="miru-icon-swap-layer" data-active={showActivatePassword ? 'true' : 'false'}>
+																				<EyeOff class="h-4 w-4" />
+																			</span>
+																			<span class="miru-icon-swap-layer" data-active={!showActivatePassword ? 'true' : 'false'}>
+																				<Eye class="h-4 w-4" />
+																			</span>
+																		</span>
 																	</button>
 																</div>
 																{#if activatePassword.length > 0}

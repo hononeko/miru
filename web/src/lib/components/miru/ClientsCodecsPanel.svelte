@@ -228,7 +228,7 @@
 									aria-haspopup="dialog"
 									onclick={(e) => toggleRowPopover(group.id, item, e.currentTarget, e)}
 									class={cn(
-										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
+										'group -mx-2 flex w-[calc(100%+1rem)] cursor-pointer flex-col gap-1 rounded-lg px-2 py-1.5 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
 										isOpen ? 'bg-elevated' : 'hover:bg-elevated/65'
 									)}
 								>

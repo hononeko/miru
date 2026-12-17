@@ -151,6 +151,7 @@
 
 	/* Motion tokens */
 	--ease-out-quart: cubic-bezier(0.22, 1, 0.36, 1);
+	--ease-in-out: cubic-bezier(0.45, 0, 0.55, 1);
 	--ease-spring: cubic-bezier(0.34, 1.4, 0.64, 1);
 	--duration-fast: 150ms;
 	--duration-normal: 220ms;
@@ -860,6 +861,154 @@
 	animation: miru-progress-flow 1.4s cubic-bezier(0.4, 0, 0.2, 1) infinite;
 }
 
+/* Trailing-edge squeeze for SegmentedControl pill & Switch thumb:
+   the leading edge moves immediately while the trailing edge lags slightly then catches up. */
+.miru-segmented-indicator {
+	transition: none;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='right'] {
+	transition:
+		right 230ms var(--ease-in-out) 0ms,
+		left 230ms var(--ease-in-out) 45ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='left'] {
+	transition:
+		left 230ms var(--ease-in-out) 0ms,
+		right 230ms var(--ease-in-out) 45ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-segmented-indicator[data-animate='true'][data-direction='none'] {
+	transition:
+		left 230ms var(--ease-in-out) 0ms,
+		right 230ms var(--ease-in-out) 0ms,
+		top 230ms var(--ease-in-out) 0ms,
+		height 230ms var(--ease-in-out) 0ms;
+}
+
+.miru-switch-thumb {
+	position: absolute;
+	top: 50%;
+	transform: translateY(-50%);
+}
+
+.miru-switch-thumb[data-size='sm'] {
+	height: 0.875rem;
+	left: 2px;
+	right: 18px;
+}
+
+.miru-switch-thumb[data-size='sm'][data-state='checked'] {
+	left: 18px;
+	right: 2px;
+}
+
+.miru-switch-thumb[data-size='md'] {
+	height: 1rem;
+	left: 3px;
+	right: 23px;
+}
+
+.miru-switch-thumb[data-size='md'][data-state='checked'] {
+	left: 23px;
+	right: 3px;
+}
+
+.miru-switch-thumb[data-state='checked'] {
+	transition:
+		right 210ms var(--ease-in-out) 0ms,
+		left 210ms var(--ease-in-out) 45ms,
+		background-color 210ms var(--ease-in-out) 0ms;
+}
+
+.miru-switch-thumb[data-state='unchecked'] {
+	transition:
+		left 210ms var(--ease-in-out) 0ms,
+		right 210ms var(--ease-in-out) 45ms,
+		background-color 210ms var(--ease-in-out) 0ms;
+}
+
+/* Rotational blur-crossfade swap for dark/light theme toggle icon (Sun <-> Moon) */
+.miru-theme-icon {
+	position: relative;
+	display: inline-flex;
+	height: 1rem;
+	width: 1rem;
+	align-items: center;
+	justify-content: center;
+}
+
+.miru-theme-icon-layer {
+	position: absolute;
+	inset: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition:
+		transform 320ms var(--ease-in-out),
+		opacity 240ms var(--ease-in-out),
+		filter 240ms var(--ease-in-out);
+	will-change: transform, opacity;
+}
+
+.miru-theme-icon-sun[data-active='true'],
+.miru-theme-icon-moon[data-active='true'] {
+	opacity: 1;
+	transform: rotate(0deg) scale(1);
+	filter: blur(0px);
+}
+
+.miru-theme-icon-sun[data-active='false'] {
+	opacity: 0;
+	transform: rotate(90deg) scale(0.45);
+	filter: blur(2px);
+}
+
+.miru-theme-icon-moon[data-active='false'] {
+	opacity: 0;
+	transform: rotate(-90deg) scale(0.45);
+	filter: blur(2px);
+}
+
+/* Smooth in-place scale + blur crossfade for dual-state icon swaps (Copy/Check, Eye/EyeOff, PanelLeft) */
+.miru-icon-swap {
+	position: relative;
+	display: inline-flex;
+	flex-shrink: 0;
+	align-items: center;
+	justify-content: center;
+}
+
+.miru-icon-swap-layer {
+	position: absolute;
+	inset: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition:
+		transform 200ms var(--ease-in-out),
+		opacity 180ms var(--ease-in-out),
+		filter 180ms var(--ease-in-out);
+	will-change: transform, opacity;
+}
+
+.miru-icon-swap-layer[data-active='true'] {
+	opacity: 1;
+	transform: scale(1);
+	filter: blur(0px);
+}
+
+.miru-icon-swap-layer[data-active='false'] {
+	opacity: 0;
+	transform: scale(0.55);
+	filter: blur(1.5px);
+}
+
 /* Subtle lens iris & glint reaction on MiruLogo hover */
 .miru-logo-iris,
 .miru-logo-glint {
@@ -1153,8 +1302,17 @@
 	transform: none !important;
 }
 
-:root[data-motion='reduced'] .stream-card-shell::before {
+:root[data-motion='reduced'] .stream-card-shell::before,
+:root[data-motion='reduced'] .miru-segmented-indicator,
+:root[data-motion='reduced'] .miru-switch-thumb {
 	transition: none !important;
+}
+
+:root[data-motion='reduced'] .miru-theme-icon-layer,
+:root[data-motion='reduced'] .miru-icon-swap-layer {
+	transition: none !important;
+	transform: none !important;
+	filter: none !important;
 }
 
 :root[data-motion='reduced'] .stream-card-live::before {
@@ -1237,8 +1395,17 @@
 		transform: none !important;
 	}
 
-	:root:not([data-motion='full']) .stream-card-shell::before {
+	:root:not([data-motion='full']) .stream-card-shell::before,
+	:root:not([data-motion='full']) .miru-segmented-indicator,
+	:root:not([data-motion='full']) .miru-switch-thumb {
 		transition: none !important;
+	}
+
+	:root:not([data-motion='full']) .miru-theme-icon-layer,
+	:root:not([data-motion='full']) .miru-icon-swap-layer {
+		transition: none !important;
+		transform: none !important;
+		filter: none !important;
 	}
 
 	:root:not([data-motion='full']) .stream-card-live::before {

@@ -86,7 +86,7 @@
 			}}
 			onclick={(e) => toggleSegment(segment, e.currentTarget, e)}
 			class={cn(
-				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
+				'inline-flex min-h-6 cursor-pointer items-center gap-1.5 rounded-md border px-1.5 py-0.5 text-xs transition-[background-color,border-color,color,opacity,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100',
 				isOpen
 					? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 					: 'border-transparent text-fg-secondary hover:border-border hover:bg-elevated hover:text-fg-primary',

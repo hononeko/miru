@@ -66,12 +66,13 @@
 
 	let containerEl: HTMLDivElement | undefined = $state();
 	let buttons = $state<(HTMLButtonElement | null)[]>([]);
-	let indicator = $state<{ x: number; y: number; width: number; height: number } | null>(null);
+	let indicator = $state<{ x: number; right: number; y: number; height: number } | null>(null);
+	let indicatorDirection = $state<'left' | 'right' | 'none'>('none');
 	let animateIndicator = $state(false);
 	let canScrollLeft = $state(false);
 	let canScrollRight = $state(false);
 	let hasMeasured = false;
-	let lastRect: { x: number; y: number; width: number; height: number } | null = null;
+	let lastRect: { x: number; right: number; y: number; height: number } | null = null;
 	const selectedIndex = $derived(options.findIndex((option) => option.value === value));
 	const selectedIsDisabled = $derived(selectedIndex >= 0 && Boolean(options[selectedIndex]?.disabled));
 	const firstEnabledIndex = $derived(options.findIndex((option) => !option.disabled));
@@ -135,34 +136,38 @@
 	}
 
 	function measureIndicator(allowAnimate: boolean) {
+		const el = containerEl;
 		const btn = selectedIndex >= 0 && !selectedIsDisabled ? buttons[selectedIndex] : null;
-		if (!btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
+		if (!el || !btn || btn.offsetWidth === 0 || btn.offsetHeight === 0) {
 			if (lastRect !== null) {
 				lastRect = null;
 				indicator = null;
+				indicatorDirection = 'none';
 			}
 			hasMeasured = false;
 			return;
 		}
 		const next = {
 			x: btn.offsetLeft,
+			right: el.clientWidth - (btn.offsetLeft + btn.offsetWidth),
 			y: btn.offsetTop,
-			width: btn.offsetWidth,
 			height: btn.offsetHeight
 		};
 		if (
 			lastRect &&
 			lastRect.x === next.x &&
+			lastRect.right === next.right &&
 			lastRect.y === next.y &&
-			lastRect.width === next.width &&
 			lastRect.height === next.height
 		) {
 			return;
 		}
+		const prevX = lastRect?.x ?? next.x;
 		lastRect = next;
 		if (!hasMeasured) {
 			hasMeasured = true;
 			animateIndicator = false;
+			indicatorDirection = 'none';
 			indicator = next;
 			if (typeof requestAnimationFrame === 'function') {
 				requestAnimationFrame(() => {
@@ -170,6 +175,12 @@
 				});
 			}
 		} else {
+			indicatorDirection =
+				allowAnimate && next.x > prevX
+					? 'right'
+					: allowAnimate && next.x < prevX
+						? 'left'
+						: 'none';
 			animateIndicator = allowAnimate;
 			indicator = next;
 			if (!allowAnimate && typeof requestAnimationFrame === 'function') {
@@ -272,14 +283,13 @@
 		<span
 			aria-hidden="true"
 			data-testid="segmented-indicator"
-			class={cn(
-				'pointer-events-none absolute top-0 left-0 rounded-md border border-cyan/60 bg-cyan-soft',
-				animateIndicator &&
-					'transition-[transform,width,height] duration-[220ms] ease-[var(--ease-out-quart)] motion-reduce:transition-none'
-			)}
-			style:width={`${indicator.width}px`}
+			data-animate={animateIndicator ? 'true' : 'false'}
+			data-direction={indicatorDirection}
+			class="miru-segmented-indicator pointer-events-none absolute rounded-md border border-cyan/60 bg-cyan-soft"
+			style:left={`${indicator.x}px`}
+			style:right={`${indicator.right}px`}
+			style:top={`${indicator.y}px`}
 			style:height={`${indicator.height}px`}
-			style:transform={`translate3d(${indicator.x}px, ${indicator.y}px, 0)`}
 		></span>
 	{/if}
 	{#each options as option, index (option.value)}
@@ -299,11 +309,11 @@
 			onclick={() => !option.disabled && onchange(option.value)}
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
-				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-out-quart)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
+				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
 				size === 'md' ? 'min-h-[30px]' : 'min-h-8 sm:min-h-7',
 				indicator
-					? 'transition-[color,transform]'
-					: 'transition-[background-color,border-color,color,transform]',
+					? 'transition-[color,scale]'
+					: 'transition-[background-color,border-color,color,scale]',
 				fullWidth ? 'whitespace-normal text-center leading-tight' : 'whitespace-nowrap',
 				mono ? 'font-mono tabular-nums' : 'font-heading',
 				active

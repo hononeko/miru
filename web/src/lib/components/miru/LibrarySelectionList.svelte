@@ -1,5 +1,4 @@
 <script lang="ts">
-	import { Switch } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import Disc3 from '@lucide/svelte/icons/disc-3';
 	import Film from '@lucide/svelte/icons/film';
@@ -13,6 +12,7 @@
 	import X from '@lucide/svelte/icons/x';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import { cn, formatBytes, formatCount, pluralize } from '$lib/utils';
 
@@ -430,26 +430,17 @@
 										</div>
 									</div>
 
-									<Switch.Root
+									<Switch
 										id={switchId}
 										checked={monitored}
 										onCheckedChange={(checked) => setMonitored(lib.sectionKey, checked)}
 										aria-label={`Monitor ${lib.title} on ${serverName ?? 'server'}`}
 										{disabled}
 										class={cn(
-											'mt-1.5 relative inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-[background-color,border-color] duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
-											monitored
-												? 'border-switch-on bg-switch-on'
-												: 'border-input-border bg-subtle/80 group-hover:border-fg-muted'
+											'mt-1.5',
+											!monitored && 'border-input-border bg-subtle/80 group-hover:border-fg-muted'
 										)}
-									>
-										<Switch.Thumb
-											class={cn(
-												'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-												monitored ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
-											)}
-										/>
-									</Switch.Root>
+									/>
 								</div>
 							{/each}
 						</div>

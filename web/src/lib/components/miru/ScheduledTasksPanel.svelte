@@ -10,7 +10,6 @@
 	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
-	import { Switch } from 'bits-ui';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type { ScheduledJobDto, ScheduledJobRunDto, ScheduledJobRunStatus } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
@@ -18,6 +17,7 @@
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
+	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import type { BadgeTone } from '$components/ui/badgeTones';
@@ -552,14 +552,16 @@
 								<span
 									aria-hidden="true"
 									class={cn(
-										'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-colors motion-reduce:transition-none',
+										'relative inline-flex h-5 w-9 shrink-0 items-center rounded-full border transition-[background-color,border-color] duration-[220ms] ease-[var(--ease-in-out)] motion-reduce:transition-none',
 										job.enabled ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
 									)}
 								>
 									<span
+										data-size="sm"
+										data-state={job.enabled ? 'checked' : 'unchecked'}
 										class={cn(
-											'inline-block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-											job.enabled ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
+											'miru-switch-thumb inline-block rounded-full shadow-xs motion-reduce:transition-none',
+											job.enabled ? 'bg-switch-knob-on' : 'bg-white'
 										)}
 									></span>
 								</span>
@@ -671,22 +673,12 @@
 						Default: <span class="font-medium text-fg-secondary">{scheduleTarget.defaultRunOnStartup ? 'On' : 'Off'}</span>
 					</p>
 				</div>
-				<Switch.Root
+				<Switch
 					id="run-on-startup-switch"
 					bind:checked={scheduleRunOnStartup}
 					disabled={scheduleSubmitting}
-					class={cn(
-						'relative mt-0.5 inline-flex h-5 w-9 shrink-0 cursor-pointer items-center rounded-full border transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50 [-webkit-tap-highlight-color:transparent]',
-						scheduleRunOnStartup ? 'border-switch-on bg-switch-on' : 'border-border-strong bg-subtle'
-					)}
-				>
-					<Switch.Thumb
-						class={cn(
-							'pointer-events-none block h-3.5 w-3.5 rounded-full shadow-xs transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
-							scheduleRunOnStartup ? 'translate-x-4.5 bg-switch-knob-on' : 'translate-x-0.5 bg-white'
-						)}
-					/>
-				</Switch.Root>
+					class="mt-0.5"
+				/>
 			</div>
 
 			<div class="flex flex-wrap items-center justify-between gap-2 border-t border-border pt-3">

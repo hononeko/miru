@@ -20,6 +20,7 @@
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import Checkbox from '$components/ui/Checkbox.svelte';
 	import Confirmation from '$components/ui/Confirmation.svelte';
 	import ConfirmDialog from '$components/ui/ConfirmDialog.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
@@ -1795,11 +1796,7 @@
 																<label
 																	class="flex min-h-11 cursor-pointer items-center gap-2.5 rounded-lg bg-warning-soft px-3 py-2 text-xs text-warning md:min-h-9"
 																>
-																	<input
-																		type="checkbox"
-																		bind:checked={mergeReplaceConflicts}
-																		class="h-4 w-4 shrink-0 accent-cyan"
-																	/>
+																	<Checkbox bind:checked={mergeReplaceConflicts} />
 																	<span>
 																		{#if mergeConflictingServerNames.length > 0}
 																			Replace target account's existing link on {mergeConflictingServerNames.join(', ')}

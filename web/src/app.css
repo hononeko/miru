@@ -943,6 +943,156 @@
 		background-color 210ms var(--ease-in-out) 0ms;
 }
 
+/* Unified checkbox indicator & hover/press polish (pairs with Switch tokens) */
+.miru-checkbox {
+	transition: transform 120ms var(--ease-out-quart);
+}
+
+.miru-checkbox:not([data-disabled='true']):has(> .miru-checkbox-box:active),
+label:active .miru-checkbox:not([data-disabled='true']),
+button:active:not(:disabled):not([aria-disabled='true']) .miru-checkbox:not([data-disabled='true']) {
+	transform: scale(0.92);
+}
+
+.miru-checkbox-box {
+	transition:
+		background-color 150ms var(--ease-out-quart),
+		border-color 150ms var(--ease-out-quart),
+		box-shadow 150ms var(--ease-out-quart);
+}
+
+.miru-checkbox-box[data-state='unchecked'] {
+	border-color: var(--input-border);
+	background-color: var(--card);
+}
+
+.dark .miru-checkbox-box[data-state='unchecked'] {
+	/* Keeps >= 3.2:1 WCAG 1.4.11 non-text contrast against bg-elevated (#112019) & bg-warning-soft (#2a1b00) */
+	border-color: color-mix(in srgb, var(--input-border) 82%, var(--switch-on));
+	background-color: var(--background);
+}
+
+.miru-checkbox-box[data-state='checked'],
+.miru-checkbox-box[data-state='indeterminate'] {
+	border-color: var(--switch-on);
+	background-color: var(--switch-on);
+}
+
+.miru-checkbox-box[data-tone='danger'][data-state='checked'],
+.miru-checkbox-box[data-tone='danger'][data-state='indeterminate'] {
+	border-color: var(--destructive);
+	background-color: var(--destructive);
+}
+
+.miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
+[data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
+	border-color: var(--accent-cyan);
+	background-color: color-mix(in srgb, var(--accent-cyan-soft) 55%, var(--card));
+}
+
+.dark .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+.dark label:hover .miru-checkbox-box[data-state='unchecked']:not(:disabled):not([data-disabled='true']),
+.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']),
+.dark [data-highlighted] .miru-checkbox-box[data-state='unchecked']:not([data-disabled='true']) {
+	border-color: color-mix(in srgb, var(--switch-on) 85%, var(--input-border));
+	background-color: color-mix(in srgb, var(--accent-cyan-soft) 70%, var(--background));
+}
+
+.miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+	border-color: var(--destructive);
+	background-color: color-mix(in srgb, var(--destructive-soft) 65%, var(--card));
+}
+
+.dark .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']):hover,
+.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='unchecked']:not(:disabled):not([data-disabled='true']) {
+	border-color: var(--destructive);
+	background-color: color-mix(in srgb, var(--destructive-soft) 75%, var(--background));
+}
+
+.miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+.miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
+button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not([data-disabled='true']),
+[data-highlighted] .miru-checkbox-box[data-state='checked']:not([data-disabled='true']) {
+	border-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
+	background-color: color-mix(in srgb, var(--switch-on) 84%, #000000);
+}
+
+.dark .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+.dark .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+.dark label:hover .miru-checkbox-box[data-state='checked']:not(:disabled):not([data-disabled='true']),
+.dark label:hover .miru-checkbox-box[data-state='indeterminate']:not(:disabled):not([data-disabled='true']),
+.dark button:hover:not(:disabled):not([aria-disabled='true']) .miru-checkbox-box[data-state='checked']:not([data-disabled='true']),
+.dark [data-highlighted] .miru-checkbox-box[data-state='checked']:not([data-disabled='true']) {
+	border-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
+	background-color: color-mix(in srgb, var(--switch-on) 88%, #ffffff);
+}
+
+.miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+.miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
+label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
+	border-color: color-mix(in srgb, var(--destructive) 86%, #000000);
+	background-color: color-mix(in srgb, var(--destructive) 86%, #000000);
+}
+
+.dark .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']):hover,
+.dark .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']):hover,
+.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='checked']:not(:disabled):not([data-disabled='true']),
+.dark label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:not(:disabled):not([data-disabled='true']) {
+	border-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
+	background-color: color-mix(in srgb, var(--destructive) 88%, #ffffff);
+}
+
+.miru-checkbox-mark {
+	transform-origin: center;
+	transition:
+		opacity 120ms var(--ease-out-quart),
+		transform 160ms var(--ease-out-quart);
+}
+
+.miru-checkbox-mark[data-visible='false'] {
+	opacity: 0;
+	transform: scale(0.75);
+}
+
+.miru-checkbox-mark[data-visible='true'] {
+	opacity: 1;
+	transform: scale(1);
+}
+
+.miru-checkbox-path {
+	stroke-dasharray: 16;
+	stroke-dashoffset: 16;
+	transition: stroke-dashoffset 170ms var(--ease-out-quart);
+}
+
+.miru-checkbox-mark[data-visible='true'] .miru-checkbox-path {
+	stroke-dashoffset: 0;
+}
+
+@media (forced-colors: active) {
+	.miru-checkbox-box[data-state='unchecked'] {
+		border-color: ButtonText;
+		background-color: Canvas;
+	}
+
+	.miru-checkbox-box[data-state='checked'],
+	.miru-checkbox-box[data-state='indeterminate'] {
+		forced-color-adjust: none;
+		border-color: Highlight;
+		background-color: Highlight;
+	}
+
+	.miru-checkbox-mark {
+		color: HighlightText;
+	}
+}
+
 /* Rotational blur-crossfade swap for dark/light theme toggle icon (Sun <-> Moon) */
 .miru-theme-icon {
 	position: relative;
@@ -1318,6 +1468,14 @@
 	transition: none !important;
 }
 
+:root[data-motion='reduced'] .miru-checkbox,
+:root[data-motion='reduced'] .miru-checkbox-box,
+:root[data-motion='reduced'] .miru-checkbox-mark,
+:root[data-motion='reduced'] .miru-checkbox-path {
+	transition: none !important;
+	transform: none !important;
+}
+
 :root[data-motion='reduced'] .miru-theme-icon-layer,
 :root[data-motion='reduced'] .miru-icon-swap-layer {
 	transition: none !important;
@@ -1409,6 +1567,14 @@
 	:root:not([data-motion='full']) .miru-segmented-indicator,
 	:root:not([data-motion='full']) .miru-switch-thumb {
 		transition: none !important;
+	}
+
+	:root:not([data-motion='full']) .miru-checkbox,
+	:root:not([data-motion='full']) .miru-checkbox-box,
+	:root:not([data-motion='full']) .miru-checkbox-mark,
+	:root:not([data-motion='full']) .miru-checkbox-path {
+		transition: none !important;
+		transform: none !important;
 	}
 
 	:root:not([data-motion='full']) .miru-theme-icon-layer,

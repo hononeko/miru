@@ -1,6 +1,6 @@
 # Miru Helm Chart
 
-Helm chart for deploying [Miru](https://miru.hononeko.app/) ([source](https://github.com/hononeko/miru), [setup guide](https://miru.hononeko.app/guide/)) on Kubernetes with `restricted` Pod Security Standard defaults, optional Ingress or Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus/Grafana monitoring.
+Helm chart for deploying [Miru](https://hononeko.app/miru/) ([source](https://github.com/hononeko/miru), [setup guide](https://hononeko.app/miru/guide/)) on Kubernetes with `restricted` Pod Security Standard defaults, optional Ingress or Gateway API `HTTPRoute`, `NetworkPolicy`, and Prometheus/Grafana monitoring.
 
 > [!IMPORTANT]
 > **Upgrading from chart 1.x to 2.0?** Top-level `plex.*` and `jellyfin.*` values were removed and replaced by `mediaServers.*`. Migrate your values file (and `existingSecret` token keys) and run `helm upgrade` **without `--reuse-values`** — see [`docs/upgrading/2.0.md`](https://github.com/hononeko/miru/blob/main/docs/upgrading/2.0.md).

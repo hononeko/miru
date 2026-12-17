@@ -4,7 +4,7 @@ From 1.0.0 on, Miru follows [semantic versioning](https://semver.org/). Anything
 
 ## Covered
 
-- **REST API:** the endpoints under `/api/v1`, `/healthz` and `/readyz` as described by [`openapi.yaml`](../miru-api/src/main/resources/openapi/openapi.yaml), which Miru serves at `/api/v1/openapi.yaml`: paths, parameters, fields and enum values. Per [ADR-003](architecture/adr-003-external-integrations-and-api-edges.md), `/api/v1` serves both Miru's external API clients (documented in [`integrating.md`](integrating.md) and `miru.hononeko.app/api/`) and the bundled web app through one versioned contract; opt-in feature-gated endpoints are discoverable via `GET /api/v1/system/capabilities` and fail closed with `409 Conflict` when disabled.
+- **REST API:** the endpoints under `/api/v1`, `/healthz` and `/readyz` as described by [`openapi.yaml`](../miru-api/src/main/resources/openapi/openapi.yaml), which Miru serves at `/api/v1/openapi.yaml`: paths, parameters, fields and enum values. Per [ADR-003](architecture/adr-003-external-integrations-and-api-edges.md), `/api/v1` serves both Miru's external API clients (documented in [`integrating.md`](integrating.md) and `hononeko.app/miru/api/`) and the bundled web app through one versioned contract; opt-in feature-gated endpoints are discoverable via `GET /api/v1/system/capabilities` and fail closed with `409 Conflict` when disabled.
 - **API authentication:** the `X-Api-Key` and `Authorization: Bearer` headers.
 - **Errors:** the Problem Details format and its `type` URIs under `https://miru.hononeko.app/errors/`.
 - **Live updates:** the events on `/api/v1/streams/events` (`snapshot`, `session_started`, `session_updated`, `session_stopped`, `server_status` and `heartbeat`) and their data.

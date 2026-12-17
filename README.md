@@ -7,7 +7,7 @@ Fast, security-hardened media server telemetry, live stream monitor, playback hi
 
 Built with **Kotlin 2.4 / JDK 25**, **Ktor 3**, **Arrow-kt**, a native **Rust** artwork transcoder, and dual **SQLite / PostgreSQL** persistence — bundling an installable **SvelteKit 3 + Svelte 5** PWA and **OpenAPI 3.1** API into an **83.9 MiB** shell-less Distroless container.
 
-[Website](https://miru.hononeko.app/) · [Setup Guide](https://miru.hononeko.app/guide/) · [Migrate from Tautulli](https://miru.hononeko.app/migrate/) · [API Reference](https://miru.hononeko.app/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md)
+[Website](https://hononeko.app/miru/) · [Setup Guide](https://hononeko.app/miru/guide/) · [Migrate from Tautulli](https://hononeko.app/miru/migrate/) · [API Reference](https://hononeko.app/miru/api/) · [Releases](https://github.com/hononeko/miru/releases) · [Container Image](https://github.com/hononeko/miru/pkgs/container/miru) · [Helm Chart](charts/miru/README.md)
 
 ## Supported Media Servers
 
@@ -154,9 +154,9 @@ When disabled via `TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`, Miru does **not
 
 | Guide | Description |
 | :--- | :--- |
-| [Setup & Import Guide](https://miru.hononeko.app/guide/) | Interactive Docker Compose, Docker CLI, and Helm manifests plus Tautulli & Tracearr import guides |
-| [Tautulli Migration Guide](https://miru.hononeko.app/migrate/) | Drop-in `/tautulli/<slug>/api/v2` setup for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
-| [REST & SSE API Reference](https://miru.hononeko.app/api/) | Interactive OpenAPI 3.1 endpoint directory, authentication, and SSE event stream docs |
+| [Setup & Import Guide](https://hononeko.app/miru/guide/) | Interactive Docker Compose, Docker CLI, and Helm manifests plus Tautulli & Tracearr import guides |
+| [Tautulli Migration Guide](https://hononeko.app/miru/migrate/) | Drop-in `/tautulli/<slug>/api/v2` setup for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
+| [REST & SSE API Reference](https://hononeko.app/miru/api/) | Interactive OpenAPI 3.1 endpoint directory, authentication, and SSE event stream docs |
 | [`docs/integrating.md`](docs/integrating.md) | Developer integration guide for native `/api/v1` (SSE, webhooks, GUID resolution, ranked stats, recipes, Tautulli cheat sheet) |
 | [`docs/environment-variables.md`](docs/environment-variables.md) | Every environment variable with defaults and validation rules |
 | [`docs/docker-compose.yml`](docs/docker-compose.yml) | Annotated Docker Compose template (SQLite, PostgreSQL, OIDC) |

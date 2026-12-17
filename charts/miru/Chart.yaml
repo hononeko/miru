@@ -9,7 +9,7 @@ version: 0.0.0
 appVersion: "edge"
 kubeVersion: ">=1.26.0-0"
 icon: https://raw.githubusercontent.com/hononeko/miru/main/web/static/icon-512.png
-home: https://miru.hononeko.app/
+home: https://hononeko.app/miru/
 sources:
   - https://github.com/hononeko/miru
 keywords:
@@ -31,12 +31,12 @@ annotations:
   artifacthub.io/license: Apache-2.0
   artifacthub.io/links: |
     - name: Website
-      url: https://miru.hononeko.app/
+      url: https://hononeko.app/miru/
     - name: Setup Guide
-      url: https://miru.hononeko.app/guide/
+      url: https://hononeko.app/miru/guide/
     - name: Migration Guide
-      url: https://miru.hononeko.app/migrate/
+      url: https://hononeko.app/miru/migrate/
     - name: API Reference
-      url: https://miru.hononeko.app/api/
+      url: https://hononeko.app/miru/api/
     - name: support
       url: https://github.com/hononeko/miru/issues

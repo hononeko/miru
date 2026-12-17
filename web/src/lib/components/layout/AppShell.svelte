@@ -35,6 +35,7 @@
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import Upload from '@lucide/svelte/icons/upload';
 	import MiruLogo from './MiruLogo.svelte';
+	import BackToTop from '$components/ui/BackToTop.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerStatusList from '$components/miru/ServerStatusList.svelte';
@@ -1183,6 +1184,8 @@
 		>
 			{@render children?.()}
 		</main>
+
+		<BackToTop />
 
 		<!-- COMPACT MOBILE PWA M3 BOTTOM NAVIGATION BAR (<768px, >=48px tap targets) -->
 		<nav

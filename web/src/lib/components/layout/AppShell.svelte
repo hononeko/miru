@@ -871,15 +871,16 @@
 					onclick={() => void preferencesStore.toggleTheme()}
 					aria-label="Toggle color theme"
 					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 motion-reduce:transition-none motion-reduce:active:scale-100"
 				>
-					{#key themeStore.resolved}
-						{#if themeStore.resolved === 'dark'}
-							<Sun aria-hidden="true" class="animate-icon-pop h-4 w-4" />
-						{:else}
-							<Moon aria-hidden="true" class="animate-icon-pop h-4 w-4" />
-						{/if}
-					{/key}
+					<span aria-hidden="true" class="miru-theme-icon">
+						<span class="miru-theme-icon-layer miru-theme-icon-sun" data-active={themeStore.resolved === 'dark' ? 'true' : 'false'}>
+							<Sun class="h-4 w-4" />
+						</span>
+						<span class="miru-theme-icon-layer miru-theme-icon-moon" data-active={themeStore.resolved !== 'dark' ? 'true' : 'false'}>
+							<Moon class="h-4 w-4" />
+						</span>
+					</span>
 				</button>
 
 				<a
@@ -1057,15 +1058,16 @@
 							onclick={() => void preferencesStore.toggleTheme()}
 							aria-label="Toggle color theme"
 							title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,transform] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-secondary transition-[background-color,color,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 						>
-							{#key themeStore.resolved}
-								{#if themeStore.resolved === 'dark'}
-									<Sun aria-hidden="true" class="animate-icon-pop h-4 w-4" />
-								{:else}
-									<Moon aria-hidden="true" class="animate-icon-pop h-4 w-4" />
-								{/if}
-							{/key}
+							<span aria-hidden="true" class="miru-theme-icon">
+								<span class="miru-theme-icon-layer miru-theme-icon-sun" data-active={themeStore.resolved === 'dark' ? 'true' : 'false'}>
+									<Sun class="h-4 w-4" />
+								</span>
+								<span class="miru-theme-icon-layer miru-theme-icon-moon" data-active={themeStore.resolved !== 'dark' ? 'true' : 'false'}>
+									<Moon class="h-4 w-4" />
+								</span>
+							</span>
 						</button>
 						{#if authStore.authMode !== 'none' && authStore.authenticated}
 							<Popover.Root bind:open={() => signOutOpen, handleSignOutOpenChange}>

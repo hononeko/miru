@@ -933,6 +933,48 @@
 		background-color 210ms var(--ease-in-out) 0ms;
 }
 
+/* Rotational blur-crossfade swap for dark/light theme toggle icon (Sun <-> Moon) */
+.miru-theme-icon {
+	position: relative;
+	display: inline-flex;
+	height: 1rem;
+	width: 1rem;
+	align-items: center;
+	justify-content: center;
+}
+
+.miru-theme-icon-layer {
+	position: absolute;
+	inset: 0;
+	display: inline-flex;
+	align-items: center;
+	justify-content: center;
+	transition:
+		transform 320ms var(--ease-in-out),
+		opacity 240ms var(--ease-in-out),
+		filter 240ms var(--ease-in-out);
+	will-change: transform, opacity;
+}
+
+.miru-theme-icon-sun[data-active='true'],
+.miru-theme-icon-moon[data-active='true'] {
+	opacity: 1;
+	transform: rotate(0deg) scale(1);
+	filter: blur(0px);
+}
+
+.miru-theme-icon-sun[data-active='false'] {
+	opacity: 0;
+	transform: rotate(90deg) scale(0.45);
+	filter: blur(2px);
+}
+
+.miru-theme-icon-moon[data-active='false'] {
+	opacity: 0;
+	transform: rotate(-90deg) scale(0.45);
+	filter: blur(2px);
+}
+
 /* Subtle lens iris & glint reaction on MiruLogo hover */
 .miru-logo-iris,
 .miru-logo-glint {
@@ -1232,6 +1274,12 @@
 	transition: none !important;
 }
 
+:root[data-motion='reduced'] .miru-theme-icon-layer {
+	transition: none !important;
+	transform: none !important;
+	filter: none !important;
+}
+
 :root[data-motion='reduced'] .stream-card-live::before {
 	animation: none !important;
 	opacity: 0.45;
@@ -1316,6 +1364,12 @@
 	:root:not([data-motion='full']) .miru-segmented-indicator,
 	:root:not([data-motion='full']) .miru-switch-thumb {
 		transition: none !important;
+	}
+
+	:root:not([data-motion='full']) .miru-theme-icon-layer {
+		transition: none !important;
+		transform: none !important;
+		filter: none !important;
 	}
 
 	:root:not([data-motion='full']) .stream-card-live::before {

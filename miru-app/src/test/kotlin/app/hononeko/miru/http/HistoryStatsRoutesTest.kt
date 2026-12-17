@@ -4774,4 +4774,293 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/history grandparentRatingKey handles 5,000+ cached episodes and fails closed on live overflow") {
+            val liveCalls = mutableListOf<Pair<String, Boolean>>()
+            val childAdapter =
+                object : app.hononeko.miru.adapter.MediaServerAdapter {
+                    override val serverType: String = "plex"
+                    override suspend fun checkHealth() = error("unused")
+                    override suspend fun fetchActiveSessions() = error("unused")
+                    override suspend fun fetchUsers() = error("unused")
+                    override suspend fun fetchLibrarySections() = error("unused")
+                    override suspend fun fetchLibraryCount(
+                        sectionKey: String,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchLibraryItems(
+                        sectionKey: String,
+                        start: Int,
+                        size: Int,
+                        itemType: app.hononeko.miru.adapter.LibraryItemType?,
+                    ) = error("unused")
+                    override suspend fun fetchMediaDetails(ratingKey: String) = error("unused")
+                    override suspend fun fetchArtwork(path: String, width: Int?, height: Int?) = error("unused")
+                    override fun mediaArtworkPath(ratingKey: String, isBackdrop: Boolean): String? = null
+                    override suspend fun terminateSession(sessionId: String, reason: String) = error("unused")
+                    override suspend fun fetchMediaChildren(
+                        ratingKey: String,
+                        allLeaves: Boolean,
+                    ): arrow.core.Either<app.hononeko.miru.domain.error.MiruError, List<app.hononeko.miru.adapter.MediaItemDetails>> {
+                        liveCalls += ratingKey to allLeaves
+                        return when (ratingKey) {
+                            "show-uncached" ->
+                                arrow.core.Either.Right(
+                                    listOf(
+                                        app.hononeko.miru.adapter.MediaItemDetails(
+                                            ratingKey = "ep-live-1",
+                                            mediaType = app.hononeko.miru.adapter.MediaType.EPISODE,
+                                            title = "Uncached Pilot",
+                                        ),
+                                    ),
+                                )
+                            "show-too-large" ->
+                                arrow.core.Either.Left(
+                                    app.hononeko.miru.domain.error.MiruError.ValidationError(
+                                        message = "Media item exceeds maximum supported children (5000)",
+                                        fieldErrors = mapOf("ratingKey" to "container has more than 5000 child items"),
+                                    ),
+                                )
+                            "season-5000" ->
+                                arrow.core.Either.Right(
+                                    (1..5_000).map { n ->
+                                        app.hononeko.miru.adapter.MediaItemDetails(
+                                            ratingKey = "9${n.toString().padStart(4, '0')}",
+                                            mediaType = app.hononeko.miru.adapter.MediaType.EPISODE,
+                                            title = "Episode $n",
+                                        )
+                                    },
+                                )
+                            "season-extra" ->
+                                arrow.core.Either.Right(
+                                    listOf(
+                                        app.hononeko.miru.adapter.MediaItemDetails(
+                                            ratingKey = "ep-overflow-5001",
+                                            mediaType = app.hononeko.miru.adapter.MediaType.EPISODE,
+                                            title = "Overflow Episode",
+                                        ),
+                                    ),
+                                )
+                            else -> arrow.core.Either.Right(emptyList())
+                        }
+                    }
+                }
+            val resolver = app.hononeko.miru.adapter.ServerAdapterResolver.single(childAdapter, serverId = "srv-1")
+            createHistoryHarness(adapterResolverProvider = { resolver }).use { harness ->
+                seedUsersAndHistory(harness)
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-2",
+                            slug = "plex-other",
+                            name = "Other Plex",
+                            serverType = "PLEX",
+                            baseUrl = "http://plex-other:32400",
+                            machineId = "machine-other",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-other",
+                            serverId = "srv-2",
+                            externalUserId = "ext-other",
+                            username = "other",
+                            displayName = "Other",
+                            email = null,
+                            thumbUrl = null,
+                            isAdmin = false,
+                            lastSeenAtMs = FIXED_NOW_MS,
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        buildList(5_001) {
+                            add(
+                                MediaItemCacheRecord(
+                                    serverId = "srv-1",
+                                    ratingKey = "123",
+                                    sectionKey = "2",
+                                    mediaType = "show",
+                                    title = "Series",
+                                    addedAtMs = FIXED_NOW_MS,
+                                    updatedAtMs = FIXED_NOW_MS,
+                                ),
+                            )
+                            for (n in 1..5_000) {
+                                add(
+                                    MediaItemCacheRecord(
+                                        serverId = "srv-1",
+                                        ratingKey = "9${n.toString().padStart(4, '0')}",
+                                        sectionKey = "2",
+                                        mediaType = "episode",
+                                        title = "Episode $n",
+                                        grandparentTitle = "Series",
+                                        grandparentRatingKey = "123",
+                                        addedAtMs = FIXED_NOW_MS,
+                                        updatedAtMs = FIXED_NOW_MS,
+                                    ),
+                                )
+                            }
+                        },
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-ep-95000",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "95000",
+                                    mediaType = "episode",
+                                    title = "Episode 5000",
+                                    grandparentTitle = "Series",
+                                    librarySectionKey = "2",
+                                    durationMs = 60_000L,
+                                ),
+                            viewOffsetMs = 60_000L,
+                            watchedDurationSec = 60,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Web"),
+                            startedAtMs = FIXED_NOW_MS - 120_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 60_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-srv2-95000",
+                            serverId = "srv-2",
+                            userId = "u-other",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "95000",
+                                    mediaType = "movie",
+                                    title = "Colliding Movie",
+                                    librarySectionKey = "1",
+                                    durationMs = 60_000L,
+                                ),
+                            viewOffsetMs = 60_000L,
+                            watchedDurationSec = 60,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Web"),
+                            startedAtMs = FIXED_NOW_MS - 180_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 120_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "h-live-uncached",
+                            serverId = "srv-1",
+                            userId = "u-alice",
+                            media =
+                                MediaMetadataRecord(
+                                    ratingKey = "ep-live-1",
+                                    mediaType = "episode",
+                                    title = "Uncached Pilot",
+                                    grandparentTitle = "Uncached Show",
+                                    librarySectionKey = "2",
+                                    durationMs = 60_000L,
+                                ),
+                            viewOffsetMs = 60_000L,
+                            watchedDurationSec = 60,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play", hwTranscode = false),
+                            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Web"),
+                            startedAtMs = FIXED_NOW_MS - 240_000L,
+                            stoppedAtMs = FIXED_NOW_MS - 180_000L,
+                        ),
+                    ).shouldBeRight()
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    // 1. Exact #496 scenario: 5,000 cached episodes, single play on the 5,000th episode (95000)
+                    val byShow =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=srv-1&grandparentRatingKey=123&pageSize=1&includeTotal=true") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byShow.totalCount shouldBe 1L
+                    byShow.items.map { it.ratingKey to it.grandparentRatingKey } shouldBe listOf("95000" to "123")
+                    liveCalls shouldBe emptyList()
+
+                    // 2. Unscoped query does not leak unrelated srv-2 play sharing ratingKey=95000
+                    val byShowUnscoped =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?grandparentRatingKey=123&includeTotal=true") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    byShowUnscoped.totalCount shouldBe 1L
+                    byShowUnscoped.items.map { it.serverId to it.ratingKey } shouldBe listOf("srv-1" to "95000")
+
+                    // 3. Mixed cached + uncached grandparentRatingKey queries live only for uncached key and returns both plays
+                    val mixedShow =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=srv-1&grandparentRatingKey=123&grandparentRatingKey=show-uncached") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    mixedShow.totalCount shouldBe 2L
+                    mixedShow.items.map { it.ratingKey } shouldBe listOf("95000", "ep-live-1")
+                    liveCalls shouldBe listOf("show-uncached" to true)
+
+                    // 4. Uncached grandparentRatingKey exceeding live adapter limit fails closed with 400 (no silent false zero)
+                    client
+                        .get("/api/v1/history?serverId=srv-1&grandparentRatingKey=show-too-large") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // 5. More than 5 uncached grandparentRatingKey values fail closed with 400
+                    client
+                        .get(
+                            "/api/v1/history?serverId=srv-1&grandparentRatingKey=u1&grandparentRatingKey=u2&" +
+                                "grandparentRatingKey=u3&grandparentRatingKey=u4&grandparentRatingKey=u5&grandparentRatingKey=u6",
+                        ) {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // 6. Live parentRatingKey with exactly 5,000 children preserves the 5,000th child (not clipped by parent key)
+                    val exactParentCap =
+                        MiruJson.decodeFromString<HistoryListResponse>(
+                            client
+                                .get("/api/v1/history?serverId=srv-1&parentRatingKey=season-5000&includeTotal=true") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    exactParentCap.totalCount shouldBe 1L
+                    exactParentCap.items.map { it.ratingKey } shouldBe listOf("95000")
+
+                    // 7. Live parentRatingKey expansion exceeding 5,000 children fails closed with 400 instead of truncating
+                    client
+                        .get("/api/v1/history?serverId=srv-1&parentRatingKey=season-5000&parentRatingKey=season-extra") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                }
+            }
+        }
     })

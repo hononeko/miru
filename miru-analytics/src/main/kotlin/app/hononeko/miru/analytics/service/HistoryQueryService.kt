@@ -1,5 +1,6 @@
 package app.hononeko.miru.analytics.service
 
+import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.analytics.cache.AnalyticsQueryTelemetry
 import app.hononeko.miru.domain.TranscodeCause
@@ -109,6 +110,12 @@ private data class ValidatedHistoryQuery(
     val includeTotal: Boolean,
 )
 
+private data class ResolvedHistoryKeyFilters(
+    val ratingKeys: Set<String>? = null,
+    val grandparentRatingKeys: Set<String>? = null,
+    val grandparentExtraRatingKeys: Set<String>? = null,
+)
+
 @Suppress("LongParameterList", "TooManyFunctions")
 class HistoryQueryService(
     private val historyReadRepository: HistoryReadRepository,
@@ -151,8 +158,8 @@ class HistoryQueryService(
             if (needsServerChildLookup && !hasLinkedUserOnServer(principal, resolvedServerId).bind()) {
                 return@either emptyHistoryResult(validated)
             }
-            val effectiveRatingKeys = resolveEffectiveRatingKeys(validated, resolvedServerId).bind()
-            if (effectiveRatingKeys != null && effectiveRatingKeys.isEmpty()) {
+            val resolvedKeys = resolveHistoryKeyFilters(validated, resolvedServerId).bind()
+            if (resolvedKeys.ratingKeys != null && resolvedKeys.ratingKeys.isEmpty()) {
                 return@either emptyHistoryResult(validated)
             }
 
@@ -163,7 +170,9 @@ class HistoryQueryService(
                             serverId = resolvedServerId,
                             userId = null,
                             userIds = scopedUserIds,
-                            ratingKeys = effectiveRatingKeys,
+                            ratingKeys = resolvedKeys.ratingKeys,
+                            grandparentRatingKeys = resolvedKeys.grandparentRatingKeys,
+                            grandparentExtraRatingKeys = resolvedKeys.grandparentExtraRatingKeys,
                             mediaTypes = validated.mediaTypes.takeIf { it.isNotEmpty() },
                             librarySectionKey = validated.librarySectionKey,
                             streamDecisions = validated.streamDecisions.takeIf { it.isNotEmpty() },
@@ -323,80 +332,133 @@ class HistoryQueryService(
         return libraryRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
     }
 
-    private suspend fun resolveEffectiveRatingKeys(
+    private suspend fun resolveHistoryKeyFilters(
         validated: ValidatedHistoryQuery,
+        resolvedServerId: String?,
+    ): Either<MiruError, ResolvedHistoryKeyFilters> =
+        either {
+            val exactCandidateSets = mutableListOf<Set<String>>()
+            if (validated.ratingKeys.isNotEmpty()) {
+                exactCandidateSets += validated.ratingKeys
+            }
+            if (validated.parentRatingKeys.isNotEmpty()) {
+                exactCandidateSets += resolveLiveParentRatingKeys(validated.parentRatingKeys, resolvedServerId).bind()
+            }
+            val effectiveRatingKeys = exactCandidateSets.reduceOrNull { acc, next -> acc.intersect(next) }
+            if (effectiveRatingKeys != null && effectiveRatingKeys.isEmpty()) {
+                return@either ResolvedHistoryKeyFilters(ratingKeys = emptySet())
+            }
+            val grandparentKeys = validated.grandparentRatingKeys.takeIf { it.isNotEmpty() }
+            val grandparentExtraKeys =
+                if (grandparentKeys != null) {
+                    resolveUncachedGrandparentLiveLeaves(grandparentKeys, resolvedServerId).bind()
+                } else {
+                    null
+                }
+            ResolvedHistoryKeyFilters(
+                ratingKeys = effectiveRatingKeys,
+                grandparentRatingKeys = grandparentKeys,
+                grandparentExtraRatingKeys = grandparentExtraKeys,
+            )
+        }
+
+    private suspend fun resolveUncachedGrandparentLiveLeaves(
+        grandparentRatingKeys: Set<String>,
         resolvedServerId: String?,
     ): Either<MiruError, Set<String>?> =
         either {
-            val candidateSets = mutableListOf<Set<String>>()
-            if (validated.ratingKeys.isNotEmpty()) {
-                candidateSets += validated.ratingKeys
+            if (resolvedServerId == null) return@either null
+            val resolver = adapterResolverProvider() ?: return@either null
+            if (!resolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) return@either null
+            val adapter = resolver.adapterForServer(resolvedServerId) ?: return@either null
+
+            val cachedGrandparentKeys =
+                libraryRepository
+                    ?.findCachedGrandparentKeys(resolvedServerId, grandparentRatingKeys)
+                    ?.bind()
+                    .orEmpty()
+            val uncachedKeys = grandparentRatingKeys - cachedGrandparentKeys
+            if (uncachedKeys.isEmpty()) return@either null
+
+            ensure(uncachedKeys.size <= MAX_LIVE_PARENT_FILTER_VALUES) {
+                MiruError.ValidationError(
+                    "Invalid history query parameters",
+                    mapOf(
+                        "grandparentRatingKey" to
+                            "At most $MAX_LIVE_PARENT_FILTER_VALUES uncached values can be resolved via live server lookup; " +
+                            "sync libraries or narrow the filter",
+                    ),
+                )
             }
-            if (validated.grandparentRatingKeys.isNotEmpty()) {
-                val matched = linkedSetOf<String>()
-                matched += validated.grandparentRatingKeys
-                val dbLeaves =
-                    libraryRepository
-                        ?.findLeafRatingKeysByGrandparentKeys(
-                            serverId = resolvedServerId,
-                            grandparentRatingKeys = validated.grandparentRatingKeys,
-                        )?.bind()
-                        .orEmpty()
-                matched += dbLeaves
-                if (dbLeaves.isEmpty() && resolvedServerId != null) {
-                    val resolver = adapterResolverProvider()
-                    if (resolver != null && resolver.capabilitiesForServer(resolvedServerId).supportsMediaChildren) {
-                        val adapter = resolver.adapterForServer(resolvedServerId)
-                        if (adapter != null) {
-                            for (gpKey in validated.grandparentRatingKeys.take(MAX_LIVE_PARENT_FILTER_VALUES)) {
-                                when (val children = adapter.fetchMediaChildren(gpKey, allLeaves = true)) {
-                                    is Either.Right -> matched += children.value.map { it.ratingKey }
-                                    is Either.Left -> Unit
-                                }
-                                if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
-                            }
+
+            val liveLeaves = linkedSetOf<String>()
+            for (gpKey in uncachedKeys) {
+                when (val children = adapter.fetchMediaChildren(gpKey, allLeaves = true)) {
+                    is Either.Right -> appendBoundedLiveChildren(liveLeaves, children.value, "grandparentRatingKey").bind()
+                    is Either.Left -> {
+                        if (children.value is MiruError.ValidationError) {
+                            raise(children.value)
                         }
                     }
                 }
-                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
             }
-            if (validated.parentRatingKeys.isNotEmpty()) {
-                val targetServerId =
-                    resolvedServerId
-                        ?: raise(
-                            MiruError.ValidationError(
-                                "Invalid history query parameters",
-                                mapOf("serverId" to "Must be provided when filtering by parentRatingKey"),
-                            ),
-                        )
-                val resolver =
-                    adapterResolverProvider()
-                        ?: raise(MiruError.Conflict("Media server adapter is unavailable for parentRatingKey filtering"))
-                if (!resolver.capabilitiesForServer(targetServerId).supportsMediaChildren) {
-                    raise(MiruError.Conflict("Media server does not support listing media children"))
-                }
-                val adapter =
-                    resolver.adapterForServer(targetServerId)
-                        ?: raise(MiruError.NotFound(resource = "Media server", id = targetServerId))
-                val matched = linkedSetOf<String>()
-                matched += validated.parentRatingKeys
-                for (parentKey in validated.parentRatingKeys) {
-                    when (val children = adapter.fetchMediaChildren(parentKey, allLeaves = false)) {
-                        is Either.Right -> matched += children.value.map { it.ratingKey }
-                        is Either.Left -> {
-                            if (children.value !is MiruError.NotFound) {
-                                raise(children.value)
-                            }
+            liveLeaves.takeIf { it.isNotEmpty() }
+        }
+
+    private suspend fun resolveLiveParentRatingKeys(
+        parentRatingKeys: Set<String>,
+        resolvedServerId: String?,
+    ): Either<MiruError, Set<String>> =
+        either {
+            val targetServerId =
+                resolvedServerId
+                    ?: raise(
+                        MiruError.ValidationError(
+                            "Invalid history query parameters",
+                            mapOf("serverId" to "Must be provided when filtering by parentRatingKey"),
+                        ),
+                    )
+            val resolver =
+                adapterResolverProvider()
+                    ?: raise(MiruError.Conflict("Media server adapter is unavailable for parentRatingKey filtering"))
+            if (!resolver.capabilitiesForServer(targetServerId).supportsMediaChildren) {
+                raise(MiruError.Conflict("Media server does not support listing media children"))
+            }
+            val adapter =
+                resolver.adapterForServer(targetServerId)
+                    ?: raise(MiruError.NotFound(resource = "Media server", id = targetServerId))
+            val liveChildren = linkedSetOf<String>()
+            for (parentKey in parentRatingKeys) {
+                when (val children = adapter.fetchMediaChildren(parentKey, allLeaves = false)) {
+                    is Either.Right -> appendBoundedLiveChildren(liveChildren, children.value, "parentRatingKey").bind()
+                    is Either.Left -> {
+                        if (children.value !is MiruError.NotFound) {
+                            raise(children.value)
                         }
                     }
-                    if (matched.size >= MAX_EXPANDED_RATING_KEYS) break
                 }
-                candidateSets += matched.take(MAX_EXPANDED_RATING_KEYS).toCollection(LinkedHashSet())
             }
-            if (candidateSets.isEmpty()) {
-                return@either null
+            LinkedHashSet<String>(parentRatingKeys.size + liveChildren.size).apply {
+                addAll(parentRatingKeys)
+                addAll(liveChildren)
             }
-            candidateSets.reduce { acc, next -> acc.intersect(next) }
+        }
+
+    private fun appendBoundedLiveChildren(
+        target: MutableSet<String>,
+        children: List<MediaItemDetails>,
+        field: String,
+    ): Either<MiruError.ValidationError, Unit> =
+        either {
+            for (child in children) {
+                target.add(child.ratingKey)
+                ensure(target.size <= MAX_EXPANDED_RATING_KEYS) {
+                    MiruError.ValidationError(
+                        "History filter exceeds maximum supported live child expansion ($MAX_EXPANDED_RATING_KEYS)",
+                        mapOf(field to "Expanded live children exceed $MAX_EXPANDED_RATING_KEYS items"),
+                    )
+                }
+            }
         }
 
     private suspend fun hasLinkedUserOnServer(

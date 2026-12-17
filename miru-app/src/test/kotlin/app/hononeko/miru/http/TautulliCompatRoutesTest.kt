@@ -1119,6 +1119,77 @@ class TautulliCompatRoutesTest :
             }
         }
 
+        test("serves cached show history beyond 5,000 episodes via SQL and fails closed on live descendant overflow") {
+            createTautulliHarness().use { harness ->
+                harness.library
+                    .upsertMediaItems(
+                        buildList(5_005) {
+                            for (n in 1..5_005) {
+                                add(
+                                    MediaItemCacheRecord(
+                                        serverId = SERVER_ID,
+                                        ratingKey = "9${n.toString().padStart(4, '0')}",
+                                        sectionKey = "2",
+                                        mediaType = "episode",
+                                        title = "Episode $n",
+                                        grandparentTitle = "Long Series",
+                                        grandparentRatingKey = "123",
+                                        addedAtMs = 1_000L,
+                                        updatedAtMs = 1_000L,
+                                    ),
+                                )
+                            }
+                        },
+                    ).shouldBeRight()
+                harness.play("95005", "Episode 5005", mediaType = "episode", grandparentTitle = "Long Series")
+
+                val engine =
+                    MockEngine { request ->
+                        val items =
+                            when (request.url.encodedPath) {
+                                "/library/metadata/401/children" ->
+                                    (1..3_000).map { """{"ratingKey":"401$it","type":"episode"}""" }
+                                "/library/metadata/402/children" ->
+                                    (1..2_001).map { """{"ratingKey":"402$it","type":"episode"}""" }
+                                else -> return@MockEngine respond("", HttpStatusCode.ServiceUnavailable)
+                            }
+                        val start = request.url.parameters["X-Plex-Container-Start"]?.toInt() ?: 0
+                        val size = request.url.parameters["X-Plex-Container-Size"]?.toInt() ?: 200
+                        val slice = items.drop(start).take(size)
+                        val body = """{"MediaContainer":{"totalSize":${items.size},"Metadata":[${slice.joinToString(",")}]}}"""
+                        respond(body, headers = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()))
+                    }
+                createPlexHttpClient(engine = engine).use { plexClient ->
+                    harness.plexAdapter =
+                        PlexMediaServerAdapter(PlexConfig(baseUrl = "http://plex.local:32400", token = "test-key"), plexClient)
+                    testApplication {
+                        setupTautulliApp(harness)
+
+                        // Cached 5,005-episode show resolves via SQL without hitting Plex or dropping episode 95005
+                        val show =
+                            client
+                                .tautulli("apikey" to harness.adminKey, "cmd" to "get_history", "grandparent_rating_key" to "123")
+                                .also { it.status shouldBe HttpStatusCode.OK }
+                                .envelope()
+                                .data
+                                .jsonObject
+                        show.getValue("recordsFiltered") shouldBe JsonPrimitive(1)
+                        show.getValue("data").jsonArray.single().jsonObject.getValue("rating_key") shouldBe JsonPrimitive(95005)
+
+                        // Combined live parent_rating_key expansion exceeding 5,000 fails closed with 400
+                        val overflow =
+                            client.tautulli(
+                                "apikey" to harness.adminKey,
+                                "cmd" to "get_history",
+                                "parent_rating_key" to "401,402",
+                            )
+                        overflow.status shouldBe HttpStatusCode.BadRequest
+                        overflow.envelope().result shouldBe "error"
+                    }
+                }
+            }
+        }
+
         test("refuses filters that Miru does not support instead of answering more than asked for") {
             createTautulliHarness().use { harness ->
                 harness.play("11", "Akira", year = 1988)

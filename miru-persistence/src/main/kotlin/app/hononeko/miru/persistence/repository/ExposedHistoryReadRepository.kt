@@ -59,6 +59,7 @@ import org.jetbrains.exposed.v1.core.exists
 import org.jetbrains.exposed.v1.core.greater
 import org.jetbrains.exposed.v1.core.greaterEq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.inSubQuery
 import org.jetbrains.exposed.v1.core.intLiteral
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
@@ -305,6 +306,7 @@ class ExposedHistoryReadRepository(
         listOfNotNull(
             filter.userIds,
             filter.ratingKeys,
+            filter.grandparentRatingKeys,
             filter.librarySectionKeys,
             filter.mediaTypes,
             filter.streamDecisions,
@@ -1702,13 +1704,15 @@ class ExposedHistoryReadRepository(
         filter.fromMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs greaterEq it }
         filter.toMs?.let { predicates += PlaybackHistoryTable.stoppedAtMs lessEq it }
         filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
-            val chunks = keys.chunked(QUERY_KEY_CHUNK_SIZE)
+            predicates += buildRatingKeyInCondition(keys)
+        }
+        filter.grandparentRatingKeys?.takeIf { it.isNotEmpty() }?.let { grandparentKeys ->
             predicates +=
-                if (chunks.size == 1) {
-                    PlaybackHistoryTable.ratingKey inList chunks.first()
-                } else {
-                    chunks.map<List<String>, Op<Boolean>> { PlaybackHistoryTable.ratingKey inList it }.reduce { acc, next -> acc or next }
-                }
+                buildGrandparentRatingKeyCondition(
+                    serverId = filter.serverId,
+                    grandparentKeys = grandparentKeys,
+                    extraLeafKeys = filter.grandparentExtraRatingKeys,
+                )
         }
         filter.librarySectionKeys?.let { predicates += HistoryMediaDimTable.librarySectionKey inList it }
         filter.mediaTypes?.let { predicates += HistoryMediaDimTable.mediaType inList it }
@@ -1725,6 +1729,55 @@ class ExposedHistoryReadRepository(
         } else {
             predicates.reduce { acc, next -> acc and next }
         }
+    }
+
+    private fun buildRatingKeyInCondition(keys: Set<String>): Op<Boolean> {
+        val chunks = keys.chunked(QUERY_KEY_CHUNK_SIZE)
+        return if (chunks.size == 1) {
+            PlaybackHistoryTable.ratingKey inList chunks.first()
+        } else {
+            chunks.map<List<String>, Op<Boolean>> { PlaybackHistoryTable.ratingKey inList it }.reduce { acc, next -> acc or next }
+        }
+    }
+
+    private fun buildGrandparentRatingKeyCondition(
+        serverId: String?,
+        grandparentKeys: Set<String>,
+        extraLeafKeys: Set<String>?,
+    ): Op<Boolean> {
+        val directKeys =
+            if (extraLeafKeys.isNullOrEmpty()) {
+                grandparentKeys
+            } else {
+                LinkedHashSet<String>(grandparentKeys.size + extraLeafKeys.size).apply {
+                    addAll(grandparentKeys)
+                    addAll(extraLeafKeys)
+                }
+            }
+        val directCondition = buildRatingKeyInCondition(directKeys)
+        val gpKeyCondition =
+            grandparentKeys
+                .chunked(QUERY_KEY_CHUNK_SIZE)
+                .map<List<String>, Op<Boolean>> { MediaItemsCacheTable.grandparentRatingKey inList it }
+                .reduce { acc, next -> acc or next }
+        val cachedLeafCondition =
+            if (serverId != null) {
+                PlaybackHistoryTable.ratingKey inSubQuery
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.ratingKey)
+                        .where { (MediaItemsCacheTable.serverId eq serverId) and gpKeyCondition }
+            } else {
+                exists(
+                    MediaItemsCacheTable
+                        .select(MediaItemsCacheTable.ratingKey)
+                        .where {
+                            (MediaItemsCacheTable.serverId eq PlaybackHistoryTable.serverId) and
+                                (MediaItemsCacheTable.ratingKey eq PlaybackHistoryTable.ratingKey) and
+                                gpKeyCondition
+                        },
+                )
+            }
+        return directCondition or cachedLeafCondition
     }
 
     private fun buildStreamDecisionCondition(decision: String): Op<Boolean> =
@@ -1868,6 +1921,7 @@ private fun isCountEligibleForRollups(filter: HistoryFilter): Boolean {
             filter.startedFromMs != null ||
             filter.startedBeforeMs != null ||
             !filter.ratingKeys.isNullOrEmpty() ||
+            !filter.grandparentRatingKeys.isNullOrEmpty() ||
             !filter.q.isNullOrBlank()
     val hasStreamOrDeviceFilters =
         filter.streamDecision != null ||

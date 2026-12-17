@@ -771,7 +771,18 @@ class HistoryDimensionStore {
         filter.librarySectionKeys
             ?.takeIf { it.isNotEmpty() }
             ?.let { dimCond = dimCond and (HistoryMediaDimTable.librarySectionKey inList it) }
-        filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { dimCond = dimCond and (HistoryMediaDimTable.ratingKey inList it) }
+        filter.ratingKeys?.takeIf { it.isNotEmpty() }?.let { keys ->
+            val chunks = keys.chunked(DIM_QUERY_CHUNK_SIZE)
+            val keyCond =
+                if (chunks.size == 1) {
+                    HistoryMediaDimTable.ratingKey inList chunks.first()
+                } else {
+                    chunks
+                        .map<List<String>, Op<Boolean>> { HistoryMediaDimTable.ratingKey inList it }
+                        .reduce { acc, next -> acc or next }
+                }
+            dimCond = dimCond and keyCond
+        }
         return HistoryMediaDimTable
             .select(HistoryMediaDimTable.id)
             .where { dimCond }

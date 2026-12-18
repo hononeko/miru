@@ -57,6 +57,7 @@ import org.jetbrains.exposed.v1.core.inList
 import org.jetbrains.exposed.v1.core.isNotNull
 import org.jetbrains.exposed.v1.core.isNull
 import org.jetbrains.exposed.v1.core.lessEq
+import org.jetbrains.exposed.v1.core.lowerCase
 import org.jetbrains.exposed.v1.core.notExists
 import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.core.statements.StatementType
@@ -409,6 +410,8 @@ class ExposedLibraryRepository(
                 this[MediaItemsCacheTable.externalGuidsJson] = encodeNullableStringList(item.externalGuids)
                 this[MediaItemsCacheTable.grandparentProviderGuid] = item.grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() }
                 this[MediaItemsCacheTable.grandparentExternalGuidsJson] = encodeNullableStringList(item.grandparentExternalGuids)
+                this[MediaItemsCacheTable.parentIndex] = item.parentIndex
+                this[MediaItemsCacheTable.mediaIndex] = item.mediaIndex
             }
         }
     }
@@ -688,6 +691,63 @@ class ExposedLibraryRepository(
                     .none()
         }
 
+    override suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean> =
+        readDatabase.exposedReadQuery("library_lacks_episode_indices") {
+            val cachedEpisodes =
+                (MediaItemsCacheTable.serverId eq serverId) and
+                    (MediaItemsCacheTable.mediaType.lowerCase() eq "episode") and
+                    cachedItemNotExcluded()
+            val anyEpisode = MediaItemsCacheTable.selectAll().where { cachedEpisodes }.limit(1).any()
+            anyEpisode &&
+                MediaItemsCacheTable
+                    .selectAll()
+                    .where {
+                        cachedEpisodes and
+                            (MediaItemsCacheTable.parentIndex.isNotNull() or MediaItemsCacheTable.mediaIndex.isNotNull())
+                    }.limit(1)
+                    .none()
+        }
+
+    override suspend fun findCachedChildrenByGrandparent(
+        serverId: String,
+        grandparentRatingKey: String,
+        mediaType: String,
+        allowedSectionKeys: Set<String>?,
+        limit: Int,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> {
+        val normalizedServerId = serverId.trim()
+        val normalizedGrandparentKey = grandparentRatingKey.trim()
+        val normalizedMediaType = mediaType.trim().lowercase()
+        val safeLimit = limit.coerceAtLeast(0)
+        val hasRequiredInputs =
+            normalizedServerId.isNotEmpty() &&
+                normalizedGrandparentKey.isNotEmpty() &&
+                normalizedMediaType.isNotEmpty()
+        if (!hasRequiredInputs || safeLimit == 0 || allowedSectionKeys?.isEmpty() == true) {
+            return Either.Right(emptyList())
+        }
+        return readDatabase.exposedReadQuery("library_find_cached_children_by_grandparent") {
+            var condition: Op<Boolean> =
+                (MediaItemsCacheTable.serverId eq normalizedServerId) and
+                    (MediaItemsCacheTable.grandparentRatingKey eq normalizedGrandparentKey) and
+                    (MediaItemsCacheTable.mediaType.lowerCase() eq normalizedMediaType) and
+                    cachedItemNotExcluded()
+            if (allowedSectionKeys != null) {
+                condition = condition and (MediaItemsCacheTable.sectionKey inList allowedSectionKeys.toList())
+            }
+            MediaItemsCacheTable
+                .selectAll()
+                .where { condition }
+                .orderBy(
+                    MediaItemsCacheTable.parentIndex to SortOrder.ASC_NULLS_LAST,
+                    MediaItemsCacheTable.mediaIndex to SortOrder.ASC_NULLS_LAST,
+                    MediaItemsCacheTable.title to SortOrder.ASC,
+                    MediaItemsCacheTable.ratingKey to SortOrder.ASC,
+                ).limit(safeLimit)
+                .map { it.toMediaItemCacheRecord() }
+        }
+    }
+
     override suspend fun findRecentlyAdded(
         serverId: String,
         sectionKey: String?,
@@ -772,6 +832,10 @@ class ExposedLibraryRepository(
         val fileSizeBytes = if (wasNull()) null else rawFileSize
         val rawMetadataSyncedAt = getLong("metadata_synced_at_ms")
         val metadataSyncedAtMs = if (wasNull()) null else rawMetadataSyncedAt
+        val rawParentIndex = getInt("parent_index")
+        val parentIndex = if (wasNull()) null else rawParentIndex
+        val rawMediaIndex = getInt("media_index")
+        val mediaIndex = if (wasNull()) null else rawMediaIndex
         return MediaItemCacheRecord(
             serverId = getString("server_id"),
             ratingKey = getString("rating_key"),
@@ -802,6 +866,8 @@ class ExposedLibraryRepository(
             externalGuids = decodeStringListJson(getString("external_guids_json")),
             grandparentProviderGuid = getString("grandparent_provider_guid")?.trim()?.takeIf { it.isNotEmpty() },
             grandparentExternalGuids = decodeStringListJson(getString("grandparent_external_guids_json")),
+            parentIndex = parentIndex,
+            mediaIndex = mediaIndex,
         )
     }
 
@@ -2062,7 +2128,9 @@ class ExposedLibraryRepository(
             m.provider_guid,
             m.external_guids_json,
             m.grandparent_provider_guid,
-            m.grandparent_external_guids_json
+            m.grandparent_external_guids_json,
+            m.parent_index,
+            m.media_index
             """.trimIndent()
     }
 }

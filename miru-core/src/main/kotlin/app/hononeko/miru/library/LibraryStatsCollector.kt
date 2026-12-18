@@ -207,7 +207,10 @@ class LibraryStatsCollector(
                 either {
                     val counted = syncFastCountsLocked(sectionKeyFilter = null).bind()
                     val serverId = serverIdProvider().bind()
-                    if (libraryRepository.lacksGrandparentKeys(serverId).bind()) {
+                    val needsDeepBackfill =
+                        libraryRepository.lacksGrandparentKeys(serverId).bind() ||
+                            (!adapter.capabilities.supportsMediaChildren && libraryRepository.lacksEpisodeIndices(serverId).bind())
+                    if (needsDeepBackfill) {
                         syncDeepLocked(sectionKeyFilter = null).bind()
                     } else {
                         counted
@@ -1327,6 +1330,8 @@ private fun LibraryItemInfo.toCacheRecord(
         externalGuids = externalGuids,
         grandparentProviderGuid = grandparentProviderGuid,
         grandparentExternalGuids = grandparentExternalGuids,
+        parentIndex = parentIndex,
+        mediaIndex = index,
     )
 
 private suspend fun fetchSectionShowMetadata(

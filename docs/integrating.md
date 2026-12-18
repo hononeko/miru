@@ -100,7 +100,7 @@ Every server entry exposes:
   - `supportsTermination` — remote stream termination
   - `supportsRealtime` — push WebSocket vs. polling
   - `supportsDeepLinks` — external item deep links
-  - `supportsMediaChildren` — `GET /api/v1/media/{ratingKey}/children`
+  - `supportsMediaChildren` — live upstream `GET /api/v1/media/{ratingKey}/children` (servers with `supportsMediaChildren = false` and `supportsLibraries = true`, such as Silo, still serve complete synced episodes/tracks for shows/artists via `?allLeaves=true` once a deep library sync has completed)
   - `supportedMediaTypes` — subset of `movie`, `episode`, `season`, `show`, `artist`, `album`, `track`, `clip`, `live_tv`
 
 ### 3. Resolve Media Across Servers by Canonical External GUID
@@ -280,7 +280,7 @@ curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
 Inspect container hierarchies and filter play history by show, season, or item for retention rules:
 
 ```sh
-# List seasons of a show (or pass allLeaves=true for all episodes)
+# List seasons of a show (or pass allLeaves=true for all episodes; also supported for deep-synced Silo shows)
 curl -sS -H "X-Api-Key: $MIRU_API_KEY" \
   "$MIRU_URL/api/v1/media/54000/children?serverId=plex-main"
 

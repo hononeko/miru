@@ -837,6 +837,8 @@ data class MediaItemCacheRecord(
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
     val grandparentExternalGuids: List<String> = emptyList(),
+    val parentIndex: Int? = null,
+    val mediaIndex: Int? = null,
 )
 
 /** A show or artist that has items in the library cache. */

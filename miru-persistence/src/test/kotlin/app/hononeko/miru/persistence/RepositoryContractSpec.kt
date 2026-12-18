@@ -292,6 +292,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         mediaGraphWriteOptimizationTests { ctx }
         canonicalMediaGuidLookupTests { ctx }
         showMultiProviderGuidResolutionTests { ctx }
+        cachedChildrenByGrandparentTests { ctx }
         mediaDetailedStatsAndGrandparentTests { ctx }
         topStatsPushdownParityTests { ctx }
         grandparentHistoryFilterTests { ctx }
@@ -11505,6 +11506,210 @@ private fun FunSpecRootScope.showMultiProviderGuidResolutionTests(ctxProvider: (
             val reloaded = ctx.library.findRecentlyAdded("srv-plex", "2", limit = 10).shouldBeRight().single()
             reloaded.grandparentProviderGuid shouldBe "tmdb://1399"
             reloaded.grandparentExternalGuids shouldBe expectedGuids
+        }
+    }
+}
+
+@Suppress("LongMethod")
+private fun FunSpecRootScope.cachedChildrenByGrandparentTests(ctxProvider: () -> ContractContext) {
+    context("Cached children by grandparent & episode index parity") {
+        test("orders by season/episode with NULLS LAST, scopes by server/sections, and excludes hidden libraries") {
+            val ctx = ctxProvider()
+            val nowMs = 1_750_000_000_000L
+
+            ctx.servers.upsert(sampleServer(id = "srv-silo").copy(slug = "silo-main", serverType = "silo")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-other", machineId = "mach-other").copy(slug = "plex-other")).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-silo", "tv-1", "TV Shows", "show", 1, 2, 4, 0L, 0L, nowMs, nowMs),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-silo", "tv-2", "Anime", "show", 1, 1, 1, 0L, 0L, nowMs, nowMs),
+                ).shouldBeRight()
+            ctx.library
+                .upsertSection(
+                    LibrarySectionRecord("srv-silo", "tv-excl", "Excluded TV", "show", 1, 1, 1, 0L, 0L, nowMs, nowMs),
+                ).shouldBeRight()
+            ExposedLibraryExclusionRepository(ctx.handle).replaceForServer("srv-silo", setOf("tv-excl"), nowMs).shouldBeRight()
+
+            // Before any episode has indices -> lacksEpisodeIndices is true once an episode exists
+            ctx.library.lacksEpisodeIndices("srv-silo").shouldBeRight() shouldBe false
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-unnumbered",
+                            sectionKey = "tv-1",
+                            mediaType = "episode",
+                            title = "Special",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+            ctx.library.lacksEpisodeIndices("srv-silo").shouldBeRight() shouldBe true
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-s2e1",
+                            sectionKey = "tv-1",
+                            mediaType = "episode",
+                            title = "Hello, Ms. Cobel",
+                            parentTitle = "Season 2",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 2,
+                            mediaIndex = 1,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-s1e2",
+                            sectionKey = "tv-1",
+                            mediaType = "episode",
+                            title = "Half Loop",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            mediaIndex = 2,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-s1e1",
+                            sectionKey = "tv-1",
+                            mediaType = "episode",
+                            title = "Good News About Hell",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            mediaIndex = 1,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-sec2",
+                            sectionKey = "tv-2",
+                            mediaType = "episode",
+                            title = "Bonus",
+                            parentTitle = "Season 3",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 3,
+                            mediaIndex = 1,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "ep-excluded",
+                            sectionKey = "tv-excl",
+                            mediaType = "episode",
+                            title = "Hidden",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            mediaIndex = 3,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "track-same-gp",
+                            sectionKey = "tv-1",
+                            mediaType = "track",
+                            title = "Soundtrack",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            mediaIndex = 1,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-other",
+                            ratingKey = "ep-other-server",
+                            sectionKey = "tv-1",
+                            mediaType = "episode",
+                            title = "Other Server Ep",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            mediaIndex = 1,
+                            addedAtMs = nowMs,
+                            updatedAtMs = nowMs,
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            ctx.library.lacksEpisodeIndices("srv-silo").shouldBeRight() shouldBe false
+
+            val allEpisodes =
+                ctx.library
+                    .findCachedChildrenByGrandparent(
+                        serverId = "srv-silo",
+                        grandparentRatingKey = "series-tmdb-95396",
+                        mediaType = "episode",
+                        allowedSectionKeys = null,
+                        limit = 10,
+                    ).shouldBeRight()
+            allEpisodes.map { Triple(it.ratingKey, it.parentIndex, it.mediaIndex) } shouldBe
+                listOf(
+                    Triple("ep-s1e1", 1, 1),
+                    Triple("ep-s1e2", 1, 2),
+                    Triple("ep-s2e1", 2, 1),
+                    Triple("ep-sec2", 3, 1),
+                    Triple("ep-unnumbered", null, null),
+                )
+
+            val scopedToTv1 =
+                ctx.library
+                    .findCachedChildrenByGrandparent(
+                        serverId = "srv-silo",
+                        grandparentRatingKey = "series-tmdb-95396",
+                        mediaType = "episode",
+                        allowedSectionKeys = setOf("tv-1"),
+                        limit = 10,
+                    ).shouldBeRight()
+            scopedToTv1.map { it.ratingKey } shouldBe listOf("ep-s1e1", "ep-s1e2", "ep-s2e1", "ep-unnumbered")
+
+            val limited =
+                ctx.library
+                    .findCachedChildrenByGrandparent(
+                        serverId = "srv-silo",
+                        grandparentRatingKey = "series-tmdb-95396",
+                        mediaType = "episode",
+                        limit = 2,
+                    ).shouldBeRight()
+            limited.map { it.ratingKey } shouldBe listOf("ep-s1e1", "ep-s1e2")
+
+            ctx.library
+                .findCachedChildrenByGrandparent(
+                    serverId = "srv-silo",
+                    grandparentRatingKey = "series-tmdb-95396",
+                    mediaType = "episode",
+                    allowedSectionKeys = emptySet(),
+                    limit = 10,
+                ).shouldBeRight()
+                .shouldBeEmpty()
+            ctx.library
+                .findCachedChildrenByGrandparent(
+                    serverId = "srv-silo",
+                    grandparentRatingKey = "series-tmdb-95396",
+                    mediaType = "episode",
+                    limit = 0,
+                ).shouldBeRight()
+                .shouldBeEmpty()
         }
     }
 }

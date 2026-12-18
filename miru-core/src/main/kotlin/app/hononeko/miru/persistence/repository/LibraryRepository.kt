@@ -112,6 +112,22 @@ interface LibraryRepository {
     /** Whether episodes or tracks are cached, but none of them with its show or artist. */
     suspend fun lacksGrandparentKeys(serverId: String): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
 
+    /** Whether non-excluded episodes are cached for [serverId], but none carry season or episode numbers yet. */
+    suspend fun lacksEpisodeIndices(serverId: String): Either<MiruError.PersistenceError, Boolean> = Either.Right(false)
+
+    /**
+     * Cached leaf items (e.g. episodes of a show or tracks of an artist) belonging to [grandparentRatingKey] on
+     * [serverId], excluding sections in `server_excluded_libraries`, optionally scoped to [allowedSectionKeys], and
+     * ordered by `(parent_index ASC NULLS LAST, media_index ASC NULLS LAST, title ASC, rating_key ASC)`.
+     */
+    suspend fun findCachedChildrenByGrandparent(
+        serverId: String,
+        grandparentRatingKey: String,
+        mediaType: String,
+        allowedSectionKeys: Set<String>? = null,
+        limit: Int = 5_001,
+    ): Either<MiruError.PersistenceError, List<MediaItemCacheRecord>> = Either.Right(emptyList())
+
     suspend fun findRecentlyAdded(
         serverId: String,
         sectionKey: String? = null,

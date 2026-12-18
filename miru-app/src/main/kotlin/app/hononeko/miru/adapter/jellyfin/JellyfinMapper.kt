@@ -234,6 +234,8 @@ object JellyfinMapper {
             studio = firstNonBlankStudio(item),
             providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
             externalGuids = externalGuids,
+            parentIndex = item.parentIndexNumber,
+            index = item.indexNumber,
         )
     }
 

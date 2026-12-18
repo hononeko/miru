@@ -265,6 +265,8 @@ object SiloMapper {
             providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
             externalGuids = externalGuids,
             grandparentProviderGuid = null,
+            parentIndex = dto.seasonNumber,
+            index = dto.episodeNumber,
         )
     }
 

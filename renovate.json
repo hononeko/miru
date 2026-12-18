@@ -7,6 +7,11 @@
   "minimumReleaseAge": "7 days",
   "packageRules": [
     {
+      "description": "Group Bun workflow and Docker image updates into a single PR",
+      "matchPackageNames": ["bun", "oven/bun", "docker.io/oven/bun"],
+      "groupName": "bun"
+    },
+    {
       "description": "Our own images are not third-party",
       "matchDatasources": ["docker"],
       "matchPackageNames": ["ghcr.io/hononeko/**"],

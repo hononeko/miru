@@ -69,6 +69,7 @@ data class StreamUserDto(
 @Serializable
 data class StreamMediaDto(
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -199,6 +200,7 @@ data class UserRecentPlayDto(
     val serverName: String? = null,
     val serverType: String? = null,
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -260,6 +262,7 @@ fun StreamUserInfo.toDto(): StreamUserDto =
 fun StreamMediaInfo.toDto(): StreamMediaDto =
     StreamMediaDto(
         ratingKey = ratingKey,
+        grandparentRatingKey = grandparentRatingKey,
         mediaType = mediaType,
         title = title,
         parentTitle = parentTitle,
@@ -388,6 +391,7 @@ fun UserRecentPlayItem.toDto(): UserRecentPlayDto =
         serverName = serverName,
         serverType = serverType,
         ratingKey = ratingKey,
+        grandparentRatingKey = grandparentRatingKey,
         mediaType = mediaType,
         title = title,
         parentTitle = parentTitle,

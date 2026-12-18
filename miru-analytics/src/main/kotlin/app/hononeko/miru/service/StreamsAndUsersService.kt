@@ -64,6 +64,7 @@ class StreamsAndUsersService(
         val accessibleServerIds: Set<String>?,
         val sessions: List<ActiveSessionRecord>,
         val identitiesByUserId: Map<String, ResolvedMediaUserIdentity>,
+        val grandparentKeysByItem: Map<Pair<String, String>, String>,
     )
 
     private data class UserDetailDbSnapshot(
@@ -73,6 +74,7 @@ class StreamsAndUsersService(
         val breakdown: List<UserPlaybackBreakdownRow>,
         val recentPlays: List<PlaybackHistoryRecord>,
         val recentPlaysAvailability: Map<Pair<String?, String>, Boolean>,
+        val grandparentKeysByItem: Map<Pair<String, String>, String>,
         val sectionTitlesByServerAndKey: Map<Pair<String, String>, String>,
         val sharedLibrariesByProfile: Map<Pair<String, String>, List<String>>,
     )
@@ -100,50 +102,12 @@ class StreamsAndUsersService(
             }
 
             val dbSnapshot =
-                transactionRunner
-                    .withReadTransaction("streams_list_active") {
-                        val serversById = loadServersById()
-                        val accessibleServerIds =
-                            if (principal.isAdmin()) {
-                                null
-                            } else {
-                                userRepository
-                                    .findByIds(principal.linkedMediaUserIds)
-                                    .bind()
-                                    .map { it.serverId }
-                                    .toSet()
-                            }
-                        // The application wires a LiveActiveSessionRepository here, so this reads the session engines' memory.
-                        val sessions =
-                            activeSessionRepository
-                                .findAll()
-                                .bind()
-                                .filter { session ->
-                                    principal.canAccessMediaUser(session.userId) &&
-                                        (normalizedServerId == null || session.serverId == normalizedServerId) &&
-                                        (normalizedSessionKey == null || session.sessionKey == normalizedSessionKey) &&
-                                        (normalizedSessionId == null || session.sessionId == normalizedSessionId)
-                                }
-                        // Only the streaming users (and their linked siblings, which the resolver loads), never the whole table.
-                        val identitiesByUserId =
-                            if (sessions.isEmpty()) {
-                                emptyMap()
-                            } else {
-                                ViewerIdentityResolver
-                                    .resolveMediaUserIdentities(
-                                        userRepository = userRepository,
-                                        authAccountRepository = authAccountRepository,
-                                        mediaUserIds = sessions.map { it.userId },
-                                        identityCache = identityCache,
-                                    ).bind()
-                            }
-                        ActiveStreamsDbSnapshot(
-                            serversById = serversById,
-                            accessibleServerIds = accessibleServerIds,
-                            sessions = sessions,
-                            identitiesByUserId = identitiesByUserId,
-                        )
-                    }.bind()
+                loadActiveStreamsDbSnapshot(
+                    principal = principal,
+                    normalizedServerId = normalizedServerId,
+                    normalizedSessionKey = normalizedSessionKey,
+                    normalizedSessionId = normalizedSessionId,
+                ).bind()
 
             val serversById = dbSnapshot.serversById
             val serverName =
@@ -202,6 +166,7 @@ class StreamsAndUsersService(
                         identity = dbSnapshot.identitiesByUserId[session.userId],
                         liveTech = liveTechByKey[session.key],
                         server = serversById[session.serverId],
+                        grandparentRatingKey = dbSnapshot.grandparentKeysByItem[session.serverId to session.media.ratingKey],
                     )
                 }
             ActiveStreamsResult(
@@ -209,6 +174,61 @@ class StreamsAndUsersService(
                 totalCount = streams.size,
                 serverName = serverName,
                 summary = summarizeActiveStreams(streams),
+            )
+        }
+
+    private suspend fun loadActiveStreamsDbSnapshot(
+        principal: MiruPrincipal,
+        normalizedServerId: String?,
+        normalizedSessionKey: String?,
+        normalizedSessionId: String?,
+    ): Either<MiruError, ActiveStreamsDbSnapshot> =
+        transactionRunner.withReadTransaction("streams_list_active") {
+            val serversById = loadServersById()
+            val accessibleServerIds =
+                if (principal.isAdmin()) {
+                    null
+                } else {
+                    userRepository
+                        .findByIds(principal.linkedMediaUserIds)
+                        .bind()
+                        .map { it.serverId }
+                        .toSet()
+                }
+            // The application wires a LiveActiveSessionRepository here, so this reads the session engines' memory.
+            val sessions =
+                activeSessionRepository
+                    .findAll()
+                    .bind()
+                    .filter { session ->
+                        principal.canAccessMediaUser(session.userId) &&
+                            (normalizedServerId == null || session.serverId == normalizedServerId) &&
+                            (normalizedSessionKey == null || session.sessionKey == normalizedSessionKey) &&
+                            (normalizedSessionId == null || session.sessionId == normalizedSessionId)
+                    }
+            // Only the streaming users (and their linked siblings, which the resolver loads), never the whole table.
+            val identitiesByUserId =
+                if (sessions.isEmpty()) {
+                    emptyMap()
+                } else {
+                    ViewerIdentityResolver
+                        .resolveMediaUserIdentities(
+                            userRepository = userRepository,
+                            authAccountRepository = authAccountRepository,
+                            mediaUserIds = sessions.map { it.userId },
+                            identityCache = identityCache,
+                        ).bind()
+                }
+            val grandparentKeysByItem =
+                resolveGrandparentKeys(
+                    sessions.mapTo(HashSet(sessions.size)) { it.serverId to it.media.ratingKey },
+                )
+            ActiveStreamsDbSnapshot(
+                serversById = serversById,
+                accessibleServerIds = accessibleServerIds,
+                sessions = sessions,
+                identitiesByUserId = identitiesByUserId,
+                grandparentKeysByItem = grandparentKeysByItem,
             )
         }
 
@@ -279,7 +299,15 @@ class StreamsAndUsersService(
                         ).bind()[session.userId]
             val liveTech = liveTechOverride ?: liveTechnicalProvider()[session.key]
             val server = mediaServerRepository?.findById(session.serverId)?.getOrNull()
-            toActiveStreamDto(session = session, identity = identity, liveTech = liveTech, server = server)
+            val itemKey = session.serverId to session.media.ratingKey
+            val grandparentRatingKey = resolveGrandparentKeys(setOf(itemKey))[itemKey]
+            toActiveStreamDto(
+                session = session,
+                identity = identity,
+                liveTech = liveTech,
+                server = server,
+                grandparentRatingKey = grandparentRatingKey,
+            )
         }
 
     private fun toActiveStreamDto(
@@ -287,6 +315,7 @@ class StreamsAndUsersService(
         identity: ResolvedMediaUserIdentity?,
         liveTech: StreamTechnicalInfo?,
         server: MediaServerRecord? = null,
+        grandparentRatingKey: String? = null,
     ): ActiveStreamItem {
         val user = identity?.user
         val durationMs = session.media.durationMs
@@ -313,6 +342,7 @@ class StreamsAndUsersService(
             media =
                 StreamMediaInfo(
                     ratingKey = session.media.ratingKey,
+                    grandparentRatingKey = grandparentRatingKey,
                     mediaType = session.media.mediaType,
                     title = session.media.title,
                     parentTitle = session.media.parentTitle,
@@ -520,6 +550,7 @@ class StreamsAndUsersService(
                             ),
                         liveTech = liveTechByKey[session.key],
                         server = serversById[session.serverId],
+                        grandparentRatingKey = dbSnapshot.grandparentKeysByItem[session.serverId to session.media.ratingKey],
                     )
                 }
 
@@ -548,6 +579,7 @@ class StreamsAndUsersService(
                         play.toRecentPlayDto(
                             server = serversById[play.serverId],
                             mediaAvailable = dbSnapshot.recentPlaysAvailability[play.serverId to play.media.ratingKey],
+                            grandparentRatingKey = dbSnapshot.grandparentKeysByItem[play.serverId to play.media.ratingKey],
                         )
                     },
                 topClients = aggregateUsage(dbSnapshot.breakdown) { it.clientName ?: UNKNOWN_LABEL },
@@ -600,6 +632,12 @@ class StreamsAndUsersService(
                         )?.getOrNull()
                         .orEmpty()
                 }
+            val grandparentLookupKeys =
+                HashSet<Pair<String, String>>(userSessions.size + recentPlays.size).apply {
+                    userSessions.forEach { add(it.serverId to it.media.ratingKey) }
+                    recentPlays.forEach { add(it.serverId to it.media.ratingKey) }
+                }
+            val grandparentKeysByItem = resolveGrandparentKeys(grandparentLookupKeys)
             val scopedServerIds =
                 if (normalizedServerId != null) {
                     setOf(normalizedServerId)
@@ -615,6 +653,7 @@ class StreamsAndUsersService(
                 breakdown = breakdown,
                 recentPlays = recentPlays,
                 recentPlaysAvailability = recentPlaysAvailability,
+                grandparentKeysByItem = grandparentKeysByItem,
                 sectionTitlesByServerAndKey = sectionTitlesByServerAndKey,
                 sharedLibrariesByProfile = sharedLibrariesByProfile,
             )
@@ -711,6 +750,13 @@ class StreamsAndUsersService(
             result
         }
 
+    private suspend fun resolveGrandparentKeys(
+        keys: Set<Pair<String, String>>,
+    ): Map<Pair<String, String>, String> {
+        if (keys.isEmpty()) return emptyMap()
+        return libraryRepository?.findGrandparentKeysForItems(keys)?.getOrNull().orEmpty()
+    }
+
     private suspend fun loadServersById(): Map<String, MediaServerRecord> =
         mediaServerRepository
             ?.findAll()
@@ -721,6 +767,7 @@ class StreamsAndUsersService(
     private fun PlaybackHistoryRecord.toRecentPlayDto(
         server: MediaServerRecord? = null,
         mediaAvailable: Boolean? = null,
+        grandparentRatingKey: String? = null,
     ): UserRecentPlayItem =
         UserRecentPlayItem(
             id = id,
@@ -728,6 +775,7 @@ class StreamsAndUsersService(
             serverName = server?.name?.normalizedDisplayName(),
             serverType = server?.serverType?.lowercase(),
             ratingKey = media.ratingKey,
+            grandparentRatingKey = grandparentRatingKey,
             mediaType = media.mediaType,
             title = media.title,
             parentTitle = media.parentTitle,

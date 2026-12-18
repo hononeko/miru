@@ -27,8 +27,8 @@ Miru monitors multiple media servers concurrently in a single instance (`MIRU_MA
 - **Opt-in Seerr integration (`ENABLE_SEERR_INTEGRATION=true`):** Connect Overseerr, Jellyseerr, or Seerr with AES-256-GCM encrypted API keys and scheduled request sync to power **Zombie Requests** hygiene (unwatched requested media + reclaimable storage + CSV export), **Request-to-Play Funnel** analytics (conversion stages, time-to-first-play distribution, and requester leaderboard), browser deep-links (`externalUrl` with opt-in viewer visibility) & RBAC-scoped requester provenance in media details, and a strictly personal **"Your Requests"** follow-through card on `/profile`.
 - **Automated stream guardrails:** Built-in 4K transcode, paused-timeout, and per-user concurrent-stream policies running in dry-run **Warn** or **Enforce** mode with a full termination audit log.
 - **Scoped accounts, unified users & OIDC:** Local Argon2id accounts, native OIDC (`PKCE S256` with group-to-role sync and verified-email linking), SHA-256 API keys, or `AUTH_MODE=none`; link Plex, Jellyfin, and Silo profiles per viewer with fail-closed per-user and library-section RBAC.
-- **History migration (Tautulli & Tracearr):** Idempotent **Tautulli** SQLite importer (browser-gzipped chunked UI uploads up to `1 GiB` or CLI) and **Tracearr** Public API v2 importer (Plex & Jellyfin servers, UI or CLI) with dry-run previews and safe re-runs.
-- **Ecosystem integrations & observability:** Opt-in per-Plex-server Tautulli `/tautulli/<slug>/api/v2` compatibility for **Kometa**, **Seerr**, **Maintainerr**, **Homepage**, **Homarr**, and **Home Assistant**; 30+ HMAC-SHA256 signed outbound webhook events with cooldowns and delivery logs; versioned OpenAPI 3.1 REST API; and opt-in Prometheus `/metrics` with a bundled Grafana dashboard.
+- **History migration (Tautulli & Tracearr):** Idempotent **Tautulli** SQLite importer (browser-gzipped chunked UI uploads up to `1 GiB` or CLI) and **Tracearr** Public API v2 importer (Plex & Jellyfin servers, UI or CLI) with dry-run previews and safe re-runs. Connecting Plex, Jellyfin, or Silo directly syncs libraries and users automatically, while playback history starts recording forward unless imported.
+- **Ecosystem integrations & observability:** Opt-in per-Plex-server Tautulli `/tautulli/<slug>/api/v2` compatible subset for **Kometa**, **Seerr**, **Maintainerr**, **Homepage**, **Homarr**, and **Home Assistant**; 30+ HMAC-SHA256 signed outbound webhook events with cooldowns and delivery logs; versioned OpenAPI 3.1 REST API; and opt-in Prometheus `/metrics` with a bundled Grafana dashboard.
 - **Small & ops-native:** Zero-dependency SQLite out of the box (with zero-downtime `VACUUM INTO` hot backups, `PRAGMA quick_check` verification, scheduled retention pruning, and optional streaming AES-256-GCM encrypted S3 off-site uploads) or PostgreSQL (with advisory-lock leader election for zero-downtime Kubernetes rolling updates), local Rust/FFM WebP/JPEG artwork transcoding with L1/L2 LRU caching, multi-arch (`amd64`/`arm64`) Distroless image, and official OCI Helm chart.
 
 ## Screenshots
@@ -62,6 +62,8 @@ docker compose up -d
 ```
 
 Open <http://localhost:8080>, complete first-run admin setup, and connect one or more **Plex**, **Jellyfin**, or **Silo** servers from **Admin → Servers** — or declare them via `MEDIA_SERVER_<KEY>_TYPE` (`plex`, `jellyfin`, or `silo`), `MEDIA_SERVER_<KEY>_URL`, and `MEDIA_SERVER_<KEY>_TOKEN`.
+
+Keep `.env` (especially `MIRU_ENCRYPTION_KEY`) stable across container recreates and upgrades so stored server credentials remain readable. To opt out of the default daily anonymous version ping (`installationId` + `version` only), set `DO_NOT_TRACK=1` or `TELEMETRY_ENABLED=false` — see [Anonymous Analytics & Telemetry](#anonymous-analytics--telemetry).
 
 > [!IMPORTANT]
 > **Upgrading from Miru 1.x to 2.0+?** Read [`docs/upgrading/2.0.md`](docs/upgrading/2.0.md) first — Miru 2.0 removes legacy `PLEX_*`/`JELLYFIN_*` env vars, Helm `plex.*`/`jellyfin.*` values, bare `/api/v2` Tautulli routes (now `/tautulli/<slug>/api/v2`), and `/api/v1/admin/{plex,jellyfin}/status`.
@@ -155,7 +157,7 @@ When disabled via `TELEMETRY_ENABLED=false` or `DO_NOT_TRACK=1`, Miru does **not
 | Guide | Description |
 | :--- | :--- |
 | [Setup & Import Guide](https://hononeko.app/miru/guide/) | Interactive Docker Compose, Docker CLI, and Helm manifests plus Tautulli & Tracearr import guides |
-| [Tautulli Migration Guide](https://hononeko.app/miru/migrate/) | Drop-in `/tautulli/<slug>/api/v2` setup for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
+| [Tautulli Migration Guide](https://hononeko.app/miru/migrate/) | Opt-in `/tautulli/<slug>/api/v2` compatible subset & supported commands for Kometa, Seerr, Maintainerr, Homepage, Homarr & Home Assistant |
 | [REST & SSE API Reference](https://hononeko.app/miru/api/) | Interactive OpenAPI 3.1 endpoint directory, authentication, and SSE event stream docs |
 | [`docs/integrating.md`](docs/integrating.md) | Developer integration guide for native `/api/v1` (SSE, webhooks, GUID resolution, ranked stats, recipes, Tautulli cheat sheet) |
 | [`docs/environment-variables.md`](docs/environment-variables.md) | Every environment variable with defaults and validation rules |

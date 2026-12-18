@@ -214,6 +214,8 @@ data class LibraryItemInfo(
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
     val grandparentExternalGuids: List<String> = emptyList(),
+    val parentIndex: Int? = null,
+    val index: Int? = null,
 )
 
 data class LibraryItemsPage(

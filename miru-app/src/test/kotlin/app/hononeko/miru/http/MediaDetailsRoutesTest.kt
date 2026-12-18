@@ -1,11 +1,16 @@
 package app.hononeko.miru.http
 
 import app.hononeko.miru.MiruJson
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.adapter.plex.PlexFixtures
 import app.hononeko.miru.adapter.plex.PlexMediaServerAdapter
 import app.hononeko.miru.adapter.plex.PlexMediaServerProvider
 import app.hononeko.miru.adapter.plex.createPlexHttpClient
+import app.hononeko.miru.adapter.silo.SiloConfig
+import app.hononeko.miru.adapter.silo.SiloMediaServerAdapter
+import app.hononeko.miru.adapter.silo.SiloMediaServerProvider
+import app.hononeko.miru.adapter.silo.createSiloHttpClient
 import app.hononeko.miru.auth.Argon2Params
 import app.hononeko.miru.auth.Argon2idPasswordHasher
 import app.hononeko.miru.auth.AuthService
@@ -34,6 +39,7 @@ import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.ExposedApiKeyRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthAccountRepository
 import app.hononeko.miru.persistence.repository.ExposedAuthSessionRepository
+import app.hononeko.miru.persistence.repository.ExposedLibraryExclusionRepository
 import app.hononeko.miru.persistence.repository.ExposedLibraryRepository
 import app.hononeko.miru.persistence.repository.ExposedMediaServerRepository
 import app.hononeko.miru.persistence.repository.ExposedPlaybackHistoryRepository
@@ -2361,6 +2367,508 @@ class MediaDetailsRoutesTest :
                     }
                     client
                         .get("/api/v1/media/54000/children?serverId=home-silo") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+                }
+            }
+        }
+
+        test("GET /api/v1/media/{ratingKey}/children?allLeaves=true lists synced Silo episodes with RBAC and fail-closed checks") {
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            createHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo",
+                            slug = "home-silo",
+                            name = "Home Silo",
+                            serverType = "silo",
+                            machineId = "silo-mach-1",
+                            baseUrl = "http://silo.local:9000",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-other-silo",
+                            slug = "other-silo",
+                            name = "Other Silo",
+                            serverType = "silo",
+                            machineId = "silo-mach-2",
+                            baseUrl = "http://silo2.local:9000",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+
+                val showKey = "series-tmdb-1396"
+                val unsyncedShowKey = "series-tmdb-9999"
+                val excludedShowKey = "series-tmdb-8888"
+                val movieKey = "movie-tmdb-438631"
+
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-silo", "lib-tv", "TV Shows", "show", 1, 2, 3, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord(
+                            serverId = "srv-silo",
+                            sectionKey = "lib-unsynced",
+                            title = "Unsynced TV",
+                            sectionType = "show",
+                            itemCount = 1,
+                            childCount = 1,
+                            leafCount = 1,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                            lastSyncedAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-silo", "lib-excl", "Excluded TV", "show", 1, 1, 1, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(
+                        LibrarySnapshotRecord(
+                            id = "snap-silo-tv",
+                            serverId = "srv-silo",
+                            sectionKey = "lib-tv",
+                            capturedAtMs = FIXED_NOW_MS,
+                            itemCount = 1,
+                            childCount = 2,
+                            leafCount = 3,
+                            totalSizeBytes = 0L,
+                            totalDurationMs = 0L,
+                        ),
+                    ).shouldBeRight()
+                val exclusionRepo = ExposedLibraryExclusionRepository(harness.dbHandle)
+                exclusionRepo.replaceForServer("srv-silo", setOf("lib-excl"), FIXED_NOW_MS).shouldBeRight()
+
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-silo",
+                                ratingKey = "episode-tmdb-1396-2-1",
+                                sectionKey = "lib-tv",
+                                mediaType = "episode",
+                                title = "Seven Thirty-Seven",
+                                parentTitle = "Season 2",
+                                grandparentTitle = "Breaking Bad",
+                                year = 2009,
+                                thumbPath = "/api/v2/item-posters/episode-tmdb-1396-2-1",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                grandparentRatingKey = showKey,
+                                grandparentProviderGuid = "tmdb://1396",
+                                grandparentExternalGuids = listOf("tmdb://1396", "tvdb://81189"),
+                                parentIndex = 2,
+                                mediaIndex = 1,
+                                metadataSyncedAtMs = FIXED_NOW_MS,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-silo",
+                                ratingKey = "episode-tmdb-1396-1-2",
+                                sectionKey = "lib-tv",
+                                mediaType = "episode",
+                                title = "Cat's in the Bag...",
+                                parentTitle = "Season 1",
+                                grandparentTitle = "Breaking Bad",
+                                year = 2008,
+                                thumbPath = "/api/v2/item-posters/episode-tmdb-1396-1-2",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                grandparentRatingKey = showKey,
+                                grandparentProviderGuid = "tmdb://1396",
+                                grandparentExternalGuids = listOf("tmdb://1396", "tvdb://81189"),
+                                parentIndex = 1,
+                                mediaIndex = 2,
+                                metadataSyncedAtMs = FIXED_NOW_MS,
+                            ),
+                            MediaItemCacheRecord(
+                                serverId = "srv-silo",
+                                ratingKey = "episode-tmdb-1396-1-1",
+                                sectionKey = "lib-tv",
+                                mediaType = "episode",
+                                title = "Pilot",
+                                parentTitle = "Season 1",
+                                grandparentTitle = "Breaking Bad",
+                                year = 2008,
+                                thumbPath = "/api/v2/item-posters/episode-tmdb-1396-1-1",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                grandparentRatingKey = showKey,
+                                grandparentProviderGuid = "tmdb://1396",
+                                grandparentExternalGuids = listOf("tmdb://1396", "tvdb://81189"),
+                                parentIndex = 1,
+                                mediaIndex = 1,
+                                metadataSyncedAtMs = FIXED_NOW_MS,
+                            ),
+                            // Different server with the same show key must not bleed into srv-silo results
+                            MediaItemCacheRecord(
+                                serverId = "srv-other-silo",
+                                ratingKey = "episode-tmdb-1396-1-99",
+                                sectionKey = "lib-tv",
+                                mediaType = "episode",
+                                title = "Wrong Server",
+                                grandparentTitle = "Breaking Bad",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                grandparentRatingKey = showKey,
+                                parentIndex = 1,
+                                mediaIndex = 99,
+                            ),
+                            // Excluded section episode must not appear
+                            MediaItemCacheRecord(
+                                serverId = "srv-silo",
+                                ratingKey = "episode-tmdb-1396-9-1",
+                                sectionKey = "lib-excl",
+                                mediaType = "episode",
+                                title = "Excluded Ep",
+                                grandparentTitle = "Breaking Bad",
+                                addedAtMs = FIXED_NOW_MS,
+                                updatedAtMs = FIXED_NOW_MS,
+                                grandparentRatingKey = showKey,
+                                parentIndex = 9,
+                                mediaIndex = 1,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                // Users for RBAC checks: viewerAllowed can access lib-tv; viewerDenied only has lib-movies
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-silo-ok",
+                            serverId = "srv-silo",
+                            externalUserId = "prof-ok",
+                            username = "allowed_viewer",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-silo-deny",
+                            serverId = "srv-silo",
+                            externalUserId = "prof-deny",
+                            username = "denied_viewer",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .replaceUserLibraryAccess(
+                        "srv-silo",
+                        listOf(
+                            UserLibraryAccessRecord(
+                                serverId = "srv-silo",
+                                externalUserId = "prof-ok",
+                                allLibraries = false,
+                                sectionKeys = setOf("lib-tv"),
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                            UserLibraryAccessRecord(
+                                serverId = "srv-silo",
+                                externalUserId = "prof-deny",
+                                allLibraries = false,
+                                sectionKeys = setOf("lib-movies"),
+                                updatedAtMs = FIXED_NOW_MS,
+                            ),
+                        ),
+                    ).shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "silo_ok",
+                        password = "Viewer-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-silo-ok"),
+                    ).shouldBeRight()
+                harness.authService
+                    .createAccount(
+                        username = "silo_deny",
+                        password = "Viewer-password-123",
+                        role = MiruRole.USER,
+                        linkedMediaUserIds = setOf("u-silo-deny"),
+                    ).shouldBeRight()
+                val allowedSession = harness.authService.login("silo_ok", "Viewer-password-123").shouldBeRight()
+                val deniedSession = harness.authService.login("silo_deny", "Viewer-password-123").shouldBeRight()
+
+                val siloAdapter =
+                    SiloMediaServerAdapter(
+                        config = SiloConfig(baseUrl = "http://silo.local:9000", apiKey = "silo-test-key"),
+                        httpClient =
+                            createSiloHttpClient(
+                                engine =
+                                    MockEngine { req ->
+                                        when (req.url.parameters["content_ids"]) {
+                                            showKey ->
+                                                respond(
+                                                    """{"items":[{"content_id":"$showKey","type":"series",""" +
+                                                        """"title":"Breaking Bad","year":2008,""" +
+                                                        """"library_ids":["lib-tv"],"tmdb_id":"1396"}]}""",
+                                                    HttpStatusCode.OK,
+                                                    jsonHeaders,
+                                                )
+                                            unsyncedShowKey ->
+                                                respond(
+                                                    """{"items":[{"content_id":"$unsyncedShowKey","type":"series",""" +
+                                                        """"title":"Unsynced Show","library_ids":["lib-unsynced"]}]}""",
+                                                    HttpStatusCode.OK,
+                                                    jsonHeaders,
+                                                )
+                                            excludedShowKey ->
+                                                respond(
+                                                    """{"items":[{"content_id":"$excludedShowKey","type":"series",""" +
+                                                        """"title":"Excluded Show","library_ids":["lib-excl"]}]}""",
+                                                    HttpStatusCode.OK,
+                                                    jsonHeaders,
+                                                )
+                                            movieKey ->
+                                                respond(
+                                                    """{"items":[{"content_id":"$movieKey","type":"movie",""" +
+                                                        """"title":"Dune","library_ids":["lib-tv"]}]}""",
+                                                    HttpStatusCode.OK,
+                                                    jsonHeaders,
+                                                )
+                                            else -> respond("""{"items":[]}""", HttpStatusCode.OK, jsonHeaders)
+                                        }
+                                    },
+                            ),
+                    )
+                val siloService =
+                    MediaDetailsService(
+                        adapterResolver =
+                            ServerAdapterResolver.of(
+                                adapterForServer = { sid -> if (sid == "srv-silo") siloAdapter else null },
+                                activeServerAdapters = { listOf("srv-silo" to siloAdapter) },
+                                capabilitiesForServer = { SiloMediaServerProvider.CAPABILITIES },
+                            ),
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = siloService,
+                        )
+                    }
+
+                    // 1. Resolve show by TMDB GUID -> pick Silo target -> enumerate episodes via allLeaves=true
+                    val resolved =
+                        MiruJson.decodeFromString<MediaResolveResponse>(
+                            client
+                                .get("/api/v1/media/resolve?guid=tmdb://1396&mediaType=show") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    val siloTarget = resolved.matches.single().targets.first { it.serverId == "srv-silo" }
+                    siloTarget.ratingKey shouldBe showKey
+
+                    val leavesResp =
+                        MiruJson.decodeFromString<MediaChildrenResponse>(
+                            client
+                                .get("/api/v1/media/${siloTarget.ratingKey}/children?serverId=home-silo&allLeaves=true") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    leavesResp.serverId shouldBe "srv-silo"
+                    leavesResp.serverType shouldBe "silo"
+                    leavesResp.parentRatingKey shouldBe showKey
+                    leavesResp.allLeaves shouldBe true
+                    leavesResp.children.map { Triple(it.ratingKey, it.parentIndex, it.mediaIndex) } shouldBe
+                        listOf(
+                            Triple("episode-tmdb-1396-1-1", 1, 1),
+                            Triple("episode-tmdb-1396-1-2", 1, 2),
+                            Triple("episode-tmdb-1396-2-1", 2, 1),
+                        )
+                    leavesResp.children.first().grandparentRatingKey shouldBe showKey
+                    leavesResp.children.first().parentTitle shouldBe "Season 1"
+                    leavesResp.children.first().grandparentTitle shouldBe "Breaking Bad"
+                    leavesResp.children.first().thumbUrl.shouldNotBeNull()
+
+                    // 2. Omitting serverId still resolves Silo automatically for allLeaves=true
+                    val unscopedResp =
+                        MiruJson.decodeFromString<MediaChildrenResponse>(
+                            client
+                                .get("/api/v1/media/$showKey/children?allLeaves=true") {
+                                    cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    unscopedResp.children.size shouldBe 3
+
+                    // 3. Direct children (allLeaves=false) still returns 409 Conflict
+                    client
+                        .get("/api/v1/media/$showKey/children?serverId=home-silo") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+
+                    // 4. Unsynced section (no deep-sync snapshot) fails closed with 409 Conflict
+                    client
+                        .get("/api/v1/media/$unsyncedShowKey/children?serverId=home-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+
+                    // 5. Excluded section fails closed with 409 Conflict
+                    client
+                        .get("/api/v1/media/$excludedShowKey/children?serverId=home-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+
+                    // 6. Non-container (movie) fails closed with 409 Conflict
+                    client
+                        .get("/api/v1/media/$movieKey/children?serverId=home-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.Conflict
+
+                    // 7. Missing upstream show returns 404 Not Found
+                    client
+                        .get("/api/v1/media/series-tmdb-missing/children?serverId=home-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.NotFound
+
+                    // 8. RBAC: allowed USER gets 200 OK; restricted USER without TV section access gets 403 Forbidden
+                    val userLeaves =
+                        MiruJson.decodeFromString<MediaChildrenResponse>(
+                            client
+                                .get("/api/v1/media/$showKey/children?serverId=home-silo&allLeaves=true") {
+                                    cookie(SESSION_COOKIE_NAME, allowedSession.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    userLeaves.children.size shouldBe 3
+
+                    client
+                        .get("/api/v1/media/$showKey/children?serverId=home-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, deniedSession.signedToken)
+                        }.status shouldBe HttpStatusCode.Forbidden
+                }
+            }
+        }
+
+        test("GET /api/v1/media/{ratingKey}/children?allLeaves=true fails closed on >5000 episodes and supportsLibraries=false") {
+            val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
+            createHarness().use { harness ->
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-silo-cap",
+                            slug = "cap-silo",
+                            name = "Cap Silo",
+                            serverType = "silo",
+                            machineId = "silo-cap-1",
+                            baseUrl = "http://silo.local:9000",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-livetv",
+                            slug = "live-tv",
+                            name = "Live TV",
+                            serverType = "silo",
+                            machineId = "livetv-1",
+                            baseUrl = "http://livetv.local:9000",
+                            createdAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-silo-cap", "lib-tv", "TV", "show", 1, 1, 5_001, 0L, 0L, FIXED_NOW_MS, FIXED_NOW_MS),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .insertSnapshot(LibrarySnapshotRecord("snap-cap", "srv-silo-cap", "lib-tv", FIXED_NOW_MS, 1, 1, 5_001, 0L, 0L))
+                    .shouldBeRight()
+
+                val hugeShowKey = "series-tmdb-huge"
+                val overCapEpisodes =
+                    (1..5_001).map { idx ->
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo-cap",
+                            ratingKey = "ep-$idx",
+                            sectionKey = "lib-tv",
+                            mediaType = "episode",
+                            title = "Episode $idx",
+                            grandparentTitle = "Endless Show",
+                            grandparentRatingKey = hugeShowKey,
+                            parentIndex = 1,
+                            mediaIndex = idx,
+                            addedAtMs = FIXED_NOW_MS,
+                            updatedAtMs = FIXED_NOW_MS,
+                        )
+                    }
+                harness.libraryRepo.upsertMediaItems(overCapEpisodes).shouldBeRight()
+
+                val siloAdapter =
+                    SiloMediaServerAdapter(
+                        config = SiloConfig(baseUrl = "http://silo.local:9000", apiKey = "silo-test-key"),
+                        httpClient =
+                            createSiloHttpClient(
+                                engine =
+                                    MockEngine {
+                                        respond(
+                                            """{"items":[{"content_id":"$hugeShowKey","type":"series",""" +
+                                                """"title":"Endless Show","library_ids":["lib-tv"]}]}""",
+                                            HttpStatusCode.OK,
+                                            jsonHeaders,
+                                        )
+                                    },
+                            ),
+                    )
+                val noLibCaps = MediaServerCapabilities(supportsLibraries = false, supportsMediaChildren = false)
+                val service =
+                    MediaDetailsService(
+                        adapterResolver =
+                            ServerAdapterResolver.of(
+                                adapterForServer = { siloAdapter },
+                                activeServerAdapters = { listOf("srv-silo-cap" to siloAdapter, "srv-livetv" to siloAdapter) },
+                                capabilitiesForServer = { sid ->
+                                    if (sid == "srv-livetv") noLibCaps else SiloMediaServerProvider.CAPABILITIES
+                                },
+                            ),
+                        playbackHistoryRepository = harness.historyRepo,
+                        libraryRepository = harness.libraryRepo,
+                        mediaServerRepository = harness.serverRepo,
+                        userRepository = harness.userRepo,
+                    )
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            mediaDetailsService = service,
+                        )
+                    }
+
+                    // > 5,000 synced episodes returns 400 Bad Request rather than clipping
+                    client
+                        .get("/api/v1/media/$hugeShowKey/children?serverId=cap-silo&allLeaves=true") {
+                            cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    // Server with supportsLibraries=false returns 409 Conflict even for allLeaves=true
+                    client
+                        .get("/api/v1/media/$hugeShowKey/children?serverId=live-tv&allLeaves=true") {
                             cookie(SESSION_COOKIE_NAME, admin.signedToken)
                         }.status shouldBe HttpStatusCode.Conflict
                 }

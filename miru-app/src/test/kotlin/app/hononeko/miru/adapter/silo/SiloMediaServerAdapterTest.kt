@@ -545,11 +545,17 @@ class SiloMediaServerAdapterTest :
             page1.totalSize shouldBe 3
             page1.items.first().fileSizeBytes shouldBe 500_000_000L
             page1.items.first().videoResolution shouldBe "4k"
+            page1.items.first().parentIndex shouldBe 1
+            page1.items.first().index shouldBe 1
+            page1.items[1].parentIndex shouldBe 1
+            page1.items[1].index shouldBe 2
 
             val page2 = adapter.fetchLibraryItems("2", start = 2, size = 2, itemType = LibraryItemType.EPISODE).shouldBeRight()
             page2.offset shouldBe 2
             page2.items shouldHaveSize 1
             page2.totalSize shouldBe 3
+            page2.items.single().parentIndex shouldBe 2
+            page2.items.single().index shouldBe 1
 
             // Random offset slice without cursor checkpoint
             val randomSlice = adapter.fetchLibraryItems("2", start = 1, size = 1, itemType = LibraryItemType.EPISODE).shouldBeRight()

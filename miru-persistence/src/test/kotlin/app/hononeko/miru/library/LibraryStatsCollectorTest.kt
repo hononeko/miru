@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
+import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -124,6 +125,7 @@ private class FakeMediaServerAdapter(
         ) -> Either<MiruError, LibraryItemsPage>
     )? = null,
     val eventsFlow: MutableSharedFlow<MediaServerEvent> = MutableSharedFlow(extraBufferCapacity = 32),
+    override val capabilities: MediaServerCapabilities = MediaServerCapabilities.FULL,
 ) : MediaServerAdapter {
     override val serverType: String = "plex"
 
@@ -1942,6 +1944,77 @@ class LibraryStatsCollectorTest :
                             .associateBy { it.ratingKey }
                     cachedAfterInc["ep-2"].shouldNotBeNull().grandparentProviderGuid shouldBe "tmdb://1399"
                     cachedAfterInc["ep-2"].shouldNotBeNull().grandparentExternalGuids shouldContainExactly expectedGuids
+                }
+            }
+        }
+
+        test("syncInitial runs one-time deep backfill when supportsMediaChildren is false and episodes lack indices") {
+            createCollectorHarness().use { harness ->
+                runTest {
+                    harness.libraryRepository
+                        .upsertSection(LibrarySectionRecord(harness.serverId, "2", "TV Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+                        .shouldBeRight()
+                    harness.libraryRepository
+                        .upsertMediaItems(
+                            listOf(
+                                MediaItemCacheRecord(
+                                    serverId = harness.serverId,
+                                    ratingKey = "ep-1",
+                                    sectionKey = "2",
+                                    mediaType = "episode",
+                                    title = "Pilot",
+                                    parentTitle = "Season 1",
+                                    grandparentTitle = "Severance",
+                                    grandparentRatingKey = "series-tmdb-95396",
+                                    parentIndex = null,
+                                    mediaIndex = null,
+                                    addedAtMs = 1_000L,
+                                    updatedAtMs = 1_000L,
+                                ),
+                            ),
+                        ).shouldBeRight()
+
+                    val epWithIndices =
+                        movieItem("ep-1", sectionKey = "2").copy(
+                            mediaType = MediaType.EPISODE,
+                            title = "Pilot",
+                            parentTitle = "Season 1",
+                            grandparentTitle = "Severance",
+                            grandparentRatingKey = "series-tmdb-95396",
+                            parentIndex = 1,
+                            index = 1,
+                        )
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            capabilities = MediaServerCapabilities.FULL.copy(supportsMediaChildren = false),
+                            sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
+                            countHandler = { _, _ -> 1.right() },
+                            itemsHandler = { _, _, _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW -> LibraryItemsPage(totalSize = 0, offset = 0, items = emptyList()).right()
+                                    else -> LibraryItemsPage(totalSize = 1, offset = 0, items = listOf(epWithIndices)).right()
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    val first = collector.syncInitial().shouldBeRight()
+                    first.mode shouldBe LibrarySyncMode.DEEP
+                    val cached = harness.libraryRepository.findRecentlyAdded(harness.serverId, "2", limit = 10).shouldBeRight().single()
+                    cached.parentIndex shouldBe 1
+                    cached.mediaIndex shouldBe 1
+
+                    // Subsequent startup skips deep scan now that indices are populated
+                    val second = collector.syncInitial().shouldBeRight()
+                    second.mode shouldBe LibrarySyncMode.FAST
                 }
             }
         }

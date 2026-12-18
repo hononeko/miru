@@ -1432,7 +1432,7 @@ export interface paths {
         };
         /**
          * List child items (seasons, episodes, albums, or tracks) of a media container
-         * @description Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`) of a container such as a show, season, artist, or album (capped at 5,000 child items). Returns `409 Conflict` when the target server advertises `capabilities.supportsMediaChildren = false`.
+         * @description Lists direct children (`allLeaves=false`, default) or all leaf items (`allLeaves=true`) of a container such as a show, season, artist, or album (capped at 5,000 child items). When the target server advertises `capabilities.supportsMediaChildren = false` and `capabilities.supportsLibraries = true` (for example Silo), `allLeaves=true` on a show or artist serves the complete set of synced episodes or tracks from Miru's library cache once a deep library sync has completed for the item's library section; direct children (`allLeaves=false`), other container types, excluded sections, or unsynced sections return `409 Conflict` rather than an incomplete list. Exceeding 5,000 child items returns `400 Bad Request` rather than a clipped list.
          */
         get: operations["listMediaChildren"];
         put?: never;
@@ -4331,7 +4331,7 @@ export interface components {
             /** @description True when the server supports item deep links constructed from externalUrl. */
             supportsDeepLinks: boolean;
             /**
-             * @description True when the server supports listing child items via `GET /api/v1/media/{ratingKey}/children`.
+             * @description True when the server supports live upstream child listing via `GET /api/v1/media/{ratingKey}/children`. Servers with `supportsMediaChildren = false` and `supportsLibraries = true` (such as Silo) still support `allLeaves=true` for shows and artists from Miru's deep-synced library cache.
              * @default true
              */
             supportsMediaChildren: boolean;
@@ -11249,7 +11249,7 @@ export interface operations {
                     "application/json": components["schemas"]["MediaChildrenResponse"];
                 };
             };
-            /** @description Invalid ratingKey or allLeaves parameter */
+            /** @description Invalid ratingKey, invalid allLeaves parameter, or container exceeds the 5,000-item safety cap */
             400: {
                 headers: {
                     [name: string]: unknown;
@@ -11285,7 +11285,7 @@ export interface operations {
                     "application/problem+json": components["schemas"]["ProblemDetails"];
                 };
             };
-            /** @description Media server does not support listing media children */
+            /** @description Media server does not support listing the requested children or the target library section has not completed a deep sync */
             409: {
                 headers: {
                     [name: string]: unknown;

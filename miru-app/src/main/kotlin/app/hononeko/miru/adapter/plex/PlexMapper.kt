@@ -269,6 +269,8 @@ object PlexMapper {
             providerGuid = MediaProviderGuid.selectPrimary(externalGuids),
             externalGuids = externalGuids,
             grandparentProviderGuid = grandparentProviderGuid,
+            parentIndex = metadata.parentIndex,
+            index = metadata.index,
         )
     }
 

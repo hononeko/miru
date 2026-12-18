@@ -3040,6 +3040,8 @@ export interface components {
             durationMs: number;
             /** @description Whether the media item is present in Miru's synced library cache (`false` when known removed after a completed library sync; `null`/omitted when unknown). */
             mediaAvailable?: boolean | null;
+            /** @description Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play) */
+            primaryTranscodeCause?: components["schemas"]["TranscodeCauseCode"];
         };
         HistoryStreamTechDto: {
             streamDecision: string;
@@ -3577,6 +3579,8 @@ export interface components {
             thumbUrl?: string | null;
             thumbPath?: string | null;
             mediaAvailable?: boolean | null;
+            /** @description Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play) */
+            primaryTranscodeCause?: components["schemas"]["TranscodeCauseCode"];
         };
         WrappedPatternDto: {
             id: string;
@@ -3665,7 +3669,7 @@ export interface components {
              * Format: int64
              * @description RBAC-scoped total plays in this section (populated only when `?includeStats=true`)
              */
-            playCount?: number | null;
+            totalPlays?: number | null;
             /**
              * Format: int64
              * @description RBAC-scoped total watch duration in seconds (populated only when `?includeStats=true`)
@@ -3676,6 +3680,8 @@ export interface components {
              * @description Epoch ms of the most recent play in this section (populated only when `?includeStats=true`)
              */
             lastPlayedAtMs?: number | null;
+            /** @description Title of the most recently played item in this section (populated only when `?includeStats=true`) */
+            lastPlayedTitle?: string | null;
         };
         LibraryListResponse: {
             libraries: components["schemas"]["LibrarySectionResponse"][];
@@ -4497,7 +4503,7 @@ export interface components {
              * Format: int64
              * @description RBAC-scoped total plays across bundle member sections (populated only when `?includeStats=true`)
              */
-            playCount?: number | null;
+            totalPlays?: number | null;
             /**
              * Format: int64
              * @description RBAC-scoped total watch duration across bundle member sections (populated only when `?includeStats=true`)
@@ -4508,6 +4514,8 @@ export interface components {
              * @description Epoch ms of the most recent play across bundle member sections (populated only when `?includeStats=true`)
              */
             lastPlayedAtMs?: number | null;
+            /** @description Title of the most recently played item across bundle member sections (populated only when `?includeStats=true`) */
+            lastPlayedTitle?: string | null;
         };
         LibraryBundleDetailResponse: {
             id: string;

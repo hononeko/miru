@@ -53,6 +53,7 @@ data class StreamUserInfo(
 
 data class StreamMediaInfo(
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,
@@ -102,6 +103,7 @@ data class UserRecentPlayItem(
     val serverName: String? = null,
     val serverType: String? = null,
     val ratingKey: String,
+    val grandparentRatingKey: String? = null,
     val mediaType: String,
     val title: String,
     val parentTitle: String? = null,

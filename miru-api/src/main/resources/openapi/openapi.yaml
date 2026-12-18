@@ -9745,6 +9745,10 @@ components:
           description: >-
             Whether the media item is present in Miru's synced library cache (`false` when known
             removed after a completed library sync; `null`/omitted when unknown).
+        primaryTranscodeCause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+          nullable: true
+          description: Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play)
 
     HistoryStreamTechDto:
       type: object
@@ -10960,6 +10964,10 @@ components:
         mediaAvailable:
           type: boolean
           nullable: true
+        primaryTranscodeCause:
+          $ref: '#/components/schemas/TranscodeCauseCode'
+          nullable: true
+          description: Primary canonical transcode root-cause code for non-Direct-Play sessions (`null` for Direct Play)
 
     WrappedPatternDto:
       type: object
@@ -11168,7 +11176,7 @@ components:
         bundleId:
           type: string
           nullable: true
-        playCount:
+        totalPlays:
           type: integer
           format: int64
           nullable: true
@@ -11183,6 +11191,10 @@ components:
           format: int64
           nullable: true
           description: Epoch ms of the most recent play in this section (populated only when `?includeStats=true`)
+        lastPlayedTitle:
+          type: string
+          nullable: true
+          description: Title of the most recently played item in this section (populated only when `?includeStats=true`)
 
     LibraryListResponse:
       type: object
@@ -13085,7 +13097,7 @@ components:
           type: integer
         unmatchedItemCount:
           type: integer
-        playCount:
+        totalPlays:
           type: integer
           format: int64
           nullable: true
@@ -13100,6 +13112,10 @@ components:
           format: int64
           nullable: true
           description: Epoch ms of the most recent play across bundle member sections (populated only when `?includeStats=true`)
+        lastPlayedTitle:
+          type: string
+          nullable: true
+          description: Title of the most recently played item across bundle member sections (populated only when `?includeStats=true`)
 
     LibraryBundleDetailResponse:
       type: object

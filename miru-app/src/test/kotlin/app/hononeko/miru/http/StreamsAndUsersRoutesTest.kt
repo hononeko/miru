@@ -28,6 +28,7 @@ import app.hononeko.miru.persistence.model.ActiveSessionKey
 import app.hononeko.miru.persistence.model.ActiveSessionRecord
 import app.hononeko.miru.persistence.model.AuthAccountRecord
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
+import app.hononeko.miru.persistence.model.MediaItemCacheRecord
 import app.hononeko.miru.persistence.model.MediaMetadataRecord
 import app.hononeko.miru.persistence.model.MediaServerRecord
 import app.hononeko.miru.persistence.model.PlaybackHistoryRecord
@@ -59,6 +60,7 @@ import io.kotest.matchers.longs.shouldBeGreaterThan
 import io.kotest.matchers.nulls.shouldBeNull
 import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
+import io.kotest.matchers.string.shouldContain
 import io.kotest.matchers.string.shouldNotContain
 import io.kotest.matchers.types.shouldBeInstanceOf
 import io.ktor.client.request.cookie
@@ -1995,6 +1997,158 @@ class StreamsAndUsersRoutesTest :
                                 .bodyAsText(),
                         )
                     allUsers.users.first { it.id == "mu-alice" }.sharedLibraries shouldBe listOf("1", "2")
+                }
+            }
+        }
+
+        test("GET /api/v1/streams, SSE stream mapping, and GET /api/v1/users/{id} serialize cached grandparentRatingKey") {
+            createStreamsUsersHarness().use { harness ->
+                seedTestFixtureData(harness)
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-1", "2", "Shows", "show", 1, 1, 2, 0L, 0L, 1_000L, 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-1",
+                                ratingKey = "ep-101",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Good News About Hell",
+                                grandparentTitle = "Severance",
+                                grandparentRatingKey = "show-55",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val syncedEpisodeSession =
+                    ActiveSessionRecord(
+                        serverId = "srv-1",
+                        sessionKey = "sk-ep",
+                        sessionId = "plex-ep",
+                        userId = "mu-alice",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "ep-101",
+                                mediaType = "episode",
+                                title = "Good News About Hell",
+                                parentTitle = "Season 1",
+                                grandparentTitle = "Severance",
+                                parentIndex = 1,
+                                mediaIndex = 1,
+                                librarySectionKey = "2",
+                                durationMs = 3_000_000L,
+                            ),
+                        viewOffsetMs = 600_000L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                        startedAtMs = 10_000L,
+                        lastSeenAtMs = 20_000L,
+                    )
+                val unsyncedMovieSession =
+                    ActiveSessionRecord(
+                        serverId = "srv-1",
+                        sessionKey = "sk-mov",
+                        sessionId = "plex-mov",
+                        userId = "mu-bob",
+                        media =
+                            MediaMetadataRecord(
+                                ratingKey = "mov-999",
+                                mediaType = "movie",
+                                title = "Unsynced Movie",
+                                durationMs = 5_000_000L,
+                            ),
+                        viewOffsetMs = 100_000L,
+                        state = "playing",
+                        streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                        player = PlayerRecord(playerName = "Chrome", playerPlatform = "Web"),
+                        startedAtMs = 11_000L,
+                        lastSeenAtMs = 21_000L,
+                    )
+                harness.activeSessionRepo.upsert(syncedEpisodeSession).shouldBeRight()
+                harness.activeSessionRepo.upsert(unsyncedMovieSession).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "hist-ep-101",
+                            serverId = "srv-1",
+                            userId = "mu-alice",
+                            media = syncedEpisodeSession.media,
+                            viewOffsetMs = 3_000_000L,
+                            watchedDurationSec = 3_000,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Apple TV", playerPlatform = "tvOS"),
+                            startedAtMs = 1_000L,
+                            stoppedAtMs = 4_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        PlaybackHistoryRecord(
+                            id = "hist-mov-999",
+                            serverId = "srv-1",
+                            userId = "mu-alice",
+                            media = unsyncedMovieSession.media,
+                            viewOffsetMs = 5_000_000L,
+                            watchedDurationSec = 5_000,
+                            pausedDurationSec = 0,
+                            completionPercent = 100.0,
+                            isWatched = true,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player = PlayerRecord(playerName = "Chrome", playerPlatform = "Web"),
+                            startedAtMs = 500L,
+                            stoppedAtMs = 2_000L,
+                        ),
+                    ).shouldBeRight()
+
+                // SSE single-session mapping populates grandparentRatingKey when cached and null otherwise
+                harness.service
+                    .toActiveStreamDto(syncedEpisodeSession)
+                    .shouldBeRight()
+                    .media.grandparentRatingKey shouldBe "show-55"
+                harness.service
+                    .toActiveStreamDto(unsyncedMovieSession)
+                    .shouldBeRight()
+                    .media.grandparentRatingKey
+                    .shouldBeNull()
+
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+
+                testApplication {
+                    setupStreamsApp(harness)
+
+                    val streamsJson =
+                        client
+                            .get("/api/v1/streams") {
+                                cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                            }.also { it.status shouldBe HttpStatusCode.OK }
+                            .bodyAsText()
+                    streamsJson shouldContain """"grandparentRatingKey":"show-55""""
+                    val streamsResp = MiruJson.decodeFromString<ActiveStreamsResponse>(streamsJson)
+                    val byKey = streamsResp.streams.associateBy { it.sessionKey }
+                    byKey.getValue("sk-ep").media.grandparentRatingKey shouldBe "show-55"
+                    byKey.getValue("sk-mov").media.grandparentRatingKey.shouldBeNull()
+
+                    val userDetailResp =
+                        MiruJson.decodeFromString<UserDetailResponse>(
+                            client
+                                .get("/api/v1/users/mu-alice") {
+                                    cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                                }.also { it.status shouldBe HttpStatusCode.OK }
+                                .bodyAsText(),
+                        )
+                    userDetailResp.activeStreams.single().media.grandparentRatingKey shouldBe "show-55"
+                    val recentById = userDetailResp.recentPlays.associateBy { it.id }
+                    recentById.getValue("hist-ep-101").grandparentRatingKey shouldBe "show-55"
+                    recentById.getValue("hist-mov-999").grandparentRatingKey.shouldBeNull()
                 }
             }
         }

@@ -295,6 +295,7 @@ object MediaItemsCacheTable : Table("media_items_cache") {
     val providerGuid = text("provider_guid").nullable()
     val externalGuidsJson = text("external_guids_json").nullable()
     val grandparentProviderGuid = text("grandparent_provider_guid").nullable()
+    val grandparentExternalGuidsJson = text("grandparent_external_guids_json").nullable()
 
     override val primaryKey = PrimaryKey(serverId, ratingKey)
 }

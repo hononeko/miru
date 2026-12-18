@@ -141,6 +141,7 @@ object MediaGraphStore {
                 MediaEntitySpec(
                     mediaType = gpType,
                     providerGuid = MediaProviderGuid.normalize(item.grandparentProviderGuid),
+                    externalGuids = MediaProviderGuid.normalizeAll(item.grandparentExternalGuids),
                     title = gpTitle,
                     normTitle = normGpTitle,
                     thumbPath = item.thumbPath?.trim()?.takeIf { it.isNotEmpty() },

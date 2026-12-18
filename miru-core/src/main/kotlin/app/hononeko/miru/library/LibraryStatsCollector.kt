@@ -1,5 +1,6 @@
 package app.hononeko.miru.library
 
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.adapter.LibraryItemInfo
 import app.hononeko.miru.adapter.LibraryItemType
@@ -1259,6 +1260,7 @@ private data class ShowEnrichedMetadata(
     val cast: List<String>,
     val studio: String?,
     val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
 )
 
 private fun LibraryItemInfo.hasEnrichedFields(): Boolean =
@@ -1266,12 +1268,26 @@ private fun LibraryItemInfo.hasEnrichedFields(): Boolean =
 
 private fun LibraryItemInfo.mergeShowMetadata(showMeta: ShowEnrichedMetadata?): LibraryItemInfo {
     if (showMeta == null) return this
+    val mergedGrandparentGuids =
+        MediaProviderGuid.normalizeAll(
+            buildList(grandparentExternalGuids.size + showMeta.externalGuids.size + 2) {
+                addAll(grandparentExternalGuids)
+                addAll(showMeta.externalGuids)
+                grandparentProviderGuid?.let(::add)
+                showMeta.providerGuid?.let(::add)
+            },
+        )
+    val mergedPrimaryGuid =
+        grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: showMeta.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
+            ?: MediaProviderGuid.selectPrimary(mergedGrandparentGuids)
     return copy(
         genres = genres.ifEmpty { showMeta.genres },
         directors = directors.ifEmpty { showMeta.directors },
         cast = cast.ifEmpty { showMeta.cast },
         studio = studio?.trim()?.takeIf { it.isNotEmpty() } ?: showMeta.studio,
-        grandparentProviderGuid = grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() } ?: showMeta.providerGuid,
+        grandparentProviderGuid = mergedPrimaryGuid,
+        grandparentExternalGuids = mergedGrandparentGuids,
     )
 }
 
@@ -1310,6 +1326,7 @@ private fun LibraryItemInfo.toCacheRecord(
         providerGuid = providerGuid,
         externalGuids = externalGuids,
         grandparentProviderGuid = grandparentProviderGuid,
+        grandparentExternalGuids = grandparentExternalGuids,
     )
 
 private suspend fun fetchSectionShowMetadata(
@@ -1343,8 +1360,15 @@ private suspend fun fetchSectionShowMetadata(
         if (items.isEmpty()) break
         for (item in items) {
             val key = item.ratingKey.trim()
-            val showGuid = item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
-            if (key.isEmpty() || (!item.hasEnrichedFields() && showGuid == null)) continue
+            val showGuids =
+                MediaProviderGuid.normalizeAll(
+                    item.externalGuids + listOfNotNull(item.providerGuid),
+                )
+            val showGuid =
+                MediaProviderGuid.selectPrimary(showGuids)
+                    ?: item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
+            val hasShowGuids = showGuid != null || showGuids.isNotEmpty()
+            if (key.isEmpty() || (!item.hasEnrichedFields() && !hasShowGuids)) continue
             result[key] =
                 ShowEnrichedMetadata(
                     genres = item.genres,
@@ -1352,6 +1376,7 @@ private suspend fun fetchSectionShowMetadata(
                     cast = item.cast,
                     studio = item.studio?.trim()?.takeIf { it.isNotEmpty() },
                     providerGuid = showGuid,
+                    externalGuids = showGuids,
                 )
         }
         val nextStart = start + items.size
@@ -1371,7 +1396,9 @@ private suspend fun loadInheritedShowMetadata(
     val missingShowKeys =
         items
             .mapNotNull { item ->
-                if (item.genres.isNotEmpty() && !item.studio.isNullOrBlank()) return@mapNotNull null
+                if (item.genres.isNotEmpty() && !item.studio.isNullOrBlank() && item.grandparentExternalGuids.isNotEmpty()) {
+                    return@mapNotNull null
+                }
                 item.grandparentRatingKey?.trim()?.takeIf { it.isNotEmpty() }?.let { serverId to it }
             }.toSet()
     if (missingShowKeys.isEmpty()) return emptyMap()
@@ -1398,6 +1425,8 @@ private fun buildIncrementalPageItems(
                     directors = rec.directors,
                     cast = rec.cast,
                     studio = rec.studio,
+                    providerGuid = rec.providerGuid,
+                    externalGuids = rec.externalGuids,
                 )
             }
         val enrichedItem = item.mergeShowMetadata(showMeta)

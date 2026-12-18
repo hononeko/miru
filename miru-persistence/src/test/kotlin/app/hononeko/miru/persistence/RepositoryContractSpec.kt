@@ -291,6 +291,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         enrichedMetadataPersistenceTests { ctx }
         mediaGraphWriteOptimizationTests { ctx }
         canonicalMediaGuidLookupTests { ctx }
+        showMultiProviderGuidResolutionTests { ctx }
         mediaDetailedStatsAndGrandparentTests { ctx }
         topStatsPushdownParityTests { ctx }
         grandparentHistoryFilterTests { ctx }
@@ -11389,6 +11390,121 @@ private fun FunSpecRootScope.canonicalMediaGuidLookupTests(ctxProvider: () -> Co
             val jfOnly = ctx.library.findMediaByExternalGuid("tmdb://1399", serverId = "srv-jf").shouldBeRight()
             jfOnly.size shouldBe 1
             jfOnly.single().targets.map { it.serverId } shouldBe listOf("srv-jf")
+        }
+    }
+}
+
+private fun FunSpecRootScope.showMultiProviderGuidResolutionTests(ctxProvider: () -> ContractContext) {
+    context("Show multi-provider GUID indexing (TMDB/TVDB/IMDb)") {
+        test("indexes and resolves show TMDB, TVDB, and IMDb GUIDs from episodes and preserves them on incremental sync") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-plex", name = "Plex")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-jf", name = "Jellyfin")).shouldBeRight()
+            ctx.servers.upsert(sampleServer(id = "srv-silo", name = "Silo")).shouldBeRight()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-plex", "2", "TV", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-jf", "tv", "TV", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+                .shouldBeRight()
+            ctx.library
+                .upsertSection(LibrarySectionRecord("srv-silo", "s-tv", "TV", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L))
+                .shouldBeRight()
+
+            // First sync creates a TVDB-only show entity on Jellyfin and TMDB-only on Silo, then Plex supplies TMDB+TVDB+IMDb
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-jf",
+                            ratingKey = "jf-ep-1",
+                            sectionKey = "tv",
+                            mediaType = "episode",
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "jf-show-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            metadataSyncedAtMs = 1_000L,
+                            grandparentProviderGuid = "tvdb://121361",
+                            grandparentExternalGuids = listOf("tvdb://121361"),
+                        ),
+                        MediaItemCacheRecord(
+                            serverId = "srv-silo",
+                            ratingKey = "silo-ep-1",
+                            sectionKey = "s-tv",
+                            mediaType = "episode",
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "silo-show-1",
+                            addedAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                            metadataSyncedAtMs = 1_000L,
+                            grandparentProviderGuid = "tmdb://1399",
+                            grandparentExternalGuids = listOf("tmdb://1399"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "p-ep-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "p-show-1",
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 2_000L,
+                            metadataSyncedAtMs = 2_000L,
+                            grandparentProviderGuid = "tmdb://1399",
+                            grandparentExternalGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947"),
+                        ),
+                    ),
+                ).shouldBeRight()
+
+            val expectedGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947")
+            val expectedTargets = listOf("srv-jf" to "jf-show-1", "srv-plex" to "p-show-1", "srv-silo" to "silo-show-1")
+            for (lookupGuid in expectedGuids) {
+                val matches = ctx.library.findMediaByExternalGuid(lookupGuid, mediaType = "show").shouldBeRight()
+                matches.size shouldBe 1
+                matches.single().guids shouldBe expectedGuids
+                matches.single().targets.map { it.serverId to it.ratingKey } shouldBe expectedTargets
+            }
+
+            // findShowEnrichedMetadata exposes grandparent GUIDs for incremental sync inheritance
+            val inherited = ctx.library.findShowEnrichedMetadata(setOf("srv-plex" to "p-show-1")).shouldBeRight()
+            inherited["srv-plex" to "p-show-1"].shouldNotBeNull().let { meta ->
+                meta.providerGuid shouldBe "tmdb://1399"
+                meta.externalGuids shouldBe expectedGuids
+            }
+
+            // Unenriched incremental upsert (metadataSyncedAtMs = null) preserves existing grandparent GUID columns
+            ctx.library
+                .upsertMediaItems(
+                    listOf(
+                        MediaItemCacheRecord(
+                            serverId = "srv-plex",
+                            ratingKey = "p-ep-1",
+                            sectionKey = "2",
+                            mediaType = "episode",
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "p-show-1",
+                            addedAtMs = 2_000L,
+                            updatedAtMs = 3_000L,
+                            metadataSyncedAtMs = null,
+                            grandparentProviderGuid = null,
+                            grandparentExternalGuids = emptyList(),
+                        ),
+                    ),
+                ).shouldBeRight()
+            val reloaded = ctx.library.findRecentlyAdded("srv-plex", "2", limit = 10).shouldBeRight().single()
+            reloaded.grandparentProviderGuid shouldBe "tmdb://1399"
+            reloaded.grandparentExternalGuids shouldBe expectedGuids
         }
     }
 }

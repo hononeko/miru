@@ -710,6 +710,18 @@ internal object MediaGraphQueries {
                 }
             }
         }
+        val primarySql =
+            "SELECT id FROM media_entities " +
+                "WHERE media_type IN ($placeholders) AND provider_guid = ?"
+        conn.prepareStatement(primarySql).use { stmt ->
+            types.forEachIndexed { idx, type -> stmt.setString(idx + 1, type) }
+            stmt.setString(types.size + 1, providerGuid)
+            stmt.executeQuery().use { rs ->
+                while (rs.next()) {
+                    ids += rs.getLong(1)
+                }
+            }
+        }
         return ids
     }
 

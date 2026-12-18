@@ -97,6 +97,7 @@ data class StreamMedia(
     val providerGuid: String? = null,
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
+    val grandparentExternalGuids: List<String> = emptyList(),
 )
 
 data class StreamUser(
@@ -212,6 +213,7 @@ data class LibraryItemInfo(
     val providerGuid: String? = null,
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
+    val grandparentExternalGuids: List<String> = emptyList(),
 )
 
 data class LibraryItemsPage(

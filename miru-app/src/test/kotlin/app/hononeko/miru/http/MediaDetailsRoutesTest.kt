@@ -2110,6 +2110,69 @@ class MediaDetailsRoutesTest :
             }
         }
 
+        test("GET /api/v1/media/resolve resolves a synced show identically by TMDB, TVDB, and IMDb GUIDs") {
+            createHarness().use { harness ->
+                harness.serverRepo
+                    .upsert(
+                        MediaServerRecord(
+                            id = "srv-plex-1",
+                            slug = "plex-main",
+                            name = "Main Plex",
+                            serverType = "PLEX",
+                            machineId = "mach-plex-1",
+                            baseUrl = "http://plex.local:32400",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertSection(
+                        LibrarySectionRecord("srv-plex-1", "2", "TV Shows", "show", 1, 1, 1, 0L, 0L, 1_000L, 1_000L),
+                    ).shouldBeRight()
+                harness.libraryRepo
+                    .upsertMediaItems(
+                        listOf(
+                            MediaItemCacheRecord(
+                                serverId = "srv-plex-1",
+                                ratingKey = "ep-got-1",
+                                sectionKey = "2",
+                                mediaType = "episode",
+                                title = "Winter Is Coming",
+                                grandparentTitle = "Game of Thrones",
+                                grandparentRatingKey = "show-got",
+                                addedAtMs = 1_000L,
+                                updatedAtMs = 1_000L,
+                                metadataSyncedAtMs = 1_000L,
+                                grandparentProviderGuid = "tmdb://1399",
+                                grandparentExternalGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947"),
+                            ),
+                        ),
+                    ).shouldBeRight()
+
+                val admin = harness.authService.setupInitialAdmin("admin", "Admin-password-123").shouldBeRight()
+                val expectedGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947")
+
+                testApplication {
+                    setupApp(harness)
+
+                    for (queryGuid in expectedGuids) {
+                        val resp =
+                            MiruJson.decodeFromString<MediaResolveResponse>(
+                                client
+                                    .get("/api/v1/media/resolve?mediaType=show&guid=$queryGuid") {
+                                        cookie(SESSION_COOKIE_NAME, admin.signedToken)
+                                    }.also { it.status shouldBe HttpStatusCode.OK }
+                                    .bodyAsText(),
+                            )
+                        resp.guid shouldBe queryGuid
+                        resp.matches.size shouldBe 1
+                        resp.matches.single().guids shouldBe expectedGuids
+                        resp.matches.single().targets.map { it.serverSlug to it.ratingKey } shouldBe listOf("plex-main" to "show-got")
+                    }
+                }
+            }
+        }
+
         test("GET /api/v1/media/{ratingKey}/children lists direct children or allLeaves, enforces RBAC and capability conflict") {
             val jsonHeaders = headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString())
             val showChildrenJson =

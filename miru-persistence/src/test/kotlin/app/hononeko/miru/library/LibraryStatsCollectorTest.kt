@@ -1849,7 +1849,99 @@ class LibraryStatsCollectorTest :
                             .associateBy { it.ratingKey }
                     cached["e-1"].shouldNotBeNull().grandparentProviderGuid shouldBe "tmdb://1396"
                     cached["e-2"].shouldNotBeNull().grandparentProviderGuid shouldBe "imdb://tt3032476"
+                    cached["e-2"].shouldNotBeNull().grandparentExternalGuids shouldContainExactly
+                        listOf("tvdb://273181", "imdb://tt3032476")
                     cached["e-2"].shouldNotBeNull().genres shouldContainExactly listOf("Drama")
+                }
+            }
+        }
+
+        test("syncDeep and incremental sync propagate all show TMDB, TVDB, and IMDb externalGuids onto episodes") {
+            runTest {
+                createCollectorHarness().use { harness ->
+                    val showWithAllGuids =
+                        movieItem("s-got", sectionKey = "2").copy(
+                            mediaType = MediaType.SHOW,
+                            title = "Game of Thrones",
+                            providerGuid = "tmdb://1399",
+                            externalGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947"),
+                            genres = listOf("Drama"),
+                            studio = "HBO",
+                        )
+                    val ep1 =
+                        movieItem("ep-1", sectionKey = "2").copy(
+                            mediaType = MediaType.EPISODE,
+                            title = "Winter Is Coming",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "s-got",
+                            addedAtEpochSeconds = 1_000L,
+                            genres = emptyList(),
+                            studio = null,
+                        )
+                    val ep2 =
+                        movieItem("ep-2", sectionKey = "2").copy(
+                            mediaType = MediaType.EPISODE,
+                            title = "The Kingsroad",
+                            grandparentTitle = "Game of Thrones",
+                            grandparentRatingKey = "s-got",
+                            addedAtEpochSeconds = 2_000L,
+                            genres = emptyList(),
+                            studio = null,
+                        )
+                    var includeSecondEpisode = false
+                    val adapter =
+                        FakeMediaServerAdapter(
+                            sectionsResult = listOf(LibrarySectionInfo("2", "TV Shows", LibrarySectionType.SHOW)).right(),
+                            countHandler = { _, _ -> (if (includeSecondEpisode) 2 else 1).right() },
+                            itemsHandler = { _, _, _, itemType ->
+                                when (itemType) {
+                                    LibraryItemType.SHOW ->
+                                        LibraryItemsPage(totalSize = 1, offset = 0, items = listOf(showWithAllGuids)).right()
+                                    else -> {
+                                        val eps = if (includeSecondEpisode) listOf(ep2, ep1) else listOf(ep1)
+                                        LibraryItemsPage(totalSize = eps.size, offset = 0, items = eps).right()
+                                    }
+                                }
+                            },
+                        )
+                    val collector =
+                        LibraryStatsCollector(
+                            adapter = adapter,
+                            serverIdProvider = { harness.serverId.right() },
+                            libraryRepository = harness.libraryRepository,
+                            scope = this,
+                            clock = { harness.clockMs.get() },
+                            enablePeriodicLoop = false,
+                        )
+
+                    collector.syncDeep(sectionKeyFilter = "2").shouldBeRight().syncedSections shouldBe 1
+
+                    val expectedGuids = listOf("tmdb://1399", "tvdb://121361", "imdb://tt0944947")
+                    val cachedAfterDeep =
+                        harness.libraryRepository
+                            .findRecentlyAdded(harness.serverId, "2", limit = 10)
+                            .shouldBeRight()
+                            .associateBy { it.ratingKey }
+                    cachedAfterDeep["ep-1"].shouldNotBeNull().grandparentExternalGuids shouldContainExactly expectedGuids
+                    for (guid in expectedGuids) {
+                        val matches = harness.libraryRepository.findMediaByExternalGuid(guid, mediaType = "show").shouldBeRight()
+                        matches.size shouldBe 1
+                        matches.single().guids shouldContainExactly expectedGuids
+                        matches.single().targets.map { it.ratingKey } shouldContainExactly listOf("s-got")
+                    }
+
+                    // Incremental sync inherits all show externalGuids onto newly added episodes
+                    includeSecondEpisode = true
+                    harness.clockMs.set(3_000_000L)
+                    collector.syncTimelineIncremental(sectionKeyFilter = "2").shouldBeRight().syncedSections shouldBe 1
+
+                    val cachedAfterInc =
+                        harness.libraryRepository
+                            .findRecentlyAdded(harness.serverId, "2", limit = 10)
+                            .shouldBeRight()
+                            .associateBy { it.ratingKey }
+                    cachedAfterInc["ep-2"].shouldNotBeNull().grandparentProviderGuid shouldBe "tmdb://1399"
+                    cachedAfterInc["ep-2"].shouldNotBeNull().grandparentExternalGuids shouldContainExactly expectedGuids
                 }
             }
         }

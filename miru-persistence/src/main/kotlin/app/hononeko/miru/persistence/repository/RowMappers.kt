@@ -268,6 +268,7 @@ internal fun ResultRow.toMediaItemCacheRecord(): MediaItemCacheRecord =
         providerGuid = this[MediaItemsCacheTable.providerGuid]?.trim()?.takeIf { it.isNotEmpty() },
         externalGuids = decodeStringListJson(this[MediaItemsCacheTable.externalGuidsJson]),
         grandparentProviderGuid = this[MediaItemsCacheTable.grandparentProviderGuid]?.trim()?.takeIf { it.isNotEmpty() },
+        grandparentExternalGuids = decodeStringListJson(this[MediaItemsCacheTable.grandparentExternalGuidsJson]),
     )
 
 internal fun ResultRow.toMediaItemEnrichedMetadataRecord(): MediaItemEnrichedMetadataRecord =

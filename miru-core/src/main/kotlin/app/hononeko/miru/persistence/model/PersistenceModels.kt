@@ -808,6 +808,8 @@ data class MediaItemEnrichedMetadataRecord(
     val cast: List<String> = emptyList(),
     val studio: String? = null,
     val metadataSyncedAtMs: Long? = null,
+    val providerGuid: String? = null,
+    val externalGuids: List<String> = emptyList(),
 )
 
 data class MediaItemCacheRecord(
@@ -834,6 +836,7 @@ data class MediaItemCacheRecord(
     val providerGuid: String? = null,
     val externalGuids: List<String> = emptyList(),
     val grandparentProviderGuid: String? = null,
+    val grandparentExternalGuids: List<String> = emptyList(),
 )
 
 /** A show or artist that has items in the library cache. */

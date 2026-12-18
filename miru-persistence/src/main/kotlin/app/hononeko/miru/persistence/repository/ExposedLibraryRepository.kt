@@ -1,5 +1,6 @@
 package app.hononeko.miru.persistence.repository
 
+import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.domain.MiruJson
 import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.CoreWriteOperation
@@ -368,6 +369,8 @@ class ExposedLibraryRepository(
                     MediaItemsCacheTable.castJson,
                     MediaItemsCacheTable.studio,
                     MediaItemsCacheTable.metadataSyncedAtMs,
+                    MediaItemsCacheTable.grandparentProviderGuid,
+                    MediaItemsCacheTable.grandparentExternalGuidsJson,
                 )
             } else {
                 null
@@ -405,6 +408,7 @@ class ExposedLibraryRepository(
                 this[MediaItemsCacheTable.providerGuid] = item.providerGuid?.trim()?.takeIf { it.isNotEmpty() }
                 this[MediaItemsCacheTable.externalGuidsJson] = encodeNullableStringList(item.externalGuids)
                 this[MediaItemsCacheTable.grandparentProviderGuid] = item.grandparentProviderGuid?.trim()?.takeIf { it.isNotEmpty() }
+                this[MediaItemsCacheTable.grandparentExternalGuidsJson] = encodeNullableStringList(item.grandparentExternalGuids)
             }
         }
     }
@@ -466,6 +470,8 @@ class ExposedLibraryRepository(
                             MediaItemsCacheTable.castJson,
                             MediaItemsCacheTable.studio,
                             MediaItemsCacheTable.metadataSyncedAtMs,
+                            MediaItemsCacheTable.grandparentProviderGuid,
+                            MediaItemsCacheTable.grandparentExternalGuidsJson,
                         ).where {
                             (MediaItemsCacheTable.serverId eq serverId) and
                                 (MediaItemsCacheTable.grandparentRatingKey inList chunk) and
@@ -473,25 +479,50 @@ class ExposedLibraryRepository(
                                     MediaItemsCacheTable.genresJson.isNotNull() or
                                         MediaItemsCacheTable.studio.isNotNull() or
                                         MediaItemsCacheTable.castJson.isNotNull() or
-                                        MediaItemsCacheTable.directorsJson.isNotNull()
+                                        MediaItemsCacheTable.directorsJson.isNotNull() or
+                                        MediaItemsCacheTable.grandparentProviderGuid.isNotNull() or
+                                        MediaItemsCacheTable.grandparentExternalGuidsJson.isNotNull()
                                 )
                         }.forEach { row ->
                             val gpKey =
                                 row[MediaItemsCacheTable.grandparentRatingKey]?.trim()?.takeIf { it.isNotEmpty() }
                                     ?: return@forEach
-                            val record = row.toMediaItemEnrichedMetadataRecord()
-                            if (!record.hasAnyEnrichedFields()) return@forEach
+                            val gpGuid = row[MediaItemsCacheTable.grandparentProviderGuid]?.trim()?.takeIf { it.isNotEmpty() }
+                            val gpExternalGuids =
+                                MediaProviderGuid.normalizeAll(
+                                    decodeStringListJson(row[MediaItemsCacheTable.grandparentExternalGuidsJson]) +
+                                        listOfNotNull(gpGuid),
+                                )
+                            val record =
+                                row.toMediaItemEnrichedMetadataRecord().copy(
+                                    providerGuid = MediaProviderGuid.selectPrimary(gpExternalGuids) ?: gpGuid,
+                                    externalGuids = gpExternalGuids,
+                                )
+                            if (!record.hasAnyEnrichedFields() && record.providerGuid == null && record.externalGuids.isEmpty()) {
+                                return@forEach
+                            }
                             val mapKey = serverId to gpKey
                             val existing = result[mapKey]
                             result[mapKey] =
                                 if (existing == null) {
                                     record
                                 } else {
+                                    val mergedGuids =
+                                        MediaProviderGuid.normalizeAll(
+                                            existing.externalGuids +
+                                                record.externalGuids +
+                                                listOfNotNull(existing.providerGuid, record.providerGuid),
+                                        )
                                     existing.copy(
                                         genres = existing.genres.ifEmpty { record.genres },
                                         studio = existing.studio?.takeIf { it.isNotBlank() } ?: record.studio,
                                         cast = existing.cast.ifEmpty { record.cast },
                                         directors = existing.directors.ifEmpty { record.directors },
+                                        providerGuid =
+                                            MediaProviderGuid.selectPrimary(mergedGuids)
+                                                ?: existing.providerGuid
+                                                ?: record.providerGuid,
+                                        externalGuids = mergedGuids,
                                     )
                                 }
                         }
@@ -770,6 +801,7 @@ class ExposedLibraryRepository(
             providerGuid = getString("provider_guid")?.trim()?.takeIf { it.isNotEmpty() },
             externalGuids = decodeStringListJson(getString("external_guids_json")),
             grandparentProviderGuid = getString("grandparent_provider_guid")?.trim()?.takeIf { it.isNotEmpty() },
+            grandparentExternalGuids = decodeStringListJson(getString("grandparent_external_guids_json")),
         )
     }
 
@@ -2029,7 +2061,8 @@ class ExposedLibraryRepository(
             m.metadata_synced_at_ms,
             m.provider_guid,
             m.external_guids_json,
-            m.grandparent_provider_guid
+            m.grandparent_provider_guid,
+            m.grandparent_external_guids_json
             """.trimIndent()
     }
 }

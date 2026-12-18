@@ -23,7 +23,7 @@ Following [ADR-003](architecture/adr-003-external-integrations-and-api-edges.md)
 | Use case | Recommended API | Why |
 | :--- | :--- | :--- |
 | New integrations, dashboards, bots, Home Assistant, Seerr/Kometa native drivers | **Native `/api/v1`** | Unified across Plex, Jellyfin, Silo, and future providers; real-time SSE push; signed HMAC-SHA256 webhooks; canonical cross-server GUID lookup (`/media/resolve`); scoped `USER` API keys; flexible ranked stats (`/stats/top`); Storage ROI & transcode causes; strict SemVer stability. |
-| Existing Tautulli-only tools without native Miru support | **Opt-in [`/tautulli/{serverRef}/api/v2`](tautulli-api.md)** | Drop-in compatibility per Plex server when `ENABLE_TAUTULLI_COMPAT_API=true`. Plex-only, `ADMIN` API keys only, polling only. |
+| Existing Tautulli-only tools without native Miru support | **Opt-in [`/tautulli/{serverRef}/api/v2`](tautulli-api.md)** | Read-only compatible subset per Plex server when `ENABLE_TAUTULLI_COMPAT_API=true`. Plex-only, `ADMIN` API keys only, polling only. |
 
 ---
 

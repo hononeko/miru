@@ -4,7 +4,7 @@ ARG WEB_STAGE=web-build
 ARG BACKEND_STAGE=build
 
 # Build the SvelteKit static PWA bundle natively on the build host
-FROM --platform=$BUILDPLATFORM oven/bun:1.4.5-alpine@sha256:da816670775f4c2b4e990b6b1847cf5540dcdc721a42033dd331ce7a88ba6a3b AS web-build
+FROM --platform=$BUILDPLATFORM oven/bun:1.5.0-alpine@sha256:7e147893b5d516a55e86dddb9e2613c9ff255533f43d88ae870f5fc86e897645 AS web-build
 WORKDIR /web
 
 COPY web/package.json web/bun.lock ./

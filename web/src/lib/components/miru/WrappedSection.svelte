@@ -53,6 +53,9 @@
 		subjectName: string;
 		analyticsMetric: AnalyticsMetricPreference;
 		fullPageHref?: string | null;
+		/** When the parent page is filtered to a single server, clarify that annual highlights remain aggregated across all servers. */
+		serverFilterActive?: boolean;
+		filteredServerName?: string | null;
 	};
 
 	let {
@@ -65,7 +68,9 @@
 		onyearchange,
 		subjectName,
 		analyticsMetric,
-		fullPageHref = null
+		fullPageHref = null,
+		serverFilterActive = false,
+		filteredServerName = null
 	}: Props = $props();
 
 	let sheetOpen = $state(false);
@@ -258,11 +263,20 @@
 				<Sparkles class="h-4 w-4" aria-hidden="true" />
 			</div>
 			<div>
-				<h2 class="font-heading text-sm font-semibold text-fg-primary">
-					{sectionTitle}
-				</h2>
+				<div class="flex flex-wrap items-center gap-2">
+					<h2 class="font-heading text-sm font-semibold text-fg-primary">
+						{sectionTitle}
+					</h2>
+					{#if serverFilterActive}
+						<Tag tone="neutral">All servers</Tag>
+					{/if}
+				</div>
 				<p class="text-xs text-fg-secondary">
-					Annual playback highlights, binge streaks, and favorite titles for {wrapped?.year ?? year}
+					{#if serverFilterActive}
+						Combined across all servers for {wrapped?.year ?? year}{#if filteredServerName}{' '}(not filtered to {filteredServerName}){/if}
+					{:else}
+						Annual playback highlights, binge streaks, and favorite titles for {wrapped?.year ?? year}
+					{/if}
 				</p>
 			</div>
 		</div>
@@ -431,7 +445,9 @@
 	bind:open={sheetOpen}
 	onOpenChange={(v) => (sheetOpen = v)}
 	title={`${subjectName} · ${year} ${sectionTitle}`}
-	description="Annual playback summary, monthly cadence, top media, and most-rewatched favorites"
+	description={serverFilterActive
+		? 'Combined across all servers — annual playback summary, monthly cadence, top media, and most-rewatched favorites'
+		: 'Annual playback summary, monthly cadence, top media, and most-rewatched favorites'}
 >
 	{#if !wrapped}
 		{#if loading}

@@ -1,9 +1,12 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { api } from '$api/client';
-import type { AccountResponse, UserSummaryDto } from '$api/types';
+import type { AccountResponse, ActiveStreamDto, UserSummaryDto } from '$api/types';
+import { setPendingUsersNotice } from '$lib/accounts';
+import { clearRouteCache } from '$lib/routeCache';
 import { authStore } from '$stores/auth.svelte';
 import { serversStore } from '$stores/servers.svelte';
+import { streamsStore } from '$stores/streams.svelte';
 import UsersPage from './+page.svelte';
 
 vi.mock('$app/navigation', () => ({
@@ -55,8 +58,41 @@ function makeAccount(
 	};
 }
 
+function makeStream(
+	userId: string,
+	state: 'playing' | 'paused' | 'buffering',
+	sessionKey: string,
+	serverId = 'srv-1'
+): ActiveStreamDto {
+	return {
+		serverId,
+		serverName: 'Home Plex',
+		serverType: 'plex',
+		sessionKey,
+		sessionId: sessionKey,
+		user: { id: userId, username: userId, displayName: userId, avatarUrl: null },
+		media: {
+			ratingKey: `rk-${sessionKey}`,
+			mediaType: 'movie',
+			title: 'Dune',
+			durationMs: 7_200_000
+		},
+		player: { name: 'Apple TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+		technical: { streamDecision: 'direct_play', hwTranscode: false, throttled: false },
+		state,
+		viewOffsetMs: 1_000_000,
+		progressPercent: 14,
+		startedAtMs: 1_700_000_000_000,
+		lastSeenAtMs: 1_700_000_010_000,
+		pausedDurationSec: 0
+	};
+}
+
 describe('Users page', () => {
 	beforeEach(() => {
+		clearRouteCache();
+		sessionStorage.clear();
+		streamsStore.disconnect();
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.localEnabled = true;
@@ -76,22 +112,35 @@ describe('Users page', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
+		sessionStorage.clear();
+		streamsStore.disconnect();
 		serversStore.reset();
 		authStore.principal = null;
 		authStore.authMode = 'local';
 		authStore.localEnabled = true;
 	});
 
-	it('shows Miru role badges (not Plex/Jellyfin isAdmin) with a separate LIVE status pill while streaming', async () => {
+	it('shows Miru role badges (not Plex/Jellyfin isAdmin) with live SSE Playing/Paused/Buffering pills and disables pulse when stale', async () => {
+		streamsStore.status = 'connected';
+		streamsStore.streams = [
+			makeStream('acc-live-admin', 'playing', 's-1'),
+			makeStream('acc-live-admin', 'playing', 's-2'),
+			makeStream('acc-live-user', 'paused', 's-3'),
+			makeStream('acc-buffering', 'buffering', 's-4')
+		];
+
 		const users: UserSummaryDto[] = [
 			makeUser('live-admin', false, 2, { id: 'acc-live-admin', accountId: 'acc-live-admin' }),
 			makeUser('live-user', true, 1, { id: 'acc-live-user', accountId: 'acc-live-user' }),
+			makeUser('buffering-user', false, 1, { id: 'acc-buffering', accountId: 'acc-buffering' }),
 			makeUser('plex-only-admin', true, 0),
 			makeUser('disabled-member', false, 0, { id: 'acc-disabled', accountId: 'acc-disabled' })
 		];
 		const accounts: AccountResponse[] = [
 			makeAccount('acc-live-admin', 'live-admin', 'ADMIN', { linkedMediaUserIds: ['u-1'] }),
 			makeAccount('acc-live-user', 'live-user', 'USER', { linkedMediaUserIds: ['u-2'] }),
+			makeAccount('acc-buffering', 'buffering-user', 'USER', { linkedMediaUserIds: ['u-3'] }),
 			makeAccount('acc-disabled', 'disabled-member', 'USER', { disabled: true, linkedMediaUserIds: ['u-4'] })
 		];
 
@@ -110,16 +159,40 @@ describe('Users page', () => {
 			const card = screen.getByRole('heading', { name: username }).closest('article')!;
 			return Array.from(card.querySelectorAll('[data-badge]'), (b) => b.textContent?.trim());
 		};
-		expect(badges('live-admin')).toEqual(['Live · 2', 'Admin']);
-		expect(badges('live-user')).toEqual(['Live · 1', 'User']);
+		expect(badges('live-admin')).toEqual(['Playing · 2', 'Admin']);
+		expect(badges('live-user')).toEqual(['Paused', 'User']);
+		expect(badges('buffering-user')).toEqual(['Buffering', 'User']);
 		// Plex/Jellyfin isAdmin=true without a linked Miru account does NOT render a Miru Admin badge
 		expect(badges('plex-only-admin')).toEqual([]);
 		expect(badges('disabled-member')).toEqual(['Disabled']);
 
 		const adminCard = screen.getByRole('heading', { name: 'live-admin' }).closest('article')!;
 		expect(adminCard.querySelector('[data-badge="tag"]')?.textContent?.trim()).toBe('Admin');
-		expect(adminCard.querySelector('[data-badge="status"]')?.textContent?.trim()).toBe('Live · 2');
-		expect(adminCard.querySelector('[data-badge="status"]')?.className).toContain('bg-success-soft');
+		const adminStatus = adminCard.querySelector('[data-badge="status"]')!;
+		expect(adminStatus.textContent?.trim()).toBe('Playing · 2');
+		expect(adminStatus.className).toContain('bg-success-soft');
+		expect(adminStatus.querySelector('.animate-ping-ring')).toBeTruthy();
+
+		// Paused stream never pulses green
+		const pausedCard = screen.getByRole('heading', { name: 'live-user' }).closest('article')!;
+		const pausedStatus = pausedCard.querySelector('[data-badge="status"]')!;
+		expect(pausedStatus.className).toContain('bg-elevated');
+		expect(pausedStatus.querySelector('.animate-ping-ring')).toBeNull();
+
+		// Buffering stream uses warning tone with pulse
+		const bufferingCard = screen.getByRole('heading', { name: 'buffering-user' }).closest('article')!;
+		const bufferingStatus = bufferingCard.querySelector('[data-badge="status"]')!;
+		expect(bufferingStatus.className).toContain('bg-warning-soft');
+		expect(bufferingStatus.querySelector('.animate-ping-ring')).toBeTruthy();
+
+		// When SSE disconnects, pulse stops and status shows Stale
+		streamsStore.status = 'reconnecting';
+		await waitFor(() => {
+			const staleStatus = adminCard.querySelector('[data-badge="status"]')!;
+			expect(staleStatus.textContent?.trim()).toBe('Playing · 2 · Stale');
+			expect(staleStatus.className).toContain('bg-elevated');
+			expect(staleStatus.querySelector('.animate-ping-ring')).toBeNull();
+		});
 	});
 
 	it('merges linked viewers, media-only viewers, and unlinked Miru accounts with access filters and sheets', async () => {
@@ -145,12 +218,13 @@ describe('Users page', () => {
 		await screen.findByRole('heading', { name: 'Guest Plex' });
 		await waitFor(() => expect(screen.getByTestId('account-only-card')).toBeTruthy());
 
-		// Filter to Unlinked accounts
+		// Filter to Needs Link accounts
 		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
-		await fireEvent.click(within(accessGroup).getByRole('radio', { name: /Unlinked \(1\)/ }));
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: /Needs Link \(1\)/ }));
 		expect(screen.queryByRole('heading', { name: 'Alice' })).toBeNull();
 		expect(screen.queryByRole('heading', { name: 'Guest Plex' })).toBeNull();
 		expect(screen.getByRole('heading', { name: 'admin' })).toBeTruthy();
+		expect(screen.getByText(/applies across all servers/i)).toBeTruthy();
 
 		// Clicking Manage on unlinked account opens ManageAccountSheet
 		const unlinkedCard = screen.getByTestId('account-only-card');
@@ -159,8 +233,8 @@ describe('Users page', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · admin' })).toBeNull());
 
-		// Filter to Media Only and open Connect sheet
-		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Media Only' }));
+		// Filter to No Login and open Connect sheet
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'No Login' }));
 		const guestCard = screen.getByRole('heading', { name: 'Guest Plex' }).closest('article')!;
 		await fireEvent.click(within(guestCard).getByRole('button', { name: /Connect/ }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Connect Account · Guest Plex' })).toBeTruthy());
@@ -273,13 +347,13 @@ describe('Users page', () => {
 		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
 		await fireEvent.input(filterInput, { target: { value: '' } });
 
-		// Accounts filter excludes Unclaimed profiles; Media Only includes them
+		// With Login filter excludes Unclaimed profiles; No Login includes them
 		const accessGroup = screen.getByRole('radiogroup', { name: 'Filter by account status' });
-		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Accounts' }));
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'With Login' }));
 		expect(screen.getByRole('heading', { name: 'Sam' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Alex Family' })).toBeNull();
 
-		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'Media Only' }));
+		await fireEvent.click(within(accessGroup).getByRole('radio', { name: 'No Login' }));
 		expect(screen.getByRole('heading', { name: 'Alex Family' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Sam' })).toBeNull();
 	});
@@ -428,5 +502,122 @@ describe('Users page', () => {
 		});
 		await screen.findByRole('heading', { name: 'bob' });
 		expect(mergedFetchCount).toBe(2);
+	});
+
+	it('surfaces accountsMetaQuery failures with Retry and never flips linked cards to Connect while errored (F5)', async () => {
+		const linkedUser = makeUser('alice', false, 0, {
+			id: 'acc-alice',
+			accountId: 'acc-alice',
+			displayName: 'Alice'
+		});
+		const mediaOnlyUser = makeUser('bob', false, 0, { id: 'u-bob', displayName: 'Bob' });
+		let failAccounts = true;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				if (failAccounts) {
+					return {
+						error: { status: 500, title: 'Internal Server Error', detail: 'Database busy' },
+						response: new Response(null, { status: 500 })
+					};
+				}
+				return {
+					data: {
+						accounts: [
+							makeAccount('acc-alice', 'alice', 'USER', {
+								displayName: 'Alice',
+								linkedMediaUserIds: ['u-alice']
+							})
+						],
+						emailLinkingEnabled: false
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: { users: [linkedUser, mediaOnlyUser] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'Alice' });
+
+		// Non-blocking warning banner with Retry; linked card NEVER falsely flips to Connect
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain('Database busy');
+		const aliceCard = screen.getByRole('heading', { name: 'Alice' }).closest('article')!;
+		expect(within(aliceCard).queryByRole('button', { name: /Connect/ })).toBeNull();
+		expect(within(aliceCard).queryByRole('button', { name: /Manage/ })).toBeNull();
+
+		// Clicking Retry recovers and restores Manage / Connect buttons
+		failAccounts = false;
+		await fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => {
+			expect(within(aliceCard).getByRole('button', { name: /Manage/ })).toBeTruthy();
+		});
+		const bobCard = screen.getByRole('heading', { name: 'Bob' }).closest('article')!;
+		expect(within(bobCard).getByRole('button', { name: /Connect/ })).toBeTruthy();
+	});
+
+	it('renders a persistent warning banner with Finish linking CTA when post-creation linking fails (F4)', async () => {
+		const guestUser = makeUser('guest_plex', false, 0, {
+			id: 'u-guest',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			displayName: 'Guest Plex'
+		});
+		const createdAccount = makeAccount('acc-guest', 'guest_plex', 'USER', { linkedMediaUserIds: [] });
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { query?: { merged?: boolean } } }) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (opts?.params?.query?.merged === false) {
+				return { data: { users: [guestUser] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [guestUser] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+		vi.spyOn(api, 'POST').mockResolvedValue({
+			data: createdAccount,
+			response: new Response(null, { status: 201 })
+		} as never);
+		vi.spyOn(api, 'PUT').mockResolvedValue({
+			error: { status: 500, title: 'Error', detail: 'Link conflict on server' },
+			response: new Response(null, { status: 500 })
+		} as never);
+
+		render(UsersPage);
+		const guestCard = (await screen.findByRole('heading', { name: 'Guest Plex' })).closest('article')!;
+		await fireEvent.click(within(guestCard).getByRole('button', { name: /Connect/ }));
+		await fireEvent.click(await screen.findByRole('button', { name: 'Create Local Account' }));
+
+		const createDialog = await screen.findByRole('dialog', { name: 'Create Local Account' });
+		const pwdInput = await within(createDialog).findByLabelText('Password');
+		await fireEvent.input(pwdInput, { target: { value: ['Valid', 'Pass', '1234'].join('') } });
+		await fireEvent.click(within(createDialog).getByRole('button', { name: 'Create Account' }));
+
+		const warningAlert = await screen.findByRole('alert');
+		expect(warningAlert.textContent).toContain('Link conflict on server');
+		expect(warningAlert.className).toContain('bg-warning-soft');
+
+		// Finish linking opens ManageAccountSheet directly on Media Links tab
+		await fireEvent.click(within(warningAlert).getByRole('button', { name: 'Finish linking' }));
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: 'Manage Account · guest_plex' })).toBeTruthy()
+		);
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		expect(within(tabs).getByRole('tab', { name: /Media Links/i }).getAttribute('aria-selected')).toBe('true');
+	});
+
+	it('displays and consumes a pending deletion notice after redirecting from /users/[id] (F13)', async () => {
+		setPendingUsersNotice("Deleted unclaimed profile 'Alex Family'.");
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: { users: [makeUser('alice', true, 0)] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UsersPage);
+		await screen.findByRole('heading', { name: 'alice' });
+		expect(screen.getByRole('status').textContent).toContain("Deleted unclaimed profile 'Alex Family'.");
 	});
 });

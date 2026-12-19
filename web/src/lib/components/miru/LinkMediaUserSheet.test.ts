@@ -57,8 +57,8 @@ describe('LinkMediaUserSheet', () => {
 			}
 		});
 
-		expect(screen.getByRole('button', { name: /Create Local Account for Alex J/ })).toBeTruthy();
-		const unclaimedBtn = screen.getByRole('button', { name: /Create Unclaimed Profile for Alex J/ });
+		expect(screen.getByRole('button', { name: 'Create Local Account' })).toBeTruthy();
+		const unclaimedBtn = screen.getByRole('button', { name: 'Create Unclaimed Profile' });
 		expect(unclaimedBtn).toBeTruthy();
 
 		// Existing unclaimed row shows neutral Unclaimed tag, never Disabled, never synthetic username
@@ -69,5 +69,63 @@ describe('LinkMediaUserSheet', () => {
 
 		await fireEvent.click(unclaimedBtn);
 		expect(oncreateunclaimed).toHaveBeenCalledWith(mediaUser);
+	});
+
+	it('renders the same-server overwrite warning on its own non-truncated warning Tag instead of inside truncated metadata', () => {
+		authStore.localEnabled = true;
+		const mediaUser: UserSummaryDto = {
+			id: 'mu-alex-jf',
+			serverId: 'srv-jf',
+			serverName: 'Home Jellyfin',
+			serverType: 'jellyfin',
+			externalUserId: 'jf-1',
+			username: 'alex_jf',
+			displayName: 'Alexandria Verylongname',
+			hasCustomDisplayName: false,
+			isAdmin: false,
+			lastSeenAtMs: 1_700_000_000_000,
+			totalPlays: 4,
+			totalWatchDurationSec: 200,
+			isStreaming: false,
+			activeStreamCount: 0
+		};
+		const existingMediaUserOnSameServer: UserSummaryDto = {
+			...mediaUser,
+			id: 'mu-other-jf',
+			username: 'other_jf',
+			displayName: 'Other JF'
+		};
+		const existingAccount: AccountResponse = {
+			id: 'acc-alex',
+			username: 'alex',
+			email: 'alexandria.verylongemail@example.com',
+			displayName: 'Alex',
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: false,
+			authProvider: 'LOCAL',
+			linkedMediaUserIds: ['mu-other-jf'],
+			mediaUserLinkMode: 'MANUAL',
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000
+		};
+
+		render(LinkMediaUserSheet, {
+			props: {
+				open: true,
+				mediaUser,
+				accounts: [existingAccount],
+				mediaUsers: [mediaUser, existingMediaUserOnSameServer],
+				onselectaccount: vi.fn(),
+				oncreateaccount: vi.fn(),
+				oncreateunclaimed: vi.fn()
+			}
+		});
+
+		const warningTag = screen.getByText('Replaces Home Jellyfin link').closest('[data-badge="tag"]');
+		expect(warningTag).toBeTruthy();
+		expect(warningTag?.className).toContain('bg-warning-soft');
+		expect(warningTag?.className).toContain('whitespace-normal');
+		expect(warningTag?.closest('p.truncate')).toBeNull();
 	});
 });

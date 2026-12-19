@@ -1,8 +1,11 @@
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { tick } from 'svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { goto } from '$app/navigation';
+import { page } from '$app/state';
 import { api } from '$api/client';
 import type { UserDetailResponse, UserStatsResponse, WrappedStatsResponse } from '$api/types';
+import { consumePendingUsersNotice } from '$lib/accounts';
 import { clearRouteCache } from '$lib/routeCache';
 import { resolveBrowserTimeZone } from '$lib/wrappedHighlights';
 import { getDefaultWrappedYear } from '$lib/wrappedSeason';
@@ -10,6 +13,7 @@ import { authStore } from '$stores/auth.svelte';
 import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.svelte';
 import { serversStore } from '$stores/servers.svelte';
+import { streamsStore } from '$stores/streams.svelte';
 import UserProfilePage from './+page.svelte';
 
 vi.mock('$app/state', () => ({
@@ -146,6 +150,8 @@ describe('User profile Most Rewatched card', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
+		streamsStore.disconnect();
 		serversStore.reset();
 		authStore.principal = null;
 	});
@@ -356,7 +362,7 @@ describe('User profile Most Rewatched card', () => {
 				signal: expect.any(AbortSignal)
 			});
 		});
-		// Year in Review stays aggregated across all servers and never sends serverId
+		// Year in Review stays aggregated across all servers, never sends serverId, and shows explicit All servers scope note (F6)
 		const wrappedCalls = (getSpy.mock.calls as unknown as Array<[string, unknown]>).filter(
 			([url]) => url === '/api/v1/stats/wrapped/{year}'
 		);
@@ -372,6 +378,8 @@ describe('User profile Most Rewatched card', () => {
 			},
 			signal: expect.any(AbortSignal)
 		});
+		expect(screen.getByText('All servers')).toBeTruthy();
+		expect(screen.getByText(/Combined across all servers.*not filtered to Studio Jellyfin/)).toBeTruthy();
 	});
 });
 
@@ -418,6 +426,8 @@ describe('User profile name', () => {
 	afterEach(() => {
 		vi.restoreAllMocks();
 		cleanup();
+		clearRouteCache();
+		streamsStore.disconnect();
 		serversStore.reset();
 		authStore.principal = null;
 	});
@@ -513,36 +523,38 @@ describe('User profile name', () => {
 			];
 			serversStore.loaded = true;
 
+			const pausedStream = {
+				serverId: 'srv-1',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				sessionKey: 's-1',
+				sessionId: 's-1',
+				user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
+				media: {
+					ratingKey: 'rk-bear',
+					mediaType: 'episode',
+					title: 'Tomorrow',
+					grandparentTitle: 'The Bear',
+					parentIndex: 3,
+					mediaIndex: 1,
+					durationMs: 2_100_000
+				},
+				player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+				technical: { streamDecision: 'transcode', hwTranscode: false, throttled: false },
+				state: 'paused',
+				viewOffsetMs: 500_000,
+				progressPercent: 24,
+				startedAtMs: 1_700_000_000_000,
+				lastSeenAtMs: 1_700_000_010_000,
+				pausedDurationSec: 30
+			};
+			streamsStore.status = 'connected';
+			streamsStore.streams = [pausedStream];
+
 			const pausedDetail: UserDetailResponse = {
 				...sampleDetail,
 				user: { ...sampleDetail.user, isStreaming: true, activeStreamCount: 1 },
-				activeStreams: [
-					{
-						serverId: 'srv-1',
-						serverName: 'Home Plex',
-						serverType: 'plex',
-						sessionKey: 's-1',
-						sessionId: 's-1',
-						user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
-						media: {
-							ratingKey: 'rk-bear',
-							mediaType: 'episode',
-							title: 'Tomorrow',
-							grandparentTitle: 'The Bear',
-							parentIndex: 3,
-							mediaIndex: 1,
-							durationMs: 2_100_000
-						},
-						player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
-						technical: { streamDecision: 'transcode', hwTranscode: false, throttled: false },
-						state: 'paused',
-						viewOffsetMs: 500_000,
-						progressPercent: 24,
-						startedAtMs: 1_700_000_000_000,
-						lastSeenAtMs: 1_700_000_010_000,
-						pausedDurationSec: 30
-					}
-				]
+				activeStreams: [pausedStream]
 			};
 
 			const swTranscodeStats: UserStatsResponse = {
@@ -1280,5 +1292,243 @@ describe('User profile flicker prevention (MRU-131)', () => {
 			vi.useRealTimers();
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
+	});
+});
+
+describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
+	beforeEach(() => {
+		clearRouteCache();
+		sessionStorage.clear();
+		streamsStore.disconnect();
+		(page.params as { id: string }).id = 'u-1';
+		authStore.loading = false;
+		authStore.authMode = 'local';
+		authStore.localEnabled = true;
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		clearRouteCache();
+		sessionStorage.clear();
+		streamsStore.disconnect();
+		serversStore.reset();
+		(page.params as { id: string }).id = 'u-1';
+		authStore.principal = null;
+		authStore.authMode = 'local';
+		authStore.localEnabled = true;
+	});
+
+	it('mounts CreateUnclaimedProfileSheet on /users/[id] and shows Connect Account in OIDC-only mode with synced media users (F12)', async () => {
+		authStore.authMode = 'oidc';
+		authStore.localEnabled = false;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		const connectBtn = await screen.findByRole('button', { name: 'Connect Account' });
+		await fireEvent.click(connectBtn);
+
+		const createUnclaimedBtn = await screen.findByRole('button', { name: 'Create Unclaimed Profile' });
+		await fireEvent.click(createUnclaimedBtn);
+		await waitFor(() =>
+			expect(screen.getByRole('heading', { name: 'Create Unclaimed Profile' })).toBeTruthy()
+		);
+	});
+
+	it('propagates accountsMetaQuery errors with Retry and gates Manage/Connect Account buttons (F5)', async () => {
+		let failMeta = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: sampleDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				if (failMeta) {
+					return {
+						error: { status: 503, title: 'Unavailable', detail: 'Accounts store unavailable' },
+						response: new Response(null, { status: 503 })
+					};
+				}
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+		const alert = await screen.findByRole('alert');
+		expect(alert.textContent).toContain('Accounts store unavailable');
+		expect(screen.queryByRole('button', { name: 'Connect Account' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Manage' })).toBeNull();
+
+		failMeta = false;
+		await fireEvent.click(within(alert).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Connect Account' })).toBeTruthy());
+	});
+
+	it('redirects cleanly to /users with a preserved deletion notice when deleting the current merged account id (F13)', async () => {
+		(page.params as { id: string }).id = 'acc-unclaimed-1';
+		const unclaimedAccount = {
+			id: 'acc-unclaimed-1',
+			username: 'unclaimed-1',
+			displayName: 'Alex Family',
+			role: 'USER' as const,
+			roleMode: 'MANUAL' as const,
+			disabled: true,
+			authProvider: 'UNCLAIMED' as const,
+			linkedMediaUserIds: ['u-1'],
+			mediaUserLinkMode: 'MANUAL' as const,
+			emailVerified: null,
+			createdAtMs: 1_700_000_000_000,
+			updatedAtMs: 1_700_000_000_000
+		};
+		const mergedDetail: UserDetailResponse = {
+			...sampleDetail,
+			user: {
+				...sampleDetail.user,
+				id: 'acc-unclaimed-1',
+				accountId: 'acc-unclaimed-1',
+				displayName: 'Alex Family'
+			}
+		};
+
+		let detailFetchCount = 0;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				detailFetchCount += 1;
+				return { data: mergedDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [unclaimedAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+		vi.spyOn(api, 'DELETE').mockResolvedValue({
+			response: new Response(null, { status: 204 })
+		} as never);
+		const gotoMock = vi.mocked(goto);
+		gotoMock.mockClear();
+
+		render(UserProfilePage);
+		await fireEvent.click(await screen.findByRole('button', { name: 'Manage' }));
+
+		const tabs = await screen.findByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
+
+		const confirmDialog = await screen.findByRole('dialog', {
+			name: "Delete unclaimed profile 'Alex Family'?"
+		});
+		const fetchCountBeforeDelete = detailFetchCount;
+		await fireEvent.click(within(confirmDialog).getByRole('button', { name: 'Hold to delete unclaimed profile' }));
+		await fireEvent.click(
+			within(confirmDialog).getByRole('button', { name: 'Click again to delete unclaimed profile' })
+		);
+
+		await waitFor(() =>
+			expect(gotoMock).toHaveBeenCalledWith('/users', { replaceState: true })
+		);
+		expect(consumePendingUsersNotice()).toBe("Deleted unclaimed profile 'Alex Family'.");
+		// Must NOT refetch the deleted profile id (which would 404)
+		expect(detailFetchCount).toBe(fetchCountBeforeDelete);
+	});
+
+	it('disables pulse and labels active stream Stale when SSE is disconnected or server is stale (F7)', async () => {
+		const playingStream = {
+			serverId: 'srv-1',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			sessionKey: 's-1',
+			sessionId: 's-1',
+			user: { id: 'u-1', username: 'vehkiya', displayName: 'Vehkiya', avatarUrl: null },
+			media: {
+				ratingKey: 'rk-dune',
+				mediaType: 'movie',
+				title: 'Dune',
+				durationMs: 7_200_000
+			},
+			player: { name: 'TV', platform: 'tvOS', product: 'Plex', location: 'lan' },
+			technical: { streamDecision: 'direct_play', hwTranscode: false, throttled: false },
+			state: 'playing',
+			viewOffsetMs: 500_000,
+			progressPercent: 7,
+			startedAtMs: 1_700_000_000_000,
+			lastSeenAtMs: 1_700_000_010_000,
+			pausedDurationSec: 0
+		};
+		streamsStore.status = 'offline';
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return {
+					data: { ...sampleDetail, user: { ...sampleDetail.user, isStreaming: true, activeStreamCount: 1 }, activeStreams: [playingStream] },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(UserProfilePage);
+		await waitFor(() => expect(screen.getByText('Playing · Dune · Stale')).toBeTruthy());
+		const statusPill = container.querySelector('[data-badge="status"]')!;
+		expect(statusPill.className).toContain('bg-elevated');
+		expect(statusPill.querySelector('.animate-ping-ring')).toBeNull();
+
+		// Connecting live SSE immediately switches to pulsing green Playing
+		streamsStore.status = 'connected';
+		streamsStore.streams = [playingStream];
+		await waitFor(() => expect(screen.getByText('Playing · Dune')).toBeTruthy());
+		expect(container.querySelector('[data-badge="status"] .animate-ping-ring')).toBeTruthy();
+
+		// Marking serversStore.stale stops pulse and flips back to Stale
+		serversStore.stale = true;
+		await waitFor(() => expect(screen.getByText('Playing · Dune · Stale')).toBeTruthy());
+		expect(container.querySelector('[data-badge="status"] .animate-ping-ring')).toBeNull();
 	});
 });

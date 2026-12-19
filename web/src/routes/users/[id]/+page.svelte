@@ -5,6 +5,7 @@
 	import { api, unwrap } from '$api/client';
 	import type {
 		AccountResponse,
+		ActiveStreamDto,
 		AnalyticsMetricPreference,
 		LinkedUserProfileDto,
 		PlayerPlatformStatDto,
@@ -23,6 +24,7 @@
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import CreateAccountSheet from '$components/miru/CreateAccountSheet.svelte';
+	import CreateUnclaimedProfileSheet from '$components/miru/CreateUnclaimedProfileSheet.svelte';
 	import DailyActivityPanel from '$components/miru/DailyActivityPanel.svelte';
 	import LinkMediaUserSheet from '$components/miru/LinkMediaUserSheet.svelte';
 	import ManageAccountSheet from '$components/miru/ManageAccountSheet.svelte';
@@ -33,11 +35,12 @@
 	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
+	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
-	import { isNoAuthAccount } from '$lib/accounts';
+	import { accountLabel, isNoAuthAccount, setPendingUsersNotice } from '$lib/accounts';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import {
 		createMiruQuery,
@@ -50,6 +53,7 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
+	import { streamsStore } from '$stores/streams.svelte';
 	import {
 		cn,
 		formatActiveStreamBadge,
@@ -67,6 +71,17 @@
 		isCompletedWrappedYear,
 		isWrappedSeason
 	} from '$lib/wrappedSeason';
+
+	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
+
+	interface ActionNotice {
+		tone: 'success' | 'warning';
+		message: string;
+		finishLinking?: {
+			account: AccountResponse;
+			mediaUserId: string | null;
+		};
+	}
 
 	interface AccountsCacheSnapshot {
 		accounts: AccountResponse[];
@@ -90,12 +105,15 @@
 	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
 	let wrappedYear = $state<number>(lastDefaultWrappedYear);
 
-	let actionNotice = $state<string | null>(null);
+	let actionNotice = $state<ActionNotice | null>(null);
 	let manageOpen = $state(false);
 	let manageAccount = $state<AccountResponse | null>(null);
 	let managePreselectMediaUserId = $state<string | null>(null);
+	let manageInitialTab = $state<ManageTab>('profile');
 	let createOpen = $state(false);
+	let createUnclaimedOpen = $state(false);
 	let linkSheetOpen = $state(false);
+	let redirectedAfterDelete = $state(false);
 
 	const accountsEnabled = $derived(authStore.isAdmin);
 
@@ -141,7 +159,7 @@
 		const sid = selectedServerId;
 		return {
 			key: id ? queryKeys.userDetail(id, sid) : null,
-			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
 			keepPreviousData: sameUserKeySegment,
 			fallbackError: 'Failed to load user profile',
 			fetcher: (signal) =>
@@ -165,7 +183,7 @@
 		const tz = effectiveTimeZone;
 		return {
 			key: id ? queryKeys.userStats(id, r, m, sid, tz) : null,
-			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
 			keepPreviousData: sameUserKeySegment,
 			fallbackError: 'Failed to load user profile',
 			fetcher: (signal) =>
@@ -194,7 +212,7 @@
 		const completed = isCompletedWrappedYear(year, new Date(), preferencesStore.prefs.timeZone);
 		return {
 			key: id ? queryKeys.userWrapped(id, year, m, tz) : null,
-			enabled: !authStore.loading && authStore.isAdmin && Boolean(id),
+			enabled: !redirectedAfterDelete && !authStore.loading && authStore.isAdmin && Boolean(id),
 			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
 			keepPreviousData: sameUserKeySegment,
 			clearOnError: true,
@@ -218,27 +236,20 @@
 
 	const accountsMetaQuery = createMiruQuery<AccountsCacheSnapshot>(() => ({
 		key: queryKeys.usersAccountsMeta(),
-		enabled: accountsEnabled && Boolean(userId),
+		enabled: !redirectedAfterDelete && accountsEnabled && Boolean(userId),
 		staleTimeMs: ROUTE_CACHE_TTL_MS,
+		fallbackError: 'Failed to load account metadata',
 		fetcher: async (signal): Promise<AccountsCacheSnapshot> => {
 			const [accRes, unmergedRes] = await Promise.all([
 				api.GET('/api/v1/admin/accounts', { signal }),
 				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } }, signal })
 			]);
-			const prev = accountsMetaQuery.data;
+			const accData = unwrap(accRes);
+			const unmergedData = unwrap(unmergedRes);
 			return {
-				accounts:
-					accRes?.data && Array.isArray(accRes.data.accounts)
-						? accRes.data.accounts
-						: (prev?.accounts ?? []),
-				emailLinkingEnabled:
-					accRes?.data && Array.isArray(accRes.data.accounts)
-						? (accRes.data.emailLinkingEnabled ?? false)
-						: (prev?.emailLinkingEnabled ?? false),
-				unmergedMediaUsers:
-					unmergedRes?.data && Array.isArray(unmergedRes.data.users)
-						? unmergedRes.data.users
-						: (prev?.unmergedMediaUsers ?? [])
+				accounts: Array.isArray(accData.accounts) ? accData.accounts : [],
+				emailLinkingEnabled: accData.emailLinkingEnabled ?? false,
+				unmergedMediaUsers: Array.isArray(unmergedData.users) ? unmergedData.users : []
 			};
 		}
 	}));
@@ -265,6 +276,15 @@
 	const accounts = $derived(accountsMetaQuery.data?.accounts ?? []);
 	const emailLinkingEnabled = $derived(accountsMetaQuery.data?.emailLinkingEnabled ?? false);
 	const unmergedMediaUsers = $derived(accountsMetaQuery.data?.unmergedMediaUsers ?? []);
+	const accountsMetaReady = $derived(accountsMetaQuery.hasLoaded && !accountsMetaQuery.error);
+	const accountsMetaError = $derived(accountsMetaQuery.error);
+	const filteredServerName = $derived(
+		selectedServerId
+			? (serversStore.disambiguatedNamesById.get(selectedServerId) ??
+					serversStore.byId(selectedServerId)?.name ??
+					null)
+			: null
+	);
 
 	const linkedProfiles = $derived.by<LinkedUserProfileDto[]>(() => {
 		if (!detail) return [];
@@ -346,9 +366,14 @@
 			: null
 	);
 
-	function openManageAccount(acc: AccountResponse, preselectMediaUserId: string | null = null) {
+	function openManageAccount(
+		acc: AccountResponse,
+		preselectMediaUserId: string | null = null,
+		initialTab: ManageTab = 'profile'
+	) {
 		manageAccount = acc;
 		managePreselectMediaUserId = preselectMediaUserId;
+		manageInitialTab = initialTab;
 		manageOpen = true;
 	}
 
@@ -362,19 +387,72 @@
 				: null
 		);
 		if (manageAccount?.id === updated.id) manageAccount = updated;
-		actionNotice = notice;
+		actionNotice = { tone: 'success', message: notice };
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
-	async function handleAccountCreated(created: AccountResponse, linkedLabel?: string) {
-		actionNotice = linkedLabel
-			? `Created account '${created.username}' and linked it to ${linkedLabel}.`
-			: `Created account '${created.username}'.`;
+	async function handleAccountCreated(
+		created: AccountResponse,
+		linkedLabel?: string,
+		linkError?: string
+	) {
+		setMiruQueryData<AccountsCacheSnapshot>(queryKeys.usersAccountsMeta(), (prev) => {
+			if (!prev) return null;
+			const exists = prev.accounts.some((a) => a.id === created.id);
+			return {
+				...prev,
+				accounts: exists
+					? prev.accounts.map((a) => (a.id === created.id ? created : a))
+					: [...prev.accounts, created]
+			};
+		});
+		if (linkError) {
+			const targetName = detail
+				? detail.user.displayName || detail.user.username
+				: 'this media-server user';
+			const pendingMediaUserId = detail
+				? (detail.user.linkedProfiles?.[0]?.userId ?? detail.user.id)
+				: null;
+			actionNotice = {
+				tone: 'warning',
+				message: `Created account '${created.username}', but linking to ${targetName} failed: ${linkError}`,
+				finishLinking: {
+					account: created,
+					mediaUserId: pendingMediaUserId
+				}
+			};
+		} else {
+			actionNotice = {
+				tone: 'success',
+				message: linkedLabel
+					? `Created account '${created.username}' and linked it to ${linkedLabel}.`
+					: `Created account '${created.username}'.`
+			};
+		}
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
-	async function handleAccountDeleted(_deleted: AccountResponse, notice: string) {
-		actionNotice = notice;
+	async function handleUnclaimedCreated(created: AccountResponse) {
+		actionNotice = {
+			tone: 'success',
+			message: `Created unclaimed profile '${accountLabel(created)}'.`
+		};
+		await invalidateMiruQueries('users:', 'user:', 'history:users:');
+	}
+
+	async function handleAccountDeleted(deleted: AccountResponse, notice: string) {
+		const deletedCurrentRoute =
+			userId === deleted.id ||
+			(detail?.user.id === deleted.id &&
+				!(detail.user.linkedProfiles ?? []).some((p) => p.userId === userId));
+		if (deletedCurrentRoute) {
+			redirectedAfterDelete = true;
+			setPendingUsersNotice(notice);
+			await invalidateMiruQueries('users:', 'history:users:');
+			await goto('/users', { replaceState: true });
+			return;
+		}
+		actionNotice = { tone: 'success', message: notice };
 		await invalidateMiruQueries('users:', 'user:', 'history:users:');
 	}
 
@@ -391,9 +469,35 @@
 		}
 	}
 
-	const activeHeaderStream = $derived(detail?.activeStreams[0] ?? null);
+	const effectiveActiveStreams = $derived.by<ActiveStreamDto[]>(() => {
+		if (!detail) return [];
+		if (streamsStore.isLive) {
+			const ids = new Set<string>([detail.user.id]);
+			if (userId) ids.add(userId);
+			if (detail.user.accountId) ids.add(detail.user.accountId);
+			for (const p of linkedProfiles) ids.add(p.userId);
+			return streamsStore.streams.filter(
+				(s) => ids.has(s.user.id) && (!selectedServerId || s.serverId === selectedServerId)
+			);
+		}
+		return detail.activeStreams;
+	});
+
+	const activeHeaderStream = $derived(effectiveActiveStreams[0] ?? null);
+	const activeHeaderStreamLive = $derived.by(() => {
+		if (!activeHeaderStream || !streamsStore.isLive || serversStore.stale) return false;
+		const srv = serversStore.byId(activeHeaderStream.serverId);
+		return !srv || srv.reachable;
+	});
 	const activeHeaderBadge = $derived(
-		activeHeaderStream ? formatActiveStreamBadge(activeHeaderStream, showServerBadges) : null
+		activeHeaderStream
+			? formatActiveStreamBadge(activeHeaderStream, showServerBadges, {
+					live: activeHeaderStreamLive
+				})
+			: null
+	);
+	const isLiveStreamingNow = $derived(
+		effectiveActiveStreams.length > 0 && activeHeaderStreamLive
 	);
 
 	const transcodeSummary = $derived.by(() => {
@@ -556,9 +660,9 @@
 						@{linkedAccount.username}{linkedAccount.email ? ` · ${linkedAccount.email}` : ''} ·
 					{/if}
 					{#if linkedProfiles.length > 1}
-						Linked across {formatCount(linkedProfiles.length, 'server', 'servers')} · {#if detail!.user.isStreaming}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
+						Linked across {formatCount(linkedProfiles.length, 'server', 'servers')} · {#if isLiveStreamingNow}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{:else}
-						External ID #{detail!.user.externalUserId} · {#if detail!.user.isStreaming}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
+						External ID #{detail!.user.externalUserId} · {#if isLiveStreamingNow}Active now{:else}Last seen <Timestamp at={detail!.user.lastSeenAtMs} />{/if}
 					{/if}
 				</p>
 			{/snippet}
@@ -578,10 +682,11 @@
 							<StatusBadge
 								tone={activeHeaderBadge.tone}
 								pulse={activeHeaderBadge.pulse}
+								title={activeHeaderBadge.stale ? 'Live updates unavailable — status may be stale' : undefined}
 								class="max-w-full"
 							>
 								<span class="truncate">
-									{activeHeaderBadge.label}{#if detail!.activeStreams.length > 1} (+{detail!.activeStreams.length - 1}){/if}
+									{activeHeaderBadge.label}{#if effectiveActiveStreams.length > 1} (+{effectiveActiveStreams.length - 1}){/if}
 								</span>
 							</StatusBadge>
 						{/if}
@@ -590,7 +695,7 @@
 			{/snippet}
 			{#snippet actions()}
 				<div class="flex w-full flex-wrap items-center justify-between gap-2 sm:w-auto sm:justify-end">
-					{#if accountsEnabled}
+					{#if accountsEnabled && accountsMetaReady}
 						{#if linkedAccount}
 							<Button
 								type="button"
@@ -601,7 +706,7 @@
 								<SlidersHorizontal class="h-3.5 w-3.5" />
 								Manage
 							</Button>
-						{:else if authStore.localEnabled || accounts.length > 0}
+						{:else if !detail!.user.accountId && (authStore.localEnabled || accounts.length > 0 || unmergedMediaUsers.length > 0)}
 							<Button
 								type="button"
 								variant="outline"
@@ -619,19 +724,70 @@
 		</PageHeader>
 
 		{#if actionNotice}
+			{@const notice = actionNotice}
 			<div
-				role="status"
-				class="animate-fade-in flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-4 py-2.5 text-xs text-success"
+				role={notice.tone === 'warning' ? 'alert' : 'status'}
+				class={cn(
+					'animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border px-4 py-2.5 text-xs',
+					notice.tone === 'warning'
+						? 'border-warning/40 bg-warning-soft text-warning'
+						: 'border-success/40 bg-success-soft text-success'
+				)}
 			>
-				<span>{actionNotice}</span>
-				<button
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					{#if notice.tone === 'warning'}
+						<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					{/if}
+					<span class="min-w-0 text-pretty">{notice.message}</span>
+				</div>
+				<div class="flex shrink-0 items-center gap-2">
+					{#if notice.finishLinking}
+						{@const finish = notice.finishLinking}
+						<Button
+							type="button"
+							variant="outline"
+							size="sm"
+							onclick={() => openManageAccount(finish.account, finish.mediaUserId, 'links')}
+						>
+							Finish linking
+						</Button>
+					{/if}
+					<button
+						type="button"
+						onclick={() => (actionNotice = null)}
+						aria-label="Dismiss notice"
+						class={cn(
+							'inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md transition-colors motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+							notice.tone === 'warning'
+								? 'text-warning/80 hover:bg-warning/15 hover:text-warning'
+								: 'text-success/80 hover:bg-success/15 hover:text-success'
+						)}
+					>
+						<X class="h-3.5 w-3.5" />
+					</button>
+				</div>
+			</div>
+		{/if}
+
+		{#if accountsMetaError}
+			<div
+				role="alert"
+				class="animate-fade-in flex flex-wrap items-center justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-4 py-2.5 text-xs text-warning"
+			>
+				<div class="flex min-w-0 flex-1 items-center gap-2">
+					<AlertTriangle class="h-4 w-4 shrink-0" aria-hidden="true" />
+					<span class="min-w-0 text-pretty">
+						Could not load account links ({accountsMetaError}). Manage and Connect actions are paused until account metadata loads.
+					</span>
+				</div>
+				<Button
 					type="button"
-					onclick={() => (actionNotice = null)}
-					aria-label="Dismiss notice"
-					class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-success/80 transition-colors motion-reduce:transition-none hover:bg-success/15 hover:text-success focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					variant="outline"
+					size="sm"
+					onclick={() => void accountsMetaQuery.refetch()}
 				>
-					<X class="h-3.5 w-3.5" />
-				</button>
+					Retry
+				</Button>
 			</div>
 		{/if}
 
@@ -691,6 +847,8 @@
 				subjectName={detail.user.displayName || detail.user.username || 'User'}
 				{analyticsMetric}
 				fullPageHref={wrappedFullPageHref}
+				serverFilterActive={selectedServerId !== null}
+				{filteredServerName}
 			/>
 
 			<!-- Daily Activity + Most Rewatched + Players & OS -->
@@ -845,6 +1003,7 @@
 			mediaUsers={unmergedMediaUsers}
 			{emailLinkingEnabled}
 			preselectMediaUserId={managePreselectMediaUserId}
+			initialTab={manageInitialTab}
 			onupdated={handleAccountUpdated}
 			ondeleted={handleAccountDeleted}
 		/>
@@ -858,6 +1017,16 @@
 		/>
 	{/if}
 
+	{#if createUnclaimedOpen}
+		<CreateUnclaimedProfileSheet
+			bind:open={createUnclaimedOpen}
+			{accounts}
+			mediaUsers={unmergedMediaUsers}
+			initialLinkedMediaUser={detail.user}
+			oncreated={handleUnclaimedCreated}
+		/>
+	{/if}
+
 	{#if linkSheetOpen}
 		<LinkMediaUserSheet
 			bind:open={linkSheetOpen}
@@ -866,6 +1035,7 @@
 			mediaUsers={unmergedMediaUsers}
 			onselectaccount={(acc, mu) => openManageAccount(acc, mu.id)}
 			oncreateaccount={() => (createOpen = true)}
+			oncreateunclaimed={() => (createUnclaimedOpen = true)}
 		/>
 	{/if}
 {/if}

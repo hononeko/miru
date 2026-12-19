@@ -2,7 +2,6 @@
 	import { tick } from 'svelte';
 	import { Dialog, Popover } from 'bits-ui';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
-	import Check from '@lucide/svelte/icons/check';
 	import Download from '@lucide/svelte/icons/download';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
@@ -30,6 +29,7 @@
 	import Switch from '$components/ui/Switch.svelte';
 	import Tag from '$components/ui/Tag.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
+	import PasswordStrengthChecklist from './PasswordStrengthChecklist.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import {
 		accountLabel,
@@ -47,7 +47,7 @@
 	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { modalBanner } from '$lib/motion';
 	import { authStore } from '$stores/auth.svelte';
-	import { cn, validatePassword } from '$lib/utils';
+	import { cn, shouldAutoFocusInput, validatePassword } from '$lib/utils';
 
 	type ManageTab = 'profile' | 'links' | 'security' | 'actions';
 
@@ -102,8 +102,12 @@
 	let formError = $state<string | null>(null);
 	let invalidField = $state<'password' | null>(null);
 	let confirmDiscardOpen = $state(false);
+	let confirmEmailLinkingOpen = $state(false);
 	let deleteConfirmOpen = $state(false);
 	let mergeConfirmOpen = $state(false);
+	let dialogContentEl: HTMLDivElement | null = $state(null);
+	let removeAvatarPopoverEl: HTMLDivElement | null = $state(null);
+	let displayNameInputEl: HTMLInputElement | undefined = $state();
 	let deleteTriggerEl: HTMLButtonElement | null = $state(null);
 	let mergeTriggerEl: HTMLButtonElement | null = $state(null);
 	let passwordInputEl: HTMLInputElement | undefined = $state();
@@ -124,18 +128,6 @@
 	let mergeTargetId = $state('');
 	let mergeReplaceConflicts = $state(false);
 	let mergeError = $state<string | null>(null);
-
-	function getPasswordChecks(pwd: string) {
-		return [
-			{ label: '12+ chars', met: pwd.length >= 12 },
-			{ label: 'lowercase', met: /[a-z]/.test(pwd) },
-			{ label: 'uppercase', met: /[A-Z]/.test(pwd) },
-			{ label: 'digit', met: /\d/.test(pwd) }
-		];
-	}
-
-	const managePwdChecks = $derived(getPasswordChecks(managePassword));
-	const activatePwdChecks = $derived(getPasswordChecks(activatePassword));
 
 	const isUnclaimed = $derived(isUnclaimedAccount(target));
 	const isNoAuth = $derived(isNoAuthAccount(target));
@@ -281,6 +273,7 @@
 		formError = null;
 		invalidField = null;
 		confirmDiscardOpen = false;
+		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
 		activateExpanded = false;
 		activateUsername = suggestUsernameFromMediaUser(acc.displayName ?? '');
@@ -404,6 +397,7 @@
 		activateError = null;
 		mergeError = null;
 		confirmDiscardOpen = false;
+		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
 		managePassword = '';
 		showManagePassword = false;
@@ -432,6 +426,14 @@
 			return;
 		}
 		requestClose();
+	}
+
+	function handleActivateKeydown(e: KeyboardEvent) {
+		if (e.key === 'Enter' && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+			e.preventDefault();
+			e.stopPropagation();
+			void handleActivate();
+		}
 	}
 
 	function handleDialogKeydown(e: KeyboardEvent) {
@@ -470,6 +472,7 @@
 	}
 
 	function toggleMediaUser(id: string) {
+		confirmEmailLinkingOpen = false;
 		if (selectedMediaUserIds.includes(id)) {
 			selectedMediaUserIds = selectedMediaUserIds.filter((x) => x !== id);
 			return;
@@ -844,7 +847,22 @@
 			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
+			bind:ref={dialogContentEl}
 			onkeydown={handleDialogKeydown}
+			onOpenAutoFocus={(e) => {
+				if (!shouldAutoFocusInput()) {
+					e.preventDefault();
+					dialogContentEl?.focus({ preventScroll: true });
+					return;
+				}
+				if (activeTab === 'profile' && displayNameInputEl) {
+					e.preventDefault();
+					displayNameInputEl.focus();
+					return;
+				}
+				e.preventDefault();
+				dialogContentEl?.focus({ preventScroll: true });
+			}}
 			onEscapeKeydown={(e) => {
 				if (deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen) return;
 				if (anyBusy || hasUnsavedDraftChanges) {
@@ -867,90 +885,16 @@
 					<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
 						<div class="flex items-start justify-between gap-3">
 							<div class="flex min-w-0 flex-1 items-start gap-3">
-								{#if target.hasCustomAvatar}
-									<div class="relative mt-0.5 h-10 w-10 shrink-0">
-										<ProxiedImage
-											src={target.avatarUrl}
-											alt=""
-											fallbackLabel={targetLabel}
-											variant="avatar"
-											width={40}
-											height={40}
-											eager
-											class="h-10 w-10 text-sm"
-										/>
-										<Popover.Root
-											bind:open={() => removeAvatarOpen, handleRemoveAvatarOpenChange}
-										>
-											<Popover.Trigger
-												type="button"
-												disabled={avatarBusy}
-												aria-label="Remove Avatar"
-												title="Remove avatar"
-												class={cn(
-													'group absolute inset-0 flex cursor-pointer items-center justify-center rounded-full text-danger-fg transition-[background-color] duration-150 motion-reduce:transition-none focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-60',
-													removeAvatarOpen
-														? 'bg-danger/75'
-														: 'bg-transparent hover:bg-danger/75 focus-visible:bg-danger/75'
-												)}
-											>
-												<Trash2
-													aria-hidden="true"
-													class={cn(
-														'h-4 w-4 transition-opacity duration-150 motion-reduce:transition-none',
-														removeAvatarOpen
-															? 'opacity-100'
-															: 'opacity-0 group-hover:opacity-100 group-focus-visible:opacity-100'
-													)}
-												/>
-												<span
-													aria-hidden="true"
-													class={cn(
-														'pointer-events-none absolute -right-0.5 -bottom-0.5 hidden h-4 w-4 items-center justify-center rounded-full border border-border-strong bg-surface text-danger shadow-xs',
-														!removeAvatarOpen && '[@media(hover:none)]:inline-flex'
-													)}
-												>
-													<Trash2 class="h-2.5 w-2.5" />
-												</span>
-											</Popover.Trigger>
-											<Popover.Portal>
-												<Popover.Content
-													side="bottom"
-													align="start"
-													sideOffset={8}
-													collisionPadding={12}
-													aria-labelledby="manage-account-remove-avatar-title"
-													aria-describedby="manage-account-remove-avatar-title-description"
-													class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
-												>
-													<Popover.Arrow class="text-surface" width={10} height={5} />
-													<Confirmation
-														titleId="manage-account-remove-avatar-title"
-														title="Remove custom avatar?"
-														description="Removes the saved custom avatar and reverts to initials."
-														confirmLabel="Remove"
-														busyLabel="Removing…"
-														busy={avatarBusy}
-														error={removeAvatarError}
-														oncancel={() => handleRemoveAvatarOpenChange(false)}
-														onconfirm={() => void handleRemoveAvatar()}
-													/>
-												</Popover.Content>
-											</Popover.Portal>
-										</Popover.Root>
-									</div>
-								{:else}
-									<ProxiedImage
-										src={target.avatarUrl}
-										alt=""
-										fallbackLabel={targetLabel}
-										variant="avatar"
-										width={40}
-										height={40}
-										eager
-										class="mt-0.5 h-10 w-10 shrink-0 text-sm"
-									/>
-								{/if}
+								<ProxiedImage
+									src={target.avatarUrl}
+									alt=""
+									fallbackLabel={targetLabel}
+									variant="avatar"
+									width={40}
+									height={40}
+									eager
+									class="mt-0.5 h-10 w-10 shrink-0 text-sm"
+								/>
 								<div class="min-w-0 flex-1">
 									<Dialog.Title
 										class="font-heading text-base leading-snug font-semibold text-fg-primary sm:truncate"
@@ -1120,6 +1064,7 @@
 										<div class="flex items-center gap-2">
 											<input
 												id="manage-account-display-name"
+												bind:this={displayNameInputEl}
 												type="text"
 												maxlength={100}
 												placeholder={isUnclaimed ? 'Shared viewer name' : isNoAuth ? 'Admin' : target.username}
@@ -1144,9 +1089,9 @@
 
 									<!-- Avatar (saves immediately) -->
 									<section class="flex flex-col gap-3 rounded-xl bg-elevated p-4">
-										<div class="flex items-center justify-between gap-2">
+										<div class="flex flex-wrap items-center justify-between gap-2">
 											<span class="font-heading text-xs font-semibold text-fg-primary">Avatar</span>
-											<span class="text-xs text-fg-muted">Saves immediately</span>
+											<Tag tone="neutral">Saves immediately</Tag>
 										</div>
 										<div
 											role="group"
@@ -1162,23 +1107,80 @@
 											)}
 										>
 											<Upload class="h-5 w-5 text-fg-muted" aria-hidden="true" />
-											<label
-												class={cn(
-													buttonVariants({ variant: 'outline', size: 'sm' }),
-													'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
-													avatarBusy && 'pointer-events-none opacity-50'
-												)}
-											>
-												<input
-													type="file"
-													accept="image/png,image/jpeg,image/webp"
-													aria-label="Upload Account Avatar"
-													disabled={avatarBusy}
-													onchange={handleAvatarFileSelected}
-													class="sr-only"
-												/>
-												{avatarBusy ? 'Uploading…' : 'Choose image'}
-											</label>
+											<div class="flex flex-wrap items-center justify-center gap-2">
+												<label
+													class={cn(
+														buttonVariants({ variant: 'outline', size: 'sm' }),
+														'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+														avatarBusy && 'pointer-events-none opacity-50'
+													)}
+												>
+													<input
+														type="file"
+														accept="image/png,image/jpeg,image/webp"
+														aria-label="Upload Account Avatar"
+														disabled={avatarBusy}
+														onchange={handleAvatarFileSelected}
+														class="sr-only"
+													/>
+													{avatarBusy ? 'Uploading…' : 'Choose image'}
+												</label>
+												{#if target.hasCustomAvatar}
+													<Popover.Root
+														bind:open={() => removeAvatarOpen, handleRemoveAvatarOpenChange}
+													>
+														<Popover.Trigger>
+															{#snippet child({ props })}
+																<Button
+																	{...props}
+																	type="button"
+																	variant="destructive"
+																	size="sm"
+																	disabled={avatarBusy}
+																>
+																	<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
+																	Remove custom avatar
+																</Button>
+															{/snippet}
+														</Popover.Trigger>
+														<Popover.Portal>
+															<Popover.Content
+																bind:ref={removeAvatarPopoverEl}
+																side="bottom"
+																align="center"
+																sideOffset={8}
+																collisionPadding={12}
+																aria-labelledby="manage-account-remove-avatar-title"
+																aria-describedby="manage-account-remove-avatar-title-description"
+																onOpenAutoFocus={(e) => {
+																	const cancelBtn =
+																		removeAvatarPopoverEl?.querySelector<HTMLButtonElement>(
+																			'[data-confirm-cancel]'
+																		);
+																	if (cancelBtn) {
+																		e.preventDefault();
+																		cancelBtn.focus();
+																	}
+																}}
+																class="miru-popover z-[60] w-68 max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
+															>
+																<Popover.Arrow class="text-surface" width={10} height={5} />
+																<Confirmation
+																	titleId="manage-account-remove-avatar-title"
+																	title="Remove custom avatar?"
+																	description="Removes the saved custom avatar and reverts to initials."
+																	confirmLabel="Remove"
+																	busyLabel="Removing…"
+																	busy={avatarBusy}
+																	error={removeAvatarError}
+																	oncancel={() => handleRemoveAvatarOpenChange(false)}
+																	onconfirm={() => void handleRemoveAvatar()}
+																/>
+															</Popover.Content>
+														</Popover.Portal>
+													</Popover.Root>
+												{/if}
+											</div>
 											<p class="text-xs text-fg-muted">
 												{#if avatarDragOver}
 													Drop image to upload as the new avatar.
@@ -1273,28 +1275,75 @@
 												</p>
 											</div>
 										{:else}
-											<div
-												class="flex flex-col items-start gap-2.5 rounded-xl bg-elevated px-3.5 py-3 sm:flex-row sm:items-center sm:justify-between"
-											>
-												<div class="flex min-w-0 flex-1 items-start gap-2.5">
-													<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
-													<p class="min-w-0 flex-1 text-xs text-fg-secondary text-pretty">
-														Linked manually: Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in.
-														{#if target.emailVerified === false}
-															Email is unverified, so switching will clear current links.
-														{/if}
-													</p>
+											<div class="flex flex-col gap-2.5 rounded-xl bg-elevated px-3.5 py-3">
+												<div class="flex flex-col items-start gap-2.5 sm:flex-row sm:items-center sm:justify-between">
+													<div class="flex min-w-0 flex-1 items-start gap-2.5">
+														<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
+														<div class="min-w-0 flex-1">
+															<div class="mb-1 flex flex-wrap items-center gap-1.5">
+																<span class="font-heading text-xs font-semibold text-fg-primary">
+																	Manual linking
+																</span>
+																<Tag tone="neutral">Applies immediately</Tag>
+															</div>
+															<p class="text-xs text-fg-secondary text-pretty">
+																Miru keeps these links as selected. Switching to email linking relinks right away if verified at last SSO sign-in.
+																{#if target.emailVerified === false}
+																	Email is unverified, so switching will clear current links.
+																{/if}
+															</p>
+														</div>
+													</div>
+													<Button
+														type="button"
+														variant="outline"
+														size="sm"
+														disabled={linkModeSubmitting || submitting}
+														onclick={() => {
+															if (linksChanged) {
+																confirmEmailLinkingOpen = true;
+															} else {
+																void handleUseEmailLinking();
+															}
+														}}
+														class="shrink-0"
+													>
+														{linkModeSubmitting ? 'Switching…' : 'Link by email instead'}
+													</Button>
 												</div>
-												<Button
-													type="button"
-													variant="outline"
-													size="sm"
-													disabled={linkModeSubmitting || submitting}
-													onclick={() => void handleUseEmailLinking()}
-													class="shrink-0"
-												>
-													{linkModeSubmitting ? 'Switching…' : 'Link by email instead'}
-												</Button>
+												{#if confirmEmailLinkingOpen && linksChanged}
+													<div
+														role="alert"
+														class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"
+													>
+														<span class="min-w-0 flex-1 font-medium text-pretty">
+															Switching to email linking immediately discards your unsaved manual link picks.
+														</span>
+														<div class="flex shrink-0 items-center gap-2">
+															<Button
+																type="button"
+																variant="ghost"
+																size="sm"
+																disabled={linkModeSubmitting}
+																onclick={() => (confirmEmailLinkingOpen = false)}
+															>
+																Keep manual picks
+															</Button>
+															<Button
+																type="button"
+																variant="outline"
+																size="sm"
+																disabled={linkModeSubmitting}
+																onclick={() => {
+																	confirmEmailLinkingOpen = false;
+																	void handleUseEmailLinking();
+																}}
+															>
+																Switch to email linking
+															</Button>
+														</div>
+													</div>
+												{/if}
 											</div>
 										{/if}
 									{/if}
@@ -1453,7 +1502,9 @@
 													autocomplete="new-password"
 													placeholder="Leave blank to keep current password"
 													aria-invalid={invalidField === 'password' ? 'true' : undefined}
-													aria-describedby={invalidField === 'password' ? 'manage-account-error' : undefined}
+													aria-describedby={invalidField === 'password'
+														? 'manage-account-error manage-account-reset-password-rules'
+														: 'manage-account-reset-password-rules'}
 													bind:value={managePassword}
 													oninput={() => {
 														if (invalidField === 'password') invalidField = null;
@@ -1480,29 +1531,11 @@
 													</span>
 												</button>
 											</div>
-											{#if managePassword.length > 0}
-												<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-													{#each managePwdChecks as rule (rule.label)}
-														<span
-															class={cn(
-																'inline-flex items-center gap-1',
-																rule.met ? 'font-medium text-success' : 'text-fg-muted'
-															)}
-														>
-															<Check
-																aria-hidden="true"
-																class={cn('h-3 w-3', rule.met ? 'opacity-100' : 'opacity-30')}
-															/>
-															{rule.label}
-														</span>
-													{/each}
-												</div>
-												<span class="text-xs text-fg-muted">Revokes active sessions once saved.</span>
-											{:else}
-												<span class="text-xs text-fg-muted">
-													At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit. Revokes active sessions once saved.
-												</span>
-											{/if}
+											<PasswordStrengthChecklist
+												id="manage-account-reset-password-rules"
+												password={managePassword}
+												hintSuffix="Revokes active sessions once saved."
+											/>
 										</section>
 									{:else}
 										<div class="flex items-start gap-2 rounded-xl border border-border bg-canvas/60 px-3.5 py-2.5 text-xs text-fg-muted">
@@ -1549,9 +1582,12 @@
 										<section class="rounded-xl bg-elevated p-4">
 											<div class="flex items-start justify-between gap-3">
 												<div class="min-w-0">
-													<p class="font-heading text-xs font-semibold text-fg-primary">
-														Activate as Local Account
-													</p>
+													<div class="flex flex-wrap items-center gap-1.5">
+														<p class="font-heading text-xs font-semibold text-fg-primary">
+															Activate as Local Account
+														</p>
+														<Tag tone="neutral">Immediate action</Tag>
+													</div>
 													<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 														Assign a username and password to turn this profile into a Miru login. Linked media-server profiles, display name, avatar, and stats stay intact.
 													</p>
@@ -1579,6 +1615,7 @@
 															<div class="flex flex-col">
 																{#if activateError}
 																	<div
+																		id="manage-account-activate-error"
 																		transition:modalBanner={{ duration: 200 }}
 																		onintrostart={onBannerTransitionStart}
 																		onintroend={onBannerTransitionEnd}
@@ -1602,6 +1639,7 @@
 																		autocomplete="username"
 																		placeholder="e.g. alex"
 																		bind:value={activateUsername}
+																		onkeydown={handleActivateKeydown}
 																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 																	/>
 																</label>
@@ -1613,6 +1651,7 @@
 																		type="email"
 																		placeholder="name@example.com"
 																		bind:value={activateEmail}
+																		onkeydown={handleActivateKeydown}
 																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
 																	/>
 																</label>
@@ -1628,7 +1667,11 @@
 																		type={showActivatePassword ? 'text' : 'password'}
 																		autocomplete="new-password"
 																		placeholder="At least 12 characters"
+																		aria-describedby={activateError
+																			? 'manage-account-activate-error manage-account-activate-password-rules'
+																			: 'manage-account-activate-password-rules'}
 																		bind:value={activatePassword}
+																		onkeydown={handleActivateKeydown}
 																		class={cn(
 																			'w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
 																			activatePassword.length > 0 && 'font-mono'
@@ -1650,28 +1693,10 @@
 																		</span>
 																	</button>
 																</div>
-																{#if activatePassword.length > 0}
-																	<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-																		{#each activatePwdChecks as rule (rule.label)}
-																			<span
-																				class={cn(
-																					'inline-flex items-center gap-1',
-																					rule.met ? 'font-medium text-success' : 'text-fg-muted'
-																				)}
-																			>
-																				<Check
-																					aria-hidden="true"
-																					class={cn('h-3 w-3', rule.met ? 'opacity-100' : 'opacity-30')}
-																				/>
-																				{rule.label}
-																			</span>
-																		{/each}
-																	</div>
-																{:else}
-																	<span class="text-xs text-fg-muted">
-																		At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit.
-																	</span>
-																{/if}
+																<PasswordStrengthChecklist
+																	id="manage-account-activate-password-rules"
+																	password={activatePassword}
+																/>
 															</div>
 															<div class="flex flex-col gap-1.5">
 																<span class="font-heading text-xs font-semibold text-fg-primary">
@@ -1722,9 +1747,12 @@
 										<section class="rounded-xl bg-elevated p-4">
 											<div class="flex items-start justify-between gap-3">
 												<div class="min-w-0">
-													<p class="font-heading text-xs font-semibold text-fg-primary">
-														Merge into Account
-													</p>
+													<div class="flex flex-wrap items-center gap-1.5">
+														<p class="font-heading text-xs font-semibold text-fg-primary">
+															Merge into Account
+														</p>
+														<Tag tone="neutral">Immediate action</Tag>
+													</div>
 													<p class="mt-0.5 text-xs text-fg-muted text-pretty">
 														Moves all linked media-server profiles to the chosen account and removes this unclaimed profile.
 													</p>
@@ -1881,6 +1909,16 @@
 							{#if conflictingLinkUsers.length > 0}
 								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-warning"></span>
 								<span class="text-warning">Resolve server link conflict to save</span>
+							{:else if activeTab === 'actions' && isUnclaimed && !hasUnsavedDraftChanges}
+								{#if profileSavedInSession}
+									<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-success"></span>
+									<span class="font-medium text-success">Changes saved</span>
+								{:else}
+									Actions on this tab take effect immediately
+								{/if}
+							{:else if activeTab === 'actions' && isUnclaimed && hasUnsavedDraftChanges}
+								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
+								<span class="font-medium text-fg-secondary">Unsaved profile or link changes</span>
 							{:else if hasUnsavedDraftChanges}
 								<span aria-hidden="true" class="h-1.5 w-1.5 shrink-0 rounded-full bg-primary"></span>
 								<span class="font-medium text-fg-secondary">Unsaved changes</span>
@@ -1893,7 +1931,7 @@
 						</span>
 
 						<div class="flex items-center justify-end gap-2">
-							{#if profileSavedInSession && !hasUnsavedDraftChanges}
+							{#if (activeTab === 'actions' && isUnclaimed && !hasUnsavedDraftChanges) || (profileSavedInSession && !hasUnsavedDraftChanges)}
 								<Button
 									type="button"
 									variant="secondary"
@@ -1905,7 +1943,7 @@
 									}}
 									class="min-h-10 sm:min-h-8"
 								>
-									Done
+									{profileSavedInSession ? 'Done' : 'Close'}
 								</Button>
 							{:else}
 								<Button

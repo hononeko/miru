@@ -300,7 +300,7 @@ describe('ManageAccountSheet', () => {
 		});
 
 		expect((screen.getByLabelText('Display Name') as HTMLInputElement).value).toBe('Bob B');
-		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Remove custom avatar' })).toBeNull();
 
 		const serverSelect = screen.getByLabelText('Import avatar from server');
 		expect(serverSelect.textContent?.trim()).toBe('Home Plex (Bob)');
@@ -316,20 +316,20 @@ describe('ManageAccountSheet', () => {
 				body: { importAvatarFromServerId: 'srv-plex' }
 			});
 			expect(screen.getByText('Avatar imported from Home Plex and saved.')).toBeTruthy();
-			expect((screen.getByRole('button', { name: 'Remove Avatar' }) as HTMLButtonElement).disabled).toBe(false);
+			expect((screen.getByRole('button', { name: 'Remove custom avatar' }) as HTMLButtonElement).disabled).toBe(false);
 		});
 
 		const deleteSpy = vi.spyOn(api, 'DELETE').mockResolvedValueOnce({
 			data: { ...imported, avatarUrl: null, avatarSourceServerId: null, hasCustomAvatar: false },
 			response: new Response(null, { status: 200 })
 		} as never);
-		await fireEvent.click(screen.getByRole('button', { name: 'Remove Avatar' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Remove custom avatar' }));
 		expect(deleteSpy).not.toHaveBeenCalled();
 		await waitFor(() => expect(screen.getByText('Remove custom avatar?')).toBeTruthy());
 		await fireEvent.click(screen.getByRole('button', { name: 'Remove' }));
 		await waitFor(() => {
 			expect(deleteSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/avatar', { params: { path: { id: 'acc-2' } } });
-			expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+			expect(screen.queryByRole('button', { name: 'Remove custom avatar' })).toBeNull();
 		});
 
 		const fetchMock = vi.fn(
@@ -339,7 +339,7 @@ describe('ManageAccountSheet', () => {
 		await waitFor(() => expect(screen.getByText('Choose image')).toBeTruthy());
 		const png = new File([new Uint8Array([0x89, 0x50, 0x4e, 0x47])], 'bob.png', { type: 'image/png' });
 		await fireEvent.change(screen.getByLabelText('Upload Account Avatar'), { target: { files: [png] } });
-		await waitFor(() => expect(screen.getByRole('button', { name: 'Remove Avatar' })).toBeTruthy());
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Remove custom avatar' })).toBeTruthy());
 		expect(fetchMock).toHaveBeenCalledWith(
 			'/api/v1/admin/accounts/acc-2/avatar',
 			expect.objectContaining({ method: 'PUT', headers: { 'Content-Type': 'image/png' }, body: png })
@@ -946,5 +946,163 @@ describe('ManageAccountSheet', () => {
 		const profilePanel = screen.getByRole('tabpanel');
 		expect(profilePanel.id).toBe('manage-account-panel-profile');
 		expect(profilePanel.className).toContain('animate-slide-from-left');
+	});
+
+	it('keeps the header avatar non-interactive and focuses Display Name instead of Remove custom avatar on open (F2)', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const bobWithAvatar: AccountResponse = {
+			...bob,
+			avatarUrl: '/api/v1/users/acc-2/avatar?v=1',
+			hasCustomAvatar: true
+		};
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: bobWithAvatar,
+				accounts: [admin, bobWithAvatar, carol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false
+			}
+		});
+
+		const displayNameInput = screen.getByLabelText('Display Name');
+		const removeBtn = screen.getByRole('button', { name: 'Remove custom avatar' });
+		// Remove custom avatar lives inside the Profile -> Avatar dropzone group, NOT the header
+		expect(removeBtn.closest('[aria-label="Account Avatar"]')).toBeTruthy();
+		expect(screen.queryByRole('button', { name: 'Remove Avatar' })).toBeNull();
+		await waitFor(() => expect(document.activeElement).toBe(displayNameInput));
+		expect(document.activeElement).not.toBe(removeBtn);
+	});
+
+	it('submits Activate as Local Account on Enter instead of submitting the outer form (F1) and hides batch-save footer when clean (F8)', async () => {
+		authStore.localEnabled = true;
+		const unclaimed: AccountResponse = {
+			id: 'acc-unclaimed-enter',
+			username: 'unclaimed-enter',
+			displayName: 'Alex Family',
+			email: null,
+			role: 'USER',
+			roleMode: 'MANUAL',
+			disabled: true,
+			authProvider: 'UNCLAIMED',
+			linkedMediaUserIds: ['u-plex-alice'],
+			mediaUserLinkMode: 'MANUAL',
+			createdAtMs: 1_000,
+			updatedAtMs: 1_000
+		};
+		const activatedResponse: AccountResponse = {
+			...unclaimed,
+			username: 'alex_family',
+			authProvider: 'LOCAL',
+			disabled: false
+		};
+		const postSpy = vi.spyOn(api, 'POST').mockResolvedValue({
+			data: activatedResponse,
+			response: new Response(null, { status: 200 })
+		} as never);
+		const patchSpy = vi.spyOn(api, 'PATCH');
+		const onupdated = vi.fn();
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: unclaimed,
+				accounts: [...makeAccounts(), unclaimed],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: false,
+				onupdated
+			}
+		});
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+
+		// Clean state on Promote & Danger hides Save Profile Changes / Cancel and shows single Close button (F8)
+		expect(screen.queryByRole('button', { name: 'Save Profile Changes' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Close' })).toBeTruthy();
+		expect(screen.getByText('Actions on this tab take effect immediately')).toBeTruthy();
+		expect(screen.getAllByText('Immediate action').length).toBeGreaterThanOrEqual(1);
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Activate' }));
+		const activatePasswordInput = screen.getByLabelText('Password') as HTMLInputElement;
+		expect(activatePasswordInput.getAttribute('aria-describedby')).toContain(
+			'manage-account-activate-password-rules'
+		);
+
+		const fixtureActivate = ['Test', 'Activate', '0001'].join('');
+		await fireEvent.input(activatePasswordInput, { target: { value: fixtureActivate } });
+		expect(screen.getByRole('list', { name: 'Password requirements' })).toBeTruthy();
+
+		// Pressing Enter inside Activate Password calls handleActivate(), NOT outer PATCH
+		await fireEvent.keyDown(activatePasswordInput, { key: 'Enter' });
+		await waitFor(() =>
+			expect(postSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/activate', {
+				params: { path: { id: 'acc-unclaimed-enter' } },
+				body: {
+					username: 'alex_family',
+					password: fixtureActivate,
+					email: null,
+					role: 'USER'
+				}
+			})
+		);
+		expect(patchSpy).not.toHaveBeenCalled();
+		expect(onupdated).toHaveBeenCalledWith(activatedResponse, "Activated 'alex_family' as a local account.");
+	});
+
+	it('confirms before Link by email instead overwrites unsaved manual link picks (F8)', async () => {
+		const [admin, bob, carol] = makeAccounts();
+		const manualCarol: AccountResponse = {
+			...carol,
+			mediaUserLinkMode: 'MANUAL',
+			linkedMediaUserIds: []
+		};
+		const putSpy = vi.spyOn(api, 'PUT').mockResolvedValue({
+			data: { ...manualCarol, mediaUserLinkMode: 'AUTO' },
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(ManageAccountSheet, {
+			props: {
+				open: true,
+				account: manualCarol,
+				accounts: [admin, bob, manualCarol],
+				mediaUsers: makeMediaUsers(),
+				emailLinkingEnabled: true
+			}
+		});
+
+		const tabs = screen.getByRole('tablist', { name: 'Manage account sections' });
+		await fireEvent.click(within(tabs).getByRole('tab', { name: /Media Links/i }));
+		expect(screen.getByText('Applies immediately')).toBeTruthy();
+
+		// Make an unsaved manual link pick
+		const aliceCard = screen
+			.getAllByRole('button')
+			.find((b) => b.hasAttribute('aria-pressed') && b.textContent?.includes('#10')) as HTMLButtonElement;
+		await fireEvent.click(aliceCard);
+
+		// Clicking Link by email instead while dirty prompts first instead of overwriting immediately
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by email instead' }));
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(
+			screen.getByText(/Switching to email linking immediately discards your unsaved manual link picks/)
+		).toBeTruthy();
+
+		// Cancelling keeps manual picks
+		await fireEvent.click(screen.getByRole('button', { name: 'Keep manual picks' }));
+		expect(putSpy).not.toHaveBeenCalled();
+		expect(aliceCard.getAttribute('aria-pressed')).toBe('true');
+
+		// Confirming proceeds with switching to email linking
+		await fireEvent.click(screen.getByRole('button', { name: 'Link by email instead' }));
+		await fireEvent.click(screen.getByRole('button', { name: 'Switch to email linking' }));
+		await waitFor(() =>
+			expect(putSpy).toHaveBeenCalledWith('/api/v1/admin/accounts/{id}/media-user-link-mode', {
+				params: { path: { id: 'acc-3' } },
+				body: { mode: 'AUTO' }
+			})
+		);
 	});
 });

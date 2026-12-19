@@ -335,7 +335,7 @@ describe('Multi-server Admin & Users views', () => {
 			expect(screen.getByRole('heading', { name: 'Elena' })).toBeTruthy();
 			expect(screen.getByText('PLEX · Home Plex')).toBeTruthy();
 			expect(screen.getByText('JELLYFIN · Studio Jellyfin · Disconnected')).toBeTruthy();
-			expect(screen.getByText('Live · 1')).toBeTruthy();
+			expect(screen.getByText('Active · Stale')).toBeTruthy();
 		});
 		expect(screen.getByRole('link', { name: /Elena/ }).getAttribute('href')).toBe('/users/acc-elena');
 

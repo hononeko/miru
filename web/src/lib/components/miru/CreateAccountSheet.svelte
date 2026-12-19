@@ -1,6 +1,5 @@
 <script lang="ts">
 	import { Dialog } from 'bits-ui';
-	import Check from '@lucide/svelte/icons/check';
 	import Eye from '@lucide/svelte/icons/eye';
 	import EyeOff from '@lucide/svelte/icons/eye-off';
 	import X from '@lucide/svelte/icons/x';
@@ -9,6 +8,7 @@
 	import Button from '$components/ui/Button.svelte';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
+	import PasswordStrengthChecklist from './PasswordStrengthChecklist.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { suggestUsernameFromMediaUser } from '$lib/accounts';
@@ -19,7 +19,11 @@
 		open: boolean;
 		/** Optional media user to pre-fill and link immediately after the account is created. */
 		initialLinkedMediaUser?: UserSummaryDto | null;
-		oncreated?: (account: AccountResponse, linkedLabel?: string) => void | Promise<void>;
+		oncreated?: (
+			account: AccountResponse,
+			linkedLabel?: string,
+			linkError?: string
+		) => void | Promise<void>;
 	};
 
 	let { open = $bindable(false), initialLinkedMediaUser = null, oncreated }: Props = $props();
@@ -54,13 +58,6 @@
 			password.length > 0 ||
 			role !== 'USER'
 	);
-
-	const pwdChecks = $derived([
-		{ label: '12+ chars', met: password.length >= 12 },
-		{ label: 'Lowercase', met: /[a-z]/.test(password) },
-		{ label: 'Uppercase', met: /[A-Z]/.test(password) },
-		{ label: 'Digit', met: /[0-9]/.test(password) }
-	]);
 
 	$effect(() => {
 		if (open && !wasOpen) {
@@ -166,6 +163,7 @@
 			);
 
 			let linkedLabel: string | undefined;
+			let linkError: string | undefined;
 			if (initialLinkedMediaUser) {
 				const linkIds =
 					initialLinkedMediaUser.linkedProfiles && initialLinkedMediaUser.linkedProfiles.length > 0
@@ -179,9 +177,13 @@
 						})
 					);
 					linkedLabel = initialLinkedMediaUser.displayName || initialLinkedMediaUser.username;
-				} catch {
-					// Account was already created; close cleanly and surface it so the admin can finish linking in Manage Account instead of hitting duplicate username on retry
+				} catch (err) {
+					// Account was already created; surface the link error so the admin can finish linking in Manage Account instead of hitting duplicate username on retry
 					linkedLabel = undefined;
+					linkError =
+						err instanceof MiruApiError
+							? err.detail
+							: 'Failed to link media-server user automatically.';
 				}
 			}
 
@@ -192,7 +194,7 @@
 			password = '';
 			showPassword = false;
 			role = 'USER';
-			await oncreated?.(created, linkedLabel);
+			await oncreated?.(created, linkedLabel, linkError);
 		} catch (err) {
 			error = err instanceof MiruApiError ? err.detail : 'Failed to create account';
 		} finally {
@@ -395,7 +397,9 @@
 										minlength={12}
 										autocomplete="new-password"
 										aria-invalid={invalidField === 'password' ? 'true' : undefined}
-										aria-describedby={invalidField === 'password' ? 'create-account-error' : undefined}
+										aria-describedby={invalidField === 'password'
+											? 'create-account-error create-account-password-rules'
+											: 'create-account-password-rules'}
 										bind:value={password}
 										oninput={() => {
 											if (invalidField === 'password') invalidField = null;
@@ -422,28 +426,7 @@
 										</span>
 									</button>
 								</div>
-								{#if password.length > 0}
-									<div class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-										{#each pwdChecks as rule (rule.label)}
-											<span
-												class={cn(
-													'inline-flex items-center gap-1',
-													rule.met ? 'text-success' : 'text-fg-muted'
-												)}
-											>
-												<Check
-													aria-hidden="true"
-													class={cn('h-3 w-3', rule.met ? 'opacity-100' : 'opacity-35')}
-												/>
-												{rule.label}
-											</span>
-										{/each}
-									</div>
-								{:else}
-									<span class="text-xs text-fg-muted">
-										At least 12 characters with 1 lowercase, 1 uppercase, and 1 digit
-									</span>
-								{/if}
+								<PasswordStrengthChecklist id="create-account-password-rules" {password} />
 							</div>
 
 							<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">

@@ -241,4 +241,54 @@ class AuthRateLimiterTest :
             limiter.checkAndConsumeOidcCallbackAttempt("203.0.113.5").shouldBeRight()
             limiter.checkAndConsumeOidcCallbackAttempt("203.0.113.5").shouldBeLeft().retryAfterSeconds shouldBe 60L
         }
+
+        test("canonicalizes equivalent IPv6 representations into the same bucket and resolves IPv6 proxy headers") {
+            val nowMs = AtomicLong(100_000L)
+            val limiter =
+                AuthRateLimiter(
+                    config =
+                        AuthRateLimitConfig(
+                            enabled = true,
+                            windowSeconds = 60,
+                            loginMaxPerIp = 2,
+                            loginMaxFailuresPerAccount = 2,
+                            setupMaxPerIp = 1,
+                        ),
+                    clock = { nowMs.get() },
+                )
+
+            // Equivalent compressed, expanded, uppercase, and bracketed IPv6 literals share one bucket
+            limiter.checkAndConsumeLoginIpAttempt("2001:DB8::1").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("2001:0db8:0000:0000:0000:0000:0000:0001").shouldBeRight()
+            limiter.checkAndConsumeLoginIpAttempt("[2001:db8::1]").shouldBeLeft().retryAfterSeconds shouldBe 60L
+            limiter.checkAndConsumeLoginIpAttempt("[2001:DB8::1]:54321").shouldBeLeft().retryAfterSeconds shouldBe 60L
+
+            // Distinct IPv6 address stays isolated
+            limiter.checkAndConsumeLoginIpAttempt("2001:db8::2").shouldBeRight()
+
+            // IPv4-mapped IPv6 shares bucket with the equivalent IPv4 client
+            limiter.checkAndConsumeSetupAttempt("::ffff:203.0.113.10").shouldBeRight()
+            limiter.checkAndConsumeSetupAttempt("203.0.113.10").shouldBeLeft().retryAfterSeconds shouldBe 60L
+
+            testApplication {
+                routing {
+                    get("/trusted") {
+                        call.respondText(AuthRateLimiter.resolveClientIp(call, trustProxyHeaders = true))
+                    }
+                }
+
+                val xffIpv6 =
+                    client.get("/trusted") {
+                        header(HttpHeaders.XForwardedFor, "203.0.113.99, 2001:0db8:85a3:0000:0000:8a2e:0370:7334")
+                    }
+                xffIpv6.status shouldBe HttpStatusCode.OK
+                xffIpv6.bodyAsText() shouldBe "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+
+                val realIpIpv6 =
+                    client.get("/trusted") {
+                        header("X-Real-IP", "2001:db8::cafe")
+                    }
+                realIpIpv6.bodyAsText() shouldBe "2001:db8::cafe"
+            }
+        }
     })

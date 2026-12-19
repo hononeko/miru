@@ -1373,44 +1373,44 @@
 											class="flex flex-col gap-3 border-t border-border/70 bg-elevated/80 px-3.5 py-3 text-xs"
 										>
 											<div class="grid grid-cols-1 gap-3 sm:grid-cols-3">
-												<div class="flex flex-col gap-1.5">
+												<div class="flex min-w-0 flex-col gap-1.5">
 													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Stream
 													</h4>
 													<dl class="flex flex-col gap-1">
 														{#if !playIsTrack || videoSummary !== '—'}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-secondary">Video</dt>
-																<dd class="text-right font-mono text-fg-primary">{videoSummary}</dd>
+																<dt class="shrink-0 text-fg-secondary">Video</dt>
+																<dd class="min-w-0 text-right font-mono break-words text-fg-primary">{videoSummary}</dd>
 															</div>
 														{/if}
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Audio</dt>
-															<dd class="text-right font-mono text-fg-primary">{audioSummary}</dd>
+															<dt class="shrink-0 text-fg-secondary">Audio</dt>
+															<dd class="min-w-0 text-right font-mono break-words text-fg-primary">{audioSummary}</dd>
 														</div>
 														{#if containerSummary}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-secondary">Container</dt>
-																<dd class="text-right font-mono text-fg-primary">{containerSummary}</dd>
+																<dt class="shrink-0 text-fg-secondary">Container</dt>
+																<dd class="min-w-0 text-right font-mono break-words text-fg-primary">{containerSummary}</dd>
 															</div>
 														{/if}
 														{#if subtitleSummary}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-secondary">Subtitles</dt>
-																<dd class="text-right font-medium text-fg-primary">{subtitleSummary}</dd>
+																<dt class="shrink-0 text-fg-secondary">Subtitles</dt>
+																<dd class="min-w-0 text-right font-medium break-words text-fg-primary">{subtitleSummary}</dd>
 															</div>
 														{/if}
 														{#if !playIsTrack || decision.kind === 'hw_transcode'}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-secondary">Hardware Accel</dt>
-																<dd class="text-right font-medium text-fg-primary">
+																<dt class="shrink-0 text-fg-secondary">Hardware Accel</dt>
+																<dd class="min-w-0 text-right font-medium text-fg-primary">
 																	{decision.kind === 'hw_transcode' ? 'Enabled (HW)' : 'No'}
 																</dd>
 															</div>
 														{/if}
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Bandwidth</dt>
-															<dd class="text-right font-mono text-fg-primary tabular-nums">
+															<dt class="shrink-0 text-fg-secondary">Bandwidth</dt>
+															<dd class="min-w-0 text-right font-mono text-fg-primary tabular-nums">
 																{play.streamTech.bandwidthKbps
 																	? formatBandwidthKbps(play.streamTech.bandwidthKbps)
 																	: '—'}
@@ -1419,61 +1419,64 @@
 													</dl>
 												</div>
 
-												<div class="flex flex-col gap-1.5">
+												<div class="flex min-w-0 flex-col gap-1.5">
 													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Player & Network
 													</h4>
 													<dl class="flex flex-col gap-1">
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Player</dt>
-															<dd class="text-right font-medium text-fg-primary">
+															<dt class="shrink-0 text-fg-secondary">Player</dt>
+															<dd class="min-w-0 text-right font-medium break-words text-fg-primary">
 																{play.player.playerName || '—'}
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Platform / App</dt>
-															<dd class="text-right text-fg-secondary">
+															<dt class="shrink-0 text-fg-secondary">Platform / App</dt>
+															<dd class="min-w-0 text-right break-words text-fg-secondary">
 																{formatPlayerPlatformApp(play.player)}
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Network</dt>
-															<dd class="text-right font-mono text-fg-primary">
+															<dt class="shrink-0 text-fg-secondary">Network</dt>
+															<dd
+																data-testid="media-recent-play-network"
+																class="min-w-0 text-right font-mono wrap-anywhere text-fg-primary"
+															>
 																{formatPlayerNetwork(play.player)}
 															</dd>
 														</div>
 													</dl>
 												</div>
 
-												<div class="flex flex-col gap-1.5">
+												<div class="flex min-w-0 flex-col gap-1.5">
 													<h4 class="font-heading text-xs font-semibold text-fg-primary">
 														Session Timing
 													</h4>
 													<dl class="flex flex-col gap-1">
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Started</dt>
-															<dd class="text-right font-mono text-fg-secondary">
+															<dt class="shrink-0 text-fg-secondary">Started</dt>
+															<dd class="min-w-0 text-right font-mono text-fg-secondary">
 																<Timestamp at={play.startedAtMs} absolute />
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">Stopped</dt>
-															<dd class="text-right font-mono text-fg-secondary">
+															<dt class="shrink-0 text-fg-secondary">Stopped</dt>
+															<dd class="min-w-0 text-right font-mono text-fg-secondary">
 																<Timestamp at={play.stoppedAtMs} absolute />
 															</dd>
 														</div>
 														<div class="flex items-baseline justify-between gap-2">
-															<dt class="text-fg-secondary">
+															<dt class="shrink-0 text-fg-secondary">
 																{playIsTrack ? 'Played / Paused' : 'Watched / Paused'}
 															</dt>
-															<dd class="text-right font-mono text-fg-primary tabular-nums">
+															<dd class="min-w-0 text-right font-mono text-fg-primary tabular-nums">
 																{formatDurationSec(play.watchedDurationSec)} / {formatDurationSec(play.pausedDurationSec)}
 															</dd>
 														</div>
 														{#if play.durationMs > 0}
 															<div class="flex items-baseline justify-between gap-2">
-																<dt class="text-fg-secondary">Progress</dt>
-																<dd class="text-right font-mono text-fg-secondary tabular-nums">
+																<dt class="shrink-0 text-fg-secondary">Progress</dt>
+																<dd class="min-w-0 text-right font-mono text-fg-secondary tabular-nums">
 																	{formatClockMs(play.viewOffsetMs)} / {formatClockMs(play.durationMs)}
 																</dd>
 															</div>

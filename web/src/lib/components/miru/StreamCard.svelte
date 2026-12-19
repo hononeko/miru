@@ -554,29 +554,38 @@
 					class="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-elevated/70 px-2.5 py-2 text-xs"
 				>
 					{#if stream.player.product || stream.player.platform}
-						<div>
+						{@const clientSummary = [stream.player.product, stream.player.platform]
+							.filter(Boolean)
+							.join(' · ')}
+						<div class="min-w-0">
 							<dt class="text-fg-muted">Client</dt>
-							<dd class="truncate font-mono text-fg-primary">
-								{[stream.player.product, stream.player.platform].filter(Boolean).join(' · ')}
+							<dd class="truncate font-mono text-fg-primary" title={clientSummary}>
+								{clientSummary}
 							</dd>
 						</div>
 					{/if}
 					{#if stream.player.ipAddress}
-						<div>
+						<div class="min-w-0">
 							<dt class="text-fg-muted">Address</dt>
-							<dd class="truncate font-mono text-fg-primary">{stream.player.ipAddress}</dd>
+							<dd
+								data-testid="stream-diagnostics-address"
+								class="min-w-0 font-mono wrap-anywhere text-fg-primary"
+							>
+								{stream.player.ipAddress}
+							</dd>
 						</div>
 					{/if}
 					{#if stream.technical.container}
-						<div>
+						{@const containerLabel = containerChain ?? stream.technical.container.toUpperCase()}
+						<div class="min-w-0">
 							<dt class="text-fg-muted">Container</dt>
-							<dd class="truncate font-mono text-fg-primary">
-								{containerChain ?? stream.technical.container.toUpperCase()}
+							<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
+								{containerLabel}
 							</dd>
 						</div>
 					{/if}
 					{#if bufferPct !== null}
-						<div>
+						<div class="min-w-0">
 							<dt class="text-fg-muted">Transcode buffer</dt>
 							<dd class="font-mono text-fg-primary tabular-nums">{Math.round(bufferPct)}%</dd>
 						</div>

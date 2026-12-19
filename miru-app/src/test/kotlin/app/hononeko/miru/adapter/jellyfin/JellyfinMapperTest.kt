@@ -701,4 +701,53 @@ class JellyfinMapperTest :
             liveSession.media.grandparentThumbPath shouldBe "/Items/art-1/Images/Primary"
             liveSession.technical.bitrateKbps shouldBe 960
         }
+
+        test("mapSession preserves IPv6 RemoteEndPoint addresses and classifies LAN vs WAN") {
+            val movie = JellyfinBaseItemDto(id = "mov-v6", name = "Arrival", type = "Movie")
+            val fullWanIpv6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+            val ulaLanIpv6 = "fd12:3456:789a::1"
+            val linkLocalIpv6 = "fe80::1ff:fe23:4567:890a%eth0"
+
+            val wanMapped =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "s-wan-v6",
+                            remoteEndPoint = " $fullWanIpv6 ",
+                            playState = JellyfinPlayStateDto(playMethod = "DirectPlay"),
+                        ),
+                    item = movie,
+                )
+            wanMapped.player.address shouldBe fullWanIpv6
+            wanMapped.player.location shouldBe StreamLocation.WAN
+            wanMapped.player.isLocal shouldBe false
+
+            val ulaMapped =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "s-ula-v6",
+                            remoteEndPoint = ulaLanIpv6,
+                            playState = JellyfinPlayStateDto(playMethod = "DirectPlay"),
+                        ),
+                    item = movie,
+                )
+            ulaMapped.player.address shouldBe ulaLanIpv6
+            ulaMapped.player.location shouldBe StreamLocation.LAN
+            ulaMapped.player.isLocal shouldBe true
+
+            val linkLocalMapped =
+                JellyfinMapper.mapSession(
+                    session =
+                        JellyfinSessionDto(
+                            id = "s-ll-v6",
+                            remoteEndPoint = linkLocalIpv6,
+                            playState = JellyfinPlayStateDto(playMethod = "DirectPlay"),
+                        ),
+                    item = movie,
+                )
+            linkLocalMapped.player.address shouldBe linkLocalIpv6
+            linkLocalMapped.player.location shouldBe StreamLocation.LAN
+            linkLocalMapped.player.isLocal shouldBe true
+        }
     })

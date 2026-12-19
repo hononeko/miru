@@ -694,4 +694,22 @@ describe('StreamCard layout with a long server name', () => {
 		expect(onResendTerminate).toHaveBeenCalledWith(stream, 'Maintenance');
 		authStore.principal = null;
 	});
+
+	it('renders full IPv6 addresses in expandable diagnostics with wrapping instead of truncation or overflow', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		const ipv6 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+		const stream = makeStream('playing');
+		stream.player = { ...stream.player, location: 'wan', ipAddress: ipv6 };
+
+		render(StreamCard, { props: { stream } });
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+
+		const addressEl = screen.getByTestId('stream-diagnostics-address');
+		expect(addressEl.textContent?.trim()).toBe(ipv6);
+		expect(addressEl.className).toContain('min-w-0');
+		expect(addressEl.className).toContain('wrap-anywhere');
+		expect(addressEl.className).not.toContain('truncate');
+		expect(addressEl.parentElement?.className).toContain('min-w-0');
+	});
 });

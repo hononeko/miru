@@ -5063,4 +5063,99 @@ class HistoryStatsRoutesTest :
                 }
             }
         }
+
+        test("GET /api/v1/history/{id} preserves full and scoped IPv6 client addresses in detail responses") {
+            createHistoryHarness().use { harness ->
+                val adminLogin = harness.authService.setupInitialAdmin("admin", "Admin-strong-password-123").shouldBeRight()
+                seedUsersAndHistory(harness)
+                harness.userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-v6",
+                            serverId = "srv-1",
+                            externalUserId = "ext-v6",
+                            username = "ipv6user",
+                            displayName = "IPv6 User",
+                            createdAtMs = 1_000L,
+                            updatedAtMs = 1_000L,
+                        ),
+                    ).shouldBeRight()
+
+                val fullWanIpv6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+                val scopedLanIpv6 = "fe80::1ff:fe23:4567:890a%eth0"
+
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "hist-ipv6-wan",
+                            userId = "u-v6",
+                            ratingKey = "99001",
+                            title = "IPv6 WAN Movie",
+                            year = 2025,
+                            thumbPath = null,
+                            watchedDurationSec = 1_800,
+                            pausedDurationSec = 0,
+                            completionPercent = 92.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player =
+                                PlayerRecord(
+                                    playerName = "Living Room Apple TV",
+                                    playerPlatform = "tvOS",
+                                    playerProduct = "Plex for Apple TV",
+                                    ipAddress = fullWanIpv6,
+                                    location = "wan",
+                                ),
+                            startedAt = "2026-04-14T20:00:00Z",
+                            stoppedAt = "2026-04-14T20:30:00Z",
+                        ),
+                    ).shouldBeRight()
+                harness.historyRepo
+                    .insert(
+                        historyMovieRecord(
+                            id = "hist-ipv6-lan",
+                            userId = "u-v6",
+                            ratingKey = "99002",
+                            title = "IPv6 LAN Movie",
+                            year = 2025,
+                            thumbPath = null,
+                            watchedDurationSec = 1_800,
+                            pausedDurationSec = 0,
+                            completionPercent = 98.0,
+                            streamTech = StreamTechRecord(streamDecision = "direct_play"),
+                            player =
+                                PlayerRecord(
+                                    playerName = "Bedroom Shield",
+                                    playerPlatform = "Android TV",
+                                    playerProduct = "Jellyfin for Android TV",
+                                    ipAddress = scopedLanIpv6,
+                                    location = "lan",
+                                ),
+                            startedAt = "2026-04-14T21:00:00Z",
+                            stoppedAt = "2026-04-14T21:30:00Z",
+                        ),
+                    ).shouldBeRight()
+
+                testApplication {
+                    setupApp(harness)
+
+                    val wanResp =
+                        client.get("/api/v1/history/hist-ipv6-wan") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    wanResp.status shouldBe HttpStatusCode.OK
+                    val wanDetail = MiruJson.decodeFromString<HistoryDetailResponse>(wanResp.bodyAsText())
+                    wanDetail.player.ipAddress shouldBe fullWanIpv6
+                    wanDetail.player.location shouldBe "wan"
+
+                    val lanResp =
+                        client.get("/api/v1/history/hist-ipv6-lan") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }
+                    lanResp.status shouldBe HttpStatusCode.OK
+                    val lanDetail = MiruJson.decodeFromString<HistoryDetailResponse>(lanResp.bodyAsText())
+                    lanDetail.player.ipAddress shouldBe scopedLanIpv6
+                    lanDetail.player.location shouldBe "lan"
+                }
+            }
+        }
     })

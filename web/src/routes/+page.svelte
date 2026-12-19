@@ -19,7 +19,6 @@
 		TerminateStreamResponse
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
-	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
@@ -45,9 +44,7 @@
 		formatCount,
 		formatRelativeTime,
 		sortActiveStreams,
-		streamAttentionRank,
-		streamKey,
-		type StreamSortMode
+		streamKey
 	} from '$lib/utils';
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
@@ -59,14 +56,9 @@
 	import { describeLiveConnection } from '$lib/liveConnection';
 
 	const RECENT_PLAYS_LIMIT = 6;
-	const STREAM_SORT_OPTIONS: ReadonlyArray<SegmentOption<StreamSortMode>> = [
-		{ value: 'attention', label: 'Priority', title: 'Sort buffering, lagging transcodes, and playing streams ahead of paused' },
-		{ value: 'started', label: 'Started', title: 'Sort streams in the order playback started' }
-	];
 
 	let recentArrivals = $state<ReadonlySet<string>>(new Set());
 	let selectedServerId = $state<string | null>(page.url.searchParams.get('serverId')?.trim() || null);
-	let streamSortMode = $state<StreamSortMode>('attention');
 	let streamTieBreakOrder = $state<ReadonlyMap<string, number>>(new Map());
 	const prevPausedStateByKey = new Map<string, boolean>();
 	let nextTieBreakSeq = 0;
@@ -334,21 +326,11 @@
 		}
 	});
 
-	const scopedStreams = $derived(
-		selectedServerId
+	const visibleStreams = $derived.by(() => {
+		const scoped = selectedServerId
 			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
-			: streamsStore.streams
-	);
-	const visibleStreams = $derived(
-		sortActiveStreams(scopedStreams, streamSortMode, streamTieBreakOrder, streamKey)
-	);
-	const showStreamSortToggle = $derived.by(() => {
-		if (scopedStreams.length <= 2) return false;
-		if (streamSortMode !== 'attention') return true;
-		if (scopedStreams.some((s) => streamAttentionRank(s) < 2)) return true;
-		const byAttention = sortActiveStreams(scopedStreams, 'attention', streamTieBreakOrder, streamKey);
-		const byStarted = sortActiveStreams(scopedStreams, 'started', streamTieBreakOrder, streamKey);
-		return byAttention.some((stream, i) => streamKey(stream) !== streamKey(byStarted[i]));
+			: streamsStore.streams;
+		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
 	});
 	const visibleBandwidth = $derived.by(() => {
 		if (!selectedServerId) {
@@ -582,20 +564,9 @@
 
 		<!-- Active Streams Section -->
 		<section use:smoothResize class="flex flex-col gap-3">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
-					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
-				</h2>
-				{#if showStreamSortToggle}
-					<SegmentedControl
-						label="Sort active streams"
-						options={STREAM_SORT_OPTIONS}
-						value={streamSortMode}
-						onchange={(mode) => (streamSortMode = mode)}
-						size="sm"
-					/>
-				{/if}
-			</div>
+			<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
+				Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
+			</h2>
 
 			{#if !connection.live && streamsStore.lastEventAtMs !== null}
 				<!-- The cards below are what Miru last heard; say so rather than present them as current.
@@ -779,11 +750,12 @@
 					</div>
 				{:else}
 					<div
-						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2"
+						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:auto-rows-fr"
 						out:streamCardOut={{ duration: 150 }}
 					>
 						{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 							<div
+								class="h-full"
 								in:streamCardIn
 								out:streamCardOut
 								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}

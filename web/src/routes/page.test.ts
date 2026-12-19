@@ -87,6 +87,7 @@ describe('Live Activity page', () => {
 			avatarUrl: null
 		};
 		streamsStore.streams = [];
+		streamsStore.status = 'connected';
 		streamsStore.lastUpdatedAtMs = null;
 
 		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
@@ -113,6 +114,7 @@ describe('Live Activity page', () => {
 		clearRouteCache();
 		serversStore.reset();
 		streamsStore.streams = [];
+		streamsStore.status = 'connected';
 		streamsStore.lastUpdatedAtMs = null;
 		streamsStore.lastEventAtMs = null;
 		streamsStore.status = 'offline';
@@ -206,6 +208,12 @@ describe('Live Activity page', () => {
 		});
 		await waitFor(() => {
 			expect(screen.queryByRole('status')).toBeNull();
+			expect(screen.getByTestId('termination-completed-notice').textContent).toContain(
+				'Stopped Vehkiya — Ep 1'
+			);
+			expect(screen.getByTestId('live-streams-announcer').textContent).toContain(
+				'Stopped Vehkiya — Ep 1'
+			);
 		});
 	});
 
@@ -344,7 +352,11 @@ describe('Live Activity page', () => {
 
 		const badge = screen.getByTestId('live-page-connection');
 		expect(badge.textContent?.trim()).toBe('Offline');
+		expect(badge.className).toContain('inline-flex');
+		expect(badge.className).not.toContain('hidden');
 		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
+		expect(screen.getByRole('heading', { level: 2, name: 'Active Streams' })).toBeTruthy();
+		expect(screen.queryByRole('heading', { level: 2, name: 'Active Streams (0)' })).toBeNull();
 		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
 		expect(screen.getByText('All media servers are offline')).toBeTruthy();
 		expect(screen.queryByText('No active streams right now')).toBeNull();
@@ -428,7 +440,8 @@ describe('Live Activity page', () => {
 
 		render(LiveActivityPage);
 
-		const headings = () => screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent?.trim());
+		const headings = () =>
+			Array.from(document.querySelectorAll('article h3')).map((el) => el.textContent?.trim());
 		expect(headings()).toEqual(['Dune', 'Archer (2009)', 'Severance']);
 		expect(screen.queryByRole('radiogroup', { name: 'Sort active streams' })).toBeNull();
 	});
@@ -459,7 +472,8 @@ describe('Live Activity page', () => {
 
 		render(LiveActivityPage);
 
-		const headings = () => screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent?.trim());
+		const headings = () =>
+			Array.from(document.querySelectorAll('article h3')).map((el) => el.textContent?.trim());
 		expect(headings()).toEqual(['Futurama', 'Severance']);
 
 		// Pausing the first stream moves it to the end
@@ -675,5 +689,81 @@ describe('Live Activity page', () => {
 		expect(recentTrackRow.textContent).toContain('Nujabes · Modal Soul');
 		await fireEvent.click(recentTrackRow);
 		expect(openSpy).toHaveBeenCalledWith('trk-302', expect.objectContaining({ serverId: 'srv-1' }));
+	});
+
+	it('freezes stream card order while pointer hovers over the grid and applies priority order once pointer leaves', async () => {
+		const first = {
+			...makeStream('s-1', 'rk-1', 'Ep 1'),
+			media: { ...makeStream('s-1', 'rk-1', 'Ep 1').media, grandparentTitle: 'Alpha' },
+			startedAtMs: 1_000,
+			state: 'playing'
+		};
+		const second = {
+			...makeStream('s-2', 'rk-2', 'Ep 2'),
+			media: { ...makeStream('s-2', 'rk-2', 'Ep 2').media, grandparentTitle: 'Beta' },
+			startedAtMs: 2_000,
+			state: 'playing'
+		};
+		streamsStore.streams = [first, second];
+		render(LiveActivityPage);
+
+		const headings = () =>
+			Array.from(document.querySelectorAll('article h3')).map((el) => el.textContent?.trim());
+		expect(headings()).toEqual(['Alpha', 'Beta']);
+
+		const grid = screen.getByTestId('active-streams-grid');
+		await fireEvent.pointerEnter(grid);
+
+		// Second stream begins buffering while hovered -> order stays frozen under the cursor
+		streamsStore.streams[1].state = 'buffering';
+		await waitFor(() => {
+			expect(screen.getByText('Buffering')).toBeTruthy();
+		});
+		expect(headings()).toEqual(['Alpha', 'Beta']);
+
+		// Leaving the grid unlocks ordering -> buffering stream moves to front
+		await fireEvent.pointerLeave(grid);
+		await waitFor(() => {
+			expect(headings()).toEqual(['Beta', 'Alpha']);
+		});
+	});
+
+	it('shows only one Reconnect now button when stale with zero streams, refreshes streams on R key, and uses a compact idle strip for viewers', async () => {
+		// 1) Stale + 0 streams renders EmptyState only (no duplicate live-stale-notice)
+		streamsStore.streams = [];
+		streamsStore.status = 'reconnecting';
+		streamsStore.lastEventAtMs = Date.now() - 30_000;
+		const { unmount } = render(LiveActivityPage);
+
+		expect(screen.queryByTestId('live-stale-notice')).toBeNull();
+		expect(screen.getAllByRole('button', { name: 'Reconnect now' })).toHaveLength(1);
+		unmount();
+
+		// 2) Pressing R while connected triggers streamsStore.refresh() and shows brief Refreshed indicator
+		const refreshSpy = vi.spyOn(streamsStore, 'refresh').mockResolvedValue(undefined);
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		const connectedView = render(LiveActivityPage);
+		await fireEvent.keyDown(window, { key: 'r' });
+		expect(refreshSpy).toHaveBeenCalledOnce();
+		expect(screen.getByTestId('live-refreshed-indicator').textContent?.trim()).toBe('Refreshed');
+		connectedView.unmount();
+
+		// 3) Idle non-admin viewer gets compact 1-line strip instead of full ops telemetry
+		authStore.principal = {
+			accountId: 'acc-2',
+			username: 'viewer',
+			email: null,
+			role: 'USER',
+			linkedMediaUserIds: ['u-1'],
+			authSource: 'SESSION_COOKIE',
+			avatarUrl: null
+		};
+		streamsStore.streams = [];
+		streamsStore.status = 'connected';
+		render(LiveActivityPage);
+
+		expect(screen.getByTestId('viewer-idle-strip').textContent).toContain('No active streams right now');
+		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
 	});
 });

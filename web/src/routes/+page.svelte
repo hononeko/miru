@@ -62,6 +62,12 @@
 	let streamTieBreakOrder = $state<ReadonlyMap<string, number>>(new Map());
 	const prevPausedStateByKey = new Map<string, boolean>();
 	let nextTieBreakSeq = 0;
+	let streamsGridEl = $state<HTMLDivElement | null>(null);
+	let streamsGridPointerOver = $state(false);
+	let streamsGridFocusInside = $state(false);
+	let frozenOrderKeys = $state<readonly string[] | null>(null);
+	let refreshNoticeVisible = $state(false);
+	let refreshNoticeTimer: ReturnType<typeof setTimeout> | null = null;
 	let terminateTargetKey = $state<string | null>(null);
 	let terminateFallbackStream = $state<ActiveStreamDto | null>(null);
 	let terminateInitialReason = $state('');
@@ -115,14 +121,32 @@
 		}
 	}
 
+	function clearRefreshNoticeTimer() {
+		if (refreshNoticeTimer !== null) {
+			clearTimeout(refreshNoticeTimer);
+			refreshNoticeTimer = null;
+		}
+	}
+
+	function flashRefreshNotice() {
+		clearRefreshNoticeTimer();
+		refreshNoticeVisible = true;
+		refreshNoticeTimer = setTimeout(() => {
+			refreshNoticeTimer = null;
+			refreshNoticeVisible = false;
+		}, 1_600);
+	}
+
 	onDestroy(() => {
 		clearRecentArrivals();
 		clearRecentRetryTimer();
+		clearRefreshNoticeTimer();
 		terminations.dispose();
 	});
 
 	function selectServer(id: string | null) {
 		selectedServerId = id;
+		frozenOrderKeys = null;
 		if (typeof window === 'undefined') return;
 		const nextUrl = new URL(page.url.href);
 		if (id) nextUrl.searchParams.set('serverId', id);
@@ -326,11 +350,67 @@
 		}
 	});
 
-	const visibleStreams = $derived.by(() => {
+	const sortedVisibleStreams = $derived.by(() => {
 		const scoped = selectedServerId
 			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
 			: streamsStore.streams;
 		return sortActiveStreams(scoped, 'attention', streamTieBreakOrder, streamKey);
+	});
+	const visibleStreams = $derived.by(() => {
+		if (!frozenOrderKeys || frozenOrderKeys.length === 0) return sortedVisibleStreams;
+		const byKey = new Map(sortedVisibleStreams.map((s) => [streamKey(s), s]));
+		const ordered: ActiveStreamDto[] = [];
+		const placed = new Set<string>();
+		for (const key of frozenOrderKeys) {
+			const item = byKey.get(key);
+			if (item) {
+				ordered.push(item);
+				placed.add(key);
+			}
+		}
+		for (const item of sortedVisibleStreams) {
+			const key = streamKey(item);
+			if (!placed.has(key)) ordered.push(item);
+		}
+		return ordered;
+	});
+
+	function lockStreamsGridOrder() {
+		if (!frozenOrderKeys && sortedVisibleStreams.length > 1) {
+			frozenOrderKeys = sortedVisibleStreams.map((s) => streamKey(s));
+		}
+	}
+
+	function handleStreamsFocusIn() {
+		streamsGridFocusInside = true;
+		lockStreamsGridOrder();
+	}
+
+	function handleStreamsFocusOut(event: FocusEvent) {
+		const nextTarget = event.relatedTarget as Node | null;
+		if (!nextTarget || !streamsGridEl?.contains(nextTarget)) {
+			streamsGridFocusInside = false;
+			if (!streamsGridPointerOver) frozenOrderKeys = null;
+		}
+	}
+
+	$effect(() => {
+		const el = streamsGridEl;
+		if (!el) return;
+		const onEnter = () => {
+			streamsGridPointerOver = true;
+			lockStreamsGridOrder();
+		};
+		const onLeave = () => {
+			streamsGridPointerOver = false;
+			if (!streamsGridFocusInside) frozenOrderKeys = null;
+		};
+		el.addEventListener('pointerenter', onEnter);
+		el.addEventListener('pointerleave', onLeave);
+		return () => {
+			el.removeEventListener('pointerenter', onEnter);
+			el.removeEventListener('pointerleave', onLeave);
+		};
 	});
 	const visibleBandwidth = $derived.by(() => {
 		if (!selectedServerId) {
@@ -455,6 +535,10 @@
 		return 'Real-time playback and recent streams';
 	});
 
+	const compactIdleViewer = $derived(
+		!authStore.isAdmin && connection.live && !scopedAllOffline && visibleStreams.length === 0
+	);
+
 	const lastUpdateLabel = $derived(
 		connection.live || streamsStore.lastEventAtMs === null
 			? null
@@ -465,10 +549,12 @@
 		if (scopedAllOffline) {
 			return selectedServerName ? `${selectedServerName} is offline.` : 'All media servers are offline.';
 		}
+		const latestCompleted = terminations.completedNotices[terminations.completedNotices.length - 1];
+		const completedPrefix = latestCompleted ? `Stopped ${latestCompleted.label}. ` : '';
 		const count = visibleStreams.length;
 		const buffering = visibleStreams.filter((s) => s.state.toLowerCase() === 'buffering').length;
 		const base = count === 0 ? 'No active streams.' : `${formatCount(count, 'active stream', 'active streams')}.`;
-		return buffering > 0 ? `${base} ${buffering} buffering.` : base;
+		return `${completedPrefix}${buffering > 0 ? `${base} ${buffering} buffering.` : base}`;
 	});
 
 	function handleLiveKeydown(event: KeyboardEvent) {
@@ -486,10 +572,13 @@
 		if (terminateSheetOpen) return;
 		if (canManualReconnect) {
 			streamsStore.reconnectNow();
+		} else if (connection.live) {
+			void streamsStore.refresh();
 		}
 		if (!authStore.isUnlinkedUser) {
 			void recentPlaysQuery.refetch();
 		}
+		flashRefreshNotice();
 	}
 </script>
 
@@ -507,7 +596,12 @@
 	<PageHeader title="Live Activity" subtitle={pageSubtitle}>
 		{#snippet actions()}
 			<span
-				class="hidden items-center gap-2 sm:inline-flex"
+				class={cn(
+					'items-center gap-2',
+					connection.live && !scopedAllOffline && !partialOutage && !refreshNoticeVisible
+						? 'hidden sm:inline-flex'
+						: 'inline-flex'
+				)}
 				data-testid="live-page-connection"
 				data-status={streamsStore.status}
 			>
@@ -518,7 +612,14 @@
 				>
 					{pageConnectionBadge.label}
 				</StatusBadge>
-				{#if !connection.live && lastUpdateLabel}
+				{#if refreshNoticeVisible}
+					<span
+						data-testid="live-refreshed-indicator"
+						class="text-xs font-medium text-fg-secondary"
+					>
+						Refreshed
+					</span>
+				{:else if !connection.live && lastUpdateLabel}
 					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
 				{/if}
 			</span>
@@ -552,6 +653,40 @@
 		{/if}
 
 		{#if !suppressEmptySetupPanels}
+		{#if compactIdleViewer}
+			{#if partialOutage}
+				<div
+					role="status"
+					data-testid="live-partial-outage-notice"
+					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
+				>
+					<div class="flex min-w-0 items-start gap-2.5">
+						<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+						<div>
+							<p class="font-heading font-semibold text-fg-primary">
+								{offlineScopedServers.length === 1
+									? `${offlineServerNames} is offline`
+									: `${offlineScopedServers.length} media servers are offline`}
+							</p>
+							<p class="mt-0.5 text-fg-secondary">
+								Active counts and streams exclude unreachable
+								{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
+							</p>
+						</div>
+					</div>
+				</div>
+			{/if}
+
+			<section
+				aria-label="Active Streams"
+				data-testid="viewer-idle-strip"
+				class="flex items-center gap-2.5 rounded-xl border border-border bg-surface px-4 py-3 text-xs text-fg-secondary"
+			>
+				<Tv class="h-4 w-4 shrink-0 text-fg-muted" aria-hidden="true" />
+				<span class="font-heading font-semibold text-fg-primary">No active streams right now</span>
+				<span class="hidden sm:inline">· Streams appear here automatically as playback starts.</span>
+			</section>
+		{:else}
 		<LiveSummaryCard
 			streams={visibleStreams}
 			totalCount={selectedServerId ? visibleStreams.length : streamsStore.totalCount}
@@ -565,10 +700,14 @@
 		<!-- Active Streams Section -->
 		<section use:smoothResize class="flex flex-col gap-3">
 			<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
-				Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
+				{#if connection.live && scopedAllOffline && visibleStreams.length === 0}
+					Active Streams
+				{:else}
+					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
+				{/if}
 			</h2>
 
-			{#if !connection.live && streamsStore.lastEventAtMs !== null}
+			{#if !connection.live && streamsStore.lastEventAtMs !== null && visibleStreams.length > 0}
 				<!-- The cards below are what Miru last heard; say so rather than present them as current.
 				     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
 				<div
@@ -587,11 +726,7 @@
 								</span>
 							</p>
 							<p class="mt-0.5 text-fg-secondary">
-								{#if visibleStreams.length > 0}
-									This shows what was playing {lastUpdateLabel}.
-								{:else}
-									Last update {lastUpdateLabel}.
-								{/if}
+								This shows what was playing {lastUpdateLabel}.
 								{streamsStore.status === 'offline'
 									? 'Live updates are offline.'
 									: 'Miru is reconnecting and will catch up on its own.'}
@@ -686,11 +821,33 @@
 							type="button"
 							onclick={() => terminations.dismiss(notice.key)}
 							aria-label="Dismiss termination notice"
-							class="-mt-0.5 -mr-1 inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+							class="-mt-1 -mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-surface hover:text-fg-primary active:scale-95 motion-reduce:transition-none motion-reduce:active:scale-100 sm:-mt-0.5 sm:-mr-1 sm:h-8 sm:w-8 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 						>
 							<X class="h-3.5 w-3.5" aria-hidden="true" />
 						</button>
 					</div>
+				</div>
+			{/each}
+
+			{#each terminations.completedNotices as completed (completed.key)}
+				<div
+					data-testid="termination-completed-notice"
+					class="animate-fade-up flex items-center justify-between gap-3 rounded-xl border border-success/40 bg-success-soft px-3.5 py-2 text-xs"
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<CheckCircle2 aria-hidden="true" class="h-4 w-4 shrink-0 text-success" />
+						<p class="truncate font-heading font-semibold text-fg-primary">
+							Stopped {completed.label}
+						</p>
+					</div>
+					<button
+						type="button"
+						onclick={() => terminations.dismissCompleted(completed.key)}
+						aria-label="Dismiss stopped stream notice"
+						class="-mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-surface hover:text-fg-primary sm:-mr-1 sm:h-8 sm:w-8 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					>
+						<X class="h-3.5 w-3.5" aria-hidden="true" />
+					</button>
 				</div>
 			{/each}
 
@@ -708,9 +865,13 @@
 								title={selectedServerName
 									? `${selectedServerName} is offline`
 									: 'All media servers are offline'}
-								description={selectedServerName
-									? 'Miru cannot reach this server right now. Streams will resume automatically once it comes back online.'
-									: 'Miru cannot reach any configured media servers right now. Streams will resume automatically once a server comes back online.'}
+								description={authStore.isAdmin
+									? selectedServerName
+										? 'Miru cannot reach this server right now. Streams will resume automatically once it comes back online.'
+										: 'Miru cannot reach any configured media servers right now. Streams will resume automatically once a server comes back online.'
+									: selectedServerName
+										? `${selectedServerName} is currently unavailable. Check back shortly or contact your server admin.`
+										: 'Media servers are currently unavailable. Check back shortly or contact your server admin.'}
 								action={authStore.isAdmin ? { label: 'Check in Admin', href: '/admin' } : undefined}
 								class="rounded-xl border border-dashed border-danger/45 bg-danger-soft/40 py-7"
 							/>
@@ -728,8 +889,8 @@
 								icon={Tv}
 								title="Live updates paused"
 								description={streamsStore.status === 'offline'
-									? 'No streams were playing at the last update. Live updates are offline.'
-									: 'No streams were playing at the last update. Miru will update automatically once reconnected.'}
+									? `No streams were playing at the last update (${lastUpdateLabel}). Live updates are offline.`
+									: `No streams were playing at the last update (${lastUpdateLabel}). Miru will update automatically once reconnected.`}
 								action={canManualReconnect
 									? { label: 'Reconnect now', onclick: () => streamsStore.reconnectNow() }
 									: undefined}
@@ -750,6 +911,10 @@
 					</div>
 				{:else}
 					<div
+						bind:this={streamsGridEl}
+						onfocusin={handleStreamsFocusIn}
+						onfocusout={handleStreamsFocusOut}
+						data-testid="active-streams-grid"
 						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:auto-rows-fr"
 						out:streamCardOut={{ duration: 150 }}
 					>
@@ -763,10 +928,15 @@
 								<StreamCard
 									{stream}
 									stale={!connection.live}
+									offline={streamsStore.status === 'offline'}
 									onTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
 										? openTerminateSheet
 										: undefined}
+									onResendTerminate={authStore.isAdmin && serversStore.supportsTermination(stream.serverId)
+										? openTerminateSheet
+										: undefined}
 									terminating={terminations.isTerminating(streamKey(stream))}
+									terminationNotice={terminations.getNotice(streamKey(stream))}
 								/>
 							</div>
 						{/each}
@@ -774,6 +944,7 @@
 				{/if}
 			</div>
 		</section>
+		{/if}
 
 		<RecentlyWatchedPanel
 			items={recentPlays}
@@ -798,6 +969,7 @@
 	<TerminateStreamSheetComponent
 		stream={terminateTarget}
 		streamEnded={terminateStreamEnded}
+		stale={!connection.live}
 		initialReason={terminateInitialReason}
 		bind:open={terminateSheetOpen}
 		onOpenChange={(v) => (terminateSheetOpen = v)}

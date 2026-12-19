@@ -943,6 +943,25 @@ export function formatResolutionFlow(
 	return src;
 }
 
+/** Formats a live player name + platform without duplicating identical or already-contained platform names (e.g. `Chrome · Chrome` -> `Chrome`). */
+export function formatLivePlayerLabel(player: {
+	name?: string | null;
+	product?: string | null;
+	platform?: string | null;
+}): string {
+	const name = (player.name || player.product || '').trim();
+	const platform = (player.platform || '').trim();
+	if (!name) return platform;
+	if (!platform) return name;
+	if (
+		name.toLowerCase() === platform.toLowerCase() ||
+		name.toLowerCase().includes(platform.toLowerCase())
+	) {
+		return name;
+	}
+	return `${name} · ${platform}`;
+}
+
 export function formatAudioChannelFlow(
 	source: number | null | undefined,
 	target: number | null | undefined

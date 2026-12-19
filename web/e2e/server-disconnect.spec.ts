@@ -104,7 +104,7 @@ test.describe.serial('Admin server disconnect & remove flow (MRU-60 + MRU-64)', 
 		await expect(streamCard).toBeVisible({ timeout: 10_000 });
 
 		// Verify episode details modal works (GET /Items?Ids=... not GET /Items/{id})
-		await streamCard.getByRole('button', { name: 'View media details for The Expanse' }).click();
+		await streamCard.getByRole('button', { name: /^The Expanse/ }).click();
 		await expect(dialog).toBeVisible();
 		await expect(dialog).toContainText('Dulcinea');
 		await expect(dialog).toContainText('The Expanse');

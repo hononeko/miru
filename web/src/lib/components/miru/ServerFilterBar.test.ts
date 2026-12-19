@@ -90,6 +90,12 @@ describe('ServerFilterBar', () => {
 		const jfBtn = within(group).getByRole('button', { name: /Studio Jellyfin/ });
 		expect(jfBtn.getAttribute('aria-pressed')).toBe('false');
 		expect(jfBtn.querySelector('[data-status]')?.getAttribute('data-status')).toBe('offline');
+		expect(jfBtn.textContent).toContain('(Offline)');
+		expect(jfBtn.querySelector('.sr-only')?.textContent).toContain('Offline');
+
+		const plexBtn = within(group).getByRole('button', { name: /Kerrlab Plex/ });
+		expect(plexBtn.querySelector('.sr-only')?.textContent).toContain('Live');
+		expect(plexBtn.textContent).not.toContain('(Live)');
 
 		await fireEvent.click(jfBtn);
 		expect(onchange).toHaveBeenCalledWith('srv-2');

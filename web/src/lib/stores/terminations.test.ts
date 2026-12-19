@@ -1,5 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { TERMINATION_OVERDUE_MS, TerminationTracker } from './terminations.svelte';
+import {
+	TERMINATION_COMPLETED_MS,
+	TERMINATION_OVERDUE_MS,
+	TerminationTracker
+} from './terminations.svelte';
 
 describe('TerminationTracker', () => {
 	beforeEach(() => {
@@ -10,19 +14,25 @@ describe('TerminationTracker', () => {
 		vi.useRealTimers();
 	});
 
-	it('is terminating until the stream is no longer active', () => {
+	it('is terminating until the stream is no longer active, then emits a brief completed notice', () => {
 		const tracker = new TerminationTracker();
 		tracker.start('a', 'Alice — Akira', 'Maintenance');
 		tracker.sync(new Set(['a', 'b']));
 
 		expect(tracker.isTerminating('a')).toBe(true);
 		expect(tracker.isTerminating('b')).toBe(false);
+		expect(tracker.getNotice('a')).toEqual({ overdue: false, reason: 'Maintenance' });
 		expect(tracker.notices.map((n) => n.label)).toEqual(['Alice — Akira']);
 
 		tracker.sync(new Set(['b']));
 
 		expect(tracker.isTerminating('a')).toBe(false);
+		expect(tracker.getNotice('a')).toBeNull();
 		expect(tracker.notices).toEqual([]);
+		expect(tracker.completedNotices).toEqual([{ key: 'a', label: 'Alice — Akira' }]);
+
+		vi.advanceTimersByTime(TERMINATION_COMPLETED_MS);
+		expect(tracker.completedNotices).toEqual([]);
 		expect(vi.getTimerCount()).toBe(0);
 	});
 

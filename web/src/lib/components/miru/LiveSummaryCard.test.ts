@@ -198,7 +198,7 @@ describe('LiveSummaryCard', () => {
 		expect(region.textContent).toContain('Last seen');
 	});
 
-	it('renders an honest offline/unreachable state instead of 0 idle when scoped media servers are offline', () => {
+	it('renders an honest offline/unreachable state instead of 0 idle or 0 Mbps when scoped media servers are offline', () => {
 		render(LiveSummaryCard, {
 			props: {
 				streams: [],
@@ -218,5 +218,81 @@ describe('LiveSummaryCard', () => {
 		expect(region.textContent).toContain('Offline');
 		expect(region.textContent).toContain('unreachable');
 		expect(region.textContent).not.toContain('0 idle');
+		expect(region.textContent).not.toContain('0 Mbps');
+	});
+
+	it('marks stale 0-stream state with dashed border and Last seen, uses green playing dot, highlights buffering, and weights delivery bar by stream count', () => {
+		const staleIdle = render(LiveSummaryCard, {
+			props: {
+				streams: [],
+				totalCount: 0,
+				totalBandwidthKbps: 0,
+				lanBandwidthKbps: 0,
+				wanBandwidthKbps: 0,
+				stale: true
+			}
+		});
+		const idleRegion = screen.getByRole('region', { name: 'Live metrics' });
+		expect(idleRegion.className).toContain('border-dashed');
+		expect(idleRegion.textContent).toContain('Last seen');
+		staleIdle.unmount();
+
+		const streams = [
+			makeStream({
+				sessionKey: 's-1',
+				state: 'playing',
+				technical: {
+					streamDecision: 'direct_play',
+					hwTranscode: false,
+					bandwidthKbps: 20_000,
+					throttled: false
+				}
+			}),
+			makeStream({
+				sessionKey: 's-2',
+				state: 'buffering',
+				technical: {
+					streamDecision: 'transcode',
+					hwTranscode: false,
+					bandwidthKbps: 2_000,
+					throttled: false
+				}
+			})
+		];
+
+		const { container } = render(LiveSummaryCard, {
+			props: {
+				streams,
+				totalCount: 2,
+				totalBandwidthKbps: 22_000,
+				lanBandwidthKbps: 22_000,
+				wanBandwidthKbps: 0
+			}
+		});
+
+		// Heading hierarchy: sr-only h2 with h3 subsections
+		expect(screen.getByRole('heading', { level: 2, name: 'Live summary' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 3, name: 'Streams' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 3, name: 'Bandwidth' })).toBeTruthy();
+		expect(screen.getByRole('heading', { level: 3, name: 'Stream Delivery' })).toBeTruthy();
+
+		// Playing status dot uses green bg-success (not orange bg-chart-1)
+		const playingSpan = Array.from(container.querySelectorAll('span')).find(
+			(el) => el.textContent?.replace(/\s+/g, ' ').trim() === '1 playing'
+		);
+		expect(playingSpan?.querySelector('.bg-success')).toBeTruthy();
+		expect(playingSpan?.querySelector('.bg-chart-1')).toBeNull();
+
+		// Buffering count is emphasized in warning color
+		const bufferingEl = Array.from(container.querySelectorAll('span')).find(
+			(el) => el.textContent?.replace(/\s+/g, ' ').trim() === '1 buffering'
+		);
+		expect(bufferingEl?.querySelector('.text-warning.font-semibold')).toBeTruthy();
+
+		// Stream Delivery bar is weighted 50%/50% by stream count despite 20 Mbps vs 2 Mbps
+		const delivery = screen.getByTestId('live-delivery-breakdown');
+		const segments = Array.from(delivery.querySelectorAll<HTMLElement>('[style*="width"]'));
+		expect(segments.map((el) => el.style.width)).toEqual(['50%', '50%']);
+		expect(container).toBeTruthy();
 	});
 });

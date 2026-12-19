@@ -225,7 +225,7 @@ describe('Multi-server UI components', () => {
 		render(StreamCard, { props: { stream: makeJellyfinStream() } });
 
 		expect(screen.getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
-		await fireEvent.click(screen.getByRole('button', { name: /Spirited Away/ }));
+		await fireEvent.click(screen.getByRole('button', { name: /^Spirited Away/ }));
 		expect(openSpy).toHaveBeenCalledWith('jf-item-1', { serverId: 'srv-jf' });
 	});
 

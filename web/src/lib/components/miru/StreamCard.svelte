@@ -533,11 +533,10 @@
 					<button
 						type="button"
 						aria-expanded={detailsOpen}
-						aria-label={detailsOpen ? 'Hide stream diagnostics' : 'Show stream diagnostics'}
 						onclick={() => (detailsOpen = !detailsOpen)}
 						class="ml-auto -my-1 inline-flex min-h-8 cursor-pointer items-center gap-0.5 rounded px-1.5 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
 					>
-						<span>Details</span>
+						<span>Details</span><span class="sr-only"> for {titles.primary}</span>
 						<ChevronDown
 							aria-hidden="true"
 							class={cn(

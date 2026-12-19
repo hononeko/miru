@@ -648,7 +648,7 @@ describe('StreamCard layout with a long server name', () => {
 		const progressbar = screen.getByRole('progressbar');
 		expect(progressbar.getAttribute('aria-valuetext')).toContain('transcoder buffered to 68%');
 
-		const detailsBtn = screen.getByRole('button', { name: 'Show stream diagnostics' });
+		const detailsBtn = screen.getByRole('button', { name: 'Details for Dune: Part Two' });
 		expect(screen.queryByTestId('stream-diagnostics')).toBeNull();
 		await fireEvent.click(detailsBtn);
 

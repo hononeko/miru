@@ -430,11 +430,37 @@ describe('Live Activity page', () => {
 
 		const headings = () => screen.getAllByRole('heading', { level: 3 }).map((el) => el.textContent?.trim());
 		expect(headings()).toEqual(['Dune', 'Archer (2009)', 'Severance']);
+		expect(screen.getByRole('radio', { name: 'Priority' })).toBeTruthy();
 
 		await fireEvent.click(screen.getByRole('radio', { name: 'Started' }));
 		await waitFor(() => {
 			expect(headings()).toEqual(['Archer (2009)', 'Severance', 'Dune']);
 		});
+	});
+
+	it('hides the stream sort toggle when >2 healthy streams already match Started order', () => {
+		const first = { ...makeStream('s-1', 'rk-1', 'Ep 1'), startedAtMs: 1_000, state: 'playing' };
+		const second = { ...makeStream('s-2', 'rk-2', 'Ep 2'), startedAtMs: 2_000, state: 'playing' };
+		const third = { ...makeStream('s-3', 'rk-3', 'Ep 3'), startedAtMs: 3_000, state: 'paused' };
+		streamsStore.streams = [first, second, third];
+		streamsStore.status = 'connected';
+
+		render(LiveActivityPage);
+
+		expect(screen.queryByRole('radiogroup', { name: 'Sort active streams' })).toBeNull();
+	});
+
+	it('shows the Priority/Started sort toggle when a paused stream started ahead of a playing stream', () => {
+		const first = { ...makeStream('s-1', 'rk-1', 'Ep 1'), startedAtMs: 1_000, state: 'playing' };
+		const pausedEarlier = { ...makeStream('s-2', 'rk-2', 'Ep 2'), startedAtMs: 2_000, state: 'paused' };
+		const thirdPlaying = { ...makeStream('s-3', 'rk-3', 'Ep 3'), startedAtMs: 3_000, state: 'playing' };
+		streamsStore.streams = [first, pausedEarlier, thirdPlaying];
+		streamsStore.status = 'connected';
+
+		render(LiveActivityPage);
+
+		expect(screen.getByRole('radio', { name: 'Priority' })).toBeTruthy();
+		expect(screen.getByRole('radio', { name: 'Started' })).toBeTruthy();
 	});
 
 	it('keeps a stream (including a healthy transcode) at the end of active playing streams when unpaused instead of jumping back to its original slot', async () => {

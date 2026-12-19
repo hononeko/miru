@@ -84,6 +84,7 @@ rounded:
   segment: "6px"
   control: "8px"
   card: "12px"
+  media-card: "16px"
   sheet: "16px"
   pill: "9999px"
 spacing:
@@ -176,9 +177,10 @@ Name: Miru
 Colors: primary: tabby-orange #e07a2c; secondary: pine-green #1f4d3a; neutral: cool-stone #f5f7f5; status: direct-play #047857; primary: tabby-orange-dusk #f08a3c; primary: tabby-ink #a84b18 (+28 more in the sidecar)
 Fonts: Josefin Sans (wordmark); Montserrat (headline, title, label); Inter (body); JetBrains Mono (reading, data)
 Spacing: hairline 2px, tight 6px, group 12px, card 16px, section 20px, gutter-phone 16px, gutter-tablet 24px, gutter-desktop 32px
-Radius: segment 6px, control 8px, card 12px, sheet 16px, pill 9999px
+Radius: segment 6px, control 8px, card 12px, media-card 16px (with 12px padding for concentric inner corners), sheet 16px, pill 9999px
 North Star: "The Watchful Tabby"
 Rules:
+- The Concentric Corners Rule. Inner rounded elements that sit against a container's padded edge share the same corner center (`inner radius ≈ outer radius − padding`): poster/media cards (`StreamCard`, `PlayRow`, `RecentlyWatchedPanel`, `LibrarySectionDetail`, `ZombieRequestsPanel`) and compact popovers use `16px` (`rounded-2xl`) with `12px` (`p-3`) padding around `4–6px` (`rounded-sm`/`rounded-md`) posters and inner blocks; inset rows use `12px` (`rounded-xl`) with `8px` (`p-2`) padding.
 - The Status Is Sacred Rule. The four stream-decision colours mean only how a stream is delivered, and they never appear without the decision's name. Use the separate `success` semantic token (`--success` / `--success-soft`) for operational health, connectivity, and confirmation states (`Connected`, `Enabled`, `Delivered`, `Active`, `Live`, save notices, checkmarks), and never reuse `direct-play` outside stream delivery.
 - The Glow Means Live Rule. The orange glow and breathing border belong to a stream that is playing *and* whose data is current.
 - The Ink, Not Fill, Rule. Orange and pine as text always use their ink values (Tabby Ink / Tabby Ink Dusk, Pine Ink / Pine Ink Dusk), never the fill values (`tabby-orange`, `pine-mist`), so text keeps 4.5:1 in both themes.

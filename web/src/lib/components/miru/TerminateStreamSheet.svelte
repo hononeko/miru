@@ -104,11 +104,14 @@
 			(decision?.kind === 'hw_transcode' || decision?.kind === 'sw_transcode') &&
 			resolutionLabel === '4K'
 	);
+	const isPaused = $derived((stream?.state || '').toLowerCase() === 'paused');
 	const availablePresets = $derived.by(() => {
-		const filtered = is4kVideoTranscode
-			? REASON_PRESETS
-			: REASON_PRESETS.filter((preset) => preset.label !== '4K Transcode');
-		if ((stream?.state || '').toLowerCase() === 'paused') {
+		const filtered = REASON_PRESETS.filter((preset) => {
+			if (preset.label === '4K Transcode') return is4kVideoTranscode;
+			if (preset.label === 'Paused Too Long') return isPaused;
+			return true;
+		});
+		if (isPaused) {
 			const pausedPreset = filtered.find((preset) => preset.label === 'Paused Too Long');
 			if (pausedPreset) {
 				return [pausedPreset, ...filtered.filter((preset) => preset.label !== 'Paused Too Long')];

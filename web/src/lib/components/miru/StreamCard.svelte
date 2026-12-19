@@ -303,7 +303,7 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'stream-card-shell flex h-full flex-col gap-3 rounded-xl border border-border bg-surface p-3.5 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:p-4 dark:shadow-none',
+		'stream-card-shell flex h-full flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
 		!isPaused && !isBuffering && !stale && !isSlowTranscode && 'stream-card-live',
 		isBuffering && !stale && 'border-warning bg-warning-soft/20',
 		!isBuffering && !isPaused && !stale && isCriticalSlowTranscode && 'border-danger/70 bg-danger-soft/20',
@@ -552,7 +552,7 @@
 			{#if detailsOpen && hasDiagnostics}
 				<dl
 					data-testid="stream-diagnostics"
-					class="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg bg-elevated/70 px-2.5 py-2 text-xs"
+					class="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-elevated/70 px-2.5 py-2 text-xs"
 				>
 					{#if stream.player.product || stream.player.platform}
 						<div>
@@ -671,7 +671,7 @@
 			<div
 				data-testid="stream-card-termination-status"
 				class={cn(
-					'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs',
+					'flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
 					terminationNotice.overdue
 						? 'border-warning/50 bg-warning-soft text-fg-primary'
 						: 'border-success/40 bg-success-soft text-fg-primary'

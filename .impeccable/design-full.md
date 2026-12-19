@@ -84,6 +84,7 @@ rounded:
   segment: "6px"
   control: "8px"
   card: "12px"
+  media-card: "16px"
   sheet: "16px"
   pill: "9999px"
 spacing:
@@ -264,7 +265,7 @@ Content sits in a `<main>` capped at 1440px, with 16px, 24px and 32px gutters on
 - **Live vs. historical metrics:** Live Activity leads with a unified `LiveSummaryCard` above the active stream cards (left-aligned **Streams** and **Bandwidth** with a proportional LAN/WAN split bar, plus an integrated **Stream Delivery** footer whenever streams are active); historical metrics (`Direct Play` + `Watch Time`) sit below a hairline divider inside `Activity Overview` alongside its `7d / 30d / 90d` range control. Standard stat tiles (`KpiCard`) on detail pages lay out 2 per row, 4 from 1024px.
 - **Stream cards:** 1 column, 2 from 1280px.
 - **Analytics panels:** 1 column on phones, 2:1 (`DailyActivityPanel` + `Top Watched`) from 1024px, and a 2×2 grid (`ClientsCodecsPanel`) from 768px so player and transcode labels never truncate. On phones (`< 768px`), `ClientsCodecsPanel` collapses into one tabbed card (`Players | Platforms | Codecs | Reasons`) and `ServerFilterBar` stays on a single horizontally scrollable row with a right-edge fade.
-- **Container queries:** a component that lives inside a grid lays itself out by its own width, not the window's. The stream card puts its badges beside the title only when its text column is at least 32rem (`@lg`) wide.
+- **Container queries:** a component that lives inside a grid lays itself out by its own width, not the window's. The stream card puts its badges beside the title once its text column is at least 24rem (`@sm`) wide.
 - **Adaptive wide data:** dense charts switch representations instead of shrinking targets or hiding data off-screen. Below 768px, `DailyActivityMobile` pages through 7-day windows starting on the latest week with an inline selected-day tray. Below 1024px, `ViewingHeatmapMobile` groups each day into six 4-hour blocks (`00`…`20`) with a bottom sheet for the four exact UTC hours, paginating 30d by 7-day weeks. Wide data tables scroll sideways on phones.
 
 ## Elevation & Depth
@@ -282,12 +283,15 @@ Depth is mostly tonal: canvas, card, raised row and sunken track each step light
 
 ## Shapes
 
-Soft, consistent rounding on a 1px border:
-- **12px:** cards and sections.
-- **8px:** buttons, inputs and rows inside cards. Two legacy inputs still use 12px; converge on 8px.
-- **6px:** segments inside a segmented control, and bordered tags (`Tag`).
-- **16px:** the top of a phone bottom sheet.
-- **Fully round:** status badges (`StatusBadge`), avatars and status dots.
+Soft, consistent rounding on a 1px border, with concentric nesting (`inner radius ≈ outer radius − padding`) so corner arcs share the same center:
+- **16px (`rounded-2xl`):** media/poster cards (`StreamCard`, `PlayRow`, `RecentlyWatchedPanel`, `LibrarySectionDetail`, `ZombieRequestsPanel`) and compact popovers with `12px` (`p-3`) padding so `4–6px` inner posters and blocks nest concentrically; also dialogs and phone bottom sheets.
+- **12px (`rounded-xl`):** section cards (`LiveSummaryCard`, analytics panels, settings panels) and inset rows with `8px` (`p-2`) padding.
+- **8px (`rounded-lg`):** buttons, inputs and rows inside 16px-padded cards.
+- **6px (`rounded-md`):** posters inside 12px-padded media cards, segments inside a segmented control, and bordered tags (`Tag`).
+- **Fully round (`rounded-full`):** status badges (`StatusBadge`), avatars and status dots.
+
+### Named Rules
+**The Concentric Corners Rule.** Whenever a rounded element sits against a container's padded corners, match the radii by `inner radius ≈ outer radius − padding` (e.g. `rounded-2xl` `16px` + `p-3` `12px` around `rounded-md` `6px` posters/inner blocks; `rounded-xl` `12px` + `p-2` `8px` for inset rows).
 
 Every surface has a 1px border. Form controls use the stronger Field Edge so their boundary meets 3:1.
 
@@ -308,11 +312,11 @@ Two distinct primitives so state never reads as static metadata:
 - **Tags (`Tag`):** small bordered chips (6px corners) without a dot, for roles, sign-in methods, media types, codecs, counts and servers (`ServerBadge`). Both primitives render at 12px (`text-xs`) in Montserrat; pass `mono` only for numbers, resolutions, bitrates, or codes. `ServerBadge` uses a neutral surface for every server type paired with a distinct inline glyph so Plex and Jellyfin carry equal visual weight.
 
 ### Cards and sections
-- **Corner style:** 12px.
+- **Corner style:** 12px (`rounded-xl`) for section/telemetry cards (`16px` padding); 16px (`rounded-2xl`) with `12px` (`p-3`) padding for media/poster cards so inner `6px` (`rounded-md`) posters and footer blocks stay concentric.
 - **Background:** Paper White or Deep Spruce, with a 1px Stone Line or Spruce Line border.
-- **Padding:** 16px, or 12px for stat tiles on phones.
+- **Padding:** 16px for section cards, or 12px for media cards and stat tiles on phones.
 - **Hover:** an interactive card rises 1px and its border strengthens.
-- **Inside a card:** rows are raised stone with an 8px radius. Avoid stacking further bordered cards inside them.
+- **Inside a card:** rows are raised stone with an 8px radius (or 6px inside 12px-padded media cards). Avoid stacking further bordered cards inside them.
 
 ### Inputs and fields
 - **Style:** an 8px radius, a Field Edge border, and the canvas colour as background, so the field reads as a well in the card.
@@ -347,7 +351,7 @@ Drawn by `Timestamp` in monospace tabular figures: relative within the last 24 h
 The heart of Live: poster, title, who is watching on what, LAN or WAN with bitrate, the stream's decision and its source → target codec chain, and a progress bar with time left. The card container itself stays flat at rest (no hover lift) so only its genuinely interactive controls (poster, title/subtitle, viewer link, Terminate) carry hover affordances.
 - **Live:** a tabby border glow breathes while the stream is playing and its data is live.
 - **Paused:** paused streams rest without the glow.
-- **Stale:** when live updates stop (`data-stale="true"`), the card drops its glow and shimmer, switches to a dashed strong border on the canvas background, dims only the poster image, and labels its state `"Last seen playing / paused / buffering"` so all text keeps 4.5:1 contrast.
+- **Stale:** when live updates stop (`data-stale="true"`), the card drops its glow, switches to a dashed strong border on the canvas background, dims only the poster image, and labels its state `"Last seen playing / paused / buffering"` so all text keeps 4.5:1 contrast.
 
 ### Live status
 One honest indicator of this browser's connection: Live, Connecting, Reconnecting or Offline, in the same words in the sidebar, the phone header and on the Live page. When it is not live, the page says how old its data is. Multi-server setups also show per-server status (`Live`, `Polling`, `Reconnecting`, `Offline`, `Unknown`) in `ServerStatusList` on desktop and a `ServerStatusPopover` pill ("2/2 up" or "?/2 unknown", shifting to Danger Wash with rose text when degraded) in the phone header.

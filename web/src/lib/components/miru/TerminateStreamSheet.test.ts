@@ -71,9 +71,11 @@ describe('TerminateStreamSheet', () => {
 		expect(dialog.textContent).toContain('18.4 Mbps');
 		expect(dialog.textContent).not.toContain('guid-1234-5678');
 
-		// 4K Transcode preset is hidden for 1080p Direct Play
+		// 4K Transcode and Paused Too Long presets are hidden for an actively playing 1080p Direct Play stream
 		expect(screen.queryByRole('button', { name: '4K Transcode' })).toBeNull();
+		expect(screen.queryByRole('button', { name: 'Paused Too Long' })).toBeNull();
 		expect(screen.getByRole('button', { name: 'Maintenance' })).toBeTruthy();
+		expect(screen.getByRole('button', { name: 'Bandwidth Limit' })).toBeTruthy();
 
 		// Avatar is decorative (empty alt)
 		const avatarImg = dialog.querySelector('img');

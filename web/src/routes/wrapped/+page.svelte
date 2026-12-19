@@ -1,16 +1,22 @@
 <script lang="ts">
 	import { untrack } from 'svelte';
+	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
+	import AlertCircle from '@lucide/svelte/icons/alert-circle';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import LoaderCircle from '@lucide/svelte/icons/loader-circle';
 	import Music from '@lucide/svelte/icons/music';
+	import RotateCw from '@lucide/svelte/icons/rotate-cw';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import { api, unwrap } from '$api/client';
 	import type { AnalyticsMetricPreference, WrappedStatsResponse } from '$api/types';
 	import BarChart, { type BarPoint } from '$components/miru/BarChart.svelte';
 	import HighlightPatternCard from '$components/miru/HighlightPatternCard.svelte';
 	import KpiCard from '$components/miru/KpiCard.svelte';
+	import ProxiedImage from '$components/miru/ProxiedImage.svelte';
+	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
-	import { buttonVariants } from '$components/ui/Button.svelte';
+	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import SegmentedControl, { type SegmentOption } from '$components/ui/SegmentedControl.svelte';
@@ -68,10 +74,24 @@
 		return parsed >= 1970 && parsed <= 2100 ? parsed : null;
 	}
 
+	function parseQueryScope(raw: string | null): AdminWrappedScope | null {
+		const trimmed = raw?.trim().toLowerCase();
+		if (trimmed === 'server') return 'server';
+		if (trimmed === 'personal') return 'personal';
+		return null;
+	}
+
 	function wrappedScopeFromKey(key: string): string {
 		// wrapped:<year>:<metric>:<scopeKey>:<tz> (scopeKey may contain ':', e.g. 'self:acc-1')
 		const parts = key.split(':');
 		return parts.slice(3, -1).join(':');
+	}
+
+	function formatButtonAriaLabel(parts: ReadonlyArray<string | null | undefined>): string {
+		return parts
+			.map((part) => part?.trim())
+			.filter((part): part is string => Boolean(part))
+			.join('. ');
 	}
 
 	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
@@ -81,13 +101,18 @@
 	let lastDefaultWrappedYear = untrack(() => defaultWrappedYear);
 
 	const initialQueryYear = parseQueryYear(page.url.searchParams.get('year'));
+	const initialQueryScope = parseQueryScope(page.url.searchParams.get('scope'));
 	let selectedYear = $state<number>(initialQueryYear ?? lastDefaultWrappedYear);
+	let pinnedDeepLinkYears = $state<number[]>(initialQueryYear !== null ? [initialQueryYear] : []);
 	let lastAppliedQueryYear = initialQueryYear;
-	let adminScope = $state<AdminWrappedScope>('personal');
+	let adminScope = $state<AdminWrappedScope>(initialQueryScope ?? 'personal');
+	let lastAppliedQueryScope = initialQueryScope;
 
 	const analyticsMetric = $derived<AnalyticsMetricPreference>(
 		preferencesStore.prefs.analyticsMetric === 'duration' ? 'duration' : 'plays'
 	);
+	let chartMetricOverride = $state<AnalyticsMetricPreference | null>(null);
+	const chartMetric = $derived<AnalyticsMetricPreference>(chartMetricOverride ?? analyticsMetric);
 
 	const deepLinkUserId = $derived.by(() => {
 		if (!authStore.isAdmin) return null;
@@ -96,6 +121,7 @@
 	});
 
 	const queryYear = $derived(parseQueryYear(page.url.searchParams.get('year')));
+	const queryScope = $derived(parseQueryScope(page.url.searchParams.get('scope')));
 
 	$effect(() => {
 		const nextQueryYear = queryYear;
@@ -103,6 +129,19 @@
 			lastAppliedQueryYear = nextQueryYear;
 			if (nextQueryYear !== null) {
 				selectedYear = nextQueryYear;
+				if (!pinnedDeepLinkYears.includes(nextQueryYear)) {
+					pinnedDeepLinkYears = [...pinnedDeepLinkYears, nextQueryYear];
+				}
+			}
+		}
+	});
+
+	$effect(() => {
+		const nextQueryScope = queryScope;
+		if (nextQueryScope !== lastAppliedQueryScope) {
+			lastAppliedQueryScope = nextQueryScope;
+			if (nextQueryScope !== null) {
+				adminScope = nextQueryScope;
 			}
 		}
 	});
@@ -119,7 +158,12 @@
 	});
 
 	const yearOptions = $derived.by<ReadonlyArray<SegmentOption<number>>>(() =>
-		getWrappedYearOptions(selectedYear, new Date(), preferencesStore.prefs.timeZone).map((y) => ({ value: y, label: String(y) }))
+		getWrappedYearOptions(
+			selectedYear,
+			new Date(),
+			preferencesStore.prefs.timeZone,
+			pinnedDeepLinkYears
+		).map((y) => ({ value: y, label: String(y) }))
 	);
 
 	const hasLinkedMediaUsers = $derived(
@@ -133,6 +177,39 @@
 	const isServerWideView = $derived(
 		!deepLinkUserId && authStore.isAdmin && (!hasLinkedMediaUsers || adminScope === 'server')
 	);
+
+	function syncWrappedUrl(nextYear: number, nextScope: AdminWrappedScope) {
+		if (typeof window === 'undefined') return;
+		const nextUrl = new URL(page.url.href);
+		if (nextYear !== defaultWrappedYear) {
+			nextUrl.searchParams.set('year', String(nextYear));
+		} else {
+			nextUrl.searchParams.delete('year');
+		}
+		if (showAdminScopeToggle && nextScope === 'server') {
+			nextUrl.searchParams.set('scope', 'server');
+		} else {
+			nextUrl.searchParams.delete('scope');
+		}
+		const targetPath = `${nextUrl.pathname}${nextUrl.search}${nextUrl.hash}`;
+		lastAppliedQueryYear = parseQueryYear(nextUrl.searchParams.get('year'));
+		lastAppliedQueryScope = parseQueryScope(nextUrl.searchParams.get('scope'));
+		try {
+			void Promise.resolve(replaceState(targetPath, page.state ?? {})).catch(() => {});
+		} catch {
+			// Router may be inactive in isolated unit tests
+		}
+	}
+
+	function selectYear(nextYear: number) {
+		selectedYear = nextYear;
+		syncWrappedUrl(nextYear, adminScope);
+	}
+
+	function selectScope(nextScope: AdminWrappedScope) {
+		adminScope = nextScope;
+		syncWrappedUrl(selectedYear, nextScope);
+	}
 
 	const wrappedTarget = $derived.by<{ targetUserId: string | null; scopeKey: string }>(() => {
 		if (deepLinkUserId) {
@@ -163,7 +240,7 @@
 			enabled: wrappedSeason && !authStore.loading && !authStore.isUnlinkedUser,
 			staleTimeMs: completed ? ROUTE_CACHE_TTL_MS : 0,
 			keepPreviousData: (prev, next) => wrappedScopeFromKey(prev) === wrappedScopeFromKey(next),
-			clearOnError: true,
+			clearOnError: false,
 			fallbackError: 'Failed to load Year in Review',
 			fetcher: (signal) =>
 				api
@@ -185,7 +262,18 @@
 	const wrapped = $derived(wrappedQuery.data);
 	const loading = $derived(wrappedQuery.loading);
 	const refreshing = $derived(wrappedQuery.refreshing);
+	const fetching = $derived(wrappedQuery.fetching);
 	const error = $derived(wrappedQuery.error);
+
+	const showServerProvenance = $derived(serversStore.hasMultipleServers);
+	function resolveServerLabel(serverId: string | null | undefined): string | null {
+		if (!showServerProvenance) return null;
+		const id = serverId?.trim();
+		if (!id) return null;
+		const srv = serversStore.byId(id);
+		if (!srv) return null;
+		return serversStore.disambiguatedNamesById.get(srv.id) ?? srv.name;
+	}
 
 	const deepLinkSubjectName = $derived.by(() => {
 		if (!deepLinkUserId || !wrapped) return null;
@@ -213,6 +301,18 @@
 		return `Your ${selectedYear} playback highlights, monthly cadence, and top titles`;
 	});
 
+	const offSeasonDescription = $derived(
+		deepLinkUserId
+			? 'Annual Year in Review recaps are available from December 1 through January 7.'
+			: 'Your annual Year in Review is available from December 1 through January 7.'
+	);
+
+	const offSeasonAction = $derived(
+		deepLinkUserId
+			? { label: 'Back to User profile', href: `/users/${encodeURIComponent(deepLinkUserId)}` }
+			: { label: 'Back to Live Activity', href: '/' }
+	);
+
 	const emptyDescription = $derived.by(() => {
 		if (deepLinkUserId) {
 			return deepLinkSubjectName
@@ -224,20 +324,6 @@
 		}
 		return 'Your annual watch highlights appear here once playback is recorded for this year.';
 	});
-
-	function formatMonthTick(value: number): string {
-		if (analyticsMetric === 'duration') {
-			if (value <= 0) return '0m';
-			if (value >= 3600) {
-				const hours = value / 3600;
-				return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
-					? `${Math.round(hours)}h`
-					: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
-			}
-			return `${Math.max(1, Math.round(value / 60))}m`;
-		}
-		return String(Math.round(value));
-	}
 
 	const peakActivityLabel = $derived.by(() => {
 		if (!wrapped) return '—';
@@ -296,20 +382,79 @@
 		}
 	});
 
+	const serverNameResolver = $derived(showServerProvenance ? resolveServerLabel : null);
+
 	const peakActivitySubtitle = $derived.by(() => {
 		if (!wrapped) return '';
-		return formatPeakActivitySubtitle(wrapped);
+		return formatPeakActivitySubtitle(wrapped, serverNameResolver);
+	});
+
+	const chartMetricOptions = $derived<ReadonlyArray<SegmentOption<AnalyticsMetricPreference>>>([
+		{ value: 'plays', label: 'Plays' },
+		{ value: 'duration', label: isMusicOnlyYear ? 'Listening Time' : 'Watch Time' }
+	]);
+
+	const monthlyChartHeading = $derived.by(() => {
+		const year = wrapped?.year ?? selectedYear;
+		if (chartMetric === 'duration') {
+			return isMusicOnlyYear
+				? `Monthly Listening Time (${year})`
+				: `Monthly Watch Time (${year})`;
+		}
+		return `Monthly Plays (${year})`;
 	});
 
 	const monthBars = $derived.by<BarPoint[]>(() =>
 		(wrapped?.playsByMonth ?? []).map((m) => ({
 			id: String(m.month),
 			label: m.monthName,
-			value: analyticsMetric === 'duration' ? m.watchDurationSec : m.playCount,
+			value: chartMetric === 'duration' ? m.watchDurationSec : m.playCount,
 			tooltip: `${m.monthName} ${wrapped?.year ?? selectedYear}: ${formatCount(m.playCount, 'play', 'plays')} (${formatDurationSec(m.watchDurationSec)})`,
 			ariaLabel: `${m.monthName} ${wrapped?.year ?? selectedYear}: ${formatCount(m.playCount, 'play', 'plays')}, ${formatDurationSec(m.watchDurationSec)}`
 		}))
 	);
+
+	const maxMonthBarValue = $derived(Math.max(...monthBars.map((bar) => bar.value), 0));
+
+	const chartPeakSummary = $derived.by(() => {
+		if (!wrapped) return null;
+		const months = wrapped.playsByMonth ?? [];
+		let peak: (typeof months)[number] | null = null;
+		let peakVal = 0;
+		for (const m of months) {
+			const val = chartMetric === 'duration' ? m.watchDurationSec : m.playCount;
+			if (val > peakVal) {
+				peakVal = val;
+				peak = m;
+			}
+		}
+		if (peak && peakVal > 0) {
+			const formattedValue =
+				chartMetric === 'duration'
+					? formatDurationSec(peak.watchDurationSec)
+					: formatCount(peak.playCount, 'play', 'plays');
+			return `Peak: ${peak.monthName} · ${formattedValue}`;
+		}
+		return wrapped.peakMonth ? `Peak: ${wrapped.peakMonth}` : null;
+	});
+
+	function formatMonthTick(value: number): string {
+		if (chartMetric === 'duration') {
+			if (value <= 0) return '0m';
+			if (value >= 3600) {
+				const hours = value / 3600;
+				return hours < 10 && !Number.isInteger(Math.round(hours * 2) / 2)
+					? `${Math.round(hours)}h`
+					: `${Number.isInteger(hours) ? hours : hours.toFixed(hours < 10 ? 1 : 0)}h`;
+			}
+			return `${Math.max(1, Math.round(value / 60))}m`;
+		}
+		const rounded = Math.round(value);
+		if (rounded > 0 && rounded === Math.round(maxMonthBarValue)) {
+			return formatCount(rounded, 'play', 'plays');
+		}
+		return String(rounded);
+	}
 
 	function openMedia(
 		item: {
@@ -341,10 +486,31 @@
 </svelte:head>
 
 <div class="flex flex-col gap-5">
+	<div role="status" aria-live="polite" class="sr-only">
+		{#if refreshing}
+			Updating Year in Review for {selectedYear}…
+		{/if}
+	</div>
+
 	<PageHeader title="Year in Review" subtitle={headerSubtitle} back={headerBack}>
 		{#snippet badges()}
 			{#if wrappedSeason && deepLinkUserId && deepLinkSubjectName}
 				<Tag tone="neutral">{deepLinkSubjectName}</Tag>
+			{/if}
+			{#if wrappedSeason && showServerProvenance}
+				<Tag tone="neutral">
+					Across {serversStore.configuredServers.length} servers
+				</Tag>
+			{/if}
+			{#if wrappedSeason && refreshing}
+				<span
+					aria-hidden="true"
+					data-testid="wrapped-refresh-indicator"
+					class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-1 font-heading text-xs font-medium text-fg-secondary"
+				>
+					<LoaderCircle class="h-3.5 w-3.5 animate-spin text-cyan-hi motion-reduce:animate-none" />
+					Updating…
+				</span>
 			{/if}
 		{/snippet}
 		{#snippet actions()}
@@ -354,7 +520,7 @@
 						href="/wrapped"
 						class={cn(
 							buttonVariants({ variant: 'outline', size: 'sm' }),
-							'focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
+							'min-h-11 sm:min-h-8 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring'
 						)}
 					>
 						{hasLinkedMediaUsers ? 'Back to My Review' : 'Server-wide'}
@@ -363,16 +529,18 @@
 					<SegmentedControl
 						options={SCOPE_OPTIONS}
 						value={adminScope}
-						onchange={(next) => (adminScope = next)}
+						onchange={selectScope}
 						label="Year in Review scope"
+						mobileTouchTarget
 					/>
 				{/if}
 				<SegmentedControl
 					options={yearOptions}
 					value={selectedYear}
-					onchange={(y) => (selectedYear = y)}
+					onchange={selectYear}
 					label="Year in Review year"
 					mono
+					mobileTouchTarget
 				/>
 			{/if}
 		{/snippet}
@@ -382,14 +550,40 @@
 		<EmptyState
 			icon={Sparkles}
 			title="Year in Review returns December 1"
-			description="Your annual Year in Review is available from December 1 through January 7."
-			action={{ label: 'Back to Live Activity', href: '/' }}
+			description={offSeasonDescription}
+			action={offSeasonAction}
 		/>
 	{:else if authStore.isUnlinkedUser}
 		<UnlinkedUserEmptyState context="Year in Review" />
-	{:else if error}
-		<div role="alert" class="rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger">
-			{error}
+	{:else if error && !wrapped}
+		<div
+			role="alert"
+			class="flex flex-col items-center justify-center gap-3 rounded-xl border border-danger/45 bg-surface px-6 py-10 text-center shadow-xs dark:shadow-none"
+		>
+			<div
+				aria-hidden="true"
+				class="flex h-11 w-11 items-center justify-center rounded-full bg-danger-soft text-danger"
+			>
+				<AlertCircle class="h-5 w-5" />
+			</div>
+			<div class="flex flex-col gap-1">
+				<p class="font-heading text-sm font-semibold text-fg-primary">
+					Couldn’t load {selectedYear} Year in Review
+				</p>
+				<p class="max-w-md text-xs text-fg-secondary">
+					{error}. Check your connection or try loading the summary again.
+				</p>
+			</div>
+			<Button
+				variant="primary"
+				size="sm"
+				disabled={fetching}
+				onclick={() => void wrappedQuery.refetch()}
+				class="min-h-11 sm:min-h-8"
+			>
+				<RotateCw class={cn('h-3.5 w-3.5', fetching && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+				Try again
+			</Button>
 		</div>
 	{:else if loading && !wrapped}
 		<div role="status" aria-busy="true" class="flex flex-col gap-5">
@@ -428,11 +622,70 @@
 			</div>
 		</div>
 	{:else if wrapped && wrapped.totalPlays === 0}
-		<div class={cn('transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
+		<div
+			data-testid="wrapped-content"
+			aria-busy={refreshing}
+			class={cn('flex flex-col gap-4 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
+		>
+			{#if error}
+				<div
+					role="alert"
+					class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<AlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>
+							{wrapped.year !== selectedYear
+								? `Couldn’t load ${selectedYear} Year in Review (${error}). Showing ${wrapped.year} below.`
+								: `Couldn’t refresh ${selectedYear} Year in Review (${error}).`}
+						</span>
+					</div>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={fetching}
+						onclick={() => void wrappedQuery.refetch()}
+						class="min-h-11 shrink-0 sm:min-h-8"
+					>
+						<RotateCw class={cn('h-3.5 w-3.5', fetching && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+						Try again
+					</Button>
+				</div>
+			{/if}
 			<EmptyState title={`No plays recorded in ${wrapped.year}`} description={emptyDescription} />
 		</div>
 	{:else if wrapped}
-		<div class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}>
+		<div
+			data-testid="wrapped-content"
+			aria-busy={refreshing}
+			class={cn('flex flex-col gap-5 transition-opacity duration-150 motion-reduce:transition-none', refreshing && 'opacity-65')}
+		>
+			{#if error}
+				<div
+					role="alert"
+					class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-danger/50 bg-danger-soft px-4 py-3 text-xs text-danger"
+				>
+					<div class="flex min-w-0 items-center gap-2">
+						<AlertCircle class="h-4 w-4 shrink-0" aria-hidden="true" />
+						<span>
+							{wrapped.year !== selectedYear
+								? `Couldn’t load ${selectedYear} Year in Review (${error}). Showing ${wrapped.year} below.`
+								: `Couldn’t refresh ${selectedYear} Year in Review (${error}).`}
+						</span>
+					</div>
+					<Button
+						variant="outline"
+						size="sm"
+						disabled={fetching}
+						onclick={() => void wrappedQuery.refetch()}
+						class="min-h-11 shrink-0 sm:min-h-8"
+					>
+						<RotateCw class={cn('h-3.5 w-3.5', fetching && 'animate-spin motion-reduce:animate-none')} aria-hidden="true" />
+						Try again
+					</Button>
+				</div>
+			{/if}
+
 			<!-- Summary KPI strip -->
 			<section aria-label="Year summary" class="grid grid-cols-2 gap-3 sm:grid-cols-4 lg:gap-4">
 				<KpiCard
@@ -458,9 +711,7 @@
 					).toLocaleString()}
 					subtitle={isMusicOnlyYear
 						? formatCount(wrapped.totalMusicPlays ?? 0, 'music play', 'music plays')
-						: hasMixedMusicAndVideo && (wrapped.uniqueTracksCount ?? 0) > 0
-							? `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')} · ${formatCount(wrapped.uniqueTracksCount ?? 0, 'track', 'tracks')}`
-							: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
+						: `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} · ${formatCount(wrapped.uniqueShowsCount, 'show', 'shows')}`}
 				/>
 				<KpiCard
 					label="Peak Activity"
@@ -480,26 +731,77 @@
 					</div>
 
 					{#if standoutPick}
-						<div use:smoothResize class="flex flex-col gap-2.5 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-							<div class="flex flex-wrap items-center gap-2">
-								<Tag tone="primary">Standout Pick</Tag>
-								<Tag tone="neutral" class="whitespace-normal leading-snug">
-									{formatStandoutReason(standoutPick)}
-								</Tag>
-							</div>
+						{@const standoutTitle = standoutPick.year
+							? `${standoutPick.title} (${standoutPick.year})`
+							: standoutPick.title}
+						{@const standoutReason = formatStandoutReason(standoutPick)}
+						{@const standoutServer = resolveServerLabel(standoutPick.serverId)}
+						{@const standoutSessions =
+							standoutPick.sessionCount === 1
+								? 'Single sitting'
+								: formatCount(standoutPick.sessionCount, 'session', 'sessions')}
+						<div use:smoothResize>
 							<button
 								type="button"
+								data-testid="standout-pick-card"
+								aria-label={formatButtonAriaLabel([
+									`Standout Pick: ${standoutTitle}`,
+									standoutReason,
+									`${formatDurationSec(standoutPick.watchDurationSec)}, ${formatStatPercent(standoutPick.completionPercent, 0)} completed`,
+									standoutServer
+								])}
 								onclick={(e) => openMedia(standoutPick, false, e.currentTarget)}
-								class="group flex w-full cursor-pointer items-center justify-between gap-3 rounded-lg bg-elevated px-3 py-2.5 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+								class="group flex w-full cursor-pointer items-center gap-3.5 rounded-2xl border border-primary/35 bg-surface p-3 text-left shadow-xs transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-primary/60 hover:bg-elevated/45 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 sm:gap-4"
 							>
-								<div class="min-w-0">
-									<p class="truncate font-heading text-sm font-semibold text-fg-primary group-hover:text-cyan-hi">
-										{standoutPick.year ? `${standoutPick.title} (${standoutPick.year})` : standoutPick.title}
-									</p>
-									<p class="mt-0.5 font-mono text-xs text-fg-muted tabular-nums">
-										{formatDurationSec(standoutPick.watchDurationSec)} · {formatStatPercent(standoutPick.completionPercent, 0)} completed
-									</p>
-								</div>
+								<ProxiedImage
+									src={standoutPick.thumbUrl}
+									serverId={standoutPick.serverId}
+									alt=""
+									fallbackLabel={standoutPick.title}
+									variant="poster"
+									width={72}
+									height={108}
+									aspect="poster"
+									sizes="(min-width: 640px) 72px, 64px"
+									eager
+									class="h-[96px] w-16 shrink-0 rounded-sm ring-1 ring-border/70 sm:h-[108px] sm:w-[72px]"
+								/>
+								<span class="flex min-w-0 flex-1 flex-col gap-3 md:flex-row md:items-center md:justify-between md:gap-6">
+									<span class="flex min-w-0 flex-1 flex-col gap-1.5">
+										<span class="flex flex-wrap items-center gap-1.5">
+											<Tag tone="primary">Standout Pick</Tag>
+											<Tag tone="neutral" class="whitespace-normal leading-snug">
+												{standoutReason}
+											</Tag>
+											{#if showServerProvenance && standoutPick.serverId}
+												<ServerBadge serverId={standoutPick.serverId} />
+											{/if}
+										</span>
+										<span class="block truncate font-heading text-base font-semibold leading-snug text-fg-primary transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none sm:text-lg">
+											{standoutTitle}
+										</span>
+									</span>
+									<span class="flex shrink-0 flex-wrap items-center gap-x-5 gap-y-1.5 md:border-l md:border-border md:pl-5">
+										<span class="flex flex-col">
+											<span class="font-heading text-xs font-medium text-fg-muted">Watch Time</span>
+											<span class="font-mono text-sm font-bold text-fg-primary tabular-nums">
+												{formatDurationSec(standoutPick.watchDurationSec)}
+											</span>
+										</span>
+										<span class="flex flex-col">
+											<span class="font-heading text-xs font-medium text-fg-muted">Completion</span>
+											<span class="font-mono text-sm font-bold text-cyan-hi tabular-nums">
+												{formatStatPercent(standoutPick.completionPercent, 0)}
+											</span>
+										</span>
+										<span class="flex flex-col">
+											<span class="font-heading text-xs font-medium text-fg-muted">Sessions</span>
+											<span class="font-heading text-sm font-semibold text-fg-primary">
+												{standoutSessions}
+											</span>
+										</span>
+									</span>
+								</span>
 								<ChevronRight
 									class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 									aria-hidden="true"
@@ -530,19 +832,28 @@
 
 			<!-- Monthly Activity -->
 			<section class="flex flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs dark:shadow-none">
-				<div class="flex items-center justify-between gap-2">
-					<h2 class="font-heading text-sm font-semibold text-fg-primary">
-						Monthly Activity ({wrapped.year})
-					</h2>
-					{#if wrapped.peakMonth}
-						<Tag tone="neutral">Peak: {wrapped.peakMonth}</Tag>
-					{/if}
+				<div class="flex flex-wrap items-center justify-between gap-2">
+					<div class="flex flex-wrap items-center gap-2">
+						<h2 class="font-heading text-sm font-semibold text-fg-primary">
+							{monthlyChartHeading}
+						</h2>
+						{#if chartPeakSummary}
+							<Tag tone="neutral">{chartPeakSummary}</Tag>
+						{/if}
+					</div>
+					<SegmentedControl
+						options={chartMetricOptions}
+						value={chartMetric}
+						onchange={(next) => (chartMetricOverride = next)}
+						label="Monthly activity metric"
+						mobileTouchTarget
+					/>
 				</div>
 				<BarChart
 					points={monthBars}
 					heightClass="h-44"
 					formatTick={formatMonthTick}
-					ariaLabel={analyticsMetric === 'duration'
+					ariaLabel={chartMetric === 'duration'
 						? isMusicOnlyYear
 							? `Monthly listening time for ${wrapped.year}`
 							: hasMixedMusicAndVideo
@@ -571,27 +882,39 @@
 						{:else}
 							<div class="flex flex-col gap-2">
 								{#each visibleTopMovies as movie, idx (`${movie.serverId ?? ''}:${movie.ratingKey}:${idx}`)}
-									{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles)}
+									{@const movieLabel = formatMediaTitleWithYear(movie, movieDuplicateTitles, serverNameResolver)}
+									{@const movieMeta = formatTopMovieMeta(movie, topMoviesMode)}
+									{@const movieServer = resolveServerLabel(movie.serverId)}
 									<button
 										type="button"
+										aria-label={formatButtonAriaLabel([
+											topMoviesMode === 'longest' ? movieLabel : `#${idx + 1} ${movieLabel}`,
+											movieMeta,
+											movieServer
+										])}
 										onclick={(e) => openMedia(movie, false, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
-										<div class="flex min-w-0 items-center gap-2.5">
+										<span class="flex min-w-0 items-center gap-2.5">
 											{#if topMoviesMode !== 'longest'}
 												<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 													{String(idx + 1).padStart(2, '0')}
 												</span>
 											{/if}
-											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											<span class="block min-w-0">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{movieLabel}
-												</p>
-												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatTopMovieMeta(movie, topMoviesMode)}
-												</p>
-											</div>
-										</div>
+												</span>
+												<span class="block font-mono text-xs text-fg-muted tabular-nums">
+													{movieMeta}
+												</span>
+												{#if movieServer && movie.serverId}
+													<span class="mt-1 block">
+														<ServerBadge serverId={movie.serverId} class="py-0.5" />
+													</span>
+												{/if}
+											</span>
+										</span>
 										<ChevronRight
 											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 											aria-hidden="true"
@@ -616,25 +939,37 @@
 						{:else}
 							<div class="flex flex-col gap-2">
 								{#each visibleTopShows as show, idx (`${show.serverId ?? ''}:${show.ratingKey || show.title}:${idx}`)}
-									{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles)}
+									{@const showLabel = formatMediaTitleWithYear(show, showDuplicateTitles, serverNameResolver)}
+									{@const showMeta = formatTopShowMeta(show)}
+									{@const showServer = resolveServerLabel(show.serverId)}
 									<button
 										type="button"
+										aria-label={formatButtonAriaLabel([
+											`#${idx + 1} ${showLabel}`,
+											showMeta,
+											showServer
+										])}
 										onclick={(e) => openMedia(show, true, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
-										<div class="flex min-w-0 items-center gap-2.5">
+										<span class="flex min-w-0 items-center gap-2.5">
 											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 												{String(idx + 1).padStart(2, '0')}
 											</span>
-											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											<span class="block min-w-0">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
 													{showLabel}
-												</p>
-												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatTopShowMeta(show)}
-												</p>
-											</div>
-										</div>
+												</span>
+												<span class="block font-mono text-xs text-fg-muted tabular-nums">
+													{showMeta}
+												</span>
+												{#if showServer && show.serverId}
+													<span class="mt-1 block">
+														<ServerBadge serverId={show.serverId} class="py-0.5" />
+													</span>
+												{/if}
+											</span>
+										</span>
 										<ChevronRight
 											class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 											aria-hidden="true"
@@ -654,31 +989,45 @@
 						{:else}
 							<div class="flex flex-col gap-2">
 								{#each wrapped.mostRewatched.slice(0, 5) as item, idx (`${item.serverId ?? ''}:${item.ratingKey}:${idx}`)}
+									{@const rewatchTitle = item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
+									{@const rewatchMeta = formatRewatchedMeta(item)}
+									{@const rewatchCount = rewatchBadgeCount(item)}
+									{@const rewatchServer = resolveServerLabel(item.serverId)}
 									<button
 										type="button"
+										aria-label={formatButtonAriaLabel([
+											`#${idx + 1} ${rewatchTitle}`,
+											`${rewatchMeta}, ${rewatchCount}x`,
+											rewatchServer
+										])}
 										onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
-										<div class="flex min-w-0 items-center gap-2.5">
+										<span class="flex min-w-0 items-center gap-2.5">
 											<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 												{String(idx + 1).padStart(2, '0')}
 											</span>
-											<div class="min-w-0">
-												<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-													{item.grandparentTitle ? `${item.grandparentTitle} · ${item.title}` : item.title}
-												</p>
-												<p class="font-mono text-xs text-fg-muted tabular-nums">
-													{formatRewatchedMeta(item)}
-												</p>
-											</div>
-										</div>
-										<div class="flex shrink-0 items-center gap-1.5">
-											<Tag tone="neutral" mono>{rewatchBadgeCount(item)}x</Tag>
+											<span class="block min-w-0">
+												<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+													{rewatchTitle}
+												</span>
+												<span class="block font-mono text-xs text-fg-muted tabular-nums">
+													{rewatchMeta}
+												</span>
+												{#if rewatchServer && item.serverId}
+													<span class="mt-1 block">
+														<ServerBadge serverId={item.serverId} class="py-0.5" />
+													</span>
+												{/if}
+											</span>
+										</span>
+										<span class="flex shrink-0 items-center gap-1.5">
+											<Tag tone="neutral" mono>{rewatchCount}x</Tag>
 											<ChevronRight
 												class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 												aria-hidden="true"
 											/>
-										</div>
+										</span>
 									</button>
 								{/each}
 							</div>
@@ -708,9 +1057,18 @@
 						{/if}
 					</div>
 					<div class="grid grid-cols-1 gap-2 md:grid-cols-2">
-						{#each visibleTopTracks as track, idx (`${track.serverId ?? ''}:${track.ratingKey}`)}
+						{#each visibleTopTracks as track, idx (`${track.serverId ?? ''}:${track.ratingKey}:${idx}`)}
+							{@const trackTitle = formatTopTrackTitle(track)}
+							{@const trackMeta = formatTopTrackMeta(track, analyticsMetric)}
+							{@const trackBadge = formatTopTrackBadge(track, analyticsMetric)}
+							{@const trackServer = resolveServerLabel(track.serverId)}
 							<button
 								type="button"
+								aria-label={formatButtonAriaLabel([
+									`#${idx + 1} ${trackTitle}`,
+									trackMeta,
+									trackServer
+								])}
 								onclick={(e) =>
 									openMedia(
 										{
@@ -726,26 +1084,31 @@
 									)}
 								class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 							>
-								<div class="flex min-w-0 items-center gap-2.5">
+								<span class="flex min-w-0 items-center gap-2.5">
 									<span class="font-mono text-xs font-bold text-fg-secondary tabular-nums">
 										{String(idx + 1).padStart(2, '0')}
 									</span>
-									<div class="min-w-0">
-										<p class="truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
-											{formatTopTrackTitle(track)}
-										</p>
-										<p class="truncate font-mono text-xs text-fg-muted tabular-nums">
-											{formatTopTrackMeta(track, analyticsMetric)}
-										</p>
-									</div>
-								</div>
-								<div class="flex shrink-0 items-center gap-1.5">
-									<Tag tone="neutral" mono>{formatTopTrackBadge(track, analyticsMetric)}</Tag>
+									<span class="block min-w-0">
+										<span class="block truncate font-heading text-xs font-semibold text-fg-primary group-hover:text-cyan-hi">
+											{trackTitle}
+										</span>
+										<span class="block truncate font-mono text-xs text-fg-muted tabular-nums">
+											{trackMeta}
+										</span>
+										{#if trackServer && track.serverId}
+											<span class="mt-1 block">
+												<ServerBadge serverId={track.serverId} class="py-0.5" />
+											</span>
+										{/if}
+									</span>
+								</span>
+								<span class="flex shrink-0 items-center gap-1.5">
+									<Tag tone="neutral" mono>{trackBadge}</Tag>
 									<ChevronRight
 										class="h-4 w-4 shrink-0 text-fg-muted transition-[color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-cyan-hi motion-reduce:transition-none motion-reduce:group-hover:translate-x-0"
 										aria-hidden="true"
 									/>
-								</div>
+								</span>
 							</button>
 						{/each}
 					</div>

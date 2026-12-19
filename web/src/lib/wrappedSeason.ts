@@ -31,22 +31,25 @@ export function getDefaultWrappedYear(now: Date = new Date(), timeZone?: string 
 /**
  * Returns the descending, deduplicated year options for the Year in Review picker:
  * `[anchor, anchor - 1, anchor - 2]` anchored at `getDefaultWrappedYear(now, timeZone)`,
- * plus `selectedYear` if explicitly deep-linked (e.g. via `?year=`).
+ * plus `selectedYear` and any `pinnedYears` (e.g. deep-linked `?year=2022`).
  */
 export function getWrappedYearOptions(
 	selectedYear?: number | null,
 	now: Date = new Date(),
-	timeZone?: string | null
+	timeZone?: string | null,
+	pinnedYears: ReadonlyArray<number | null | undefined> = []
 ): number[] {
 	const anchor = getDefaultWrappedYear(now, timeZone);
 	const set = new Set<number>([anchor, anchor - 1, anchor - 2]);
-	if (
-		typeof selectedYear === 'number' &&
-		Number.isInteger(selectedYear) &&
-		selectedYear >= 1970 &&
-		selectedYear <= 2100
-	) {
-		set.add(selectedYear);
+	for (const candidate of [selectedYear, ...pinnedYears]) {
+		if (
+			typeof candidate === 'number' &&
+			Number.isInteger(candidate) &&
+			candidate >= 1970 &&
+			candidate <= 2100
+		) {
+			set.add(candidate);
+		}
 	}
 	return Array.from(set).sort((a, b) => b - a);
 }

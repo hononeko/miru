@@ -526,7 +526,8 @@ describe('AppShell sign out', () => {
 			const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
 			expect(mobileHeaderWrapped.getAttribute('href')).toBe('/wrapped');
 			expect(mobileHeaderWrapped.getAttribute('aria-label')).toBe('2026 Year in Review');
-			expect(mobileHeaderWrapped.textContent?.trim()).toBe('2026');
+			expect(mobileHeaderWrapped.textContent?.replace(/\s+/g, ' ').trim()).toBe('2026 Review');
+			expect(mobileHeaderWrapped.className).toContain('min-h-11');
 			expect(mobileHeaderWrapped.className).toContain('miru-seasonal-shimmer');
 			expect(mobileHeaderWrapped.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 			expect(screen.queryByText(/Wrapped/i)).toBeNull();
@@ -538,7 +539,9 @@ describe('AppShell sign out', () => {
 			const janNav = screen.getByRole('navigation', { name: 'Primary navigation' });
 			const janLink = within(janNav).getByRole('link', { name: /Year in Review/ });
 			expect(within(janLink).getByTestId('seasonal-wrapped-year').textContent?.trim()).toBe('2026');
-			expect(screen.getByTestId('mobile-header-wrapped-link').textContent?.trim()).toBe('2026');
+			expect(screen.getByTestId('mobile-header-wrapped-link').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+				'2026 Review'
+			);
 
 			// Off-season (Jul 15, 2026) -> omitted from both desktop sidebar and mobile header
 			cleanup();

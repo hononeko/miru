@@ -1,5 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { replaceState } from '$app/navigation';
 import { api } from '$api/client';
 import type { WrappedStatsResponse } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
@@ -11,10 +12,14 @@ import { DEFAULT_USER_PREFERENCES, preferencesStore } from '$stores/preferences.
 import { serversStore } from '$stores/servers.svelte';
 import WrappedPage from './+page.svelte';
 
-const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/wrapped') }));
+const pageState = vi.hoisted(() => ({ url: new URL('http://localhost/wrapped'), state: {} }));
 
 vi.mock('$app/state', () => ({
 	page: pageState
+}));
+
+vi.mock('$app/navigation', () => ({
+	replaceState: vi.fn()
 }));
 
 const IN_SEASON_DATE = new Date(2026, 11, 15, 12, 0, 0);
@@ -80,6 +85,7 @@ describe('Year in Review (/wrapped)', () => {
 		vi.setSystemTime(IN_SEASON_DATE);
 		clearRouteCache();
 		pageState.url = new URL('http://localhost/wrapped');
+		vi.mocked(replaceState).mockClear();
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.principal = {
@@ -128,7 +134,7 @@ describe('Year in Review (/wrapped)', () => {
 			signal: expect.any(AbortSignal)
 		});
 		expect(screen.queryByRole('radiogroup', { name: 'Year in Review scope' })).toBeNull();
-		expect(screen.getByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeTruthy();
+		expect(screen.getByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: /Top Platforms/ })).toBeNull();
 		expect(screen.getByRole('heading', { name: `Top Movies (${currentYear})` })).toBeTruthy();
 		expect(screen.getByRole('heading', { name: `Top Shows (${currentYear})` })).toBeTruthy();
@@ -324,7 +330,7 @@ describe('Year in Review (/wrapped)', () => {
 		render(WrappedPage);
 
 		await waitFor(() => expect(screen.getByText(`No plays recorded in ${currentYear}`)).toBeTruthy());
-		expect(screen.queryByRole('heading', { name: `Monthly Activity (${currentYear})` })).toBeNull();
+		expect(screen.queryByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeNull();
 	});
 
 	it('shows "By watches" with Top movie subtitle when movies were rewatched, and reframes as Longest Films without #01 emphasis when topMoviesRankingMode is longest', async () => {
@@ -997,5 +1003,404 @@ describe('Year in Review (/wrapped)', () => {
 		expect(screen.getByText('Streak & Completion')).toBeTruthy();
 		expect(screen.getByText('Unique Tracks')).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: `Most Rewatched (${currentYear})` })).toBeNull();
+	});
+
+	it('renders a structured error panel with Try again recovery on initial failure and preserves prior data when a year-switch fails (F1)', async () => {
+		const getSpy = vi.spyOn(api, 'GET');
+		getSpy.mockRejectedValueOnce(new Error('Upstream timeout'));
+
+		render(WrappedPage);
+
+		const alert = await screen.findByRole('alert');
+		expect(within(alert).getByText(`Couldn’t load ${currentYear} Year in Review`)).toBeTruthy();
+		const retryBtn = within(alert).getByRole('button', { name: 'Try again' });
+
+		// Retry succeeds and loads current year
+		getSpy.mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18),
+			response: new Response(null, { status: 200 })
+		} as never);
+		await fireEvent.click(retryBtn);
+
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('alert')).toBeNull();
+
+		// Switching to previous year fails -> preserves loaded current year data and shows inline recovery banner
+		getSpy.mockRejectedValueOnce(new Error('Gateway failure'));
+		await fireEvent.click(screen.getByRole('radio', { name: String(currentYear - 1) }));
+
+		const inlineAlert = await screen.findByRole('alert');
+		expect(inlineAlert.textContent).toContain(`Couldn’t load ${currentYear - 1} Year in Review`);
+		expect(inlineAlert.textContent).toContain(`Showing ${currentYear} below`);
+		expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1);
+
+		// Clicking Try again recovers the requested year
+		getSpy.mockResolvedValueOnce({
+			data: makeWrapped(currentYear - 1, 9, {
+				topMovies: [{ ratingKey: 'm-prev', title: 'Perfect Blue', playCount: 3, watchDurationSec: 16_200 }]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+		await fireEvent.click(within(inlineAlert).getByRole('button', { name: 'Try again' }));
+
+		await waitFor(() => expect(screen.getAllByText('Perfect Blue').length).toBeGreaterThanOrEqual(1));
+		expect(screen.queryByRole('alert')).toBeNull();
+	});
+
+	it('keeps Unique Titles KPI strictly video-only in mixed music+video years while reporting unique tracks in Most Played Music (F2)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 25, {
+				uniqueMoviesCount: 6,
+				uniqueShowsCount: 4,
+				uniqueTracksCount: 15,
+				totalMusicPlays: 12,
+				totalListenDurationSec: 2_400,
+				topTracks: [
+					{
+						ratingKey: 'trk-1',
+						title: 'Feather',
+						artist: 'Nujabes',
+						playCount: 12,
+						listenDurationSec: 2_400
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		const summary = await screen.findByRole('region', { name: 'Year summary' });
+		expect(within(summary).getByText('Unique Titles')).toBeTruthy();
+		expect(within(summary).getByText('10')).toBeTruthy();
+		expect(within(summary).getByText('6 movies · 4 shows')).toBeTruthy();
+		expect(within(summary).queryByText(/tracks/)).toBeNull();
+
+		const musicSection = screen.getByRole('region', { name: `Most Played Music (${currentYear})` });
+		expect(within(musicSection).getByText('15 tracks · 12 plays · 40m listening')).toBeTruthy();
+	});
+
+	it('explicitly labels the monthly chart metric with clear units and switches inline between Plays and Watch Time without refetching (F3)', async () => {
+		const getSpy = vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18, {
+				playsByMonth: [
+					{ month: 10, monthName: 'Oct', playCount: 10, watchDurationSec: 72_000 },
+					{ month: 11, monthName: 'Nov', playCount: 18, watchDurationSec: 36_000 }
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getByRole('heading', { name: `Monthly Plays (${currentYear})` })).toBeTruthy());
+		expect(screen.getByText('Peak: Nov · 18 plays')).toBeTruthy();
+		const yAxis = screen.getByTestId('bar-chart-y-axis');
+		expect(yAxis.textContent).toContain('18 plays');
+
+		const metricGroup = screen.getByRole('radiogroup', { name: 'Monthly activity metric' });
+		expect(within(metricGroup).getByRole('radio', { name: 'Plays' }).getAttribute('aria-checked')).toBe('true');
+
+		await fireEvent.click(within(metricGroup).getByRole('radio', { name: 'Watch Time' }));
+
+		expect(screen.getByRole('heading', { name: `Monthly Watch Time (${currentYear})` })).toBeTruthy();
+		expect(screen.getByText('Peak: Oct · 20h 0m')).toBeTruthy();
+		expect(screen.getByTestId('bar-chart-y-axis').textContent).toContain('20h');
+		expect(getSpy).toHaveBeenCalledTimes(1);
+
+		// Respects duration preference as initial chart metric
+		cleanup();
+		clearRouteCache();
+		preferencesStore.prefs = { ...preferencesStore.prefs, analyticsMetric: 'duration' };
+		getSpy.mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+		await waitFor(() => expect(screen.getByRole('heading', { name: `Monthly Watch Time (${currentYear})` })).toBeTruthy());
+		expect(
+			within(screen.getByRole('radiogroup', { name: 'Monthly activity metric' }))
+				.getByRole('radio', { name: 'Watch Time' })
+				.getAttribute('aria-checked')
+		).toBe('true');
+	});
+
+	it('syncs selectedYear and adminScope into URL query params via replaceState and keeps deep-linked older years pinned (F4)', async () => {
+		authStore.principal = {
+			...authStore.principal!,
+			accountId: 'acc-admin',
+			username: 'sergiu',
+			displayName: 'Sergiu',
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		pageState.url = new URL('http://localhost/wrapped?year=2022&scope=server');
+
+		vi.spyOn(api, 'GET').mockImplementation((async (_url: string, opts?: { params?: { path?: { year?: number } } }) => {
+			const year = opts?.params?.path?.year ?? currentYear;
+			return {
+				data: makeWrapped(year, 12),
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(WrappedPage);
+
+		const scopeGroup = screen.getByRole('radiogroup', { name: 'Year in Review scope' });
+		const yearGroup = screen.getByRole('radiogroup', { name: 'Year in Review year' });
+
+		// Initial hydration from URL query params
+		expect(within(scopeGroup).getByRole('radio', { name: 'Server-wide' }).getAttribute('aria-checked')).toBe('true');
+		expect(within(yearGroup).getByRole('radio', { name: '2022' }).getAttribute('aria-checked')).toBe('true');
+
+		// Clicking 2025 syncs URL via replaceState AND keeps 2022 pinned in year picker options
+		await fireEvent.click(within(yearGroup).getByRole('radio', { name: String(currentYear - 1) }));
+		expect(replaceState).toHaveBeenLastCalledWith(`/wrapped?year=${currentYear - 1}&scope=server`, {});
+		expect(within(yearGroup).getByRole('radio', { name: '2022' })).toBeTruthy();
+
+		// Switching scope back to My Review drops ?scope=server
+		await fireEvent.click(within(scopeGroup).getByRole('radio', { name: 'My Review' }));
+		expect(replaceState).toHaveBeenLastCalledWith(`/wrapped?year=${currentYear - 1}`, {});
+	});
+
+	it('renders valid phrasing markup with concise punctuated aria-labels, poster-led Standout Pick, and 44px mobile SegmentedControl targets (F5, F6, F7)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18, {
+				highlights: {
+					standoutPick: {
+						ratingKey: 'm-standout',
+						title: 'Past Lives',
+						year: 2023,
+						thumbUrl: '/api/v1/media/m-standout/thumb',
+						mediaAvailable: true,
+						reasonCode: 'instant_watch',
+						watchDurationSec: 6_360,
+						arrivalDeltaHours: 2.0,
+						pauseDurationSec: 0,
+						sessionCount: 1,
+						completionPercent: 98
+					}
+				},
+				topTracks: [
+					{
+						ratingKey: 'trk-1',
+						title: 'Feather',
+						artist: 'Nujabes',
+						playCount: 5,
+						listenDurationSec: 1_000
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		const { container } = render(WrappedPage);
+
+		const standoutBtn = await screen.findByTestId('standout-pick-card');
+		const posterImg = standoutBtn.querySelector('img');
+		expect(posterImg?.getAttribute('src')).toBe('/api/v1/media/m-standout/thumb?w=160');
+		expect(posterImg?.getAttribute('width')).toBe('72');
+		expect(posterImg?.getAttribute('height')).toBe('108');
+		expect(posterImg?.getAttribute('loading')).toBe('eager');
+		expect(within(standoutBtn).getByText('Watch Time')).toBeTruthy();
+		expect(within(standoutBtn).getByText('Completion')).toBeTruthy();
+		expect(within(standoutBtn).getByText('Single sitting')).toBeTruthy();
+		expect(standoutBtn.getAttribute('aria-label')).toBe(
+			'Standout Pick: Past Lives (2023). Watched 2h after arrival · single sitting. 1h 46m, 98% completed'
+		);
+
+		// Zero <p> inside any <button>, and zero <div> inside Standout Pick or ranking buttons
+		for (const btn of Array.from(container.querySelectorAll('button'))) {
+			expect(btn.querySelector('p')).toBeNull();
+		}
+		expect(standoutBtn.querySelector('div')).toBeNull();
+		for (const label of [/Spirited Away/, /Severance/, /Nujabes · Feather/]) {
+			for (const btn of screen.getAllByRole('button', { name: label })) {
+				expect(btn.querySelector('div')).toBeNull();
+			}
+		}
+
+		// Mobile touch target compliance (min-h-11) on Wrapped SegmentedControl buttons
+		const yearRadio = within(screen.getByRole('radiogroup', { name: 'Year in Review year' })).getByRole('radio', {
+			name: String(currentYear)
+		});
+		expect(yearRadio.className).toContain('min-h-11');
+		const metricRadio = within(screen.getByRole('radiogroup', { name: 'Monthly activity metric' })).getByRole('radio', {
+			name: 'Plays'
+		});
+		expect(metricRadio.className).toContain('min-h-11');
+	});
+
+	it('announces year switches via aria-busy, sr-only role=status, and a subtle header progress indicator (F8)', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(IN_SEASON_DATE);
+		const deferred: { resolve: ((val: unknown) => void) | null } = { resolve: null };
+		const getSpy = vi.spyOn(api, 'GET');
+		getSpy.mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 18),
+			response: new Response(null, { status: 200 })
+		} as never);
+		getSpy.mockImplementationOnce(
+			(() =>
+				new Promise((resolve) => {
+					deferred.resolve = resolve;
+				})) as never
+		);
+
+		render(WrappedPage);
+
+		await waitFor(() => expect(screen.getAllByText('Spirited Away').length).toBeGreaterThanOrEqual(1));
+		expect(screen.getByTestId('wrapped-content').getAttribute('aria-busy')).toBe('false');
+		expect(screen.queryByTestId('wrapped-refresh-indicator')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('radio', { name: String(currentYear - 1) }));
+		await vi.advanceTimersByTimeAsync(200);
+
+		expect(screen.getByTestId('wrapped-content').getAttribute('aria-busy')).toBe('true');
+		expect(screen.getByTestId('wrapped-refresh-indicator').textContent).toContain('Updating…');
+		expect(screen.getByRole('status').textContent).toContain(
+			`Updating Year in Review for ${currentYear - 1}…`
+		);
+
+		deferred.resolve?.({
+			data: makeWrapped(currentYear - 1, 7),
+			response: new Response(null, { status: 200 })
+		});
+		await waitFor(() => expect(screen.getByTestId('wrapped-content').getAttribute('aria-busy')).toBe('false'));
+		expect(screen.queryByTestId('wrapped-refresh-indicator')).toBeNull();
+	});
+
+	it('preserves the Dec 1–Jan 7 seasonal lockout off-season with contextual copy for admin ?userId= deep-links (F9)', async () => {
+		vi.setSystemTime(new Date(2026, 3, 15, 12, 0, 0)); // Apr 15, 2026 (off-season)
+		authStore.principal = {
+			...authStore.principal!,
+			role: 'ADMIN',
+			linkedMediaUserIds: ['mu-admin']
+		};
+		pageState.url = new URL('http://localhost/wrapped?userId=u-bob');
+		const getSpy = vi.spyOn(api, 'GET');
+
+		render(WrappedPage);
+
+		expect(screen.getByText('Year in Review returns December 1')).toBeTruthy();
+		expect(
+			screen.getByText('Annual Year in Review recaps are available from December 1 through January 7.')
+		).toBeTruthy();
+		expect(screen.getByRole('link', { name: 'Back to User profile' }).getAttribute('href')).toBe('/users/u-bob');
+		expect(getSpy).not.toHaveBeenCalled();
+	});
+
+	it('shows multi-server header aggregation badge, server provenance badges, and duplicate-title server disambiguation (F10)', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockResolvedValueOnce({
+			data: makeWrapped(currentYear, 20, {
+				topMoviesRankingMode: 'watches',
+				highlights: {
+					standoutPick: {
+						ratingKey: 'm-standout',
+						title: 'Past Lives',
+						year: 2023,
+						serverId: 'srv-plex',
+						thumbUrl: '/api/v1/media/m-standout/thumb',
+						mediaAvailable: true,
+						reasonCode: 'unbroken_watch',
+						watchDurationSec: 6_360,
+						pauseDurationSec: 0,
+						sessionCount: 1,
+						completionPercent: 100
+					}
+				},
+				topMovies: [
+					{
+						ratingKey: 'm-dune-plex',
+						title: 'Dune',
+						year: 2021,
+						serverId: 'srv-plex',
+						playCount: 4,
+						completedPlayCount: 4,
+						watchDurationSec: 36_000
+					},
+					{
+						ratingKey: 'm-dune-jf',
+						title: 'Dune',
+						year: 2021,
+						serverId: 'srv-jf',
+						playCount: 2,
+						completedPlayCount: 2,
+						watchDurationSec: 18_000
+					}
+				],
+				topShows: [
+					{
+						ratingKey: 's-1',
+						title: 'Severance',
+						serverId: 'srv-jf',
+						playCount: 8,
+						completedPlayCount: 8,
+						watchDurationSec: 28_800
+					}
+				],
+				mostRewatched: [
+					{
+						ratingKey: 'm-dune-plex',
+						mediaType: 'movie',
+						title: 'Dune',
+						serverId: 'srv-plex',
+						playCount: 4,
+						completedPlayCount: 4,
+						watchDurationSec: 36_000
+					}
+				],
+				topTracks: [
+					{
+						ratingKey: 'trk-1',
+						title: 'Feather',
+						artist: 'Nujabes',
+						serverId: 'srv-jf',
+						playCount: 5,
+						listenDurationSec: 1_000
+					}
+				]
+			}),
+			response: new Response(null, { status: 200 })
+		} as never);
+
+		render(WrappedPage);
+
+		expect(await screen.findByText('Dune (2021 · Home Plex)')).toBeTruthy();
+		expect(screen.getByText('Across 2 servers')).toBeTruthy();
+		expect(screen.getByText('Dune (2021 · Studio Jellyfin)')).toBeTruthy();
+		expect(screen.getByText('Top movie: Dune (2021 · Home Plex)')).toBeTruthy();
+
+		const standoutBtn = screen.getByTestId('standout-pick-card');
+		expect(within(standoutBtn).getByText('PLEX · Home Plex')).toBeTruthy();
+
+		const severanceBtn = screen.getByRole('button', { name: /Severance.*Studio Jellyfin/ });
+		expect(within(severanceBtn).getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
+
+		const trackBtn = screen.getByRole('button', { name: /Nujabes · Feather.*Studio Jellyfin/ });
+		expect(within(trackBtn).getByText('JELLYFIN · Studio Jellyfin')).toBeTruthy();
 	});
 });

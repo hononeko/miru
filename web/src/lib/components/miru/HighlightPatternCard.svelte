@@ -57,6 +57,30 @@
 		if (!title || headline.toLowerCase().includes(title.toLowerCase())) return null;
 		return title;
 	});
+	const buttonAriaLabel = $derived.by(() => {
+		const parts: string[] = [];
+		const normalizedEyebrow = eyebrow.trim();
+		const normalizedHeadline = headline.trim();
+		if (
+			normalizedEyebrow &&
+			normalizedHeadline &&
+			!normalizedHeadline.toLowerCase().startsWith(normalizedEyebrow.toLowerCase())
+		) {
+			parts.push(`${normalizedEyebrow}: ${normalizedHeadline}`);
+		} else if (normalizedHeadline) {
+			parts.push(normalizedHeadline);
+		} else if (normalizedEyebrow) {
+			parts.push(normalizedEyebrow);
+		}
+		const normalizedMetric = metricLabel.trim();
+		if (normalizedMetric) {
+			parts.push(normalizedMetric);
+		}
+		if (detailTargetTitle) {
+			parts.push(`View details for ${detailTargetTitle}`);
+		}
+		return parts.join('. ');
+	});
 
 	/**
 	 * Inside raised rows (`bg-elevated`), swap `bg-elevated` icon containers to `bg-surface`
@@ -122,8 +146,8 @@
 		</span>
 	{/if}
 
-	<div class={cn('flex min-w-0 flex-1 flex-col', compact ? 'gap-0.5' : 'gap-1')}>
-		<div class="flex items-center justify-between gap-2">
+	<span class={cn('flex min-w-0 flex-1 flex-col', compact ? 'gap-0.5' : 'gap-1')}>
+		<span class="flex items-center justify-between gap-2">
 			<span class="truncate font-heading text-xs font-semibold text-fg-muted">
 				{eyebrow}
 			</span>
@@ -136,51 +160,49 @@
 					)}
 				/>
 			{/if}
-		</div>
-		<p
+		</span>
+		<span
 			class={cn(
-				'font-heading font-semibold text-fg-primary',
+				'block font-heading font-semibold text-fg-primary',
 				compact ? 'truncate text-xs leading-snug' : 'text-sm leading-snug',
 				isInteractive && 'transition-colors duration-150 group-hover:text-cyan-hi motion-reduce:transition-none'
 			)}
 		>
 			{headline}
-		</p>
+		</span>
 		{#if trimmedSubtitle}
-			<p
+			<span
 				title={!truncateSubtitle ? trimmedSubtitle : undefined}
 				class={cn(
-					'text-xs text-fg-secondary',
+					'block text-xs text-fg-secondary',
 					truncateSubtitle ? 'truncate' : 'line-clamp-3 leading-relaxed text-pretty'
 				)}
 			>
 				{trimmedSubtitle}
-			</p>
+			</span>
 		{/if}
 		<span
 			class={cn(
-				'font-mono text-xs font-semibold tabular-nums',
-				compact ? 'mt-0.5 block truncate' : 'mt-auto pt-1.5',
+				'block font-mono text-xs font-semibold tabular-nums',
+				compact ? 'mt-0.5 truncate' : 'mt-auto pt-1.5',
 				accent.metricClass
 			)}
 		>
 			{metricLabel}
 		</span>
-	</div>
+	</span>
 {/snippet}
 
 {#if isInteractive && mediaRef && onselect}
 	<button
 		type="button"
+		aria-label={buttonAriaLabel}
 		title={detailTargetTitle ? `View details for ${detailTargetTitle}` : undefined}
 		data-pattern-theme={theme ?? 'neutral'}
 		onclick={(e) => onselect(mediaRef, e.currentTarget)}
 		class={containerClasses}
 	>
 		{@render cardBody()}
-		{#if detailTargetTitle}
-			<span class="sr-only"> — View details for {detailTargetTitle}</span>
-		{/if}
 	</button>
 {:else}
 	<div data-pattern-theme={theme ?? 'neutral'} class={containerClasses}>

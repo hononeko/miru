@@ -836,25 +836,6 @@
 	animation: miru-stream-breathe 4.4s ease-in-out 320ms infinite;
 }
 
-/* Quiet forward flow shimmer inside active stream playback progress bars */
-.stream-progress-live {
-	overflow: hidden;
-}
-
-.stream-progress-live::after {
-	content: '';
-	position: absolute;
-	inset: 0;
-	pointer-events: none;
-	background: linear-gradient(
-		90deg,
-		transparent 0%,
-		rgb(255 248 238 / 0.48) 50%,
-		transparent 100%
-	);
-	animation: miru-progress-flow 3.2s cubic-bezier(0.4, 0, 0.2, 1) infinite;
-}
-
 /* Full-width indeterminate shimmer while a completed hold-to-confirm destructive action executes */
 .hold-confirm-busy::after {
 	content: '';
@@ -1439,7 +1420,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 
 :root[data-motion='reduced'] [class*='animate-ping-ring'],
 :root[data-motion='reduced'] .btn-sheen::after,
-:root[data-motion='reduced'] .stream-progress-live::after,
 :root[data-motion='reduced'] .hold-confirm-busy::after,
 :root[data-motion='reduced'] .miru-recent-arrived::after,
 :root[data-motion='reduced'] .miru-seasonal-shimmer::after {
@@ -1540,7 +1520,6 @@ label:hover .miru-checkbox-box[data-tone='danger'][data-state='indeterminate']:n
 
 	:root:not([data-motion='full']) [class*='animate-ping-ring'],
 	:root:not([data-motion='full']) .btn-sheen::after,
-	:root:not([data-motion='full']) .stream-progress-live::after,
 	:root:not([data-motion='full']) .hold-confirm-busy::after,
 	:root:not([data-motion='full']) .miru-recent-arrived::after,
 	:root:not([data-motion='full']) .miru-seasonal-shimmer::after {

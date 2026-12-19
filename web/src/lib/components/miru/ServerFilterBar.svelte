@@ -620,7 +620,10 @@
 						<span class="max-w-[220px] truncate">{displayName}</span>
 						{#if !server.configured}
 							<span class="font-normal text-fg-muted">(Disconnected)</span>
+						{:else if status && status.kind !== 'live'}
+							<span class={cn('font-medium', status.textClass)}>({status.label})</span>
 						{/if}
+						<span class="sr-only"> — {status ? status.label : 'Disconnected'}</span>
 					</button>
 				{/each}
 			</div>

@@ -57,14 +57,15 @@ describe('StreamCard active stream animation classes', () => {
 		const playing = render(StreamCard, { props: { stream: makeStream('playing') } });
 		const playingArticle = playing.container.querySelector('article');
 		expect(playingArticle?.className).toContain('stream-card-live');
-		expect(playing.container.querySelector('.stream-progress-live')).toBeTruthy();
+		expect(playing.container.querySelector('.stream-progress-live')).toBeNull();
 		playing.unmount();
 
 		const buffering = render(StreamCard, { props: { stream: makeStream('buffering') } });
 		const bufferingArticle = buffering.container.querySelector('article');
 		expect(bufferingArticle?.className).not.toContain('stream-card-live');
 		expect(bufferingArticle?.dataset.buffering).toBe('true');
-		expect(bufferingArticle?.className).toContain('border-warning/60');
+		expect(bufferingArticle?.className).toContain('border-warning');
+		expect(bufferingArticle?.className).toContain('bg-warning-soft/20');
 		expect(buffering.container.querySelector('.stream-progress-live')).toBeNull();
 		expect(buffering.container.querySelector('[data-progress-bar]')?.className).toContain('bg-warning');
 	});
@@ -302,20 +303,24 @@ describe('StreamCard layout with a long server name', () => {
 		vi.restoreAllMocks();
 	});
 
-	it('emits high fetchpriority, intrinsic sizing, and canonical bucketed srcset on active stream artwork', () => {
+	it('emits high fetchpriority, intrinsic sizing, and canonical bucketed srcset on decorative active stream artwork', () => {
 		const stream = makeStream('playing');
 		stream.media.thumbUrl = '/api/v1/media/rk-1/thumb';
-		const { rerender } = render(StreamCard, { props: { stream } });
+		const { container, rerender } = render(StreamCard, { props: { stream } });
 
-		const poster = screen.getByRole('img', { name: 'Dune: Part Two' });
-		expect(poster.getAttribute('loading')).toBe('eager');
-		expect(poster.getAttribute('fetchpriority')).toBe('high');
-		expect(poster.getAttribute('width')).toBe('70');
-		expect(poster.getAttribute('height')).toBe('104');
-		expect(poster.getAttribute('sizes')).toBe('(min-width: 640px) 70px, 64px');
-		expect(poster.getAttribute('src')).toBe('/api/v1/media/rk-1/thumb?serverId=srv-1&w=160');
-		expect(poster.getAttribute('srcset')).toContain('w=160 160w');
-		expect(poster.getAttribute('srcset')).toContain('w=320 320w');
+		const posterButton = container.querySelector('button[aria-hidden="true"]');
+		expect(posterButton).toBeTruthy();
+		const poster = posterButton?.querySelector('img');
+		expect(poster).toBeTruthy();
+		expect(poster?.getAttribute('alt')).toBe('');
+		expect(poster?.getAttribute('loading')).toBe('eager');
+		expect(poster?.getAttribute('fetchpriority')).toBe('high');
+		expect(poster?.getAttribute('width')).toBe('70');
+		expect(poster?.getAttribute('height')).toBe('104');
+		expect(poster?.getAttribute('sizes')).toBe('(min-width: 640px) 70px, 64px');
+		expect(poster?.getAttribute('src')).toBe('/api/v1/media/rk-1/thumb?serverId=srv-1&w=160');
+		expect(poster?.getAttribute('srcset')).toContain('w=160 160w');
+		expect(poster?.getAttribute('srcset')).toContain('w=320 320w');
 
 		const trackStream = makeStream('playing');
 		trackStream.media = {
@@ -327,10 +332,10 @@ describe('StreamCard layout with a long server name', () => {
 			thumbUrl: '/api/v1/media/rk-trk/thumb'
 		};
 		rerender({ stream: trackStream });
-		const trackArt = screen.getByRole('img', { name: 'Resonance' });
-		expect(trackArt.getAttribute('width')).toBe('88');
-		expect(trackArt.getAttribute('height')).toBe('88');
-		expect(trackArt.getAttribute('sizes')).toBe('(min-width: 640px) 88px, 80px');
+		const trackArt = container.querySelector('button[aria-hidden="true"] img');
+		expect(trackArt?.getAttribute('width')).toBe('88');
+		expect(trackArt?.getAttribute('height')).toBe('88');
+		expect(trackArt?.getAttribute('sizes')).toBe('(min-width: 640px) 88px, 80px');
 	});
 
 	it('hides the Terminate button when the server declares supportsTermination=false', () => {
@@ -602,5 +607,91 @@ describe('StreamCard layout with a long server name', () => {
 		expect(second.container.textContent).not.toContain('Plex Web (Chrome) · Chrome');
 		expect(second.container.textContent).toContain('Plex Web (Chrome)');
 		second.unmount();
+	});
+
+	it('renders 0.0x stalled transcode speed in danger, highlights the card, and omits live glow', () => {
+		const stalled = makeStream('playing');
+		stalled.technical = {
+			...stalled.technical,
+			streamDecision: 'transcode',
+			hwTranscode: false,
+			throttled: false,
+			transcodeSpeed: 0
+		};
+		const { container } = render(StreamCard, { props: { stream: stalled } });
+		const speedEl = screen.getByText('0.0x speed (stalled)');
+		expect(speedEl.className).toContain('text-danger');
+		const article = container.querySelector('article');
+		expect(article?.className).not.toContain('stream-card-live');
+		expect(article?.className).toContain('border-danger/70');
+	});
+
+	it('surfaces inline buffer percentage, high-contrast buffer bar, aria-valuetext, and expandable diagnostics', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		const stream = makeStream('playing');
+		stream.player = { ...stream.player, ipAddress: '192.168.1.42' };
+		stream.technical = {
+			...stream.technical,
+			streamDecision: 'transcode',
+			hwTranscode: true,
+			videoResolution: '1080',
+			container: 'mkv',
+			transcodeContainer: 'mp4',
+			transcodeProgress: 68,
+			throttled: true
+		};
+		const { container } = render(StreamCard, { props: { stream } });
+
+		expect(screen.getByText('1080P HEVC')).toBeTruthy();
+		expect(screen.getByText('Buffer 68%')).toBeTruthy();
+		expect(container.querySelector('.bg-cyan\\/65')).toBeTruthy();
+		const progressbar = screen.getByRole('progressbar');
+		expect(progressbar.getAttribute('aria-valuetext')).toContain('transcoder buffered to 68%');
+
+		const detailsBtn = screen.getByRole('button', { name: 'Show stream diagnostics' });
+		expect(screen.queryByTestId('stream-diagnostics')).toBeNull();
+		await fireEvent.click(detailsBtn);
+
+		const diag = screen.getByTestId('stream-diagnostics');
+		expect(diag.textContent).toContain('192.168.1.42');
+		expect(diag.textContent).toContain('MKV → MP4');
+		expect(diag.textContent).toContain('68%');
+		expect(diag.textContent).toContain('buffered ahead of playback');
+	});
+
+	it('disables Terminate when offline and shows inline termination status with overdue resend hook', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+		const onTerminate = vi.fn();
+		const onResendTerminate = vi.fn();
+		const stream = makeStream('playing');
+
+		const offlineView = render(StreamCard, {
+			props: { stream, offline: true, onTerminate }
+		});
+		expect(screen.getByRole('button', { name: 'Terminate' })).toHaveProperty('disabled', true);
+		offlineView.unmount();
+
+		render(StreamCard, {
+			props: {
+				stream,
+				onTerminate,
+				onResendTerminate,
+				terminationNotice: { overdue: true, reason: 'Maintenance' }
+			}
+		});
+		expect(screen.getByTestId('stream-card-termination-status').textContent).toContain('Still active');
+		await fireEvent.click(screen.getByRole('button', { name: 'Terminate' }));
+		expect(onResendTerminate).toHaveBeenCalledWith(stream, 'Maintenance');
+		authStore.principal = null;
 	});
 });

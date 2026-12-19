@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import OctagonX from '@lucide/svelte/icons/octagon-x';
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -14,7 +15,9 @@
 		cn,
 		formatBandwidthKbps,
 		formatClockMs,
+		formatLivePlayerLabel,
 		formatMediaTitle,
+		formatResolutionLabel,
 		getDecisionMeta
 	} from '$lib/utils';
 
@@ -23,11 +26,27 @@
 		class?: string;
 		onTerminate?: (stream: ActiveStreamDto) => void;
 		terminating?: boolean;
+		/** Inline termination status when an admin requested stopping this stream */
+		terminationNotice?: { overdue: boolean; reason: string } | null;
+		onResendTerminate?: (stream: ActiveStreamDto, reason: string) => void;
 		/** Miru is not receiving live updates, so this is the last known state rather than the current one */
 		stale?: boolean;
+		/** True when the connection to Miru is completely offline and termination cannot be dispatched */
+		offline?: boolean;
 	};
 
-	let { stream, class: className = '', onTerminate, terminating = false, stale = false }: Props = $props();
+	let {
+		stream,
+		class: className = '',
+		onTerminate,
+		terminating = false,
+		terminationNotice = null,
+		onResendTerminate,
+		stale = false,
+		offline = false
+	}: Props = $props();
+
+	let detailsOpen = $state(false);
 
 	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(stream.media));
@@ -201,7 +220,7 @@
 	});
 
 	const videoChain = $derived.by(() => {
-		const srcRes = stream.technical.videoResolution?.toUpperCase() ?? '';
+		const srcRes = formatResolutionLabel(stream.technical.videoResolution) ?? '';
 		const srcCodec = stream.technical.videoCodec?.toUpperCase() ?? '';
 		const dstCodec = stream.technical.transcodeVideoCodec?.toUpperCase() ?? '';
 		const left = [srcRes, srcCodec].filter(Boolean).join(' ');
@@ -245,21 +264,32 @@
 		const mins = remainingMin % 60;
 		return mins > 0 ? `${hours}h ${mins}m left` : `${hours}h left`;
 	});
+	const transcodeSpeed = $derived(stream.technical.transcodeSpeed ?? null);
+	const isStalledTranscode = $derived(!stream.technical.throttled && transcodeSpeed !== null && transcodeSpeed <= 0);
+	const isSlowTranscode = $derived(!stream.technical.throttled && transcodeSpeed !== null && transcodeSpeed < 1);
+	const isCriticalSlowTranscode = $derived(isSlowTranscode && transcodeSpeed !== null && transcodeSpeed < 0.8);
+	const hasTranscodeSpeedInfo = $derived(stream.technical.throttled || transcodeSpeed !== null);
+	const hasDiagnostics = $derived(
+		Boolean(
+			stream.player.ipAddress ||
+				stream.player.product ||
+				stream.technical.container ||
+				bufferPct !== null ||
+				hasTranscodeSpeedInfo
+		)
+	);
+	const progressValueText = $derived.by(() => {
+		const parts = [
+			`${formatClockMs(displayedOffsetMs)} of ${formatClockMs(stream.media.durationMs)}`,
+			`${Math.round(displayedProgressPct)}%`
+		];
+		if (remainingLabel) parts.push(remainingLabel);
+		if (bufferPct !== null) parts.push(`transcoder buffered to ${Math.round(bufferPct)}%`);
+		return parts.join(', ');
+	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
-	const playerLabel = $derived.by(() => {
-		const name = (stream.player.name || stream.player.product || '').trim();
-		const platform = (stream.player.platform || '').trim();
-		if (!name) return platform;
-		if (!platform) return name;
-		if (
-			name.toLowerCase() === platform.toLowerCase() ||
-			name.toLowerCase().includes(platform.toLowerCase())
-		) {
-			return name;
-		}
-		return `${name} · ${platform}`;
-	});
+	const playerLabel = $derived(formatLivePlayerLabel(stream.player));
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
 
 	function openMedia() {
@@ -273,9 +303,11 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'stream-card-shell flex h-full flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
-		!isPaused && !isBuffering && !stale && 'stream-card-live',
-		isBuffering && !stale && 'border-warning/60',
+		'stream-card-shell flex h-full flex-col gap-3 rounded-xl border border-border bg-surface p-3.5 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none sm:p-4 dark:shadow-none',
+		!isPaused && !isBuffering && !stale && !isSlowTranscode && 'stream-card-live',
+		isBuffering && !stale && 'border-warning bg-warning-soft/20',
+		!isBuffering && !isPaused && !stale && isCriticalSlowTranscode && 'border-danger/70 bg-danger-soft/20',
+		!isBuffering && !isPaused && !stale && isSlowTranscode && !isCriticalSlowTranscode && 'border-warning/70 bg-warning-soft/20',
 		stale && 'border-dashed border-border-strong bg-canvas',
 		className
 	)}
@@ -284,14 +316,14 @@
 		<button
 			type="button"
 			tabindex={-1}
+			aria-hidden="true"
 			onclick={openMedia}
-			aria-label={`View media details for ${titles.primary}`}
 			class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
 		>
 			<ProxiedImage
 				src={stream.media.thumbUrl}
 				serverId={stream.serverId}
-				alt={titles.primary}
+				alt=""
 				fallbackLabel={titles.primary}
 				variant="poster"
 				width={isTrack ? 88 : 70}
@@ -310,15 +342,15 @@
 			/>
 		</button>
 
-		<!-- Container query: the badges sit beside the title only when the card itself is wide enough,
-		     so a phone or a two-column desktop grid never squeezes the title -->
+		<!-- Container query: the badges sit beside the title once the text column reaches @sm (384px),
+		     so 2-column desktop cards stay compact while phones keep badges on one clean horizontal strip -->
 		<div class="@container flex min-w-0 flex-1 flex-col gap-2">
-			<div class="flex flex-col gap-1.5 @lg:flex-row @lg:items-start @lg:justify-between @lg:gap-2">
-				<div class="min-w-0 @lg:flex-1">
+			<div class="flex flex-col gap-1.5 @sm:flex-row @sm:items-start @sm:justify-between @sm:gap-2">
+				<div class="min-w-0 @sm:flex-1">
 					<button
 						type="button"
 						onclick={openMedia}
-						class="group block max-w-full cursor-pointer rounded-sm text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="group -my-1.5 flex min-h-11 max-w-full cursor-pointer flex-col justify-center rounded-sm py-1.5 text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 					>
 						<h3
 							id={titleId}
@@ -327,14 +359,17 @@
 							{titles.primary}
 						</h3>
 						{#if titles.secondary}
-							<p class="truncate text-xs text-fg-secondary transition-colors group-hover:text-fg-primary">
+							<p
+								title={titles.secondary}
+								class="line-clamp-2 text-xs text-fg-secondary transition-colors group-hover:text-fg-primary"
+							>
 								{titles.secondary}
 							</p>
 						{/if}
 					</button>
 				</div>
 				<div
-					class="flex min-w-0 flex-wrap items-center gap-1.5 @lg:max-w-[60%] @lg:shrink-0 @lg:justify-end"
+					class="flex min-w-0 flex-nowrap items-center gap-1.5 @sm:max-w-[64%] @sm:shrink-0 @sm:flex-wrap @sm:justify-end"
 					data-testid="stream-card-status"
 				>
 					{#if serversStore.hasMultipleServers}
@@ -346,7 +381,7 @@
 					{/if}
 					<span
 						data-testid="stream-state-slot"
-						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @lg:justify-end"
+						class="relative inline-flex shrink-0 items-center justify-start transition-[width] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none @sm:justify-end"
 						style:width={stateBadgeWidth !== null ? `${stateBadgeWidth}px` : undefined}
 					>
 						{#key playbackBadgeKey}
@@ -354,7 +389,7 @@
 								{@attach trackStateBadgeWidth}
 								data-testid="stream-state-badge"
 								data-stream-state={playbackBadgeKey}
-								class="left-0 inline-flex origin-left @lg:left-auto @lg:right-0 @lg:origin-right"
+								class="left-0 inline-flex origin-left @sm:left-auto @sm:right-0 @sm:origin-right"
 								in:blurCrossfade={{ duration: 320, delay: 45, easing: easeOutCubic, blurPx: 5, scale: 0.95 }}
 								out:blurCrossfade={{ duration: 240, easing: easeInOutCubic, blurPx: 5, scale: 0.94, pin: true }}
 							>
@@ -369,7 +404,7 @@
 								{:else if isBuffering}
 									<StatusBadge tone="warning" pulse>Buffering</StatusBadge>
 								{:else}
-									<StatusBadge tone="success" pulse>Playing</StatusBadge>
+									<StatusBadge tone="success">Playing</StatusBadge>
 								{/if}
 							</span>
 						{/key}
@@ -406,14 +441,14 @@
 				{#if authStore.isAdmin}
 					<a
 						href={`/users/${encodeURIComponent(stream.user.id)}`}
-						class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 					>
 						{@render viewerIdentity()}
 					</a>
 				{:else if authStore.principal}
 					<a
 						href="/profile"
-						class="flex min-w-0 items-center gap-2 rounded-sm hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="-my-1.5 flex min-h-11 min-w-0 items-center gap-2 rounded-sm py-1.5 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:my-0 sm:min-h-0 sm:py-0"
 					>
 						{@render viewerIdentity()}
 					</a>
@@ -423,82 +458,137 @@
 					</div>
 				{/if}
 
-				<div class="flex items-center gap-1.5">
-					<span
-						class={cn(
-							'inline-flex items-center rounded px-1.5 py-0.5 font-mono text-xs leading-tight',
-							locationUpper === 'WAN'
-								? 'bg-primary-soft font-semibold text-primary-text'
-								: 'bg-elevated font-medium text-fg-secondary'
-						)}
-					>
-						{locationUpper}
-					</span>
+				<div
+					class={cn(
+						'inline-flex items-center gap-1.5 rounded-md px-1.5 py-0.5 font-mono text-xs tabular-nums',
+						locationUpper === 'WAN'
+							? 'bg-primary-soft font-semibold text-primary-text'
+							: 'bg-elevated text-fg-secondary'
+					)}
+				>
+					<span>{locationUpper}</span>
 					{#if stream.technical.bandwidthKbps}
-						<span
-							class={cn(
-								'font-mono text-xs font-semibold tabular-nums',
-								locationUpper === 'WAN' ? 'text-primary-text' : 'text-fg-primary'
-							)}
-						>
+						<span aria-hidden="true" class="opacity-60">·</span>
+						<span class={locationUpper === 'WAN' ? 'font-semibold text-primary-text' : 'font-semibold text-fg-primary'}>
 							{formatBandwidthKbps(stream.technical.bandwidthKbps)}
 						</span>
 					{/if}
 				</div>
 			</div>
 
-			<div class="flex flex-wrap items-center gap-x-2.5 gap-y-1">
-				<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
-				{#if videoChain || audioChain || containerChain || stream.technical.throttled || stream.technical.transcodeSpeed}
-					<div class="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 font-mono text-xs text-fg-secondary">
-						{#if videoChain}
-							<span>{videoChain}</span>
-						{/if}
-						{#if videoChain && audioChain}
-							<span aria-hidden="true" class="text-fg-muted">·</span>
-						{/if}
-						{#if audioChain}
-							<span>{audioChain}</span>
-						{/if}
-						{#if (videoChain || audioChain) && containerChain}
-							<span aria-hidden="true" class="text-fg-muted">·</span>
-						{/if}
-						{#if containerChain}
-							<span title="Container remux">{containerChain}</span>
-						{/if}
-						{#if (videoChain || audioChain || containerChain) && (stream.technical.throttled || stream.technical.transcodeSpeed)}
-							<span aria-hidden="true" class="text-fg-muted">·</span>
-						{/if}
-						{#if stream.technical.throttled || stream.technical.transcodeSpeed}
-							{@const speed = stream.technical.transcodeSpeed}
-							{@const isSlowTranscode = !stream.technical.throttled && speed != null && speed < 1}
-							<span
-								title={stream.technical.throttled
-									? 'Transcoder is ahead of playback and resting'
+			<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-xs text-fg-secondary">
+				<StatusBadge tone={decision.tone} class="mr-1 font-sans">{decision.label}</StatusBadge>
+				{#if videoChain}
+					<span>{videoChain}</span>
+				{/if}
+				{#if videoChain && audioChain}
+					<span aria-hidden="true" class="text-fg-muted">·</span>
+				{/if}
+				{#if audioChain}
+					<span>{audioChain}</span>
+				{/if}
+				{#if (videoChain || audioChain) && containerChain}
+					<span aria-hidden="true" class="text-fg-muted">·</span>
+				{/if}
+				{#if containerChain}
+					<span title="Container remux">{containerChain}</span>
+				{/if}
+				{#if (videoChain || audioChain || containerChain) && hasTranscodeSpeedInfo}
+					<span aria-hidden="true" class="text-fg-muted">·</span>
+				{/if}
+				{#if hasTranscodeSpeedInfo}
+					<span
+						title={stream.technical.throttled
+							? 'Transcoder is ahead of playback and resting'
+							: isStalledTranscode
+								? 'Transcoder has stalled at 0.0x; playback will buffer'
+								: isSlowTranscode
+									? 'Transcoding slower than real time; playback may buffer'
+									: undefined}
+						class={cn(
+							'tabular-nums',
+							stream.technical.throttled
+								? 'font-medium text-fg-secondary'
+								: isCriticalSlowTranscode
+									? 'font-semibold text-danger'
 									: isSlowTranscode
-										? 'Transcoding slower than real time; playback may buffer'
-										: undefined}
-								class={cn(
-									'tabular-nums',
-									stream.technical.throttled
-										? 'font-medium text-fg-secondary'
-										: isSlowTranscode
-											? speed < 0.8
-												? 'font-semibold text-danger'
-												: 'font-semibold text-warning'
-											: 'font-medium text-cyan-hi'
-								)}
-							>
-								{#if stream.technical.throttled}
-									Throttled{speed ? ` · ${speed.toFixed(1)}x` : ''}
-								{:else if speed}
-									{speed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
-								{/if}
-							</span>
+										? 'font-semibold text-warning'
+										: 'font-medium text-cyan-hi'
+						)}
+					>
+						{#if stream.technical.throttled}
+							Throttled{transcodeSpeed ? ` (ahead · ${transcodeSpeed.toFixed(1)}x)` : ' (ahead)'}
+						{:else if isStalledTranscode}
+							0.0x speed (stalled)
+						{:else if transcodeSpeed !== null}
+							{transcodeSpeed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
 						{/if}
-					</div>
+					</span>
+				{/if}
+				{#if bufferPct !== null}
+					<span aria-hidden="true" class="text-fg-muted">·</span>
+					<span class="text-fg-muted tabular-nums">Buffer {Math.round(bufferPct)}%</span>
+				{/if}
+				{#if hasDiagnostics}
+					<button
+						type="button"
+						aria-expanded={detailsOpen}
+						aria-label={detailsOpen ? 'Hide stream diagnostics' : 'Show stream diagnostics'}
+						onclick={() => (detailsOpen = !detailsOpen)}
+						class="ml-auto -my-1 inline-flex min-h-8 cursor-pointer items-center gap-0.5 rounded px-1.5 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
+					>
+						<span>Details</span>
+						<ChevronDown
+							aria-hidden="true"
+							class={cn(
+								'h-3 w-3 transition-transform duration-150 motion-reduce:transition-none',
+								detailsOpen && 'rotate-180'
+							)}
+						/>
+					</button>
 				{/if}
 			</div>
+
+			{#if detailsOpen && hasDiagnostics}
+				<dl
+					data-testid="stream-diagnostics"
+					class="grid grid-cols-2 gap-x-3 gap-y-1 rounded-lg bg-elevated/70 px-2.5 py-2 text-xs"
+				>
+					{#if stream.player.product || stream.player.platform}
+						<div>
+							<dt class="text-fg-muted">Client</dt>
+							<dd class="truncate font-mono text-fg-primary">
+								{[stream.player.product, stream.player.platform].filter(Boolean).join(' · ')}
+							</dd>
+						</div>
+					{/if}
+					{#if stream.player.ipAddress}
+						<div>
+							<dt class="text-fg-muted">Address</dt>
+							<dd class="truncate font-mono text-fg-primary">{stream.player.ipAddress}</dd>
+						</div>
+					{/if}
+					{#if stream.technical.container}
+						<div>
+							<dt class="text-fg-muted">Container</dt>
+							<dd class="truncate font-mono text-fg-primary">
+								{containerChain ?? stream.technical.container.toUpperCase()}
+							</dd>
+						</div>
+					{/if}
+					{#if bufferPct !== null}
+						<div>
+							<dt class="text-fg-muted">Transcode buffer</dt>
+							<dd class="font-mono text-fg-primary tabular-nums">{Math.round(bufferPct)}%</dd>
+						</div>
+					{/if}
+					{#if stream.technical.throttled}
+						<div class="col-span-2 text-fg-secondary">
+							Throttled means the transcoder has buffered ahead of playback and is resting.
+						</div>
+					{/if}
+				</dl>
+			{/if}
 		</div>
 	</div>
 
@@ -510,6 +600,7 @@
 			aria-valuemin={0}
 			aria-valuemax={100}
 			aria-valuenow={Math.round(displayedProgressPct)}
+			aria-valuetext={progressValueText}
 			title={bufferPct !== null
 				? `Playback ${Math.round(displayedProgressPct)}% · Transcode buffer ${Math.round(bufferPct)}%`
 				: undefined}
@@ -519,7 +610,7 @@
 				<div
 					data-buffer-bar
 					title={`Transcode buffer: ${Math.round(bufferPct)}%`}
-					class="absolute inset-0 origin-left rounded-full bg-cyan/45 transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+					class="absolute inset-0 origin-left rounded-full bg-cyan/65 transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none dark:bg-cyan/75"
 					style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
 				></div>
 			{/if}
@@ -533,21 +624,23 @@
 						: 'transition-[transform,translate,scale,background-color] duration-500 ease-[var(--ease-out-quart)]',
 					isPaused || stale
 						? 'bg-fg-muted'
-						: isBuffering
-							? 'bg-warning'
-							: 'stream-progress-live bg-chart-1 dark:bg-primary'
+						: isBuffering || isSlowTranscode
+							? isCriticalSlowTranscode
+								? 'bg-danger'
+								: 'bg-warning'
+							: 'bg-chart-1 dark:bg-primary'
 				)}
 				style:transform={smoothProgressActive
 					? undefined
 					: `scaleX(${(displayedProgressPct / 100).toFixed(5)})`}
 			></div>
 		</div>
-		<div class="flex flex-wrap items-center justify-between gap-2">
-			<div class="flex flex-wrap items-center gap-x-3 gap-y-1 font-mono text-xs tabular-nums">
-				<span class="text-fg-secondary">
+		<div class="flex items-center justify-between gap-2">
+			<div class="flex min-w-0 flex-col gap-0.5 font-mono text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-3">
+				<span class="truncate text-fg-secondary">
 					{formatClockMs(displayedOffsetMs)} / {formatClockMs(stream.media.durationMs)}
 				</span>
-				<span class="text-fg-muted">
+				<span class="truncate text-fg-muted">
 					{Math.round(displayedProgressPct)}%
 					{#if remainingLabel}
 						· {remainingLabel}
@@ -556,17 +649,40 @@
 			</div>
 			{#if authStore.isAdmin && onTerminate && canTerminate}
 				<Button
-					variant="destructive"
+					variant="outline"
 					size="sm"
-					disabled={terminating}
-					onclick={() => onTerminate(stream)}
-					title={`Terminate stream for ${displayUser}`}
-					class="min-h-11 sm:min-h-8"
+					disabled={terminating || offline}
+					onclick={() => {
+						if (terminationNotice?.overdue && onResendTerminate) {
+							onResendTerminate(stream, terminationNotice.reason);
+						} else {
+							onTerminate(stream);
+						}
+					}}
+					title={offline ? 'Unavailable while offline' : `Terminate stream for ${displayUser}`}
+					class="min-h-11 shrink-0 text-fg-secondary hover:border-danger/60 hover:bg-danger-soft hover:text-danger sm:min-h-8"
 				>
 					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					{terminating ? 'Terminating…' : 'Terminate'}
 				</Button>
 			{/if}
 		</div>
+		{#if terminationNotice}
+			<div
+				data-testid="stream-card-termination-status"
+				class={cn(
+					'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-2.5 py-1.5 text-xs',
+					terminationNotice.overdue
+						? 'border-warning/50 bg-warning-soft text-fg-primary'
+						: 'border-success/40 bg-success-soft text-fg-primary'
+				)}
+			>
+				<span>
+					{terminationNotice.overdue
+						? 'Still active — server accepted stop request, client may be buffered.'
+						: 'Termination sent — waiting for client check-in.'}
+				</span>
+			</div>
+		{/if}
 	</div>
 </article>

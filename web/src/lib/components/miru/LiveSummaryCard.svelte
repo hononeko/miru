@@ -82,16 +82,21 @@
 				swKbps += bw;
 			}
 		}
-		const totalBw = totalBandwidthKbps;
 		const countDenom = Math.max(1, streams.length);
-		const sharePct = (count: number, kbps: number) =>
-			totalBw > 0 ? (kbps / totalBw) * 100 : (count / countDenom) * 100;
+		const sharePct = (count: number) => (count / countDenom) * 100;
 		return [
-			{ label: 'Direct Play', count: dpCount, kbps: dpKbps, pct: sharePct(dpCount, dpKbps), barClass: 'bg-direct-play' },
-			{ label: 'Direct Stream', count: dsCount, kbps: dsKbps, pct: sharePct(dsCount, dsKbps), barClass: 'bg-direct-stream' },
-			{ label: 'Audio Transcode', count: audioCount, kbps: audioKbps, pct: sharePct(audioCount, audioKbps), barClass: 'bg-direct-stream' },
-			{ label: 'HW Transcode', count: hwCount, kbps: hwKbps, pct: sharePct(hwCount, hwKbps), barClass: 'bg-hw-transcode' },
-			{ label: 'SW Transcode', count: swCount, kbps: swKbps, pct: sharePct(swCount, swKbps), barClass: 'bg-sw-transcode' }
+			{ label: 'Direct Play', count: dpCount, kbps: dpKbps, pct: sharePct(dpCount), barClass: 'bg-direct-play', swatchClass: 'bg-direct-play' },
+			{ label: 'Direct Stream', count: dsCount, kbps: dsKbps, pct: sharePct(dsCount), barClass: 'bg-direct-stream', swatchClass: 'bg-direct-stream' },
+			{
+				label: 'Audio Transcode',
+				count: audioCount,
+				kbps: audioKbps,
+				pct: sharePct(audioCount),
+				barClass: 'bg-direct-stream opacity-65',
+				swatchClass: 'bg-direct-stream opacity-65'
+			},
+			{ label: 'HW Transcode', count: hwCount, kbps: hwKbps, pct: sharePct(hwCount), barClass: 'bg-hw-transcode', swatchClass: 'bg-hw-transcode' },
+			{ label: 'SW Transcode', count: swCount, kbps: swKbps, pct: sharePct(swCount), barClass: 'bg-sw-transcode', swatchClass: 'bg-sw-transcode' }
 		].filter((row) => row.count > 0);
 	});
 </script>
@@ -105,22 +110,23 @@
 		'overflow-hidden rounded-xl border bg-surface shadow-xs transition-[border-color] duration-150 dark:shadow-none',
 		offline && totalCount === 0
 			? 'border-dashed border-danger/50'
-			: stale && totalCount > 0
+			: stale
 				? 'border-dashed border-border-strong'
 				: 'border-border'
 	)}
 >
+	<h2 class="sr-only">Live summary</h2>
 	<div class="grid grid-cols-2 divide-x divide-border">
 		<!-- Active Streams -->
 		<div class="flex flex-col gap-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
 			<div class="flex min-h-5 items-center justify-between gap-2">
-				<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
+				<h3 class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
 					<Radio class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 					Streams
-				</span>
+				</h3>
 				{#if offline && totalCount === 0}
 					<span class="font-heading text-xs font-semibold text-danger">Offline</span>
-				{:else if stale && totalCount > 0}
+				{:else if stale}
 					<span class="font-heading text-xs font-medium text-fg-muted">Last seen</span>
 				{/if}
 			</div>
@@ -141,33 +147,37 @@
 			<div class="mt-auto pt-0.5">
 				<p class="flex flex-col gap-1 text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
 					<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-						<span
-							aria-hidden="true"
-							class={cn(
-								'h-2 w-2 shrink-0 rounded-full transition-colors duration-200 motion-reduce:transition-none',
-								playingCount > 0 && !stale ? 'bg-chart-1' : 'bg-border-strong'
-							)}
-						></span>
+						<span aria-hidden="true" class="inline-flex w-3.5 shrink-0 items-center justify-center sm:w-auto">
+							<span
+								class={cn(
+									'h-2 w-2 rounded-full transition-colors duration-200 motion-reduce:transition-none',
+									playingCount > 0 && !stale ? 'bg-success' : 'bg-border-strong'
+								)}
+							></span>
+						</span>
 						<span class={cn('transition-colors duration-200 motion-reduce:transition-none', playingCount > 0 ? 'text-fg-primary' : 'text-fg-muted')}>
 							<span class="font-mono font-semibold">{playingCount}</span> playing
 						</span>
 					</span>
 					<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-						<span
-							aria-hidden="true"
-							class={cn(
-								'h-2 w-2 shrink-0 rounded-full transition-colors duration-200 motion-reduce:transition-none',
-								pausedCount > 0 ? 'bg-fg-muted' : 'bg-border-strong'
-							)}
-						></span>
+						<span aria-hidden="true" class="inline-flex w-3.5 shrink-0 items-center justify-center sm:w-auto">
+							<span
+								class={cn(
+									'h-2 w-2 rounded-full transition-colors duration-200 motion-reduce:transition-none',
+									pausedCount > 0 ? 'bg-fg-muted' : 'bg-border-strong'
+								)}
+							></span>
+						</span>
 						<span class={cn('transition-colors duration-200 motion-reduce:transition-none', pausedCount > 0 ? 'text-fg-secondary' : 'text-fg-muted')}>
 							<span class="font-mono font-semibold">{pausedCount}</span> paused
 						</span>
 					</span>
 					{#if bufferingCount > 0}
 						<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-							<span aria-hidden="true" class="h-2 w-2 shrink-0 rounded-full bg-warning"></span>
-							<span class="text-fg-secondary">
+							<span aria-hidden="true" class="inline-flex w-3.5 shrink-0 items-center justify-center sm:w-auto">
+								<span class="h-2 w-2 rounded-full bg-warning"></span>
+							</span>
+							<span class="font-semibold text-warning">
 								<span class="font-mono font-semibold">{bufferingCount}</span> buffering
 							</span>
 						</span>
@@ -177,79 +187,95 @@
 		</div>
 
 		<!-- Total Bandwidth + LAN / WAN split -->
-		<div class="grid grid-cols-[minmax(0,1fr)_auto] content-between gap-x-1.5 gap-y-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
-			<span class="col-span-2 inline-flex min-h-5 items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary sm:col-span-1">
-				<Gauge class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-				Bandwidth
-			</span>
-			{#if wanBandwidthKbps > 0}
-				<span
-					data-testid="wan-share-badge"
-					class="order-3 col-span-2 justify-self-start rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums sm:order-none sm:col-span-1 sm:justify-self-end"
-				>
-					WAN {formatStatPercent(wanPct, 0)}
-				</span>
+		<div class="flex flex-col gap-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
+			<div class="flex min-h-5 items-center justify-between gap-1.5">
+				<h3 class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
+					<Gauge class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+					Bandwidth
+				</h3>
+				{#if offline && totalCount === 0}
+					<span class="font-heading text-xs font-semibold text-danger">Offline</span>
+				{:else if wanBandwidthKbps > 0}
+					<span
+						data-testid="wan-share-badge"
+						class="hidden rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums sm:inline-flex"
+					>
+						WAN {formatStatPercent(wanPct, 0)}
+					</span>
+				{/if}
+			</div>
+
+			{#if offline && totalCount === 0}
+				<p class="leading-none">
+					<span class="font-mono text-2xl font-bold tracking-tight text-fg-primary tabular-nums sm:text-[1.625rem]">
+						—
+					</span>{' '}<span class="font-sans text-xs font-medium text-danger">unreachable</span>
+				</p>
+			{:else}
+				<p class="font-mono leading-none tabular-nums">
+					<span class="text-2xl font-bold tracking-tight text-fg-primary sm:text-[1.625rem]">
+						{bandwidthParts.value}
+					</span>{#if bandwidthParts.unit}{' '}<span class="text-xs font-semibold text-fg-secondary sm:text-sm">
+						{bandwidthParts.unit}
+					</span>{/if}
+				</p>
 			{/if}
 
-			<p class="col-span-2 font-mono leading-none tabular-nums">
-				<span class="text-2xl font-bold tracking-tight text-fg-primary sm:text-[1.625rem]">
-					{bandwidthParts.value}
-				</span>{#if bandwidthParts.unit}{' '}<span class="text-xs font-semibold text-fg-secondary sm:text-sm">
-					{bandwidthParts.unit}
-				</span>{/if}
-			</p>
+			{#if !(offline && totalCount === 0)}
+				<div class="mt-auto flex flex-col gap-1.5 pt-0.5">
+					<div
+						data-testid="bandwidth-split-bar"
+						aria-hidden="true"
+						class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
+					>
+						{#if lanPct > 0}
+							<div
+								data-testid="bandwidth-lan-segment"
+								class="h-full min-w-1 rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+								style:width={statBarWidth(lanPct)}
+							></div>
+						{/if}
+						{#if wanPct > 0}
+							<div
+								data-testid="bandwidth-wan-segment"
+								class="h-full min-w-1 rounded-full bg-chart-1 transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
+								style:width={statBarWidth(wanPct)}
+							></div>
+						{/if}
+					</div>
 
-			<div class="order-4 col-span-2 mt-auto flex flex-col gap-1.5 pt-0.5">
-				<div
-					data-testid="bandwidth-split-bar"
-					aria-hidden="true"
-					class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle"
-				>
-					{#if lanPct > 0}
-						<div
-							data-testid="bandwidth-lan-segment"
-							class="h-full min-w-1 rounded-full bg-cyan transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-							style:width={statBarWidth(lanPct)}
-						></div>
-					{/if}
-					{#if wanPct > 0}
-						<div
-							data-testid="bandwidth-wan-segment"
-							class="h-full min-w-1 rounded-full bg-chart-1 transition-[width] duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
-							style:width={statBarWidth(wanPct)}
-						></div>
-					{/if}
+					<p class="flex flex-col gap-1 text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
+						<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+							<span aria-hidden="true" class="inline-flex w-3.5 shrink-0 items-center justify-center sm:w-auto">
+								<span
+									class={cn(
+										'h-2 w-2 rounded-full',
+										lanBandwidthKbps > 0 ? 'bg-cyan' : 'bg-border-strong'
+									)}
+								></span>
+							</span>
+							<span class={lanBandwidthKbps > 0 ? 'text-fg-secondary' : 'text-fg-muted'}>
+								<span class="font-medium">LAN</span>
+								<span class="font-mono">{formatBandwidthKbps(lanBandwidthKbps)}</span>
+							</span>
+						</span>
+						<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
+							<span aria-hidden="true" class="inline-flex w-3.5 shrink-0 items-center justify-center sm:w-auto">
+								<span
+									class={cn(
+										'h-2 w-2 rounded-full',
+										wanBandwidthKbps > 0 ? 'bg-chart-1' : 'bg-border-strong'
+									)}
+								></span>
+							</span>
+							<span class={wanBandwidthKbps > 0 ? 'font-semibold text-primary-text' : 'text-fg-muted'}>
+								<span class={wanBandwidthKbps > 0 ? 'font-semibold' : 'font-medium'}>WAN</span>
+								<span class="font-mono">{formatBandwidthKbps(wanBandwidthKbps)}</span>{#if wanBandwidthKbps > 0}<span class="ml-1 font-mono sm:hidden">({formatStatPercent(wanPct, 0)})</span>{/if}
+							</span>
+						</span>
+					</p>
 				</div>
-
-				<p class="flex flex-col gap-1 text-xs tabular-nums sm:flex-row sm:flex-wrap sm:items-center sm:gap-x-4">
-					<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-						<span
-							aria-hidden="true"
-							class={cn(
-								'h-2 w-2 shrink-0 rounded-full',
-								lanBandwidthKbps > 0 ? 'bg-cyan' : 'bg-border-strong'
-							)}
-						></span>
-						<span class={lanBandwidthKbps > 0 ? 'text-fg-secondary' : 'text-fg-muted'}>
-							<span class="font-medium">LAN</span>
-							<span class="font-mono">{formatBandwidthKbps(lanBandwidthKbps)}</span>
-						</span>
-					</span>
-					<span class="inline-flex items-center gap-1.5 whitespace-nowrap">
-						<span
-							aria-hidden="true"
-							class={cn(
-								'h-2 w-2 shrink-0 rounded-full',
-								wanBandwidthKbps > 0 ? 'bg-chart-1' : 'bg-border-strong'
-							)}
-						></span>
-						<span class={wanBandwidthKbps > 0 ? 'font-semibold text-primary-text' : 'text-fg-muted'}>
-							<span class={wanBandwidthKbps > 0 ? 'font-semibold' : 'font-medium'}>WAN</span>
-							<span class="font-mono">{formatBandwidthKbps(wanBandwidthKbps)}</span>
-						</span>
-					</span>
-				</p>
-			</div>
+			{/if}
 		</div>
 	</div>
 
@@ -258,7 +284,7 @@
 			data-testid="live-delivery-breakdown"
 			class="animate-panel-in flex flex-col gap-2 border-t border-border bg-elevated/45 px-3.5 py-2.5 sm:px-4 sm:py-3"
 		>
-			<h2 class="font-heading text-xs font-semibold text-fg-secondary">Stream Delivery</h2>
+			<h3 class="font-heading text-xs font-semibold text-fg-secondary">Stream Delivery</h3>
 
 			<div aria-hidden="true" class="flex h-1.5 w-full gap-0.5 overflow-hidden rounded-full bg-subtle">
 				{#each activeBreakdown as row (row.label)}
@@ -275,7 +301,7 @@
 			<div class="flex flex-wrap items-center gap-x-4 gap-y-1.5 text-xs">
 				{#each activeBreakdown as row (row.label)}
 					<span class="inline-flex items-center gap-1.5">
-						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', row.barClass)}></span>
+						<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', row.swatchClass)}></span>
 						<span class="font-medium text-fg-primary">{row.label}</span>
 						<span class="font-mono text-fg-secondary tabular-nums">
 							{formatCount(row.count, 'stream', 'streams')} · {formatBandwidthKbps(row.kbps)}

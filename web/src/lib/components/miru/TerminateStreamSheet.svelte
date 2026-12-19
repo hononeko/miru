@@ -10,7 +10,15 @@
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { modalBanner } from '$lib/motion';
-	import { cn, formatMediaTitle, getDecisionMeta } from '$lib/utils';
+	import {
+		cn,
+		formatBandwidthKbps,
+		formatClockMs,
+		formatLivePlayerLabel,
+		formatMediaTitle,
+		formatResolutionLabel,
+		getDecisionMeta
+	} from '$lib/utils';
 
 	type Props = {
 		stream: ActiveStreamDto | null;
@@ -19,6 +27,8 @@
 		onTerminated?: (result: TerminateStreamResponse, stream: ActiveStreamDto) => void;
 		/** True when the targeted stream stopped while this sheet was still open */
 		streamEnded?: boolean;
+		/** True when live SSE updates are disconnected or reconnecting */
+		stale?: boolean;
 		/** Optional initial message prefilled when retrying an overdue termination */
 		initialReason?: string;
 	};
@@ -48,10 +58,13 @@
 		onOpenChange,
 		onTerminated,
 		streamEnded = false,
+		stale = false,
 		initialReason = ''
 	}: Props = $props();
 
 	let reason = $state('');
+	let overwrittenCustomReason = $state<string | null>(null);
+	let formEl = $state<HTMLFormElement | null>(null);
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let lastStreamId = $state<string | null>(null);
@@ -60,10 +73,12 @@
 		const nextId = stream ? `${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}` : null;
 		if (open && nextId !== lastStreamId) {
 			reason = initialReason;
+			overwrittenCustomReason = null;
 			error = null;
 			submitting = false;
 			lastStreamId = nextId;
 		} else if (!open) {
+			overwrittenCustomReason = null;
 			error = null;
 			submitting = false;
 			lastStreamId = null;
@@ -71,9 +86,6 @@
 	});
 
 	const isTrack = $derived(stream?.media.mediaType.trim().toLowerCase() === 'track');
-	const availablePresets = $derived(
-		isTrack ? REASON_PRESETS.filter((preset) => preset.label !== '4K Transcode') : REASON_PRESETS
-	);
 	const titles = $derived(stream ? formatMediaTitle(stream.media) : null);
 	const decision = $derived(
 		stream
@@ -84,22 +96,76 @@
 				})
 			: null
 	);
+	const resolutionLabel = $derived(
+		stream ? formatResolutionLabel(stream.technical.videoResolution) : null
+	);
+	const is4kVideoTranscode = $derived(
+		!isTrack &&
+			(decision?.kind === 'hw_transcode' || decision?.kind === 'sw_transcode') &&
+			resolutionLabel === '4K'
+	);
+	const availablePresets = $derived.by(() => {
+		const filtered = is4kVideoTranscode
+			? REASON_PRESETS
+			: REASON_PRESETS.filter((preset) => preset.label !== '4K Transcode');
+		if ((stream?.state || '').toLowerCase() === 'paused') {
+			const pausedPreset = filtered.find((preset) => preset.label === 'Paused Too Long');
+			if (pausedPreset) {
+				return [pausedPreset, ...filtered.filter((preset) => preset.label !== 'Paused Too Long')];
+			}
+		}
+		return filtered;
+	});
 	const displayUser = $derived(
 		stream ? stream.user.displayName || stream.user.username || 'Unknown' : ''
 	);
-	const playerLabel = $derived(
-		stream
-			? [stream.player.name || stream.player.product, stream.player.platform]
-					.filter(Boolean)
-					.join(' · ')
-			: ''
-	);
+	const playerLabel = $derived(stream ? formatLivePlayerLabel(stream.player) : '');
+	const playbackSummary = $derived.by(() => {
+		if (!stream) return '';
+		const parts: string[] = [];
+		if (stream.media.durationMs > 0) {
+			const pct = Math.min(100, Math.max(0, Math.round(stream.progressPercent)));
+			parts.push(
+				`${formatClockMs(stream.viewOffsetMs)} / ${formatClockMs(stream.media.durationMs)} (${pct}%)`
+			);
+		}
+		const bw = formatBandwidthKbps(stream.technical.bandwidthKbps);
+		if (bw) parts.push(bw);
+		return parts.join(' · ');
+	});
 	const stateMeta = $derived.by(() => {
 		const raw = (stream?.state || 'playing').toLowerCase();
 		if (raw === 'paused') return { label: 'Paused', tone: 'neutral' as const };
 		if (raw === 'buffering') return { label: 'Buffering', tone: 'warning' as const };
 		return { label: 'Playing', tone: 'success' as const };
 	});
+
+	function applyPreset(presetText: string) {
+		if (submitting || streamEnded) return;
+		if (reason === presetText) {
+			reason = '';
+			overwrittenCustomReason = null;
+			return;
+		}
+		const isExistingPreset = REASON_PRESETS.some((preset) => preset.text === reason);
+		if (reason.trim().length > 0 && !isExistingPreset) {
+			overwrittenCustomReason = reason;
+		}
+		reason = presetText;
+	}
+
+	function restoreCustomReason() {
+		if (overwrittenCustomReason === null) return;
+		reason = overwrittenCustomReason;
+		overwrittenCustomReason = null;
+	}
+
+	function handleTextareaKeydown(e: KeyboardEvent) {
+		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting && !streamEnded) {
+			e.preventDefault();
+			formEl?.requestSubmit();
+		}
+	}
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
@@ -140,7 +206,7 @@
 	description="Stop this stream on the media server and optionally show a message to the viewer."
 >
 	{#if stream && titles && decision}
-		<form onsubmit={handleSubmit} class="flex flex-col gap-4">
+		<form bind:this={formEl} onsubmit={handleSubmit} class="flex flex-col gap-4">
 			{#if streamEnded}
 				<div
 					role="status"
@@ -149,6 +215,15 @@
 					class="rounded-lg border border-success/40 bg-success-soft px-3 py-2 text-xs text-fg-primary"
 				>
 					This stream has already stopped — no action needed.
+				</div>
+			{:else if stale}
+				<div
+					role="status"
+					data-testid="terminate-stream-stale"
+					transition:modalBanner
+					class="rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-fg-primary"
+				>
+					Live updates are paused — this stream may already have ended.
 				</div>
 			{/if}
 
@@ -165,11 +240,11 @@
 			<div class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
 				<div class="flex items-start justify-between gap-2">
 					<div class="min-w-0">
-						<p class="truncate font-heading text-sm font-semibold text-fg-primary">
+						<p class="line-clamp-2 font-heading text-sm font-semibold text-fg-primary">
 							{titles.primary}
 						</p>
 						{#if titles.secondary}
-							<p class="truncate text-xs text-fg-secondary">{titles.secondary}</p>
+							<p class="line-clamp-2 text-xs text-fg-secondary">{titles.secondary}</p>
 						{/if}
 					</div>
 					<StatusBadge tone={stateMeta.tone}>
@@ -181,7 +256,7 @@
 					<div class="flex min-w-0 items-center gap-2">
 						<ProxiedImage
 							src={stream.user.avatarUrl}
-							alt={displayUser}
+							alt=""
 							fallbackLabel={displayUser}
 							variant="avatar"
 							width={24}
@@ -206,8 +281,8 @@
 						/>
 					{/if}
 					<StatusBadge tone={decision.tone}>{decision.label}</StatusBadge>
-					{#if stream.technical.videoResolution}
-						<Tag tone="neutral" mono>{stream.technical.videoResolution.toUpperCase()}</Tag>
+					{#if resolutionLabel}
+						<Tag tone="neutral" mono>{resolutionLabel}</Tag>
 					{:else if isTrack && stream.technical.audioCodec}
 						<Tag tone="neutral" mono>{stream.technical.audioCodec.toUpperCase()}</Tag>
 					{/if}
@@ -216,9 +291,11 @@
 					</Tag>
 				</div>
 
-				<p class="truncate font-mono text-xs text-fg-muted">
-					{stream.sessionId ? `Session ${stream.sessionId}` : `Key ${stream.sessionKey}`}
-				</p>
+				{#if playbackSummary}
+					<p class="truncate font-mono text-xs text-fg-secondary tabular-nums">
+						{playbackSummary}
+					</p>
+				{/if}
 			</div>
 
 			<div class="flex flex-col gap-2">
@@ -229,9 +306,10 @@
 						<button
 							type="button"
 							aria-pressed={activePreset}
-							onclick={() => (reason = activePreset ? '' : preset.text)}
+							disabled={submitting || streamEnded}
+							onclick={() => applyPreset(preset.text)}
 							class={cn(
-								'inline-flex min-h-8 cursor-pointer items-center rounded-lg border px-2.5 py-1.5 font-heading text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+								'inline-flex min-h-11 cursor-pointer items-center rounded-lg border px-3 py-1.5 font-heading text-xs transition-colors focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-50 sm:min-h-8 sm:px-2.5',
 								activePreset
 									? 'border-cyan/60 bg-cyan-soft font-semibold text-cyan-hi'
 									: 'border-input-border bg-elevated font-medium text-fg-secondary hover:border-cyan hover:text-fg-primary'
@@ -241,6 +319,21 @@
 						</button>
 					{/each}
 				</div>
+				{#if overwrittenCustomReason !== null && !streamEnded}
+					<div
+						data-testid="terminate-preset-undo"
+						class="flex items-center justify-between gap-2 text-xs text-fg-secondary"
+					>
+						<span>Preset replaced your custom message.</span>
+						<button
+							type="button"
+							onclick={restoreCustomReason}
+							class="cursor-pointer font-heading font-semibold text-cyan-hi underline decoration-cyan/60 underline-offset-2 hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>
+							Undo overwrite
+						</button>
+					</div>
+				{/if}
 			</div>
 
 			<label class="flex flex-col gap-1.5">
@@ -253,10 +346,13 @@
 				<textarea
 					rows={3}
 					maxlength={500}
+					disabled={submitting || streamEnded}
 					bind:value={reason}
+					oninput={() => (overwrittenCustomReason = null)}
+					onkeydown={handleTextareaKeydown}
 					aria-describedby="terminate-default-hint"
 					placeholder="Optional message shown on the viewer's screen"
-					class="resize-y rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+					class="resize-y rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
 				></textarea>
 				<span id="terminate-default-hint" class="text-xs text-pretty text-fg-muted">
 					Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.
@@ -278,9 +374,9 @@
 					variant="destructive"
 					size="lg"
 					disabled={submitting || streamEnded}
-					class="flex-1"
+					class="flex-1 !border-danger !bg-danger !text-danger-fg hover:!bg-danger/90"
 				>
-					<OctagonX class="h-4 w-4" />
+					<OctagonX class="h-4 w-4" aria-hidden="true" />
 					{submitting ? 'Terminating…' : streamEnded ? 'Stream Stopped' : 'Terminate Stream'}
 				</Button>
 			</div>

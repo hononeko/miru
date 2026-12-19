@@ -166,8 +166,11 @@ import java.util.concurrent.atomic.AtomicInteger
 import app.hononeko.miru.persistence.table.HistoryDeviceDimTable
 import app.hononeko.miru.persistence.table.HistoryMediaDimTable
 import app.hononeko.miru.persistence.table.HistoryStreamProfileDimTable
+import app.hononeko.miru.persistence.table.PlaybackHistoryTable
 import app.hononeko.miru.persistence.model.ClientStatsGroup
 import app.hononeko.miru.persistence.model.TranscodeCauseStatsGroup
+import org.jetbrains.exposed.v1.core.JoinType
+import org.jetbrains.exposed.v1.jdbc.select
 import org.jetbrains.exposed.v1.jdbc.selectAll
 import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
@@ -2441,6 +2444,146 @@ private fun FunSpecRootScope.playbackHistorySortAndStatsTests(ctxProvider: () ->
                 listOf("h-mov-tx", "h-trk-at")
             ctx.history.query(HistoryFilter(streamDecision = "direct_stream")).shouldBeRight().items.map { it.id } shouldContainExactly
                 listOf("h-mov-ds")
+        }
+
+        test("filters hw_transcode and sw_transcode exclusively to matching video transcodes") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1", username = "alice")).shouldBeRight()
+
+            listOf(
+                sampleHistory(
+                    id = "h-hw-video",
+                    userId = "u-1",
+                    ratingKey = "m-1",
+                    mediaType = "movie",
+                    streamDecision = "transcode",
+                    startedAtMs = 1_000L,
+                    stoppedAtMs = 2_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                            audioDecision = "copy",
+                            hwTranscode = true,
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-sw-video",
+                    userId = "u-1",
+                    ratingKey = "m-2",
+                    mediaType = "movie",
+                    streamDecision = "transcode",
+                    startedAtMs = 3_000L,
+                    stoppedAtMs = 4_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "transcode",
+                            audioDecision = "transcode",
+                            hwTranscode = false,
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-legacy-sw",
+                    userId = "u-1",
+                    ratingKey = "m-3",
+                    mediaType = "episode",
+                    streamDecision = "transcode",
+                    startedAtMs = 5_000L,
+                    stoppedAtMs = 6_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            hwTranscode = false,
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-audio-only-copy",
+                    userId = "u-1",
+                    ratingKey = "m-4",
+                    mediaType = "movie",
+                    streamDecision = "transcode",
+                    startedAtMs = 7_000L,
+                    stoppedAtMs = 8_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            videoDecision = "copy",
+                            audioDecision = "transcode",
+                            hwTranscode = true,
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-track-at",
+                    userId = "u-1",
+                    ratingKey = "t-1",
+                    mediaType = "track",
+                    streamDecision = "transcode",
+                    startedAtMs = 9_000L,
+                    stoppedAtMs = 10_000L,
+                ).copy(
+                    streamTech =
+                        StreamTechRecord(
+                            streamDecision = "transcode",
+                            audioDecision = "transcode",
+                            hwTranscode = false,
+                        ),
+                ),
+                sampleHistory(
+                    id = "h-direct-play",
+                    userId = "u-1",
+                    ratingKey = "m-5",
+                    mediaType = "movie",
+                    streamDecision = "direct_play",
+                    startedAtMs = 11_000L,
+                    stoppedAtMs = 12_000L,
+                ),
+            ).forEach { ctx.history.insert(it).shouldBeRight() }
+
+            ctx.history.query(HistoryFilter(streamDecision = "hw_transcode")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-hw-video")
+            ctx.history.query(HistoryFilter(streamDecision = "sw_transcode")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-legacy-sw", "h-sw-video")
+            ctx.history
+                .query(HistoryFilter(streamDecisions = setOf("hw_transcode", "sw_transcode")))
+                .shouldBeRight()
+                .items
+                .map { it.id } shouldContainExactly listOf("h-legacy-sw", "h-sw-video", "h-hw-video")
+            ctx.history.query(HistoryFilter(streamDecision = "transcode")).shouldBeRight().items.map { it.id } shouldContainExactly
+                listOf("h-track-at", "h-legacy-sw", "h-sw-video", "h-hw-video")
+
+            // Verify SQL fallback predicate matches HistoryDimensionStore identically
+            val readRepo = ExposedHistoryReadRepository(ctx.handle)
+            val sqlJoin =
+                PlaybackHistoryTable.join(
+                    HistoryStreamProfileDimTable,
+                    JoinType.INNER,
+                    onColumn = PlaybackHistoryTable.streamProfileDimId,
+                    otherColumn = HistoryStreamProfileDimTable.id,
+                )
+            val sqlHwIds =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("test_sql_hw_transcode") {
+                        sqlJoin
+                            .select(PlaybackHistoryTable.id)
+                            .where { readRepo.buildStreamDecisionCondition("hw_transcode") }
+                            .map { it[PlaybackHistoryTable.id] }
+                    }.shouldBeRight()
+            val sqlSwIds =
+                ctx.handle.readDatabase
+                    .exposedReadQuery("test_sql_sw_transcode") {
+                        sqlJoin
+                            .select(PlaybackHistoryTable.id)
+                            .where { readRepo.buildStreamDecisionCondition("sw_transcode") }
+                            .map { it[PlaybackHistoryTable.id] }
+                    }.shouldBeRight()
+            sqlHwIds shouldContainExactlyInAnyOrder listOf("h-hw-video")
+            sqlSwIds shouldContainExactlyInAnyOrder listOf("h-legacy-sw", "h-sw-video")
         }
 
         test("paginates history via keyset cursor in DESC and ASC order with tie-breaking") {

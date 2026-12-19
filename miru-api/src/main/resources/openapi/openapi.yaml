@@ -5606,12 +5606,12 @@ paths:
           schema:
             oneOf:
               - type: string
-                enum: [direct_play, direct_stream, audio_transcode, transcode]
+                enum: [direct_play, direct_stream, audio_transcode, transcode, hw_transcode, sw_transcode]
               - type: array
                 maxItems: 50
                 items:
                   type: string
-                  enum: [direct_play, direct_stream, audio_transcode, transcode]
+                  enum: [direct_play, direct_stream, audio_transcode, transcode, hw_transcode, sw_transcode]
         - name: from
           in: query
           required: false

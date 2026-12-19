@@ -10,6 +10,7 @@
 		HeatmapStatsResponse,
 		HistoryItemDto
 	} from '$api/types';
+	import Button from '$components/ui/Button.svelte';
 	import SegmentedControl from '$components/ui/SegmentedControl.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import { smoothResize } from '$lib/actions/smoothResize';
@@ -43,6 +44,8 @@
 		range: HeatmapRange;
 		metric?: AnalyticsMetricPreference;
 		loading?: boolean;
+		error?: string | null;
+		onRetry?: () => void;
 		serverId?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
 		onInspectHour?: (window: { from: string; to: string }) => void;
@@ -53,6 +56,8 @@
 		range,
 		metric = 'plays',
 		loading = false,
+		error = null,
+		onRetry,
 		serverId = null,
 		onchangeRange,
 		onInspectHour
@@ -318,7 +323,18 @@
 		/>
 	</div>
 
-	{#if loading && days.length === 0}
+	{#if error && days.length === 0}
+		<div
+			role="alert"
+			data-testid="heatmap-error"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+		>
+			<span>{error}</span>
+			{#if onRetry}
+				<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+			{/if}
+		</div>
+	{:else if loading && days.length === 0}
 		<div role="status" aria-busy="true" class="flex flex-col gap-1.5 py-1">
 			<span class="sr-only">Loading heatmap…</span>
 			<div class="flex items-center gap-2">
@@ -355,6 +371,18 @@
 			No plays in this range
 		</div>
 	{:else}
+		{#if error}
+			<div
+				role="alert"
+				data-testid="heatmap-error"
+				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3 py-2.5 text-xs text-danger"
+			>
+				<span>{error}</span>
+				{#if onRetry}
+					<Button variant="outline" size="sm" onclick={onRetry}>Retry</Button>
+				{/if}
+			</div>
+		{/if}
 		<div
 			bind:this={gridEl}
 			onmouseleave={() => (hoveredCell = null)}

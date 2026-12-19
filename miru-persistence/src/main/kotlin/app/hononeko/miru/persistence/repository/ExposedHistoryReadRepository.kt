@@ -1780,7 +1780,7 @@ class ExposedHistoryReadRepository(
         return directCondition or cachedLeafCondition
     }
 
-    private fun buildStreamDecisionCondition(decision: String): Op<Boolean> =
+    internal fun buildStreamDecisionCondition(decision: String): Op<Boolean> =
         when (decision.trim().lowercase()) {
             "direct_stream" -> {
                 val videoCopiedOrNonTrackNull =
@@ -1820,8 +1820,29 @@ class ExposedHistoryReadRepository(
                         )
                 (HistoryStreamProfileDimTable.streamDecision eq "transcode") and notVideoCopyAudioOnly
             }
+            "hw_transcode" ->
+                buildVideoTranscodeCondition() and (HistoryStreamProfileDimTable.hwTranscode eq true)
+            "sw_transcode" ->
+                buildVideoTranscodeCondition() and (HistoryStreamProfileDimTable.hwTranscode eq false)
             else -> HistoryStreamProfileDimTable.streamDecision eq decision
         }
+
+    private fun buildVideoTranscodeCondition(): Op<Boolean> {
+        val notAudioOnlyConversion =
+            HistoryStreamProfileDimTable.audioDecision.isNull() or
+                (HistoryStreamProfileDimTable.audioDecision.lowerCase() neq "transcode") or
+                (
+                    HistoryStreamProfileDimTable.videoDecision.isNotNull() and
+                        (HistoryStreamProfileDimTable.videoDecision.lowerCase() notInList DIRECT_STREAM_TRACK_FILTER_VALUES)
+                )
+        val notAudioTrackOnly =
+            (HistoryStreamProfileDimTable.mediaType.lowerCase() neq "track") or
+                (
+                    HistoryStreamProfileDimTable.videoDecision.isNotNull() and
+                        (HistoryStreamProfileDimTable.videoDecision.lowerCase() eq "transcode")
+                )
+        return (HistoryStreamProfileDimTable.streamDecision eq "transcode") and notAudioOnlyConversion and notAudioTrackOnly
+    }
 
 }
 

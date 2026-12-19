@@ -27,6 +27,12 @@
 		fromMs?: number | null;
 	};
 
+	export type TranscodeDecisionDrilldown = {
+		decision: 'hw_transcode' | 'sw_transcode';
+		range?: TranscodeCausesStatsResponse['range'];
+		fromMs?: number | null;
+	};
+
 	export type ActiveTranscodeFilter = {
 		transcodeCause: TranscodeCauseCode | null;
 		player: string | null;
@@ -43,8 +49,10 @@
 		error?: string | null;
 		onRetry?: () => void;
 		activeFilter?: ActiveTranscodeFilter | null;
+		activeDecisionFilter?: 'hw_transcode' | 'sw_transcode' | null;
 		onchangeScope: (scope: TranscodeCausesScope) => void;
 		onInspectCause?: (target: TranscodeCauseDrilldown) => void;
+		onInspectDecision?: (target: TranscodeDecisionDrilldown) => void;
 	};
 
 	let {
@@ -56,8 +64,10 @@
 		error = null,
 		onRetry,
 		activeFilter = null,
+		activeDecisionFilter = null,
 		onchangeScope,
-		onInspectCause
+		onInspectCause,
+		onInspectDecision
 	}: Props = $props();
 
 	const isNarrow = useMediaQuery('(max-width: 639px)');
@@ -206,15 +216,69 @@
 		<div class="flex flex-col gap-1">
 			<h3 class="font-heading text-sm font-semibold text-fg-primary">Transcode Root Causes</h3>
 			{#if stats && stats.totalPlays > 0}
-				<p class="text-xs text-fg-muted tabular-nums">
-					{scope === 'video_transcode'
-						? formatCount(stats.analyzedPlays, 'video transcode', 'video transcodes')
-						: formatCount(stats.analyzedPlays, 'conversion', 'conversions')}
-					({formatStatPercent(transcodeSharePercent)} of {formatCount(stats.totalPlays, 'play', 'plays')})
+				<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-fg-muted tabular-nums">
+					<span>
+						{scope === 'video_transcode'
+							? formatCount(stats.analyzedPlays, 'video transcode', 'video transcodes')
+							: formatCount(stats.analyzedPlays, 'conversion', 'conversions')}
+						({formatStatPercent(transcodeSharePercent)} of {formatCount(stats.totalPlays, 'play', 'plays')})
+					</span>
 					{#if stats.videoTranscodePlays > 0}
-						· HW {stats.hwTranscodePlays} / SW {stats.swTranscodePlays} ({formatStatPercent(hwSharePercent, 0)} HW)
+						<span aria-hidden="true">·</span>
+						<span class="inline-flex flex-wrap items-center gap-1" data-testid="transcode-hw-sw-summary">
+							{#if onInspectDecision && stats.hwTranscodePlays > 0}
+								<button
+									type="button"
+									data-testid="filter-hw-transcode"
+									aria-pressed={activeDecisionFilter === 'hw_transcode'}
+									aria-label={`Filter Playback Log to ${formatCount(stats.hwTranscodePlays, 'HW transcode', 'HW transcodes')}`}
+									onclick={() =>
+										onInspectDecision({
+											decision: 'hw_transcode',
+											...(stats?.range ? { range: stats.range } : {}),
+											...(stats?.fromMs != null ? { fromMs: stats.fromMs } : {})
+										})}
+									class={cn(
+										'inline-flex min-h-6 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+										activeDecisionFilter === 'hw_transcode'
+											? 'border-hw-transcode/60 bg-hw-transcode-soft text-hw-transcode'
+											: 'border-border bg-elevated text-fg-primary hover:border-hw-transcode/50 hover:bg-hw-transcode-soft/70 hover:text-hw-transcode'
+									)}
+								>
+									HW {stats.hwTranscodePlays}
+								</button>
+							{:else}
+								<span class="font-mono">HW {stats.hwTranscodePlays}</span>
+							{/if}
+							<span aria-hidden="true">/</span>
+							{#if onInspectDecision && stats.swTranscodePlays > 0}
+								<button
+									type="button"
+									data-testid="filter-sw-transcode"
+									aria-pressed={activeDecisionFilter === 'sw_transcode'}
+									aria-label={`Filter Playback Log to ${formatCount(stats.swTranscodePlays, 'SW transcode', 'SW transcodes')}`}
+									onclick={() =>
+										onInspectDecision({
+											decision: 'sw_transcode',
+											...(stats?.range ? { range: stats.range } : {}),
+											...(stats?.fromMs != null ? { fromMs: stats.fromMs } : {})
+										})}
+									class={cn(
+										'inline-flex min-h-6 cursor-pointer items-center rounded border px-1.5 py-0.5 font-mono text-xs font-medium tabular-nums transition-colors focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring',
+										activeDecisionFilter === 'sw_transcode'
+											? 'border-sw-transcode/60 bg-sw-transcode-soft text-sw-transcode'
+											: 'border-border bg-elevated text-fg-primary hover:border-sw-transcode/50 hover:bg-sw-transcode-soft/70 hover:text-sw-transcode'
+									)}
+								>
+									SW {stats.swTranscodePlays}
+								</button>
+							{:else}
+								<span class="font-mono">SW {stats.swTranscodePlays}</span>
+							{/if}
+							<span>({formatStatPercent(hwSharePercent, 0)} HW)</span>
+						</span>
 					{/if}
-				</p>
+				</div>
 			{:else if stats}
 				<p class="text-xs text-fg-muted">No plays in this range</p>
 			{/if}

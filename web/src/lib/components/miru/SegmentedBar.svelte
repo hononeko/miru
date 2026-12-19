@@ -26,6 +26,7 @@
 	let openSegment = $state<ShareSegment | null>(null);
 	let popoverAnchor = $state<PopoverAnchorTarget | null>(null);
 	let popoverTriggerEl: HTMLElement | null = null;
+	let refocusAnchor: HTMLElement | null = null;
 
 	const focusedName = $derived(openSegment?.name ?? hoveredName);
 
@@ -120,10 +121,17 @@
 			side="top"
 			sideOffset={8}
 			collisionPadding={12}
+			aria-label={openSegment ? `${openSegment.name} share details` : undefined}
 			onInteractOutside={(e) => {
 				if (popoverTriggerEl && e.target instanceof Node && popoverTriggerEl.contains(e.target)) {
 					e.preventDefault();
 				}
+			}}
+			onEscapeKeydown={() => (refocusAnchor = popoverTriggerEl)}
+			onCloseAutoFocus={(e) => {
+				e.preventDefault();
+				refocusAnchor?.focus();
+				refocusAnchor = null;
 			}}
 			class="miru-popover z-50 w-64 max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none"
 		>

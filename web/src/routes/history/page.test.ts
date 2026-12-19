@@ -2234,12 +2234,14 @@ describe('Transcode Root Causes drill-down and Playback Log filter coordination'
 		expect(searchBox.value).toBe('');
 		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('Transcode');
 
-		// Typing an impossible closed-set value (e.g. user:blablabla) yields 0 plays instead of all plays
+		// Typing an impossible closed-set value (e.g. user:blablabla) yields 0 plays in Playback Log and inline diagnostic hint
 		await fireEvent.input(searchBox, { target: { value: 'user:blablabla' } });
 		await fireEvent.keyDown(searchBox, { key: 'Enter' });
 		await waitFor(() =>
-			expect(screen.getByTestId('page-header').textContent).toContain('0 plays')
+			expect(screen.getByTestId('playback-log-count').textContent).toContain('0 plays')
 		);
+		expect(screen.getByTestId('page-header').textContent).not.toContain('0 plays');
+		expect(screen.getByTestId('history-search-token-hint').textContent).toContain('user:blablabla');
 	});
 
 	it('hydrates multi-value URL filters from repeated query parameters', async () => {
@@ -2490,5 +2492,378 @@ describe('History keyset cursor pagination', () => {
 			expect(historyQueries().at(-1)).toMatchObject({ sortBy: 'title', sortDir: 'asc', page: 1 })
 		);
 		expect(historyQueries().at(-1)?.cursor).toBeUndefined();
+	});
+});
+
+describe('History P1 critique fixes (F1–F9)', () => {
+	beforeEach(() => {
+		vi.mocked(replaceState).mockClear();
+		serversStore.reset();
+		authStore.loading = false;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'UTC' };
+		authStore.principal = {
+			accountId: 'acc-1',
+			username: 'admin',
+			email: null,
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			authSource: 'SESSION_COOKIE',
+			authProvider: 'LOCAL',
+			avatarUrl: null
+		};
+	});
+
+	afterEach(() => {
+		vi.restoreAllMocks();
+		cleanup();
+		serversStore.reset();
+		authStore.principal = null;
+		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
+		pageState.url = new URL('http://localhost/history');
+	});
+
+	it('isolates clientsQuery and heatmapQuery errors without hiding healthy analytics panels (F1, F6)', async () => {
+		let heatmapAttempts = 0;
+		let clientsAttempts = 0;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/stats/overview') {
+				return {
+					data: {
+						...EMPTY_OVERVIEW,
+						totalPlays: 42,
+						totalWatchDurationSec: 72_000,
+						activeUsers: 3,
+						decisionBreakdown: {
+							directPlay: 30,
+							directStream: 7,
+							transcode: 5,
+							hwTranscode: 4,
+							total: 42,
+							directPlayPercent: 71.4,
+							directStreamPercent: 16.7,
+							transcodePercent: 11.9,
+							hwTranscodePercent: 80
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/clients') {
+				clientsAttempts++;
+				return {
+					error: { title: 'Internal Error', status: 500, detail: 'Clients endpoint failed' },
+					response: new Response(null, { status: 500 })
+				};
+			}
+			if (url === '/api/v1/stats/transcode-causes') {
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						scope: 'video_transcode',
+						totalPlays: 42,
+						analyzedPlays: 5,
+						analyzedWatchDurationSec: 9_000,
+						videoTranscodePlays: 5,
+						hwTranscodePlays: 4,
+						swTranscodePlays: 1,
+						lightweightConversionPlays: 7,
+						takeaways: [],
+						causes: [],
+						clientCauses: [],
+						affectedFormats: []
+					} satisfies TranscodeCausesStatsResponse,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/stats/heatmap') {
+				heatmapAttempts++;
+				return {
+					error: { title: 'Internal Error', status: 500, detail: 'Heatmap endpoint failed' },
+					response: new Response(null, { status: 500 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/history/filter-options') {
+				return { data: { players: [], platforms: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+
+		// Healthy overview KPIs & Transcode Root Causes stay visible
+		expect(await screen.findByText('71.4%')).toBeTruthy();
+		expect(screen.getByText('Transcode Root Causes')).toBeTruthy();
+
+		// Clients & Codecs error is isolated inside ClientsCodecsPanel with Retry
+		const clientsErr = await screen.findByTestId('clients-codecs-error');
+		expect(clientsErr.textContent).toContain('Clients endpoint failed');
+		await fireEvent.click(within(clientsErr).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(clientsAttempts).toBe(2));
+
+		// ViewingHeatmap error renders inline alert + Retry instead of fake "No plays in this range"
+		const heatmapErr = await screen.findByTestId('heatmap-error');
+		expect(heatmapErr.textContent).toContain('Heatmap endpoint failed');
+		await fireEvent.click(within(heatmapErr).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(heatmapAttempts).toBe(2));
+	});
+
+	it('syncs Playback Log filters, sort, page, server, and analytics ranges to URL and strips cleared params (F2)', async () => {
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 50, totalPages: 2 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+		await screen.findByTestId('playback-log-count');
+		vi.mocked(replaceState).mockClear();
+
+		// Search shorthand promotes decision:sw -> syncs decision=sw_transcode to URL
+		const searchBox = screen.getByLabelText('Search playback history');
+		await fireEvent.input(searchBox, { target: { value: 'decision:sw ' } });
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenCalledWith('/history?decision=sw_transcode', {})
+		);
+
+		// Changing Activity Overview range to 90d and Heatmap range to 30d syncs both to URL
+		await fireEvent.click(
+			within(screen.getByRole('radiogroup', { name: 'Time range' })).getByRole('radio', { name: '90d' })
+		);
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+				'/history?decision=sw_transcode&overviewRange=90d',
+				{}
+			)
+		);
+		await fireEvent.click(
+			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '30d' })
+		);
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=30d',
+				{}
+			)
+		);
+
+		// Sorting by title & going to page 2 syncs sortBy, sortDir, and page
+		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				{}
+			)
+		);
+
+		// Clear filters removes decision cleanly while preserving analytics ranges
+		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
+				{}
+			)
+		);
+
+		// Switching overview back to default (30d) and heatmap back to 7d strips them cleanly
+		const overviewGroup = screen.getByRole('radiogroup', { name: 'Time range' });
+		await fireEvent.click(within(overviewGroup).getByRole('radio', { name: '30d' }));
+		const heatmapGroup = screen.getByRole('radiogroup', { name: 'Heatmap time range' });
+		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '7d' }));
+		await waitFor(() =>
+			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
+				'/history?sortBy=title&sortDir=asc',
+				{}
+			)
+		);
+
+		// Verify hydrating range, sort, page, overviewRange, and heatmapRange from URL on initial render
+		cleanup();
+		spy.mockClear();
+		pageState.url = new URL(
+			'http://localhost/history?decision=sw_transcode&range=7d&sortBy=watched_duration&sortDir=asc&page=2&overviewRange=90d&heatmapRange=30d'
+		);
+		render(HistoryPage);
+
+		await waitFor(() => {
+			const calls = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			);
+			expect(calls.some(([u, i]) => u === '/api/v1/stats/overview' && i?.params?.query?.range === '90d')).toBe(true);
+			expect(calls.some(([u, i]) => u === '/api/v1/stats/heatmap' && i?.params?.query?.range === '30d')).toBe(true);
+			const lastHist = calls.filter(([u]) => u === '/api/v1/history').at(-1)?.[1]?.params?.query;
+			expect(lastHist).toMatchObject({
+				decision: 'sw_transcode',
+				sortBy: 'watched_duration',
+				sortDir: 'asc',
+				page: 2
+			});
+			expect(typeof lastHist?.from).toBe('string');
+		});
+	});
+
+	it('keeps active server scope visible in Playback Log and decouples Clear filters from resetting serverId (F3)', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jf',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 0, totalPages: 0 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		pageState.url = new URL('http://localhost/history?serverId=srv-plex&q=Dune');
+		render(HistoryPage);
+
+		const serverChip = await screen.findByTestId('playback-log-server-scope');
+		expect(serverChip.textContent).toContain('Home Plex');
+
+		// Clicking Clear filters clears search q but KEEPS selectedServerId = srv-plex
+		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
+		await waitFor(() => {
+			const lastHist = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query;
+			expect(lastHist).toMatchObject({ serverId: 'srv-plex', q: undefined });
+		});
+		expect(screen.getByTestId('playback-log-server-scope').textContent).toContain('Home Plex');
+
+		// Clearing the server chip explicitly resets serverId to All Servers
+		await fireEvent.click(screen.getByRole('button', { name: 'Clear server filter (Home Plex)' }));
+		await waitFor(() => expect(screen.queryByTestId('playback-log-server-scope')).toBeNull());
+		await waitFor(() => {
+			const lastHist = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query;
+			expect(lastHist?.serverId).toBeUndefined();
+		});
+	});
+
+	it('drills down into SW Transcode from TranscodeCausesPanel, opens search syntax help, and keeps PageHeader immutable (F5, F8, F9)', async () => {
+		const spy = vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/stats/transcode-causes') {
+				return {
+					data: {
+						range: '30d',
+						fromMs: 1_700_000_000_000,
+						scope: 'video_transcode',
+						totalPlays: 20,
+						analyzedPlays: 10,
+						analyzedWatchDurationSec: 18_000,
+						videoTranscodePlays: 10,
+						hwTranscodePlays: 7,
+						swTranscodePlays: 3,
+						lightweightConversionPlays: 0,
+						takeaways: [],
+						causes: [
+							{
+								cause: 'video_codec',
+								label: 'Incompatible Video Codec',
+								playCount: 10,
+								watchDurationSec: 18_000,
+								percent: 100,
+								hwCount: 7,
+								swCount: 3,
+								topDetails: [],
+								topPlayers: ['Plex Web']
+							}
+						],
+						clientCauses: [],
+						affectedFormats: []
+					} satisfies TranscodeCausesStatsResponse,
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return {
+				data: { items: [], page: 1, pageSize: 25, totalCount: 3, totalPages: 1 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		render(HistoryPage);
+
+		// F8: PageHeader does not display filtered log totalCount; Playback Log header displays it
+		await waitFor(() =>
+			expect(screen.getByTestId('playback-log-count').textContent?.trim()).toBe('3 plays')
+		);
+		expect(screen.getByTestId('page-header').textContent).not.toContain('3 plays');
+
+		// F5: Clicking SW 3 in TranscodeCausesPanel filters log to decision=sw_transcode
+		const swBtn = await screen.findByTestId('filter-sw-transcode');
+		await fireEvent.click(swBtn);
+		await waitFor(() => {
+			const lastHist = (
+				spy.mock.calls as unknown as Array<[string, { params?: { query?: Record<string, unknown> } }]>
+			)
+				.filter(([u]) => u === '/api/v1/history')
+				.at(-1)?.[1]?.params?.query;
+			expect(lastHist?.decision).toBe('sw_transcode');
+		});
+		expect(screen.getByLabelText('Filter by stream decision').textContent).toContain('SW Transcode');
+
+		// F9: Search syntax help popover opens and returns focus on Escape
+		const helpTrigger = screen.getByTestId('history-search-help-trigger');
+		helpTrigger.focus();
+		await fireEvent.click(helpTrigger);
+		const helpPopover = await screen.findByTestId('history-search-help-popover');
+		expect(helpPopover.textContent).toContain('decision: / is:');
+		expect(helpPopover.textContent).toContain('hw, sw');
+		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
+		await waitFor(() => expect(screen.queryByTestId('history-search-help-popover')).toBeNull());
+		expect(document.activeElement).toBe(helpTrigger);
+
+		// F9: Unrecognized closed-set token shows inline diagnostic hint and descriptive empty state
+		const searchBox = screen.getByLabelText('Search playback history');
+		await fireEvent.input(searchBox, { target: { value: 'decision:bogus' } });
+		await fireEvent.keyDown(searchBox, { key: 'Enter' });
+		const hint = await screen.findByTestId('history-search-token-hint');
+		expect(hint.textContent).toContain('decision:bogus');
+		expect(hint.textContent).toContain('hw_transcode');
+		expect(screen.getByText('Unrecognized search filter')).toBeTruthy();
 	});
 });

@@ -101,7 +101,9 @@ describe('TranscodeCausesPanel', () => {
 
 		expect(screen.getByText('Transcode Root Causes')).toBeTruthy();
 		expect(screen.getByText(/60% of video transcodes were Subtitle Burn-in/)).toBeTruthy();
-		expect(screen.getByText('HW 4 / SW 6 (40% HW)', { exact: false })).toBeTruthy();
+		expect(screen.getByTestId('transcode-hw-sw-summary').textContent?.replace(/\s+/g, ' ').trim()).toBe(
+			'HW 4 / SW 6 (40% HW)'
+		);
 
 		// Clicking takeaway drills down with cause + player + platform + scope + range + fromMs
 		await fireEvent.click(within(screen.getByTestId('transcode-takeaways')).getByRole('button'));
@@ -248,5 +250,37 @@ describe('TranscodeCausesPanel', () => {
 		expect(status.getAttribute('aria-busy')).toBe('true');
 		expect(status.textContent).toContain('Loading transcode root causes…');
 		expect(container.querySelectorAll('[data-skeleton]').length).toBeGreaterThan(0);
+	});
+
+	it('makes HW and SW transcode counts clickable drill-downs and highlights the active decision', async () => {
+		const onInspectDecision = vi.fn();
+		render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats(),
+				scope: 'video_transcode',
+				activeDecisionFilter: 'sw_transcode',
+				onchangeScope: vi.fn(),
+				onInspectDecision
+			}
+		});
+
+		const hwBtn = screen.getByTestId('filter-hw-transcode');
+		const swBtn = screen.getByTestId('filter-sw-transcode');
+		expect(hwBtn.getAttribute('aria-pressed')).toBe('false');
+		expect(swBtn.getAttribute('aria-pressed')).toBe('true');
+
+		await fireEvent.click(hwBtn);
+		expect(onInspectDecision).toHaveBeenCalledWith({
+			decision: 'hw_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+
+		await fireEvent.click(swBtn);
+		expect(onInspectDecision).toHaveBeenLastCalledWith({
+			decision: 'sw_transcode',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
 	});
 });

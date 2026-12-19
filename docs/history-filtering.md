@@ -22,7 +22,7 @@ Available facets:
 | --- | --- | --- | --- |
 | **User** | `userId` | Admin only | Hidden for `USER` accounts, which are scoped to their own linked media profiles. |
 | **Media Type** | `mediaType` | All | UI offers `movie`, `episode`, `track`, and `live_tv`; `clip` is also accepted by the API and `type:` shorthand. |
-| **Stream Decision** | `decision` | All | `direct_play`, `direct_stream`, `transcode`, `audio_transcode`. |
+| **Stream Decision** | `decision` | All | `direct_play`, `direct_stream`, `hw_transcode`, `sw_transcode`, `transcode`, `audio_transcode`. |
 | **Transcode Cause** | `transcodeCause` | All | Canonical transcode root-cause codes (matches persisted causes and legacy rows). |
 | **Player** | `player` | All | Normalized player display names seen on `/api/v1/stats/clients`. |
 | **Platform** | `platform` | All | Normalized platform / OS names seen on `/api/v1/stats/clients`. |
@@ -52,7 +52,7 @@ Keys are case-insensitive. Value aliases normalize case, spaces, and hyphens to 
 
 | Key | Aliases | Mapped parameter | Value aliases & resolution |
 | --- | --- | --- | --- |
-| `decision:` | `is:` | `decision` | `direct_play` (`directplay`, `direct`, `dp`), `direct_stream` (`directstream`, `remux`, `ds`), `transcode` (`video_transcode`, `tc`), `audio_transcode` (`audiotranscode`, `audio`) |
+| `decision:` | `is:` | `decision` | `direct_play` (`directplay`, `direct`, `dp`), `direct_stream` (`directstream`, `remux`, `ds`), `hw_transcode` (`hwtranscode`, `hw`, `hardware`), `sw_transcode` (`swtranscode`, `sw`, `software`), `transcode` (`video_transcode`, `tc`), `audio_transcode` (`audiotranscode`, `audio`) |
 | `type:` | `media:` | `mediaType` | `movie` (`movies`), `episode` (`episodes`, `tv`, `show`, `shows`), `track` (`tracks`, `music`), `clip` (`clips`), `live_tv` (`livetv`, `live`) |
 | `cause:` | — | `transcodeCause` | `subtitle_burn_in` (`burn_in`, `burnin`, `subtitles`), `hdr_tone_mapping` (`hdr`, `tone_mapping`), `resolution_or_bitrate` (`resolution`, `bitrate`), `video_codec` (`video`), `audio_channels` (`channels`), `audio_codec` (`audio`), `subtitle_transcode`, `container_remux` (`remux`, `container`), `other` |
 | `player:` | — | `player` | Matched against known players from `/api/v1/stats/clients`; falls back to the literal value (min 2 chars) if no known player matches. |

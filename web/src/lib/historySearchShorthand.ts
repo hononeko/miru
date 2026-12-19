@@ -1,7 +1,13 @@
 import type { TranscodeCauseCode, UserSummaryDto } from '$api/types';
 
 export type MediaTypeValue = 'movie' | 'episode' | 'track' | 'clip' | 'live_tv';
-export type DecisionValue = 'direct_play' | 'direct_stream' | 'audio_transcode' | 'transcode';
+export type DecisionValue =
+	| 'direct_play'
+	| 'direct_stream'
+	| 'audio_transcode'
+	| 'transcode'
+	| 'hw_transcode'
+	| 'sw_transcode';
 
 export interface HistorySearchPromotion {
 	userIds: string[];
@@ -10,6 +16,17 @@ export interface HistorySearchPromotion {
 	transcodeCauses: TranscodeCauseCode[];
 	players: string[];
 	platforms: string[];
+}
+
+export interface UnrecognizedSearchToken {
+	/** Raw token text typed by the user, e.g. `decision:bogus` or `user:nobody`. */
+	token: string;
+	/** Normalized facet key (e.g. `decision`, `type`, `cause`, `user`). */
+	key: string;
+	/** Unrecognized value(s) within the token. */
+	values: string[];
+	/** Actionable hint naming valid options for this facet. */
+	hint: string;
 }
 
 export interface HistorySearchParseOptions {
@@ -25,10 +42,20 @@ export interface HistorySearchParseResult {
 	hasPromotion: boolean;
 	/** True when a recognized closed-set facet token cannot match any known value (e.g. `user:nobody`). */
 	impossibleMatch: boolean;
+	/** Unrecognized closed-set facet tokens surfaced as inline diagnostic hints. */
+	unrecognizedTokens: UnrecognizedSearchToken[];
 	remainingText: string;
 }
 
 const MIN_PARTIAL_MATCH_LEN = 2;
+
+const CLOSED_SET_HINTS: Readonly<Record<'decision' | 'mediaType' | 'transcodeCause' | 'user', string>> = {
+	decision: 'Try direct_play, direct_stream, hw_transcode, sw_transcode, transcode, or audio_transcode',
+	mediaType: 'Try movie, episode, track, clip, or live_tv',
+	transcodeCause:
+		'Try subtitle_burn_in, hdr_tone_mapping, resolution_or_bitrate, video_codec, audio_channels, audio_codec, subtitle_transcode, container_remux, or other',
+	user: 'No matching user found — try a username or display name'
+};
 
 const DECISION_ALIASES: Readonly<Record<string, DecisionValue>> = {
 	direct_play: 'direct_play',
@@ -39,6 +66,14 @@ const DECISION_ALIASES: Readonly<Record<string, DecisionValue>> = {
 	directstream: 'direct_stream',
 	remux: 'direct_stream',
 	ds: 'direct_stream',
+	hw_transcode: 'hw_transcode',
+	hwtranscode: 'hw_transcode',
+	hw: 'hw_transcode',
+	hardware: 'hw_transcode',
+	sw_transcode: 'sw_transcode',
+	swtranscode: 'sw_transcode',
+	sw: 'sw_transcode',
+	software: 'sw_transcode',
 	transcode: 'transcode',
 	video_transcode: 'transcode',
 	tc: 'transcode',
@@ -50,6 +85,8 @@ const DECISION_ALIASES: Readonly<Record<string, DecisionValue>> = {
 const DECISION_CANDIDATES: ReadonlyArray<{ value: DecisionValue; terms: ReadonlyArray<string> }> = [
 	{ value: 'direct_play', terms: ['direct_play', 'direct play'] },
 	{ value: 'direct_stream', terms: ['direct_stream', 'direct stream'] },
+	{ value: 'hw_transcode', terms: ['hw_transcode', 'hw transcode', 'hardware transcode'] },
+	{ value: 'sw_transcode', terms: ['sw_transcode', 'sw transcode', 'software transcode'] },
 	{ value: 'transcode', terms: ['transcode'] },
 	{ value: 'audio_transcode', terms: ['audio_transcode', 'audio transcode'] }
 ];
@@ -389,12 +426,19 @@ export function extractHistorySearchTokens(
 	};
 
 	if (!input.includes(':')) {
-		return { promoted, hasPromotion: false, impossibleMatch: false, remainingText: input };
+		return {
+			promoted,
+			hasPromotion: false,
+			impossibleMatch: false,
+			unrecognizedTokens: [],
+			remainingText: input
+		};
 	}
 
 	const spans = scanTokenSpans(input);
 	const promotedSpanIndices = new Set<number>();
 	const ignoredPendingSpanIndices = new Set<number>();
+	const unrecognizedTokens: UnrecognizedSearchToken[] = [];
 	let impossibleMatch = false;
 
 	const resolveTokenValues = <T extends string>(
@@ -404,6 +448,9 @@ export function extractHistorySearchTokens(
 		idx: number,
 		isPendingRecognizedTrailing: boolean,
 		closedSet: boolean,
+		facetKey: FacetAliasKey,
+		rawKey: string,
+		tokenText: string,
 		caseInsensitive = false
 	) => {
 		const outcomes = values.map(resolver);
@@ -413,8 +460,17 @@ export function extractHistorySearchTokens(
 			return;
 		}
 		const hasPending = outcomes.some(isPendingOutcome);
-		const allNone = outcomes.every((o) => o.status === 'none');
-		if (options.mode === 'live' && closedSet && allNone) {
+		const unmatchedValues = values.filter((_, i) => outcomes[i].status === 'none');
+		const hasUnrecognizedClosedValue = closedSet && !hasPending && unmatchedValues.length > 0;
+		if (hasUnrecognizedClosedValue && facetKey in CLOSED_SET_HINTS) {
+			unrecognizedTokens.push({
+				token: tokenText,
+				key: rawKey,
+				values: unmatchedValues,
+				hint: CLOSED_SET_HINTS[facetKey as keyof typeof CLOSED_SET_HINTS]
+			});
+		}
+		if (options.mode === 'live' && hasUnrecognizedClosedValue) {
 			impossibleMatch = true;
 			ignoredPendingSpanIndices.add(idx);
 			return;
@@ -464,7 +520,10 @@ export function extractHistorySearchTokens(
 				promoted.decisions,
 				idx,
 				isPendingRecognizedTrailing,
-				true
+				true,
+				facet,
+				rawKey,
+				span.text
 			);
 		} else if (facet === 'mediaType') {
 			resolveTokenValues(
@@ -473,7 +532,10 @@ export function extractHistorySearchTokens(
 				promoted.mediaTypes,
 				idx,
 				isPendingRecognizedTrailing,
-				true
+				true,
+				facet,
+				rawKey,
+				span.text
 			);
 		} else if (facet === 'transcodeCause') {
 			resolveTokenValues(
@@ -482,7 +544,10 @@ export function extractHistorySearchTokens(
 				promoted.transcodeCauses,
 				idx,
 				isPendingRecognizedTrailing,
-				true
+				true,
+				facet,
+				rawKey,
+				span.text
 			);
 		} else if (facet === 'player') {
 			resolveTokenValues(
@@ -492,6 +557,9 @@ export function extractHistorySearchTokens(
 				idx,
 				isPendingRecognizedTrailing,
 				false,
+				facet,
+				rawKey,
+				span.text,
 				true
 			);
 		} else if (facet === 'platform') {
@@ -502,6 +570,9 @@ export function extractHistorySearchTokens(
 				idx,
 				isPendingRecognizedTrailing,
 				false,
+				facet,
+				rawKey,
+				span.text,
 				true
 			);
 		} else if (facet === 'user') {
@@ -512,13 +583,22 @@ export function extractHistorySearchTokens(
 				promoted.userIds,
 				idx,
 				isPendingRecognizedTrailing,
-				options.users.length > 0
+				options.users.length > 0,
+				facet,
+				rawKey,
+				span.text
 			);
 		}
 	}
 
 	if (promotedSpanIndices.size === 0 && ignoredPendingSpanIndices.size === 0) {
-		return { promoted, hasPromotion: false, impossibleMatch, remainingText: input };
+		return {
+			promoted,
+			hasPromotion: false,
+			impossibleMatch,
+			unrecognizedTokens,
+			remainingText: input
+		};
 	}
 
 	const keptTokens = spans
@@ -534,6 +614,7 @@ export function extractHistorySearchTokens(
 		promoted,
 		hasPromotion: promotedSpanIndices.size > 0,
 		impossibleMatch,
+		unrecognizedTokens,
 		remainingText
 	};
 }

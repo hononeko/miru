@@ -45,6 +45,7 @@
 		formatCount,
 		formatRelativeTime,
 		sortActiveStreams,
+		streamAttentionRank,
 		streamKey,
 		type StreamSortMode
 	} from '$lib/utils';
@@ -59,7 +60,7 @@
 
 	const RECENT_PLAYS_LIMIT = 6;
 	const STREAM_SORT_OPTIONS: ReadonlyArray<SegmentOption<StreamSortMode>> = [
-		{ value: 'attention', label: 'Needs attention', title: 'Sort buffering and lagging transcode streams first' },
+		{ value: 'attention', label: 'Priority', title: 'Sort buffering, lagging transcodes, and playing streams ahead of paused' },
 		{ value: 'started', label: 'Started', title: 'Sort streams in the order playback started' }
 	];
 
@@ -333,11 +334,21 @@
 		}
 	});
 
-	const visibleStreams = $derived.by(() => {
-		const scoped = selectedServerId
+	const scopedStreams = $derived(
+		selectedServerId
 			? streamsStore.streams.filter((s) => s.serverId === selectedServerId)
-			: streamsStore.streams;
-		return sortActiveStreams(scoped, streamSortMode, streamTieBreakOrder, streamKey);
+			: streamsStore.streams
+	);
+	const visibleStreams = $derived(
+		sortActiveStreams(scopedStreams, streamSortMode, streamTieBreakOrder, streamKey)
+	);
+	const showStreamSortToggle = $derived.by(() => {
+		if (scopedStreams.length <= 2) return false;
+		if (streamSortMode !== 'attention') return true;
+		if (scopedStreams.some((s) => streamAttentionRank(s) < 2)) return true;
+		const byAttention = sortActiveStreams(scopedStreams, 'attention', streamTieBreakOrder, streamKey);
+		const byStarted = sortActiveStreams(scopedStreams, 'started', streamTieBreakOrder, streamKey);
+		return byAttention.some((stream, i) => streamKey(stream) !== streamKey(byStarted[i]));
 	});
 	const visibleBandwidth = $derived.by(() => {
 		if (!selectedServerId) {
@@ -575,7 +586,7 @@
 				<h2 class="font-heading text-base font-semibold text-fg-primary tabular-nums">
 					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
 				</h2>
-				{#if visibleStreams.length > 2}
+				{#if showStreamSortToggle}
 					<SegmentedControl
 						label="Sort active streams"
 						options={STREAM_SORT_OPTIONS}

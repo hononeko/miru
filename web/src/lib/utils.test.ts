@@ -24,6 +24,7 @@ import {
 	formatHourRange,
 	formatIsoDateInTimeZone,
 	formatMediaTitle,
+	formatPlayerNetwork,
 	formatPreferencePreview,
 	formatRelativeTime,
 	formatStreamDecision,
@@ -825,5 +826,21 @@ describe('dateFormatPlaceholder and parseCalendarDateInput', () => {
 		const resumedOrder = new Map([['a', 201]]);
 		expect(sortActiveStreams([a, b], 'attention', resumedOrder, (s) => s.id).map((s) => s.id)).toEqual(['b', 'a']);
 		expect(sortActiveStreams([a, b], 'started', resumedOrder, (s) => s.id).map((s) => s.id)).toEqual(['a', 'b']);
+	});
+
+	it('formats player network labels for IPv4, full/compressed/scoped IPv6, and missing fields', () => {
+		expect(formatPlayerNetwork({ location: 'lan', ipAddress: '192.168.1.50' })).toBe('LAN · 192.168.1.50');
+		expect(
+			formatPlayerNetwork({
+				location: 'wan',
+				ipAddress: '2001:0db8:85a3:0000:0000:8a2e:0370:7334'
+			})
+		).toBe('WAN · 2001:0db8:85a3:0000:0000:8a2e:0370:7334');
+		expect(formatPlayerNetwork({ location: 'lan', ipAddress: 'fe80::1ff:fe23:4567:890a%eth0' })).toBe(
+			'LAN · fe80::1ff:fe23:4567:890a%eth0'
+		);
+		expect(formatPlayerNetwork({ location: null, ipAddress: '::1' })).toBe('::1');
+		expect(formatPlayerNetwork({ location: 'wan', ipAddress: null })).toBe('WAN');
+		expect(formatPlayerNetwork({})).toBe('—');
 	});
 });

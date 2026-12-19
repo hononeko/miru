@@ -244,6 +244,7 @@ fun repositoryContractSpec(handleProvider: () -> DatabaseHandle): TestFactory =
         userAliasInvariantTests { ctx }
         activeSessionTests { ctx }
         playbackHistoryTests { ctx }
+        ipv6PlaybackPersistenceTests { ctx }
         livePlayUniqueIndexAndConcurrencyTests { ctx }
         livePlayResumeMergeAndRecoveryTests { ctx }
         playbackHistorySummaryTests { ctx }
@@ -1208,6 +1209,76 @@ private fun FunSpecRootScope.playbackHistoryTests(ctxProvider: () -> ContractCon
                     ).shouldBeRight()
             userParentPage.totalCount shouldBe 1L
             userParentPage.items shouldContainExactly listOf(r3)
+        }
+    }
+}
+
+private fun FunSpecRootScope.ipv6PlaybackPersistenceTests(ctxProvider: () -> ContractContext) {
+    context("IPv6 client address persistence") {
+        test("persists and reads back full, compressed, and scoped IPv6 addresses across active sessions and history") {
+            val ctx = ctxProvider()
+            ctx.servers.upsert(sampleServer(id = "srv-1")).shouldBeRight()
+            ctx.users.upsert(sampleUser(id = "u-1", serverId = "srv-1", externalUserId = "1")).shouldBeRight()
+
+            val fullIpv6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+            val compressedIpv6 = "2001:db8::cafe"
+            val scopedLinkLocal = "fe80::1ff:fe23:4567:890a%eth0"
+
+            val activeIpv6 =
+                sampleSession(
+                    serverId = "srv-1",
+                    sessionKey = "sess-v6",
+                    ratingKey = "ep-v6",
+                    userId = "u-1",
+                ).let { session ->
+                    session.copy(player = session.player.copy(ipAddress = fullIpv6, location = "wan"))
+                }
+            ctx.sessions.upsert(activeIpv6).shouldBeRight()
+            val storedActive = ctx.sessions.findAll().shouldBeRight().single()
+            storedActive.player.ipAddress shouldBe fullIpv6
+            storedActive.player.location shouldBe "wan"
+
+            val historyFull =
+                PlaybackWriteEnricher.enrich(
+                    sampleHistory(
+                        id = "hist-v6-full",
+                        userId = "u-1",
+                        ratingKey = "mov-v6-1",
+                        startedAtMs = 10_000L,
+                        stoppedAtMs = 20_000L,
+                    ).let { rec -> rec.copy(player = rec.player.copy(ipAddress = " $fullIpv6 ", location = "WAN")) },
+                )
+            val historyCompressed =
+                sampleHistory(
+                    id = "hist-v6-short",
+                    userId = "u-1",
+                    ratingKey = "mov-v6-2",
+                    startedAtMs = 21_000L,
+                    stoppedAtMs = 30_000L,
+                ).let { rec -> rec.copy(player = rec.player.copy(ipAddress = compressedIpv6, location = "wan")) }
+            val historyLinkLocal =
+                sampleHistory(
+                    id = "hist-v6-ll",
+                    userId = "u-1",
+                    ratingKey = "mov-v6-3",
+                    startedAtMs = 31_000L,
+                    stoppedAtMs = 40_000L,
+                ).let { rec -> rec.copy(player = rec.player.copy(ipAddress = scopedLinkLocal, location = "lan")) }
+
+            ctx.history.insert(historyFull).shouldBeRight()
+            ctx.history.insert(historyCompressed).shouldBeRight()
+            ctx.history.insert(historyLinkLocal).shouldBeRight()
+
+            ctx.history.findById("hist-v6-full").shouldBeRight().shouldNotBeNull().player.let { player ->
+                player.ipAddress shouldBe fullIpv6
+                player.location shouldBe "wan"
+            }
+            ctx.history.findById("hist-v6-short").shouldBeRight().shouldNotBeNull().player.ipAddress shouldBe
+                compressedIpv6
+            ctx.history.findById("hist-v6-ll").shouldBeRight().shouldNotBeNull().player.let { player ->
+                player.ipAddress shouldBe scopedLinkLocal
+                player.location shouldBe "lan"
+            }
         }
     }
 }

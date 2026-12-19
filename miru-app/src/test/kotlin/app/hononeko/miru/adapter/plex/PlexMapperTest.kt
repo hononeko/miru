@@ -809,4 +809,35 @@ class PlexMapperTest :
             fallbackWan.player.location shouldBe StreamLocation.WAN
             fallbackWan.player.isLocal shouldBe false
         }
+
+        test("preserves full and compressed IPv6 player addresses for WAN and LAN sessions") {
+            val fullWanIpv6 = "2001:0db8:85a3:0000:0000:8a2e:0370:7334"
+            val ulaLanIpv6 = "fd12:3456:789a::42"
+
+            val wanMetadata =
+                MiruJson
+                    .decodeFromString<PlexSessionsResponse>(PlexFixtures.episodeHwTranscodeWanJson)
+                    .mediaContainer
+                    .metadata
+                    .orEmpty()
+                    .single()
+            wanMetadata.player = wanMetadata.player?.copy(local = false, address = fullWanIpv6)
+            val wanSession = PlexMapper.mapSession(wanMetadata)
+            wanSession.player.location shouldBe StreamLocation.WAN
+            wanSession.player.isLocal shouldBe false
+            wanSession.player.address shouldBe fullWanIpv6
+
+            val lanMetadata =
+                MiruJson
+                    .decodeFromString<PlexSessionsResponse>(PlexFixtures.movieDirectPlayLanJson)
+                    .mediaContainer
+                    .metadata
+                    .orEmpty()
+                    .single()
+            lanMetadata.player = lanMetadata.player?.copy(local = true, address = ulaLanIpv6)
+            val lanSession = PlexMapper.mapSession(lanMetadata)
+            lanSession.player.location shouldBe StreamLocation.LAN
+            lanSession.player.isLocal shouldBe true
+            lanSession.player.address shouldBe ulaLanIpv6
+        }
     })

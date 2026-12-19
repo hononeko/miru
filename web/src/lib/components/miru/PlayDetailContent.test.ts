@@ -263,4 +263,54 @@ describe('PlayDetailContent', () => {
 		expect(screen.getByText('FLAC · Direct Play')).toBeTruthy();
 		expect(container.textContent).not.toContain('Watched ·');
 	});
+
+	it('wraps long IPv6 addresses cleanly inside the Player & Network card without overflowing', () => {
+		const ipv6 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+		render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					player: {
+						playerName: 'Living Room Apple TV',
+						playerPlatform: 'tvOS',
+						playerProduct: 'Plex for Apple TV',
+						location: 'wan',
+						ipAddress: ipv6
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		const networkValue = screen.getByTestId('play-detail-network');
+		expect(networkValue.textContent?.trim()).toBe(`WAN · ${ipv6}`);
+		expect(networkValue.className).toContain('min-w-0');
+		expect(networkValue.className).toContain('wrap-anywhere');
+		expect(networkValue.className).not.toContain('truncate');
+
+		const row = networkValue.parentElement;
+		expect(row?.className).toContain('items-baseline');
+		expect(row?.querySelector('dt')?.className).toContain('shrink-0');
+	});
+
+	it('renders scoped link-local IPv6 addresses in the Player & Network card', () => {
+		const linkLocal = 'fe80::1ff:fe23:4567:890a%eth0';
+		render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					player: {
+						playerName: 'Bedroom Shield',
+						playerPlatform: 'Android TV',
+						playerProduct: 'Jellyfin for Android TV',
+						location: 'lan',
+						ipAddress: linkLocal
+					}
+				}),
+				onopenMedia: () => {}
+			}
+		});
+
+		const networkValue = screen.getByTestId('play-detail-network');
+		expect(networkValue.textContent?.trim()).toBe(`LAN · ${linkLocal}`);
+		expect(networkValue.className).toContain('wrap-anywhere');
+	});
 });

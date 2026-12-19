@@ -7,6 +7,7 @@ import io.ktor.http.HttpHeaders
 import io.ktor.server.application.ApplicationCall
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import java.net.InetAddress
 
 /**
  * Bounded-memory fixed-window rate limiter protecting auth endpoints (local setup/login,
@@ -266,8 +267,21 @@ class AuthRateLimiter(
         )
     }
 
-    private fun normalizeIpKey(raw: String): String =
-        raw.trim().lowercase().ifEmpty { UNKNOWN_CLIENT_IP }
+    private fun normalizeIpKey(raw: String): String {
+        val trimmed = raw.trim()
+        if (trimmed.isEmpty()) return UNKNOWN_CLIENT_IP
+        val candidate = stripIpBracketsAndPort(trimmed)
+        val canonical = Either.catch { InetAddress.ofLiteral(candidate).hostAddress }.getOrNull()
+        return (canonical ?: trimmed).lowercase()
+    }
+
+    private fun stripIpBracketsAndPort(value: String): String =
+        if (value.startsWith("[")) {
+            val closing = value.indexOf(']')
+            if (closing > 1) value.substring(1, closing) else value
+        } else {
+            value
+        }
 
     companion object {
         const val DEFAULT_MAX_TRACKED_KEYS = 10_000

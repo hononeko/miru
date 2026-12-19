@@ -891,4 +891,56 @@ describe('MediaDetailsModal', () => {
 		const seerrLink = screen.getByRole('link', { name: 'Open in Seerr' });
 		expect(seerrLink.getAttribute('href')).toBe('https://requests.example.com/tv/1396');
 	});
+
+	it('wraps long IPv6 addresses inside Recent Plays detail cards without overflowing the 3-column grid', async () => {
+		const ipv6 = '2001:0db8:85a3:0000:0000:8a2e:0370:7334';
+		authStore.principal = {
+			accountId: 'acc-admin',
+			username: 'admin',
+			role: 'ADMIN',
+			authSource: 'SESSION_COOKIE',
+			linkedMediaUserIds: []
+		};
+		mediaDetailsModal.isOpen = true;
+		mediaDetailsModal.loading = false;
+		mediaDetailsModal.error = null;
+		mediaDetailsModal.data = makeDetails({
+			recentPlays: [
+				makeRecentPlay({
+					id: 'play-ipv6',
+					player: {
+						playerName: 'Living Room Apple TV',
+						playerPlatform: 'tvOS',
+						playerProduct: 'Plex for Apple TV',
+						playerMachineId: 'atv-ipv6',
+						ipAddress: ipv6,
+						location: 'wan'
+					}
+				})
+			]
+		});
+
+		render(MediaDetailsModal);
+
+		const section = screen.getByTestId('media-details-recent-plays');
+		const rowButton = section.querySelector('ul > li > button') as HTMLButtonElement;
+		await fireEvent.click(rowButton);
+
+		const detailPanel = screen.getByTestId('media-recent-play-detail-play-ipv6');
+		const networkValue = screen.getByTestId('media-recent-play-network');
+		expect(networkValue.textContent?.trim()).toBe(`WAN · ${ipv6}`);
+		expect(networkValue.className).toContain('min-w-0');
+		expect(networkValue.className).toContain('wrap-anywhere');
+		expect(networkValue.className).not.toContain('truncate');
+
+		const row = networkValue.parentElement;
+		expect(row?.querySelector('dt')?.className).toContain('shrink-0');
+
+		// All 3 grid columns must set min-w-0 so unbreakable IPv6 tokens never blow out the 3-column grid
+		const grid = detailPanel.querySelector('.grid');
+		expect(grid?.children.length).toBe(3);
+		for (const col of Array.from(grid?.children ?? [])) {
+			expect(col.className).toContain('min-w-0');
+		}
+	});
 });

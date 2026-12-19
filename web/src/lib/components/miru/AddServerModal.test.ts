@@ -658,4 +658,75 @@ describe('AddServerModal', () => {
 		);
 		expect(onConnected).toHaveBeenCalledWith("Connected Jellyfin server 'No-Lib Server' (no-lib).");
 	});
+
+	it('renders IPv6 Plex connection URIs with truncation, full title tooltip, and min-w-0 containment', async () => {
+		vi.useFakeTimers();
+		const ipv6Uri = 'https://[2001:0db8:85a3:0000:0000:8a2e:0370:7334]:32400';
+
+		vi.spyOn(api, 'POST').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/plex/oauth/start') {
+				return {
+					data: { pinId: 99, code: 'IP6A', authUrl: 'https://app.plex.tv/auth#?pin=99' },
+					error: undefined,
+					response: new Response()
+				};
+			}
+			return { data: undefined, error: undefined, response: new Response() };
+		}) as unknown as typeof api.POST);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/plex/oauth/poll/{pinId}') {
+				return {
+					data: { pinId: 99, status: 'AUTHORIZED', expiresAtMs: Date.now() + 300_000 },
+					error: undefined,
+					response: new Response()
+				};
+			}
+			return {
+				data: {
+					pinId: 99,
+					servers: [
+						{
+							name: 'IPv6 Plex',
+							machineId: 'plex-v6',
+							productVersion: '1.41.0',
+							platform: 'Linux',
+							owned: true,
+							presence: true,
+							connections: [{ uri: ipv6Uri, protocol: 'https', local: false, relay: false, ipv6: true }]
+						}
+					]
+				},
+				error: undefined,
+				response: new Response()
+			};
+		}) as unknown as typeof api.GET);
+
+		render(AddServerModal, {
+			props: {
+				open: true,
+				mode: { kind: 'add', initialProvider: 'plex', initialMethod: 'oauth' },
+				existingServers: [],
+				maxServers: 5,
+				activeCount: 0,
+				onOpenChange: vi.fn(),
+				onConnected: vi.fn()
+			}
+		});
+
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		vi.advanceTimersByTime(2000);
+		await Promise.resolve();
+		await Promise.resolve();
+		await Promise.resolve();
+		await tick();
+
+		const uriSpan = screen.getByText(ipv6Uri);
+		expect(uriSpan.getAttribute('title')).toBe(ipv6Uri);
+		expect(uriSpan.className).toContain('truncate');
+		expect(uriSpan.parentElement?.className).toContain('min-w-0');
+	});
 });

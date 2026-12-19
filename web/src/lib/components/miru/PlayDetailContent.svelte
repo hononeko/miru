@@ -233,24 +233,29 @@
 	</div>
 
 	<!-- Player & Network -->
-	<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3.5">
+	<div class="flex min-w-0 flex-col gap-2 rounded-xl bg-elevated p-3.5">
 		<h4 class="font-heading text-xs font-semibold text-fg-primary">
 			Player & Network
 		</h4>
 		<dl class="flex flex-col gap-1.5 text-xs">
-			<div class="flex items-center justify-between gap-2">
+			<div class="flex items-baseline justify-between gap-2">
 				<dt class="shrink-0 text-fg-muted">Player</dt>
-				<dd class="text-right text-xs font-medium text-fg-primary">{detail.player.playerName || '—'}</dd>
+				<dd class="min-w-0 text-right text-xs font-medium break-words text-fg-primary">
+					{detail.player.playerName || '—'}
+				</dd>
 			</div>
-			<div class="flex items-center justify-between gap-2">
+			<div class="flex items-baseline justify-between gap-2">
 				<dt class="shrink-0 text-fg-muted">Platform / App</dt>
-				<dd class="text-right text-xs text-fg-secondary">
+				<dd class="min-w-0 text-right text-xs break-words text-fg-secondary">
 					{formatPlayerPlatformApp(detail.player)}
 				</dd>
 			</div>
-			<div class="flex items-center justify-between gap-2">
+			<div class="flex items-baseline justify-between gap-2">
 				<dt class="shrink-0 text-fg-muted">Network</dt>
-				<dd class="text-right font-mono text-xs text-fg-primary">
+				<dd
+					data-testid="play-detail-network"
+					class="min-w-0 text-right font-mono text-xs wrap-anywhere text-fg-primary"
+				>
 					{formatPlayerNetwork(detail.player)}
 				</dd>
 			</div>

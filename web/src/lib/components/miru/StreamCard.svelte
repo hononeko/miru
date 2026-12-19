@@ -247,9 +247,19 @@
 	});
 	const locationUpper = $derived((stream.player.location ?? 'lan').toUpperCase());
 	const displayUser = $derived(stream.user.displayName || stream.user.username || 'Unknown');
-	const playerLabel = $derived(
-		[stream.player.name || stream.player.product, stream.player.platform].filter(Boolean).join(' · ')
-	);
+	const playerLabel = $derived.by(() => {
+		const name = (stream.player.name || stream.player.product || '').trim();
+		const platform = (stream.player.platform || '').trim();
+		if (!name) return platform;
+		if (!platform) return name;
+		if (
+			name.toLowerCase() === platform.toLowerCase() ||
+			name.toLowerCase().includes(platform.toLowerCase())
+		) {
+			return name;
+		}
+		return `${name} · ${platform}`;
+	});
 	const canTerminate = $derived(serversStore.supportsTermination(stream.serverId));
 
 	function openMedia() {
@@ -263,7 +273,7 @@
 	data-stale={stale ? 'true' : undefined}
 	data-buffering={isBuffering && !stale ? 'true' : undefined}
 	class={cn(
-		'stream-card-shell flex flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
+		'stream-card-shell flex h-full flex-col gap-3 rounded-2xl border border-border bg-surface p-3 shadow-xs transition-[border-color,background-color] duration-[320ms] ease-[cubic-bezier(0.22,1,0.36,1)] motion-reduce:transition-none dark:shadow-none',
 		!isPaused && !isBuffering && !stale && 'stream-card-live',
 		isBuffering && !stale && 'border-warning/60',
 		stale && 'border-dashed border-border-strong bg-canvas',
@@ -276,7 +286,7 @@
 			tabindex={-1}
 			onclick={openMedia}
 			aria-label={`View media details for ${titles.primary}`}
-			class="group shrink-0 cursor-pointer overflow-hidden rounded-sm"
+			class="group shrink-0 cursor-pointer overflow-hidden rounded-md"
 		>
 			<ProxiedImage
 				src={stream.media.thumbUrl}
@@ -291,7 +301,7 @@
 				eager
 				fetchpriority="high"
 				class={cn(
-					'rounded-sm',
+					'rounded-md',
 					isTrack
 						? 'h-20 w-20 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[88px] sm:w-[88px]'
 						: 'h-24 w-16 transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100 sm:h-[104px] sm:w-[70px]',
@@ -493,7 +503,7 @@
 	</div>
 
 	<!-- Progress + Transcode Buffer Bar -->
-	<div class="flex flex-col gap-1.5">
+	<div class="mt-auto flex flex-col gap-1.5">
 		<div
 			role="progressbar"
 			aria-label={`Playback progress for ${titles.primary}`}
@@ -553,7 +563,7 @@
 					title={`Terminate stream for ${displayUser}`}
 					class="min-h-11 sm:min-h-8"
 				>
-					<OctagonX class="h-3.5 w-3.5" />
+					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
 					{terminating ? 'Terminating…' : 'Terminate'}
 				</Button>
 			{/if}

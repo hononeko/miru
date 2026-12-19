@@ -72,7 +72,7 @@
 					aria-hidden="true"
 					class="flex items-start gap-3 rounded-2xl border border-border bg-surface p-3"
 				>
-					<Skeleton rounded="sm" class="h-[78px] w-[52px] shrink-0 sm:h-[84px] sm:w-14" />
+					<Skeleton rounded="md" class="h-[78px] w-[52px] shrink-0 sm:h-[84px] sm:w-14" />
 					<div class="flex min-w-0 flex-1 flex-col gap-2">
 						<div class="flex items-center justify-between gap-2">
 							<Skeleton class="h-4 w-2/5" />
@@ -98,13 +98,14 @@
 		<div
 			use:smoothResize
 			class={cn(
-				'grid grid-cols-1 gap-3 transition-opacity duration-150 xl:grid-cols-2',
+				'grid grid-cols-1 gap-3 transition-opacity duration-150 xl:grid-cols-2 xl:auto-rows-fr',
 				loading && 'opacity-65'
 			)}
 		>
 			{#each items as item, idx (item.id)}
 				{@const arrived = arrivedIds?.has(item.id) ?? false}
 				<div
+					class="h-full"
 					data-arrived={arrived ? 'true' : undefined}
 					in:sweepIn={{ duration: arrived ? 260 : 0, delay: arrived ? Math.min(idx * 35, 105) : 0 }}
 					out:sweepOut={{ duration: hasArrivals ? 150 : 0 }}

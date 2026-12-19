@@ -582,4 +582,25 @@ describe('StreamCard layout with a long server name', () => {
 		});
 		expect(container.querySelector('[data-testid="stream-state-badge"]')?.textContent?.trim()).toBe('Paused · 1m');
 	});
+
+	it('deduplicates player name and platform when identical or already included', () => {
+		const chromeStream = makeStream('playing');
+		chromeStream.player = { ...chromeStream.player, name: 'Chrome', platform: 'Chrome', product: 'Plex Web' };
+		const first = render(StreamCard, { props: { stream: chromeStream } });
+		expect(first.container.textContent).not.toContain('Chrome · Chrome');
+		expect(first.container.textContent).toContain('Chrome');
+		first.unmount();
+
+		const plexWebStream = makeStream('playing');
+		plexWebStream.player = {
+			...plexWebStream.player,
+			name: 'Plex Web (Chrome)',
+			platform: 'Chrome',
+			product: 'Plex Web'
+		};
+		const second = render(StreamCard, { props: { stream: plexWebStream } });
+		expect(second.container.textContent).not.toContain('Plex Web (Chrome) · Chrome');
+		expect(second.container.textContent).toContain('Plex Web (Chrome)');
+		second.unmount();
+	});
 });

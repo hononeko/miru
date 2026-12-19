@@ -113,7 +113,7 @@
 	<div class="grid grid-cols-2 divide-x divide-border">
 		<!-- Active Streams -->
 		<div class="flex flex-col gap-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
-			<div class="flex items-center justify-between gap-2">
+			<div class="flex min-h-5 items-center justify-between gap-2">
 				<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
 					<Radio class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
 					Streams
@@ -177,23 +177,21 @@
 		</div>
 
 		<!-- Total Bandwidth + LAN / WAN split -->
-		<div class="flex flex-col gap-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
-			<div class="flex flex-wrap items-center justify-between gap-1.5">
-				<span class="inline-flex items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary">
-					<Gauge class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
-					Bandwidth
+		<div class="grid grid-cols-[minmax(0,1fr)_auto] content-between gap-x-1.5 gap-y-2 px-3.5 py-3 sm:px-4 sm:py-3.5">
+			<span class="col-span-2 inline-flex min-h-5 items-center gap-1.5 font-heading text-xs font-semibold text-fg-secondary sm:col-span-1">
+				<Gauge class="h-3.5 w-3.5 shrink-0 text-fg-muted" aria-hidden="true" />
+				Bandwidth
+			</span>
+			{#if wanBandwidthKbps > 0}
+				<span
+					data-testid="wan-share-badge"
+					class="order-3 col-span-2 justify-self-start rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums sm:order-none sm:col-span-1 sm:justify-self-end"
+				>
+					WAN {formatStatPercent(wanPct, 0)}
 				</span>
-				{#if wanBandwidthKbps > 0}
-					<span
-						data-testid="wan-share-badge"
-						class="inline-flex rounded-md bg-primary-soft px-1.5 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums"
-					>
-						WAN {formatStatPercent(wanPct, 0)}
-					</span>
-				{/if}
-			</div>
+			{/if}
 
-			<p class="font-mono leading-none tabular-nums">
+			<p class="col-span-2 font-mono leading-none tabular-nums">
 				<span class="text-2xl font-bold tracking-tight text-fg-primary sm:text-[1.625rem]">
 					{bandwidthParts.value}
 				</span>{#if bandwidthParts.unit}{' '}<span class="text-xs font-semibold text-fg-secondary sm:text-sm">
@@ -201,7 +199,7 @@
 				</span>{/if}
 			</p>
 
-			<div class="mt-auto flex flex-col gap-1.5 pt-0.5">
+			<div class="order-4 col-span-2 mt-auto flex flex-col gap-1.5 pt-0.5">
 				<div
 					data-testid="bandwidth-split-bar"
 					aria-hidden="true"

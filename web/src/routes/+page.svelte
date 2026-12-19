@@ -750,11 +750,12 @@
 					</div>
 				{:else}
 					<div
-						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2"
+						class="col-start-1 row-start-1 grid grid-cols-1 gap-4 xl:grid-cols-2 xl:auto-rows-fr"
 						out:streamCardOut={{ duration: 150 }}
 					>
 						{#each visibleStreams as stream (`${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}`)}
 							<div
+								class="h-full"
 								in:streamCardIn
 								out:streamCardOut
 								animate:flip={{ duration: () => motionDuration(220), easing: easeOutQuart }}

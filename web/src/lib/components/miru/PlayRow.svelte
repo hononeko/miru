@@ -116,7 +116,7 @@
 		aspect={isTrack ? 'square' : 'poster'}
 		sizes={isTrack ? '(min-width: 640px) 64px, 56px' : '(min-width: 640px) 56px, 52px'}
 		class={cn(
-			'rounded-sm transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
+			'rounded-md transition-transform duration-200 ease-[var(--ease-out-quart)] group-hover:scale-[1.03] motion-reduce:transition-none motion-reduce:group-hover:scale-100',
 			isTrack ? 'h-14 w-14 sm:h-16 sm:w-16' : 'h-[78px] w-[52px] sm:h-[84px] sm:w-14'
 		)}
 	/>
@@ -177,7 +177,7 @@
 		data-testid="play-row"
 		onclick={openMedia}
 		class={cn(
-			'group miru-card-hover flex w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
+			'group miru-card-hover flex h-full w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
 			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 			inset
 				? 'rounded-xl bg-elevated p-2 hover:bg-subtle/70'
@@ -187,7 +187,7 @@
 		)}
 	>
 		{#if showPoster}
-			<div class="shrink-0 overflow-hidden rounded-sm">
+			<div class="shrink-0 overflow-hidden rounded-md">
 				{@render posterImage(true)}
 			</div>
 		{/if}
@@ -218,7 +218,7 @@
 	<div
 		data-testid="play-row"
 		class={cn(
-			'flex w-full text-left transition-colors',
+			'flex h-full w-full text-left transition-colors',
 			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 			inset ? 'rounded-xl bg-elevated p-2' : 'rounded-2xl border p-3 shadow-xs dark:shadow-none',
 			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
@@ -230,7 +230,7 @@
 				type="button"
 				onclick={openMedia}
 				aria-label={`View media details for ${titles.primary}`}
-				class="group shrink-0 cursor-pointer overflow-hidden rounded-sm focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 			>
 				{@render posterImage(false)}
 			</button>
@@ -241,7 +241,7 @@
 					<button
 						type="button"
 						onclick={openMedia}
-						class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline"
+						class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 					>
 						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
 					</button>

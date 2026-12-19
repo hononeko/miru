@@ -35,13 +35,13 @@ Miru monitors multiple media servers concurrently in a single instance (`MIRU_MA
 
 ### Desktop — Live Activity
 
-![Miru desktop dashboard showing a live Jellyfin 4K stream starting alongside active Plex streams, with animated bandwidth, stream delivery breakdown, active session cards, and recently watched plays](docs/screenshots/dashboard_web.webp)
+![Miru desktop dashboard showing a live Jellyfin 4K stream starting alongside active Plex and Silo streams, with animated bandwidth, stream delivery breakdown, active session cards, and recently watched plays](docs/screenshots/dashboard_web.webp)
 
 ### Mobile PWA — Dark & Light Themes
 
 <p align="center">
-  <img src="docs/screenshots/dashboard_mobile_dark.png" alt="Miru mobile PWA dark theme showing Live Activity summary cards and active Plex and Jellyfin streams" width="280" />
-  <img src="docs/screenshots/dashboard_mobile_light.png" alt="Miru mobile PWA light theme showing Live Activity summary cards and active Plex and Jellyfin streams" width="280" />
+  <img src="docs/screenshots/dashboard_mobile_dark.png" alt="Miru mobile PWA dark theme showing Live Activity summary cards and active Plex, Jellyfin, and Silo streams" width="280" />
+  <img src="docs/screenshots/dashboard_mobile_light.png" alt="Miru mobile PWA light theme showing Live Activity summary cards and active Plex, Jellyfin, and Silo streams" width="280" />
 </p>
 
 ## Quick Deployment

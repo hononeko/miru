@@ -15,6 +15,7 @@
 	import LogOut from '@lucide/svelte/icons/log-out';
 	import Moon from '@lucide/svelte/icons/moon';
 	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
+	import Server from '@lucide/svelte/icons/server';
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import Sparkles from '@lucide/svelte/icons/sparkles';
 	import Sun from '@lucide/svelte/icons/sun';
@@ -24,12 +25,15 @@
 		PersonalHighlightsResponse,
 		PersonalRequestFunnelResponse,
 		PersonalWaitingRequestDto,
+		UserDetailResponse,
+		UserRecentPlayDto,
 		UserSummaryDto
 	} from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import Tag from '$components/ui/Tag.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import HighlightPatternCard, {
 		type HighlightPatternCardMediaRef
 	} from '$components/miru/HighlightPatternCard.svelte';
@@ -48,7 +52,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
-	import { cn } from '$lib/utils';
+	import { cn, formatDurationSec, formatMediaTitle } from '$lib/utils';
 	import {
 		clearDismissedHighlightsWindowKey,
 		formatPatternEyebrow,
@@ -57,7 +61,7 @@
 		resolveEffectiveTimeZone,
 		resolvePersonalHighlightsScopeKey
 	} from '$lib/wrappedHighlights';
-	import { getDefaultWrappedYear } from '$lib/wrappedSeason';
+	import { getDefaultWrappedYear, isWrappedSeason } from '$lib/wrappedSeason';
 	import { authStore } from '$stores/auth.svelte';
 	import { capabilitiesStore } from '$stores/capabilities.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -128,6 +132,46 @@
 
 	const personalRequests = $derived(personalRequestsQuery.data);
 
+	const personalViewerId = $derived(
+		highlightsScopeKey !== null
+			? authStore.principal?.accountId?.trim() ||
+					authStore.principal?.linkedMediaUserIds?.[0]?.trim() ||
+					null
+			: null
+	);
+
+	const watchPulseQuery = createMiruQuery<UserDetailResponse>(() => {
+		const id = personalViewerId;
+		return {
+			key: id ? queryKeys.userDetail(id, null) : null,
+			enabled: !authStore.loading && id !== null,
+			staleTimeMs: ROUTE_CACHE_TTL_MS,
+			clearOnError: false,
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/users/{id}', {
+						params: {
+							path: { id: id! }
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
+	const watchPulseData = $derived.by(() => {
+		const data = watchPulseQuery.data;
+		if (
+			!data ||
+			typeof data.totalPlays !== 'number' ||
+			typeof data.totalWatchDurationSec !== 'number' ||
+			!Array.isArray(data.recentPlays)
+		) {
+			return null;
+		}
+		return data;
+	});
+
 	// Admin self-service media links sheet state (for quick onboarding from empty state)
 	let mediaLinksSheetOpen = $state(false);
 	let ManageAccountSheetComponent = $state.raw(cachedManageAccountSheet);
@@ -138,21 +182,16 @@
 	let mediaLinksUsers = $state.raw<UserSummaryDto[]>([]);
 	let mediaLinksEmailLinkingEnabled = $state(false);
 
-	$effect(() => {
-		if (mediaLinksSheetOpen && !ManageAccountSheetComponent) {
-			void import('$components/miru/ManageAccountSheet.svelte').then((mod) => {
-				cachedManageAccountSheet = mod.default;
-				ManageAccountSheetComponent = mod.default;
-			});
-		}
-	});
-
 	const principalDisplayLabel = $derived(
 		authStore.principal ? accountLabel(authStore.principal) : 'Profile'
 	);
 	const isNoAuthPrincipal = $derived(isNoAuthAccount(authStore.principal));
 	const linkedCount = $derived(authStore.principal?.linkedMediaUserIds?.length ?? 0);
 	const linkedMediaUsers = $derived(authStore.principal?.linkedMediaUsers ?? []);
+	const hasNoConfiguredServers = $derived(
+		serversStore.loaded && serversStore.configuredServers.length === 0
+	);
+	const inWrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
 	);
@@ -186,7 +225,15 @@
 		return parts.join(' · ');
 	});
 
-	const displayedPatterns = $derived((highlights?.patterns ?? []).slice(0, 3));
+	const displayedPatterns = $derived(highlights?.patterns ?? []);
+
+	const showWatchPulse = $derived(
+		!authStore.isUnlinkedUser &&
+			authStore.authenticated &&
+			highlightsScopeKey !== null &&
+			watchPulseData !== null &&
+			watchPulseData.totalPlays > 0
+	);
 
 	const showHighlightsSection = $derived(
 		!authStore.isUnlinkedUser && authStore.authenticated && displayedPatterns.length > 0
@@ -200,6 +247,26 @@
 			Boolean(personalRequests?.seerrConfigured && personalRequests.hasAnyRequests)
 	);
 
+	const highlightsFailed = $derived(
+		highlightsScopeKey !== null &&
+			!highlightsQuery.loading &&
+			Boolean(highlightsQuery.error) &&
+			displayedPatterns.length === 0
+	);
+
+	const requestsFailed = $derived(
+		highlightsScopeKey !== null &&
+			capabilitiesStore.seerrIntegrationEnabled &&
+			!personalRequestsQuery.loading &&
+			Boolean(personalRequestsQuery.error) &&
+			!personalRequests
+	);
+
+	const bothHubSectionsFailed = $derived(highlightsFailed && requestsFailed);
+	const showHighlightsError = $derived(highlightsFailed && !bothHubSectionsFailed);
+	const showRequestsError = $derived(requestsFailed && !bothHubSectionsFailed);
+	const anyHubSectionFailed = $derived(highlightsFailed || requestsFailed);
+
 	const hubQueriesLoading = $derived(
 		highlightsScopeKey !== null &&
 			!showHighlightsSection &&
@@ -208,17 +275,12 @@
 				(capabilitiesStore.seerrIntegrationEnabled && personalRequestsQuery.loading))
 	);
 
-	const hubError = $derived(
-		highlightsScopeKey !== null &&
-			!showHighlightsSection &&
-			!showPersonalRequestsSection &&
-			!hubQueriesLoading
-			? (highlightsQuery.error ??
-				(capabilitiesStore.seerrIntegrationEnabled && !personalRequests
-					? personalRequestsQuery.error
-					: null))
-			: null
-	);
+	const combinedHubError = $derived.by(() => {
+		if (!bothHubSectionsFailed) return null;
+		const hErr = highlightsQuery.error?.trim() || "Couldn't load your personal highlights.";
+		const rErr = personalRequestsQuery.error?.trim() || "Couldn't load your Seerr requests.";
+		return hErr === rErr ? hErr : `${hErr} ${rErr}`;
+	});
 
 	const showExploreSection = $derived(
 		!authStore.loading &&
@@ -226,16 +288,17 @@
 			!authStore.isUnlinkedUser &&
 			linkedCount > 0 &&
 			!hubQueriesLoading &&
-			!hubError
+			!bothHubSectionsFailed
 	);
 
 	const showHubEmptyState = $derived(
 		!authStore.loading &&
 			authStore.authenticated &&
+			!showWatchPulse &&
 			!showHighlightsSection &&
 			!showPersonalRequestsSection &&
 			!hubQueriesLoading &&
-			!hubError
+			!anyHubSectionFailed
 	);
 
 	const highlightsThemeAccent = $derived(
@@ -316,16 +379,35 @@
 		});
 	}
 
+	function openLastWatchedMedia(play: UserRecentPlayDto, anchorEl?: HTMLElement | null) {
+		const sid = play.serverId.trim() || null;
+		const title = play.grandparentTitle ? `${play.grandparentTitle} · ${play.title}` : play.title;
+		void mediaDetailsModal.open(play.ratingKey, {
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: play.mediaAvailable,
+			title,
+			serverName: sid ? serversStore.byId(sid)?.name : null,
+			anchorEl: anchorEl ?? null
+		});
+	}
+
 	async function openManageMediaLinks() {
 		const principal = authStore.principal;
 		if (!principal || !authStore.isAdmin || mediaLinksLoading) return;
 		mediaLinksLoading = true;
 		mediaLinksError = null;
 		try {
-			const [accRes, usersRes] = await Promise.all([
+			const [accRes, usersRes, sheetMod] = await Promise.all([
 				api.GET('/api/v1/admin/accounts'),
-				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } })
+				api.GET('/api/v1/users', { params: { query: { merged: false, includeStats: false } } }),
+				ManageAccountSheetComponent
+					? Promise.resolve(null)
+					: import('$components/miru/ManageAccountSheet.svelte')
 			]);
+			if (sheetMod) {
+				cachedManageAccountSheet = sheetMod.default;
+				ManageAccountSheetComponent = sheetMod.default;
+			}
 			const accData = unwrap(accRes);
 			const usersData = unwrap(usersRes);
 			const selfAccount = accData.accounts.find((a) => a.id === principal.accountId) ?? null;
@@ -410,36 +492,43 @@
 		{/snippet}
 
 		{#snippet actions()}
-			<div class="flex items-center gap-2">
-				<a href="/settings" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
-					<SlidersHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					Settings
-				</a>
-				<button
-					type="button"
-					onclick={() => void preferencesStore.toggleTheme()}
-					aria-label="Toggle color theme"
-					title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"
-				>
-					<span aria-hidden="true" class="miru-theme-icon">
-						<span class="miru-theme-icon-layer miru-theme-icon-sun" data-active={themeStore.resolved === 'dark' ? 'true' : 'false'}>
-							<Sun class="h-4 w-4" />
+			<div class="flex w-full items-center justify-between gap-2 sm:w-auto sm:justify-end">
+				<div class="flex items-center gap-2">
+					<a
+						href="/settings"
+						class={cn(
+							buttonVariants({ variant: 'outline', size: 'sm' }),
+							'min-h-11 px-3.5 md:h-8 md:min-h-0 md:px-3'
+						)}
+					>
+						<SlidersHorizontal class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
+						Settings
+					</a>
+					<button
+						type="button"
+						onclick={() => void preferencesStore.toggleTheme()}
+						aria-label="Toggle color theme"
+						title={themeStore.resolved === 'dark' ? 'Switch to light theme' : 'Switch to dark theme'}
+						class="inline-flex min-h-11 min-w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-input-border bg-surface text-fg-secondary transition-[background-color,border-color,color,scale] duration-150 hover:border-border-strong hover:bg-elevated hover:text-fg-primary active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 md:hidden"
+					>
+						<span aria-hidden="true" class="miru-theme-icon">
+							<span class="miru-theme-icon-layer miru-theme-icon-sun" data-active={themeStore.resolved === 'dark' ? 'true' : 'false'}>
+								<Sun class="h-4 w-4" />
+							</span>
+							<span class="miru-theme-icon-layer miru-theme-icon-moon" data-active={themeStore.resolved !== 'dark' ? 'true' : 'false'}>
+								<Moon class="h-4 w-4" />
+							</span>
 						</span>
-						<span class="miru-theme-icon-layer miru-theme-icon-moon" data-active={themeStore.resolved !== 'dark' ? 'true' : 'false'}>
-							<Moon class="h-4 w-4" />
-						</span>
-					</span>
-				</button>
+					</button>
+				</div>
 				{#if canMobileSignOut}
 					<Popover.Root bind:open={() => mobileSignOutOpen, handleMobileSignOutOpenChange}>
 						<Popover.Trigger
 							type="button"
-							aria-label="Sign out"
-							title="Sign out"
-							class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg border border-border bg-surface text-fg-secondary transition-[background-color,border-color,color,transform,translate,scale] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
+							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-lg border border-input-border bg-surface px-3 font-heading text-xs font-semibold text-fg-secondary transition-[background-color,border-color,color,transform,translate,scale] duration-150 hover:border-danger/40 hover:bg-danger-soft hover:text-danger active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 data-[state=open]:border-danger/40 data-[state=open]:bg-danger-soft data-[state=open]:text-danger md:hidden"
 						>
-							<LogOut aria-hidden="true" class="h-4 w-4" />
+							<LogOut aria-hidden="true" class="h-4 w-4 shrink-0" />
+							<span>Sign out</span>
 						</Popover.Trigger>
 						<Popover.Portal>
 							<Popover.Content
@@ -463,6 +552,85 @@
 			</div>
 		{/snippet}
 	</PageHeader>
+
+	{#if showWatchPulse && watchPulseData}
+		{@const lastPlay = watchPulseData.recentPlays[0] ?? null}
+		{@const lastPlayTitle = lastPlay ? formatMediaTitle(lastPlay) : null}
+		<section
+			aria-label="Your watch pulse"
+			class="flex min-w-0 flex-col gap-3 rounded-xl border border-border bg-surface p-4 shadow-xs sm:flex-row sm:items-center sm:justify-between sm:gap-5 sm:p-5 dark:shadow-none"
+		>
+			<div class="flex shrink-0 flex-wrap items-center gap-x-6 gap-y-2">
+				<div class="flex flex-col gap-0.5">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">All-time plays</span>
+					<span class="font-mono text-xl font-bold tracking-tight text-fg-primary tabular-nums">
+						{watchPulseData.totalPlays.toLocaleString()}
+					</span>
+				</div>
+				<div class="hidden h-8 w-px bg-border sm:block" aria-hidden="true"></div>
+				<div class="flex flex-col gap-0.5">
+					<span class="font-heading text-xs font-semibold text-fg-secondary">Watch time</span>
+					<span class="font-mono text-xl font-bold tracking-tight text-fg-primary tabular-nums">
+						{formatDurationSec(watchPulseData.totalWatchDurationSec)}
+					</span>
+				</div>
+			</div>
+
+			{#if lastPlay && lastPlayTitle}
+				<button
+					type="button"
+					onclick={(e) => openLastWatchedMedia(lastPlay, e.currentTarget)}
+					class="group flex min-w-0 cursor-pointer items-center gap-3 rounded-lg bg-elevated px-3 py-2 text-left transition-colors duration-150 hover:bg-subtle/60 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:max-w-sm"
+				>
+					{#if lastPlay.thumbUrl}
+						<ProxiedImage
+							src={lastPlay.thumbUrl}
+							serverId={lastPlay.serverId}
+							alt=""
+							fallbackLabel={lastPlayTitle.primary}
+							variant="poster"
+							width={28}
+							height={42}
+							class="h-10.5 w-7 shrink-0 rounded-sm"
+						/>
+					{:else}
+						<span
+							class="flex h-10.5 w-7 shrink-0 items-center justify-center rounded-sm bg-surface text-fg-secondary"
+						>
+							<History aria-hidden="true" class="h-3.5 w-3.5" />
+						</span>
+					{/if}
+					<span class="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span class="flex flex-wrap items-center gap-1.5 text-xs text-fg-secondary">
+							<span class="font-heading font-semibold">Last watched</span>
+							<span aria-hidden="true">·</span>
+							<Timestamp
+								at={lastPlay.stoppedAtMs || lastPlay.startedAtMs}
+								class="font-mono text-xs text-fg-secondary"
+							/>
+							{#if serversStore.hasMultipleServers && lastPlay.serverId}
+								<ServerBadge serverId={lastPlay.serverId} compact class="bg-surface" />
+							{/if}
+						</span>
+						<span
+							class="truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi motion-reduce:transition-none"
+						>
+							{lastPlayTitle.primary}
+						</span>
+						{#if lastPlayTitle.secondary}
+							<span class="truncate text-xs text-fg-secondary">
+								{lastPlayTitle.secondary}
+							</span>
+						{/if}
+					</span>
+					<ChevronRight
+						aria-hidden="true"
+						class="h-4 w-4 shrink-0 text-fg-secondary transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none"
+					/>
+				</button>
+			{/if}
+		</section>
+	{/if}
 
 	{#if showHighlightsSection}
 		<section
@@ -527,11 +695,13 @@
 			<div
 				class={cn(
 					'grid gap-2.5',
-					displayedPatterns.length >= 3
-						? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 [&>*:last-child]:sm:col-span-2 [&>*:last-child]:lg:col-span-1'
-						: displayedPatterns.length === 2
+					displayedPatterns.length === 1
+						? 'grid-cols-1'
+						: displayedPatterns.length === 2 || displayedPatterns.length === 4
 							? 'grid-cols-1 sm:grid-cols-2'
-							: 'grid-cols-1'
+							: displayedPatterns.length % 2 === 1
+								? 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 [&>*:last-child]:sm:col-span-2 [&>*:last-child]:lg:col-span-1'
+								: 'grid-cols-1 sm:grid-cols-2 lg:grid-cols-3'
 				)}
 			>
 				{#each displayedPatterns as pattern (pattern.id)}
@@ -551,6 +721,37 @@
 		</section>
 	{/if}
 
+	{#if showHighlightsError && highlightsQuery.error}
+		<section
+			role="alert"
+			aria-labelledby="profile-highlights-error-heading"
+			class="flex flex-col items-start gap-4 rounded-xl border border-danger/40 bg-danger-soft/45 p-5 sm:p-6"
+		>
+			<div class="flex items-start gap-3.5">
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-danger-soft text-danger"
+				>
+					<AlertTriangle aria-hidden="true" class="h-4.5 w-4.5" />
+				</span>
+				<div class="flex min-w-0 flex-col gap-1">
+					<h2
+						id="profile-highlights-error-heading"
+						class="font-heading text-base font-semibold text-fg-primary"
+					>
+						Couldn't load your personal highlights
+					</h2>
+					<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+						{highlightsQuery.error}
+					</p>
+				</div>
+			</div>
+			<Button type="button" variant="outline" size="sm" onclick={() => void highlightsQuery.refetch()}>
+				<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+				Retry
+			</Button>
+		</section>
+	{/if}
+
 	{#if showPersonalRequestsSection && personalRequests}
 		<PersonalRequestsCard
 			data={personalRequests}
@@ -563,6 +764,40 @@
 			onSelectItem={openWaitingRequestMedia}
 			onRetry={() => void personalRequestsQuery.refetch()}
 		/>
+	{:else if showRequestsError && personalRequestsQuery.error}
+		<section
+			role="alert"
+			aria-labelledby="profile-requests-error-heading"
+			class="flex flex-col items-start gap-4 rounded-xl border border-danger/40 bg-danger-soft/45 p-5 sm:p-6"
+		>
+			<div class="flex items-start gap-3.5">
+				<span
+					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-danger-soft text-danger"
+				>
+					<AlertTriangle aria-hidden="true" class="h-4.5 w-4.5" />
+				</span>
+				<div class="flex min-w-0 flex-col gap-1">
+					<h2
+						id="profile-requests-error-heading"
+						class="font-heading text-base font-semibold text-fg-primary"
+					>
+						Couldn't load your requests
+					</h2>
+					<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+						{personalRequestsQuery.error}
+					</p>
+				</div>
+			</div>
+			<Button
+				type="button"
+				variant="outline"
+				size="sm"
+				onclick={() => void personalRequestsQuery.refetch()}
+			>
+				<RefreshCw class="h-3.5 w-3.5" aria-hidden="true" />
+				Retry
+			</Button>
+		</section>
 	{/if}
 
 	{#if hubQueriesLoading}
@@ -584,7 +819,7 @@
 				<Skeleton class="h-24 w-full rounded-lg" />
 			</div>
 		</section>
-	{:else if hubError}
+	{:else if bothHubSectionsFailed && combinedHubError}
 		<section
 			role="alert"
 			aria-labelledby="profile-error-heading"
@@ -598,10 +833,10 @@
 				</span>
 				<div class="flex min-w-0 flex-col gap-1">
 					<h2 id="profile-error-heading" class="font-heading text-base font-semibold text-fg-primary">
-						Couldn't load your personal highlights
+						Couldn't load your personal hub
 					</h2>
 					<p class="max-w-xl text-sm text-fg-secondary text-pretty">
-						{hubError}
+						{combinedHubError}
 					</p>
 				</div>
 			</div>
@@ -611,7 +846,39 @@
 			</Button>
 		</section>
 	{:else if showHubEmptyState}
-		{#if authStore.isAdmin && linkedCount === 0}
+		{#if authStore.isAdmin && linkedCount === 0 && hasNoConfiguredServers}
+			<section
+				aria-labelledby="profile-empty-heading"
+				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
+			>
+				<div class="flex items-start gap-3.5">
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
+					>
+						<Server aria-hidden="true" class="h-4.5 w-4.5" />
+					</span>
+					<div class="flex min-w-0 flex-col gap-1">
+						<h2 id="profile-empty-heading" class="font-heading text-base font-semibold text-fg-primary">
+							Connect a media server first
+						</h2>
+						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
+							{#if capabilitiesStore.seerrIntegrationEnabled}
+								Connect a media server in Admin to sync users and unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
+							{:else}
+								Connect a media server in Admin to sync users and unlock Personal Highlights and Year in Review (Dec–Jan).
+							{/if}
+						</p>
+					</div>
+				</div>
+
+				<div class="flex flex-wrap items-center gap-2.5">
+					<a href="/admin#servers" class={buttonVariants({ variant: 'primary', size: 'sm' })}>
+						<Server class="h-3.5 w-3.5" aria-hidden="true" />
+						Connect Media Server
+					</a>
+				</div>
+			</section>
+		{:else if authStore.isAdmin && linkedCount === 0}
 			<section
 				aria-labelledby="profile-empty-heading"
 				class="flex flex-col items-start gap-4 rounded-xl border border-dashed border-border-strong/75 bg-surface p-5 sm:p-6"
@@ -628,9 +895,9 @@
 						</h2>
 						<p class="max-w-xl text-sm text-fg-secondary text-pretty">
 							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights, Your Requests, and Year in Review.
+								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights, Your Requests, and Year in Review (Dec–Jan).
 							{:else}
-								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights and Year in Review.
+								Connect your Plex, Jellyfin, or Silo profile to unlock Personal Highlights and Year in Review (Dec–Jan).
 							{/if}
 						</p>
 					</div>
@@ -713,28 +980,48 @@
 
 	{#if showExploreSection}
 		<section aria-label="Explore your activity" class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-			<a
-				href="/wrapped"
-				class="group flex min-w-0 items-center gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-elevated/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:p-5 dark:shadow-none"
-			>
-				<span
-					class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
+			{#if inWrappedSeason}
+				<a
+					href="/wrapped"
+					class="group flex min-w-0 items-center gap-3.5 rounded-xl border border-border bg-surface p-4 shadow-xs transition-[border-color,background-color] duration-150 hover:border-border-strong hover:bg-elevated/40 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:p-5 dark:shadow-none"
 				>
-					<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
-				</span>
-				<div class="flex min-w-0 flex-1 flex-col gap-0.5">
-					<span class="font-heading text-sm font-semibold text-fg-primary">
-						Year in Review
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-primary-soft text-primary-text"
+					>
+						<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
 					</span>
-					<span class="text-xs text-fg-secondary text-pretty">
-						Explore your {defaultWrappedYear} watch recap across your servers.
+					<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span class="font-heading text-sm font-semibold text-fg-primary">
+							Year in Review
+						</span>
+						<span class="text-xs text-fg-secondary text-pretty">
+							Explore your {defaultWrappedYear} watch recap across your servers.
+						</span>
+					</div>
+					<ChevronRight
+						aria-hidden="true"
+						class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none"
+					/>
+				</a>
+			{:else}
+				<div
+					class="flex min-w-0 items-center gap-3.5 rounded-xl border border-dashed border-border bg-surface p-4 sm:p-5"
+				>
+					<span
+						class="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
+					>
+						<Sparkles aria-hidden="true" class="h-4.5 w-4.5" />
 					</span>
+					<div class="flex min-w-0 flex-1 flex-col gap-0.5">
+						<span class="font-heading text-sm font-semibold text-fg-primary">
+							Year in Review
+						</span>
+						<span class="text-xs text-fg-secondary text-pretty">
+							Year in Review returns December 1
+						</span>
+					</div>
 				</div>
-				<ChevronRight
-					aria-hidden="true"
-					class="h-4 w-4 shrink-0 text-fg-muted transition-transform duration-150 ease-[var(--ease-out-quart)] group-hover:translate-x-0.5 group-hover:text-fg-primary motion-reduce:transition-none"
-				/>
-			</a>
+			{/if}
 
 			<a
 				href="/history"

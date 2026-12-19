@@ -1,10 +1,13 @@
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { api } from '$api/client';
+import { api, MiruApiError } from '$api/client';
 import type {
+	AccountResponse,
 	PersonalHighlightsResponse,
 	PersonalRequestFunnelResponse,
 	PrincipalResponse,
+	UserDetailResponse,
+	UserSummaryDto,
 	WrappedPatternDto
 } from '$api/types';
 import { clearRouteCache } from '$lib/routeCache';
@@ -71,6 +74,65 @@ function makePersonalRequestsResponse(
 	};
 }
 
+function makeUserDetailResponse(
+	overrides: Partial<UserDetailResponse> = {}
+): UserDetailResponse {
+	return {
+		user: {
+			id: 'u-plex',
+			serverId: 'srv-plex',
+			externalUserId: 'ext-elena',
+			username: 'elena',
+			displayName: 'Elena P',
+			hasCustomDisplayName: false,
+			avatarUrl: '/api/v1/users/u-plex/avatar',
+			isAdmin: false,
+			isStreaming: false,
+			activeStreamCount: 0,
+			totalPlays: 0,
+			totalWatchDurationSec: 0
+		},
+		activeStreams: [],
+		totalPlays: 0,
+		totalWatchDurationSec: 0,
+		recentPlays: [],
+		topClients: [],
+		topPlatforms: [],
+		decisionBreakdown: {
+			directPlay: 0,
+			directStream: 0,
+			transcode: 0,
+			hwTranscode: 0,
+			total: 0,
+			directPlayPercent: 0,
+			directStreamPercent: 0,
+			transcodePercent: 0,
+			hwTranscodePercent: 0
+		},
+		libraryBreakdown: [],
+		...overrides
+	};
+}
+
+function mockProfileGet(options: {
+	highlights?: PersonalHighlightsResponse;
+	userDetail?: UserDetailResponse;
+	requests?: PersonalRequestFunnelResponse;
+} = {}) {
+	return vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+		if (path === '/api/v1/stats/highlights/current') {
+			return ok(options.highlights ?? makeHighlightsResponse());
+		}
+		if (path === '/api/v1/users/{id}') {
+			return ok(options.userDetail ?? makeUserDetailResponse());
+		}
+		if (path === '/api/v1/stats/request-funnel/me') {
+			return ok(options.requests ?? makePersonalRequestsResponse());
+		}
+		return ok(makeHighlightsResponse());
+	}) as never);
+}
+
 const samplePatterns: WrappedPatternDto[] = [
 	{
 		id: 'pat-festive',
@@ -107,9 +169,20 @@ const samplePatterns: WrappedPatternDto[] = [
 		family: 'library_era',
 		theme: 'spring',
 		headline: 'Third Highlight Card',
-		subtitle: 'Up to 3 highlights appear on Profile.',
+		subtitle: 'Highlights from across your watch history.',
 		metricLabel: '9 plays',
 		surpriseScore: 70,
+		mediaRef: null
+	},
+	{
+		id: 'pat-fourth-visible',
+		kind: 'movie_marathon',
+		family: 'habits',
+		theme: 'winter',
+		headline: 'Fourth Highlight Card',
+		subtitle: 'Profile displays every returned pattern without a 3-card cap.',
+		metricLabel: '3 films in 24h',
+		surpriseScore: 65,
 		mediaRef: null
 	}
 ];
@@ -136,7 +209,7 @@ describe('Profile Personal Hub (/profile)', () => {
 	beforeEach(() => {
 		clearRouteCache();
 		localStorage.removeItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY);
-		vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlightsResponse()));
+		mockProfileGet();
 		authStore.loading = false;
 		authStore.authMode = 'local';
 		authStore.localEnabled = true;
@@ -145,6 +218,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		authStore.oidcLogoutUrl = null;
 		authStore.principal = { ...linkedUserPrincipal };
 		capabilitiesStore.reset();
+		serversStore.reset();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
@@ -163,12 +237,15 @@ describe('Profile Personal Hub (/profile)', () => {
 		authStore.oidcDisplayName = 'SSO';
 		authStore.oidcLogoutUrl = null;
 		capabilitiesStore.reset();
+		serversStore.reset();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		themeStore.set(DEFAULT_USER_PREFERENCES.theme);
 		delete document.documentElement.dataset.motion;
 	});
 
-	it('renders the identity header with linked server chips, quick actions, and Explore hub cards without settings forms', async () => {
+	it('renders the identity header with linked server chips, 44px separated mobile quick actions, and seasonal Explore hub cards', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15 (in Wrapped season)
 		serversStore.servers = [
 			{
 				id: 'srv-plex',
@@ -208,11 +285,23 @@ describe('Profile Personal Hub (/profile)', () => {
 
 		const settingsLink = within(header).getByRole('link', { name: 'Settings' });
 		expect(settingsLink.getAttribute('href')).toBe('/settings');
+		expect(settingsLink.className).toContain('min-h-11');
 
-		// Mobile quick actions (theme toggle + sign-out popover) live in PageHeader actions
-		await fireEvent.click(within(header).getByRole('button', { name: 'Toggle color theme' }));
+		// F5: Mobile quick actions meet 44px target height, separate Settings+Theme left from labeled Sign out right
+		const themeBtn = within(header).getByRole('button', { name: 'Toggle color theme' });
+		expect(themeBtn.className).toContain('min-h-11');
+		expect(themeBtn.className).toContain('min-w-11');
+		const signOutBtn = within(header).getByRole('button', { name: 'Sign out' });
+		expect(signOutBtn.className).toContain('min-h-11');
+		expect(signOutBtn.className).toContain('px-3');
+		expect(signOutBtn.textContent?.trim()).toBe('Sign out');
+		const actionsBar = signOutBtn.parentElement;
+		expect(actionsBar?.className).toContain('w-full');
+		expect(actionsBar?.className).toContain('justify-between');
+
+		await fireEvent.click(themeBtn);
 		expect(toggleSpy).toHaveBeenCalledTimes(1);
-		await fireEvent.click(within(header).getByRole('button', { name: 'Sign out' }));
+		await fireEvent.click(signOutBtn);
 		expect(await screen.findByRole('dialog', { name: 'Sign out of Miru?' })).toBeTruthy();
 
 		// Forms belong to /settings, not /profile
@@ -220,7 +309,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(screen.queryByRole('heading', { name: 'Identity & Account' })).toBeNull();
 		expect(screen.queryByRole('heading', { name: 'Security & Session' })).toBeNull();
 
-		// Year-round Explore your activity hub links to Year in Review and Playback History
+		// During Wrapped season (Dec 1 – Jan 7), Explore hub links to both Year in Review and Playback History
 		const explore = await screen.findByRole('region', { name: 'Explore your activity' });
 		expect(within(explore).getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
 		expect(within(explore).getByRole('link', { name: /Playback History/ }).getAttribute('href')).toBe('/history');
@@ -246,20 +335,40 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(adminHeader.textContent).toContain('@admin · SSO · 1 linked profile');
 	});
 
-	it('renders tailored empty states and honest error recovery for linked/unlinked users and AUTH_MODE=none', async () => {
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(ok(makeHighlightsResponse()));
+	it('gates the Year in Review Explore card off-season with a quiet non-interactive seasonal note', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 6, 15)); // July 15 (off-season)
+		mockProfileGet();
 
-		// 1. Linked user with empty highlights -> calm ready empty state + Explore hub links (no duplicate Settings button)
+		render(ProfilePage);
+
+		const explore = await screen.findByRole('region', { name: 'Explore your activity' });
+		expect(within(explore).queryByRole('link', { name: /Year in Review/ })).toBeNull();
+		expect(within(explore).getByText('Year in Review')).toBeTruthy();
+		expect(within(explore).getByText('Year in Review returns December 1')).toBeTruthy();
+		expect(within(explore).getByRole('link', { name: /Playback History/ }).getAttribute('href')).toBe('/history');
+	});
+
+	it('renders tailored empty states (including 0-server admin onboarding) and honest error recovery', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date(2026, 11, 15)); // Dec 15
+		const getSpy = mockProfileGet();
+
+		// 1. Linked user with empty highlights and 0 plays -> calm ready empty state + Explore hub links
 		render(ProfilePage);
 		const readyEmpty = await screen.findByRole('region', { name: 'Your personal hub is ready' });
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', expect.anything());
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/users/{id}', {
+			params: { path: { id: 'acc-elena' } },
+			signal: expect.any(AbortSignal)
+		});
 		expect(screen.queryByRole('alert')).toBeNull();
 		expect(within(readyEmpty).queryByRole('link', { name: /Settings/ })).toBeNull();
 		const explore = screen.getByRole('region', { name: 'Explore your activity' });
 		expect(within(explore).getByRole('link', { name: /Year in Review/ }).getAttribute('href')).toBe('/wrapped');
 		expect(within(explore).getByRole('link', { name: /Playback History/ }).getAttribute('href')).toBe('/history');
 
-		// 2. Unlinked regular USER -> calm unlinked empty state without firing highlights requests or showing Explore hub
+		// 2. Unlinked regular USER -> calm unlinked empty state without firing highlights/user requests or showing Explore hub
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
@@ -271,7 +380,7 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(screen.queryByRole('region', { name: 'Explore your activity' })).toBeNull();
 		expect(screen.queryByRole('button', { name: 'Manage Media Links' })).toBeNull();
 
-		// 3. Unlinked AUTH_MODE=none persisted admin -> onboarding CTA with Manage Media Links & Account Settings
+		// 3. Unlinked AUTH_MODE=none persisted admin with servers -> onboarding CTA with Manage Media Links & seasonal qualification
 		cleanup();
 		clearRouteCache();
 		getSpy.mockClear();
@@ -297,14 +406,29 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(header.textContent).not.toContain('__miru_noauth_admin__');
 
 		const adminEmpty = screen.getByRole('region', { name: 'Link your media server profile' });
+		expect(adminEmpty.textContent).toContain('Year in Review (Dec–Jan)');
 		expect(within(adminEmpty).getByRole('button', { name: 'Manage Media Links' })).toBeTruthy();
 		expect(within(adminEmpty).getByRole('link', { name: 'Account Settings' }).getAttribute('href')).toBe(
 			'/settings#account'
 		);
 
+		// 3a. Fresh 0-server admin (serversStore.loaded && configuredServers.length === 0) sees Connect a media server first
+		cleanup();
+		clearRouteCache();
+		serversStore.servers = [];
+		serversStore.loaded = true;
+		render(ProfilePage);
+		const noServerCard = screen.getByRole('region', { name: 'Connect a media server first' });
+		expect(noServerCard.textContent).toContain('Year in Review (Dec–Jan)');
+		expect(within(noServerCard).getByRole('link', { name: 'Connect Media Server' }).getAttribute('href')).toBe(
+			'/admin#servers'
+		);
+		expect(within(noServerCard).queryByRole('button', { name: 'Manage Media Links' })).toBeNull();
+
 		// 3b. AUTH_MODE=none backed by a local admin record shows "Auth disabled" instead of "Local"
 		cleanup();
 		clearRouteCache();
+		serversStore.reset();
 		authStore.principal = {
 			...linkedUserPrincipal,
 			username: 'admin',
@@ -322,9 +446,15 @@ describe('Profile Personal Hub (/profile)', () => {
 		clearRouteCache();
 		authStore.authMode = 'local';
 		authStore.principal = { ...linkedUserPrincipal };
-		getSpy
-			.mockRejectedValueOnce(new Error('network offline'))
-			.mockResolvedValueOnce(ok(makeHighlightsResponse({ patterns: samplePatterns })));
+		let highlightsAttempt = 0;
+		getSpy.mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				highlightsAttempt += 1;
+				if (highlightsAttempt === 1) throw new Error('network offline');
+				return ok(makeHighlightsResponse({ patterns: samplePatterns }));
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
 		render(ProfilePage);
 		const errorAlert = await screen.findByRole('alert');
 		expect(errorAlert.textContent).toContain("Couldn't load your personal highlights");
@@ -342,29 +472,46 @@ describe('Profile Personal Hub (/profile)', () => {
 		expect(screen.queryByRole('region', { name: 'Your personal hub is ready' })).toBeNull();
 	});
 
-	it('renders calendar-gated Timely Personal Highlights with seasonal or evergreen title, up to 3 patterns, and routeCache reuse', async () => {
+	it('renders calendar-gated Timely Personal Highlights with all returned patterns and routeCache reuse', async () => {
 		vi.useFakeTimers();
 		vi.setSystemTime(new Date(2026, 9, 20)); // Oct 20 (Spooky Season)
 		const browserTz = Intl.DateTimeFormat().resolvedOptions().timeZone;
-		const getSpy = vi.spyOn(api, 'GET').mockResolvedValue(
-			ok(
-				makeHighlightsResponse({
-					window: 'halloween',
-					title: 'Spooky Season',
-					theme: 'halloween',
-					isYearInReviewSeason: false,
-					yearInReviewYear: 2025,
-					patterns: samplePatterns
-				})
-			)
-		);
+		let highlightsCalls = 0;
+		const getSpy = vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				highlightsCalls += 1;
+				if (highlightsCalls === 1) {
+					return ok(
+						makeHighlightsResponse({
+							window: 'halloween',
+							title: 'Spooky Season',
+							theme: 'halloween',
+							isYearInReviewSeason: false,
+							yearInReviewYear: 2025,
+							patterns: samplePatterns
+						})
+					);
+				}
+				return ok(
+					makeHighlightsResponse({
+						window: 'evergreen',
+						title: 'Highlights & Patterns',
+						theme: null,
+						isYearInReviewSeason: false,
+						yearInReviewYear: 2025,
+						patterns: [samplePatterns[1]]
+					})
+				);
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
 
 		// 1. Default Auto timezone sends browser timezone to /api/v1/stats/highlights/current
 		render(ProfilePage);
 
 		const region = await screen.findByRole('region', { name: /Spooky Season/ });
 		expect(region.getAttribute('data-highlights-window')).toBe('halloween');
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(highlightsCalls).toBe(1);
 		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
 			params: {
 				query: {
@@ -374,43 +521,34 @@ describe('Profile Personal Hub (/profile)', () => {
 			signal: expect.any(AbortSignal)
 		});
 
-		// Renders up to 3 patterns with no Year in Review link
+		// F6: Renders ALL 4 returned patterns (no 3-card cap) with no Year in Review link inside Highlights
 		expect(within(region).getByText('Festive Rewatch Ritual')).toBeTruthy();
 		expect(within(region).getByText('4 holiday films')).toBeTruthy();
 		expect(within(region).getByText('Late-Night Thriller Streak')).toBeTruthy();
 		expect(within(region).getByText('1:15 AM avg')).toBeTruthy();
 		expect(within(region).getByText('Third Highlight Card')).toBeTruthy();
+		expect(within(region).getByText('Fourth Highlight Card')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="festive"]')).toBeTruthy();
 		expect(region.querySelector('[data-pattern-theme="halloween"]')).toBeTruthy();
 		expect(within(region).queryByRole('link', { name: /Year in Review/ })).toBeNull();
 
 		// 2. Revisiting /profile reuses routeCache instantly with zero extra API requests
+		const totalCallsAfterFirstVisit = getSpy.mock.calls.length;
 		cleanup();
 		render(ProfilePage);
 		const cachedRegion = screen.getByRole('region', { name: /Spooky Season/ });
 		expect(within(cachedRegion).getByText('Festive Rewatch Ritual')).toBeTruthy();
-		expect(getSpy).toHaveBeenCalledTimes(1);
+		expect(within(cachedRegion).getByText('Fourth Highlight Card')).toBeTruthy();
+		expect(getSpy.mock.calls.length).toBe(totalCallsAfterFirstVisit);
 
 		// 3. Explicit timezone preference overrides browser timezone and renders evergreen Highlights & Patterns title
 		cleanup();
 		preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES, timeZone: 'Asia/Tokyo' };
-		getSpy.mockResolvedValueOnce(
-			ok(
-				makeHighlightsResponse({
-					window: 'evergreen',
-					title: 'Highlights & Patterns',
-					theme: null,
-					isYearInReviewSeason: false,
-					yearInReviewYear: 2025,
-					patterns: [samplePatterns[1]]
-				})
-			)
-		);
 		render(ProfilePage);
 		const evergreenRegion = await screen.findByRole('region', { name: /Highlights & Patterns/ });
 		expect(evergreenRegion.getAttribute('data-highlights-window')).toBe('evergreen');
-		expect(getSpy).toHaveBeenCalledTimes(2);
-		expect(getSpy).toHaveBeenLastCalledWith('/api/v1/stats/highlights/current', {
+		expect(highlightsCalls).toBe(2);
+		expect(getSpy).toHaveBeenCalledWith('/api/v1/stats/highlights/current', {
 			params: {
 				query: {
 					tz: 'Asia/Tokyo'
@@ -654,5 +792,283 @@ describe('Profile Personal Hub (/profile)', () => {
 		render(ProfilePage);
 		expect(getSpy).not.toHaveBeenCalledWith('/api/v1/stats/request-funnel/me', expect.anything());
 		expect(screen.queryByRole('region', { name: 'Your Requests' })).toBeNull();
+	});
+
+	it('isolates Highlights and Your Requests errors per section and reserves the combined hub alert for dual failure', async () => {
+		capabilitiesStore.features = { seerrIntegration: true, tautulliCompatApi: false };
+		capabilitiesStore.loaded = true;
+
+		// 1. Partial failure: Highlights succeeds, Requests fails -> Highlights stays visible + independent Requests alert & retry
+		let requestsFail = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: samplePatterns.slice(0, 2) }));
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				if (requestsFail) {
+					throw new MiruApiError(503, { detail: 'Seerr unreachable' });
+				}
+				return ok(makePersonalRequestsResponse());
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
+
+		render(ProfilePage);
+		expect(await screen.findByRole('region', { name: /Highlights & Patterns/ })).toBeTruthy();
+		const reqErrorAlert = await screen.findByRole('alert');
+		expect(reqErrorAlert.textContent).toContain("Couldn't load your requests");
+		expect(reqErrorAlert.textContent).toContain('Seerr unreachable');
+		expect(reqErrorAlert.textContent).not.toContain("Couldn't load your personal highlights");
+
+		requestsFail = false;
+		await fireEvent.click(within(reqErrorAlert).getByRole('button', { name: 'Retry' }));
+		expect(await screen.findByRole('region', { name: 'Your Requests' })).toBeTruthy();
+
+		// 2. Partial failure: Highlights fails, Requests succeeds -> Requests stays visible + independent Highlights alert & retry
+		cleanup();
+		clearRouteCache();
+		let highlightsFail = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				if (highlightsFail) {
+					throw new MiruApiError(503, { detail: 'Highlights timeout' });
+				}
+				return ok(makeHighlightsResponse({ patterns: samplePatterns.slice(0, 2) }));
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				return ok(makePersonalRequestsResponse());
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
+
+		render(ProfilePage);
+		expect(await screen.findByRole('region', { name: 'Your Requests' })).toBeTruthy();
+		const hlErrorAlert = await screen.findByRole('alert');
+		expect(hlErrorAlert.textContent).toContain("Couldn't load your personal highlights");
+		expect(hlErrorAlert.textContent).toContain('Highlights timeout');
+
+		highlightsFail = false;
+		await fireEvent.click(within(hlErrorAlert).getByRole('button', { name: 'Retry' }));
+		expect(await screen.findByRole('region', { name: /Highlights & Patterns/ })).toBeTruthy();
+
+		// 3. Seerr-only failure when Highlights has 0 patterns -> never mislabeled as Highlights error
+		cleanup();
+		clearRouteCache();
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				return ok(makeHighlightsResponse({ patterns: [] }));
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				throw new Error('Seerr timeout');
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
+
+		render(ProfilePage);
+		const seerrOnlyAlert = await screen.findByRole('alert');
+		expect(seerrOnlyAlert.textContent).toContain("Couldn't load your requests");
+		expect(seerrOnlyAlert.textContent).not.toContain("Couldn't load your personal highlights");
+		expect(screen.queryByRole('region', { name: 'Your personal hub is ready' })).toBeNull();
+
+		// 4. Dual failure (both Highlights and Requests fail) -> single combined hub alert whose Retry refetches both
+		cleanup();
+		clearRouteCache();
+		let bothFail = true;
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/stats/highlights/current') {
+				if (bothFail) {
+					throw new MiruApiError(503, { detail: 'Highlights down' });
+				}
+				return ok(makeHighlightsResponse({ patterns: samplePatterns.slice(0, 1) }));
+			}
+			if (path === '/api/v1/stats/request-funnel/me') {
+				if (bothFail) {
+					throw new MiruApiError(503, { detail: 'Seerr down' });
+				}
+				return ok(makePersonalRequestsResponse());
+			}
+			return ok(makeUserDetailResponse());
+		}) as never);
+
+		render(ProfilePage);
+		const alerts = await screen.findAllByRole('alert');
+		expect(alerts).toHaveLength(1);
+		expect(alerts[0].textContent).toContain("Couldn't load your personal hub");
+		expect(alerts[0].textContent).toContain('Highlights down');
+		expect(alerts[0].textContent).toContain('Seerr down');
+
+		bothFail = false;
+		await fireEvent.click(within(alerts[0]).getByRole('button', { name: 'Retry' }));
+		expect(await screen.findByRole('region', { name: /Highlights & Patterns/ })).toBeTruthy();
+		expect(await screen.findByRole('region', { name: 'Your Requests' })).toBeTruthy();
+	});
+
+	it('renders a compact personal watch-pulse summary for linked accounts and opens MediaDetailsModal on Last watched click', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				slug: 'home-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-jelly',
+				slug: 'studio-jellyfin',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		const openModalSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		mockProfileGet({
+			highlights: makeHighlightsResponse({ patterns: samplePatterns }),
+			userDetail: makeUserDetailResponse({
+				totalPlays: 142,
+				totalWatchDurationSec: 36_000,
+				recentPlays: [
+					{
+						id: 'play-1',
+						serverId: 'srv-plex',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						ratingKey: 'rk-dune',
+						mediaType: 'movie',
+						title: 'Dune: Part Two',
+						year: 2024,
+						thumbUrl: '/api/v1/media/rk-dune/thumb?serverId=srv-plex',
+						durationMs: 9_960_000,
+						viewOffsetMs: 9_960_000,
+						watchedDurationSec: 9_960,
+						pausedDurationSec: 0,
+						completionPercent: 100,
+						isWatched: true,
+						streamDecision: 'direct_play',
+						hwTranscode: false,
+						startedAtMs: Date.now() - 3_600_000,
+						stoppedAtMs: Date.now() - 1_800_000,
+						mediaAvailable: true
+					}
+				]
+			})
+		});
+
+		render(ProfilePage);
+
+		const pulse = await screen.findByRole('region', { name: 'Your watch pulse' });
+		expect(pulse.textContent).toContain('All-time plays');
+		expect(pulse.textContent).toContain('142');
+		expect(pulse.textContent).toContain('Watch time');
+		expect(pulse.textContent).toContain('10h');
+		expect(pulse.textContent).toContain('PLEX');
+
+		const lastWatchedBtn = within(pulse).getByRole('button', { name: /Dune: Part Two/ });
+		await fireEvent.click(lastWatchedBtn);
+		expect(openModalSpy).toHaveBeenCalledWith('rk-dune', {
+			serverId: 'srv-plex',
+			mediaAvailable: true,
+			title: 'Dune: Part Two',
+			serverName: 'Home Plex',
+			anchorEl: lastWatchedBtn
+		});
+	});
+
+	it('keeps Manage Media Links loading until both API data and ManageAccountSheet load, and surfaces load errors', async () => {
+		authStore.principal = {
+			...linkedUserPrincipal,
+			accountId: 'acc-admin',
+			username: 'admin',
+			displayName: 'Alex Admin',
+			role: 'ADMIN',
+			linkedMediaUserIds: [],
+			linkedMediaUsers: []
+		};
+		serversStore.servers = [
+			{
+				id: 'srv-plex',
+				slug: 'home-plex',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		let resolveAccounts!: (value: unknown) => void;
+		const accountsPromise = new Promise((resolve) => {
+			resolveAccounts = resolve;
+		});
+		const selfAccount: AccountResponse = {
+			id: 'acc-admin',
+			username: 'admin',
+			displayName: 'Alex Admin',
+			email: 'admin@miru.local',
+			role: 'ADMIN',
+			roleMode: 'MANUAL',
+			disabled: false,
+			authProvider: 'LOCAL',
+			linkedMediaUserIds: [],
+			mediaUserLinkMode: 'MANUAL',
+			createdAtMs: Date.now(),
+			updatedAtMs: Date.now()
+		};
+		const syncedUsers: UserSummaryDto[] = [
+			{
+				id: 'u-plex',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				externalUserId: 'ext-1',
+				username: 'alex',
+				displayName: 'Alex',
+				hasCustomDisplayName: false,
+				isAdmin: true,
+				isStreaming: false,
+				activeStreamCount: 0,
+				totalPlays: 5,
+				totalWatchDurationSec: 3_600
+			}
+		];
+
+		// 1. Failure surfaces error banner and clears Loading… state
+		vi.spyOn(api, 'GET').mockRejectedValueOnce(new Error('accounts load failed'));
+		render(ProfilePage);
+
+		const manageBtn = screen.getByRole('button', { name: 'Manage Media Links' });
+		await fireEvent.click(manageBtn);
+		const errBanner = await screen.findByRole('alert');
+		expect(errBanner.textContent).toContain('Failed to load media server users');
+		expect((manageBtn as HTMLButtonElement).disabled).toBe(false);
+
+		// 2. Success awaits Promise.all (API + lazy sheet import) before clearing Loading… and opening sheet
+		vi.spyOn(api, 'GET').mockImplementation((async (path: string) => {
+			if (path === '/api/v1/admin/accounts') {
+				return accountsPromise;
+			}
+			if (path === '/api/v1/users') {
+				return ok({ users: syncedUsers });
+			}
+			return ok(makeHighlightsResponse());
+		}) as never);
+
+		await fireEvent.click(manageBtn);
+		expect((manageBtn as HTMLButtonElement).disabled).toBe(true);
+		expect(manageBtn.textContent).toContain('Loading…');
+
+		resolveAccounts(ok({ accounts: [selfAccount], emailLinkingEnabled: false }));
+
+		expect(await screen.findByRole('dialog')).toBeTruthy();
+		await waitFor(() => {
+			expect((manageBtn as HTMLButtonElement).disabled).toBe(false);
+		});
 	});
 });

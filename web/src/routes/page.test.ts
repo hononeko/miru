@@ -152,6 +152,11 @@ describe('Live Activity page', () => {
 		streamsStore.status = 'reconnecting';
 
 		const notice = await waitFor(() => screen.getByTestId('live-stale-notice'));
+		// Hoisted above LiveSummaryCard so stale telemetry is flagged before KPI numbers
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		expect(
+			Boolean(notice.compareDocumentPosition(liveMetrics) & Node.DOCUMENT_POSITION_FOLLOWING)
+		).toBe(true);
 		// Static status heading carries role="status" so the 1 Hz age counter outside it doesn't spam screen readers
 		expect(notice.getAttribute('role')).toBeNull();
 		const statusRegion = notice.querySelector('[role="status"]');
@@ -352,8 +357,8 @@ describe('Live Activity page', () => {
 
 		const badge = screen.getByTestId('live-page-connection');
 		expect(badge.textContent?.trim()).toBe('Offline');
-		expect(badge.className).toContain('inline-flex');
-		expect(badge.className).not.toContain('hidden');
+		// Suppresses duplicate < sm pill because AppShell's mobile top bar already displays global Offline
+		expect(badge.className).toContain('hidden sm:inline-flex');
 		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('text-danger');
 		expect(screen.getByRole('heading', { level: 2, name: 'Active Streams' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { level: 2, name: 'Active Streams (0)' })).toBeNull();
@@ -366,7 +371,7 @@ describe('Live Activity page', () => {
 		expect(screen.getByRole('link', { name: 'Check in Admin' }).getAttribute('href')).toBe('/admin');
 	});
 
-	it('surfaces a partial-outage banner when one server is offline and shows an explicit offline state when filtered to it', async () => {
+	it('surfaces a partial-outage banner hoisted above Live metrics and shows an explicit offline badge when filtered to the offline server', async () => {
 		streamsStore.status = 'connected';
 		streamsStore.lastEventAtMs = Date.now();
 		serversStore.applyServers([
@@ -394,14 +399,23 @@ describe('Live Activity page', () => {
 
 		const badge = screen.getByTestId('live-page-connection');
 		expect(badge.textContent?.trim()).toBe('Degraded');
+		// Global Degraded matches AppShell's mobile top bar, so PageHeader suppresses the duplicate < sm pill
+		expect(badge.className).toContain('hidden sm:inline-flex');
 		const partialNotice = screen.getByTestId('live-partial-outage-notice');
 		expect(partialNotice.textContent).toContain('Studio Jellyfin is offline');
+		const liveMetrics = screen.getByRole('region', { name: 'Live metrics' });
+		expect(
+			Boolean(partialNotice.compareDocumentPosition(liveMetrics) & Node.DOCUMENT_POSITION_FOLLOWING)
+		).toBe(true);
 
 		await fireEvent.click(
 			await screen.findByRole('button', { name: /Studio Jellyfin/ }, { timeout: 5_000 })
 		);
 		await waitFor(() => {
 			expect(badge.textContent?.trim()).toBe('Offline');
+			// Scoped Offline differs from AppShell's global Degraded, so it stays visible on < sm
+			expect(badge.className).not.toContain('hidden sm:inline-flex');
+			expect(badge.className).toContain('inline-flex');
 			expect(screen.getByText('Studio Jellyfin is offline')).toBeTruthy();
 			expect(screen.queryByTestId('live-partial-outage-notice')).toBeNull();
 			expect(screen.getByRole('region', { name: 'Live metrics' }).dataset.offline).toBe('true');
@@ -685,9 +699,10 @@ describe('Live Activity page', () => {
 		// Recent plays containing a track switch heading to Recently Played
 		expect(await screen.findByRole('heading', { name: 'Recently Played' })).toBeTruthy();
 		expect(screen.queryByRole('heading', { name: 'Recently Watched' })).toBeNull();
-		const recentTrackRow = screen.getByRole('button', { name: /Luv\(sic\.\) pt3/ });
-		expect(recentTrackRow.textContent).toContain('Nujabes · Modal Soul');
-		await fireEvent.click(recentTrackRow);
+		const recentTrackTitleBtn = screen.getByRole('button', { name: 'Luv(sic.) pt3' });
+		const recentTrackCard = recentTrackTitleBtn.closest('article');
+		expect(recentTrackCard?.textContent).toContain('Nujabes · Modal Soul');
+		await fireEvent.click(recentTrackTitleBtn);
 		expect(openSpy).toHaveBeenCalledWith('trk-302', expect.objectContaining({ serverId: 'srv-1' }));
 	});
 
@@ -765,5 +780,143 @@ describe('Live Activity page', () => {
 
 		expect(screen.getByTestId('viewer-idle-strip').textContent).toContain('No active streams right now');
 		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
+	});
+
+	it('renders a neutral non-pulsing No servers badge and first-run EmptyState when zero servers are configured', async () => {
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([]);
+
+		render(LiveActivityPage);
+
+		const badge = screen.getByTestId('live-page-connection');
+		expect(badge.textContent?.trim()).toBe('No servers');
+		expect(badge.querySelector('.animate-ping-ring')).toBeNull();
+		expect(badge.querySelector('[data-badge="status"]')?.className).toContain('bg-elevated');
+		expect(screen.getByTestId('empty-state').textContent).toContain('Connect your first media server');
+		expect(screen.getByRole('link', { name: 'Connect in Admin' }).getAttribute('href')).toBe('/admin');
+		expect(screen.queryByRole('region', { name: 'Live metrics' })).toBeNull();
+		expect(screen.queryByTestId('live-refresh-button')).toBeNull();
+	});
+
+	it('opens Play Details sheet from Recently Watched and guards R shortcut against Shift+R and open dialogs', async () => {
+		const refreshSpy = vi.spyOn(streamsStore, 'refresh').mockResolvedValue(undefined);
+		streamsStore.status = 'connected';
+		streamsStore.lastEventAtMs = Date.now();
+		serversStore.applyServers([
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		]);
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/history') {
+				return {
+					data: {
+						items: [makeHistoryItem('h-1', 'Spirited Away')],
+						page: 1,
+						pageSize: 6,
+						totalCount: 1,
+						totalPages: 1
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/history/{id}') {
+				return {
+					data: {
+						id: 'h-1',
+						serverId: 'srv-1',
+						serverName: 'Home Plex',
+						serverType: 'plex',
+						userId: 'u-1',
+						username: 'vehkiya',
+						displayName: 'Vehkiya',
+						userDeactivated: false,
+						startedAtMs: 1_700_000_000_000,
+						stoppedAtMs: 1_700_005_400_000,
+						watchedDurationSec: 5_400,
+						pausedDurationSec: 0,
+						viewOffsetMs: 7_200_000,
+						completionPercent: 100,
+						isWatched: true,
+						media: {
+							ratingKey: 'rk-h-1',
+							mediaType: 'movie',
+							title: 'Spirited Away',
+							durationMs: 7_200_000,
+							thumbUrl: '/api/v1/media/rk-h-1/thumb'
+						},
+						streamTech: {
+							streamDecision: 'transcode',
+							hwTranscode: true,
+							videoDecision: 'transcode',
+							videoCodec: 'hevc',
+							transcodeVideoCodec: 'h264',
+							videoResolution: '4k',
+							audioDecision: 'direct_play',
+							audioCodec: 'ac3',
+							bandwidthKbps: 14_000,
+							primaryTranscodeCause: 'VIDEO_CODEC',
+							transcodeCauses: ['VIDEO_CODEC']
+						},
+						player: {
+							playerName: 'Living Room TV',
+							playerProduct: 'Plex for WebOS',
+							playerPlatform: 'webOS',
+							location: 'lan',
+							ipAddress: '192.168.1.50'
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: {}, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(LiveActivityPage);
+
+		// Clickable Refresh button in PageHeader triggers manual refresh
+		const refreshBtn = screen.getByTestId('live-refresh-button');
+		expect(refreshBtn.getAttribute('title')).toBe('Refresh (R)');
+		await fireEvent.click(refreshBtn);
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+		// Shift+R must NOT trigger refresh
+		await fireEvent.keyDown(window, { key: 'R', shiftKey: true });
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+		// Open Play Details sheet from Recently Watched card's Details action
+		const detailsBtn = await screen.findByRole('button', { name: 'Details for Spirited Away' });
+		await fireEvent.click(detailsBtn);
+
+		await waitFor(() => {
+			expect(screen.getByRole('heading', { name: 'Play Details' })).toBeTruthy();
+			expect(screen.getByText('Living Room TV')).toBeTruthy();
+			expect(screen.getByTestId('play-detail-transcode-causes')).toBeTruthy();
+		});
+
+		// Pressing R while Play Details sheet (a dialog) is open must NOT trigger refresh
+		await fireEvent.keyDown(window, { key: 'r' });
+		expect(refreshSpy).toHaveBeenCalledTimes(1);
+
+		// Any external open <dialog open> also blocks R shortcut
+		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Play Details' })).toBeNull());
+		const nativeDialog = document.createElement('dialog');
+		nativeDialog.setAttribute('open', '');
+		document.body.appendChild(nativeDialog);
+		try {
+			await fireEvent.keyDown(window, { key: 'r' });
+			expect(refreshSpy).toHaveBeenCalledTimes(1);
+		} finally {
+			nativeDialog.remove();
+		}
 	});
 });

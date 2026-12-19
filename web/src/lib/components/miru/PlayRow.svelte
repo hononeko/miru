@@ -54,7 +54,7 @@
 		/** A row inside a card (raised, no border) rather than a card of its own */
 		inset?: boolean;
 		showPoster?: boolean;
-		/** Makes the entire card a single clickable button opening media details (ignored when `onopen` is set). */
+		/** @deprecated Whole-card `<button>` is no longer rendered for accessibility; use title/poster and `onopen` triggers instead. */
 		clickableCard?: boolean;
 		selected?: boolean;
 		/** Optional secondary-cause hint shown beneath the stream decision badge (e.g. "Primary: Incompatible Video Codec") */
@@ -70,13 +70,14 @@
 		showServer = false,
 		inset = false,
 		showPoster = false,
-		clickableCard = false,
+		clickableCard: _clickableCard = false,
 		selected = false,
 		causeHint = null,
 		onopen,
 		class: className = ''
 	}: Props = $props();
 
+	const titleId = $props.id();
 	const titles = $derived(formatMediaTitle(play));
 	const isTrack = $derived(play.mediaType.trim().toLowerCase() === 'track');
 	const decision = $derived(
@@ -90,7 +91,6 @@
 		showUser ? mediaUserLabel(play.displayName || play.username || play.userId || 'Unknown', play.userDeactivated) : null
 	);
 	const player = $derived(play.playerName || play.playerProduct || play.playerPlatform || null);
-	const isWholeCardClickable = $derived(clickableCard && !onopen);
 
 	function openMedia(event: MouseEvent) {
 		const sid = play.serverId?.trim();
@@ -104,11 +104,11 @@
 	}
 </script>
 
-{#snippet posterImage(decorative: boolean)}
+{#snippet posterImage()}
 	<ProxiedImage
 		src={play.thumbUrl}
 		serverId={play.serverId}
-		alt={decorative ? '' : titles.primary}
+		alt=""
 		fallbackLabel={titles.primary}
 		variant="poster"
 		width={isTrack ? 64 : 56}
@@ -162,102 +162,59 @@
 				<button
 					type="button"
 					onclick={onopen}
-					class="inline-flex min-h-7 cursor-pointer items-center rounded-sm px-1 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+					title={`View play details for ${titles.primary}`}
+					class="-my-1.5 inline-flex min-h-11 cursor-pointer items-center rounded-sm px-1.5 font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-7 sm:px-1"
 				>
-					Details
+					<span>Details</span><span class="sr-only"> for {titles.primary}</span>
 				</button>
 			{/if}
 		</div>
 	</div>
 {/snippet}
 
-{#if isWholeCardClickable}
-	<button
-		type="button"
-		data-testid="play-row"
-		onclick={openMedia}
-		class={cn(
-			'group miru-card-hover flex h-full w-full cursor-pointer text-left focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.99] motion-reduce:active:scale-100',
-			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
-			inset
-				? 'rounded-xl bg-elevated p-2 hover:bg-subtle/70'
-				: 'rounded-2xl border p-3 shadow-xs hover:border-cyan hover:shadow-sm dark:shadow-none dark:hover:shadow-none',
-			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
-			className
-		)}
-	>
-		{#if showPoster}
-			<div class="shrink-0 overflow-hidden rounded-md">
-				{@render posterImage(true)}
-			</div>
-		{/if}
-		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
-			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0 flex-1">
-					<span
-						class="block truncate font-heading text-sm font-semibold text-fg-primary transition-colors group-hover:text-cyan-hi group-hover:underline"
-					>
-						{titles.primary}
-					</span>
-					{@render playSubtitleAndAttribution()}
-				</div>
-				<span
-					title={`${Math.round(play.completionPercent)}% watched`}
-					class={cn(
-						'shrink-0 font-mono text-xs font-bold tabular-nums',
-						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
-					)}
+<article
+	aria-labelledby={titleId}
+	data-testid="play-row"
+	class={cn(
+		'flex h-full w-full text-left transition-colors',
+		showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
+		inset ? 'rounded-xl bg-elevated p-2' : 'rounded-2xl border p-3 shadow-xs dark:shadow-none',
+		!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
+		className
+	)}
+>
+	{#if showPoster}
+		<button
+			type="button"
+			onclick={openMedia}
+			aria-label={`View media details for ${titles.primary}`}
+			class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+		>
+			{@render posterImage()}
+		</button>
+	{/if}
+	<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
+		<div class="flex items-start justify-between gap-2">
+			<div class="min-w-0 flex-1">
+				<button
+					type="button"
+					onclick={openMedia}
+					class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 				>
-					{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
-				</span>
+					<span id={titleId} class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
+				</button>
+				{@render playSubtitleAndAttribution()}
 			</div>
-			{@render rowMetaAndFooter()}
-		</div>
-	</button>
-{:else}
-	<div
-		data-testid="play-row"
-		class={cn(
-			'flex h-full w-full text-left transition-colors',
-			showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
-			inset ? 'rounded-xl bg-elevated p-2' : 'rounded-2xl border p-3 shadow-xs dark:shadow-none',
-			!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
-			className
-		)}
-	>
-		{#if showPoster}
-			<button
-				type="button"
-				onclick={openMedia}
-				aria-label={`View media details for ${titles.primary}`}
-				class="group shrink-0 cursor-pointer overflow-hidden rounded-md focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			<span
+				title={`${Math.round(play.completionPercent)}% watched`}
+				class={cn(
+					'shrink-0 font-mono text-xs font-bold tabular-nums',
+					play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
+				)}
 			>
-				{@render posterImage(false)}
-			</button>
-		{/if}
-		<div class={showPoster ? 'flex min-w-0 flex-1 flex-col gap-1.5 self-stretch' : 'contents'}>
-			<div class="flex items-start justify-between gap-2">
-				<div class="min-w-0 flex-1">
-					<button
-						type="button"
-						onclick={openMedia}
-						class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
-					>
-						<span class="block truncate font-heading text-sm font-semibold">{titles.primary}</span>
-					</button>
-					{@render playSubtitleAndAttribution()}
-				</div>
-				<span
-					title={`${Math.round(play.completionPercent)}% watched`}
-					class={cn(
-						'shrink-0 font-mono text-xs font-bold tabular-nums',
-						play.isWatched ? 'text-cyan-hi' : 'text-fg-muted'
-					)}
-				>
-					{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
-				</span>
-			</div>
-			{@render rowMetaAndFooter()}
+				{Math.round(play.completionPercent)}%<span class="sr-only"> watched</span>
+			</span>
 		</div>
+		{@render rowMetaAndFooter()}
 	</div>
-{/if}
+</article>

@@ -8,13 +8,14 @@
 </script>
 
 <script lang="ts">
-	import { onDestroy, untrack } from 'svelte';
+	import { onDestroy, tick, untrack } from 'svelte';
 	import { flip } from 'svelte/animate';
 	import { replaceState } from '$app/navigation';
 	import { page } from '$app/state';
 	import { api, unwrap } from '$api/client';
 	import type {
 		ActiveStreamDto,
+		HistoryDetailResponse,
 		HistoryItemDto,
 		TerminateStreamResponse
 	} from '$api/types';
@@ -22,11 +23,15 @@
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import PageHeader from '$components/ui/PageHeader.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
+	import Sheet from '$components/ui/Sheet.svelte';
+	import Skeleton from '$components/ui/Skeleton.svelte';
 	import StreamCard from '$components/miru/StreamCard.svelte';
 	import LiveSummaryCard from '$components/miru/LiveSummaryCard.svelte';
+	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import UnlinkedUserEmptyState from '$components/miru/UnlinkedUserEmptyState.svelte';
 	import RecentlyWatchedPanel from '$components/miru/RecentlyWatchedPanel.svelte';
 	import PersonalHighlightsPeek from '$components/miru/PersonalHighlightsPeek.svelte';
+	import { hasOpenDialog, isEditableElement } from '$lib/actions/searchShortcut';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { easeOutQuart, motionDuration, streamCardIn, streamCardOut } from '$lib/motion';
 	import {
@@ -35,6 +40,7 @@
 		queryKeys
 	} from '$lib/query/createMiruQuery.svelte';
 	import { authStore } from '$stores/auth.svelte';
+	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { serversStore } from '$stores/servers.svelte';
 	import { streamsStore } from '$stores/streams.svelte';
@@ -49,6 +55,7 @@
 	import CircleAlert from '@lucide/svelte/icons/circle-alert';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Link2 from '@lucide/svelte/icons/link-2';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import Server from '@lucide/svelte/icons/server';
 	import Tv from '@lucide/svelte/icons/tv';
 	import WifiOff from '@lucide/svelte/icons/wifi-off';
@@ -67,7 +74,10 @@
 	let streamsGridFocusInside = $state(false);
 	let frozenOrderKeys = $state<readonly string[] | null>(null);
 	let refreshNoticeVisible = $state(false);
+	let manualRefreshing = $state(false);
 	let refreshNoticeTimer: ReturnType<typeof setTimeout> | null = null;
+	let selectedPlayId = $state<string | null>(null);
+	let playDetailOpen = $state(false);
 	let terminateTargetKey = $state<string | null>(null);
 	let terminateFallbackStream = $state<ActiveStreamDto | null>(null);
 	let terminateInitialReason = $state('');
@@ -247,6 +257,53 @@
 	const loadingRecent = $derived(recentPlaysQuery.loading);
 	const refreshingRecent = $derived(recentPlaysQuery.refreshing);
 	const recentError = $derived(recentPlaysQuery.error);
+
+	const playDetailQuery = createMiruQuery<HistoryDetailResponse>(() => {
+		const id = selectedPlayId;
+		return {
+			key: playDetailOpen && id ? queryKeys.historyDetail(id) : null,
+			enabled: playDetailOpen && id !== null,
+			cache: false,
+			keepPreviousData: false,
+			fallbackError: 'Couldn’t load play details.',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/history/{id}', {
+						params: { path: { id: id! } },
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+	const playDetail = $derived(playDetailQuery.data);
+	const playDetailLoading = $derived(playDetailQuery.loading);
+	const playDetailError = $derived(playDetailQuery.error);
+
+	function openPlayDetail(play: HistoryItemDto) {
+		selectedPlayId = play.id;
+		playDetailOpen = true;
+	}
+
+	/** Close the sheet first: its focus trap and dismiss handling do not work around a dialog on top of it. */
+	async function openMediaFromPlayDetail(
+		ratingKey: string,
+		meta?: {
+			serverId?: string | null;
+			mediaAvailable?: boolean | null;
+			title?: string | null;
+			serverName?: string | null;
+		}
+	) {
+		playDetailOpen = false;
+		await tick();
+		const sid = meta?.serverId?.trim();
+		void mediaDetailsModal.open(ratingKey, {
+			...(sid ? { serverId: sid } : {}),
+			mediaAvailable: meta?.mediaAvailable,
+			title: meta?.title,
+			serverName: meta?.serverName
+		});
+	}
 
 	const analyticsHref = $derived(
 		selectedServerId ? `/history?serverId=${encodeURIComponent(selectedServerId)}` : '/history'
@@ -463,15 +520,24 @@
 	const canManualReconnect = $derived(
 		streamsStore.status === 'reconnecting' || streamsStore.status === 'offline'
 	);
-	const noConfiguredServers = $derived(
-		authStore.isAdmin && serversStore.loaded && serversStore.configuredServers.length === 0
+	const hasNoConfiguredServers = $derived(
+		serversStore.loaded && serversStore.configuredServers.length === 0
 	);
+	const noConfiguredServers = $derived(authStore.isAdmin && hasNoConfiguredServers);
 	const suppressEmptySetupPanels = $derived(
 		noConfiguredServers && visibleStreams.length === 0 && recentPlays.length === 0
 	);
 
 	const connection = $derived(describeLiveConnection(streamsStore.status));
 	const pageConnectionBadge = $derived.by(() => {
+		if (connection.live && hasNoConfiguredServers) {
+			return {
+				tone: 'neutral' as const,
+				pulse: false,
+				label: 'No servers',
+				title: 'No media servers configured yet'
+			};
+		}
 		if (connection.live && scopedAllOffline) {
 			return {
 				tone: 'danger' as const,
@@ -497,6 +563,10 @@
 			title: undefined
 		};
 	});
+	/** True when AppShell's mobile top bar already renders the exact same status pill at < sm. */
+	const mobileStatusMatchesAppShell = $derived(
+		connection.live && (!selectedServerId || !scopedAllOffline)
+	);
 	let nowMs = $state(Date.now());
 
 	// Ticks only while the page is not live and visible, to say how old what it shows is
@@ -557,28 +627,42 @@
 		return `${completedPrefix}${buffering > 0 ? `${base} ${buffering} buffering.` : base}`;
 	});
 
+	async function triggerManualRefresh() {
+		if (manualRefreshing) return;
+		manualRefreshing = true;
+		try {
+			const tasks: Promise<unknown>[] = [];
+			if (canManualReconnect) {
+				streamsStore.reconnectNow();
+			} else if (connection.live) {
+				tasks.push(streamsStore.refresh());
+			}
+			if (!authStore.isUnlinkedUser) {
+				tasks.push(recentPlaysQuery.refetch());
+			}
+			flashRefreshNotice();
+			await Promise.allSettled(tasks);
+		} finally {
+			manualRefreshing = false;
+		}
+	}
+
 	function handleLiveKeydown(event: KeyboardEvent) {
-		if (event.metaKey || event.ctrlKey || event.altKey || event.key.toLowerCase() !== 'r') return;
-		const target = event.target as HTMLElement | null;
 		if (
-			target &&
-			(target.tagName === 'INPUT' ||
-				target.tagName === 'TEXTAREA' ||
-				target.tagName === 'SELECT' ||
-				target.isContentEditable)
+			event.defaultPrevented ||
+			event.metaKey ||
+			event.ctrlKey ||
+			event.altKey ||
+			event.shiftKey ||
+			event.key.toLowerCase() !== 'r'
 		) {
 			return;
 		}
-		if (terminateSheetOpen) return;
-		if (canManualReconnect) {
-			streamsStore.reconnectNow();
-		} else if (connection.live) {
-			void streamsStore.refresh();
+		if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+			return;
 		}
-		if (!authStore.isUnlinkedUser) {
-			void recentPlaysQuery.refetch();
-		}
-		flashRefreshNotice();
+		if (terminateSheetOpen || playDetailOpen || hasOpenDialog()) return;
+		void triggerManualRefresh();
 	}
 </script>
 
@@ -598,7 +682,7 @@
 			<span
 				class={cn(
 					'items-center gap-2',
-					connection.live && !scopedAllOffline && !partialOutage && !refreshNoticeVisible
+					mobileStatusMatchesAppShell && !refreshNoticeVisible
 						? 'hidden sm:inline-flex'
 						: 'inline-flex'
 				)}
@@ -609,6 +693,7 @@
 					tone={pageConnectionBadge.tone}
 					pulse={pageConnectionBadge.pulse}
 					title={pageConnectionBadge.title}
+					class={mobileStatusMatchesAppShell ? 'hidden sm:inline-flex' : undefined}
 				>
 					{pageConnectionBadge.label}
 				</StatusBadge>
@@ -623,6 +708,30 @@
 					<span class="text-xs text-fg-secondary">Last update {lastUpdateLabel}</span>
 				{/if}
 			</span>
+			{#if !authStore.isUnlinkedUser && !suppressEmptySetupPanels}
+				<Button
+					variant="outline"
+					size="sm"
+					disabled={manualRefreshing}
+					onclick={() => void triggerManualRefresh()}
+					title="Refresh (R)"
+					aria-keyshortcuts="r"
+					data-testid="live-refresh-button"
+					class="min-h-11 sm:min-h-8"
+				>
+					<RefreshCw
+						class={cn('h-3.5 w-3.5 shrink-0', manualRefreshing && 'animate-spin')}
+						aria-hidden="true"
+					/>
+					<span>Refresh</span>
+					<kbd
+						aria-hidden="true"
+						class="hidden rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted sm:inline-flex"
+					>
+						R
+					</kbd>
+				</Button>
+			{/if}
 		{/snippet}
 	</PageHeader>
 
@@ -633,7 +742,15 @@
 			<ServerFilterBarComponent {selectedServerId} onchange={selectServer} />
 		{/if}
 
-		{#if noConfiguredServers}
+		{#if suppressEmptySetupPanels}
+			<EmptyState
+				icon={Server}
+				title="Connect your first media server"
+				description="Add Plex, Jellyfin, or Silo in Admin to monitor live streams, bandwidth, and playback history."
+				action={{ label: 'Connect in Admin', href: '/admin', variant: 'primary' }}
+				class="py-12"
+			/>
+		{:else if noConfiguredServers}
 			<div class="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-cyan/40 bg-cyan-soft/50 px-4 py-3 text-xs">
 				<div class="flex items-center gap-2.5">
 					<Server class="h-4 w-4 shrink-0 text-cyan-hi" aria-hidden="true" />
@@ -653,30 +770,74 @@
 		{/if}
 
 		{#if !suppressEmptySetupPanels}
-		{#if compactIdleViewer}
-			{#if partialOutage}
-				<div
-					role="status"
-					data-testid="live-partial-outage-notice"
-					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
-				>
-					<div class="flex min-w-0 items-start gap-2.5">
-						<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-						<div>
-							<p class="font-heading font-semibold text-fg-primary">
-								{offlineScopedServers.length === 1
-									? `${offlineServerNames} is offline`
-									: `${offlineScopedServers.length} media servers are offline`}
-							</p>
-							<p class="mt-0.5 text-fg-secondary">
-								Active counts and streams exclude unreachable
-								{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
-							</p>
-						</div>
+		{#if !connection.live && streamsStore.lastEventAtMs !== null && visibleStreams.length > 0}
+			<!-- Hoisted above LiveSummaryCard so stale telemetry is clearly flagged before numbers are read.
+			     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
+			<div
+				class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
+				data-testid="live-stale-notice"
+			>
+				<div class="flex min-w-0 items-start gap-2.5">
+					<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<div>
+						<p role="status" class="font-heading font-semibold text-fg-primary">
+							Not receiving live updates
+							<span class="sr-only">
+								{streamsStore.status === 'offline'
+									? 'Live updates are offline.'
+									: 'Miru is reconnecting and will catch up on its own.'}
+							</span>
+						</p>
+						<p class="mt-0.5 text-fg-secondary">
+							This shows what was playing {lastUpdateLabel}.
+							{streamsStore.status === 'offline'
+								? 'Live updates are offline.'
+								: 'Miru is reconnecting and will catch up on its own.'}
+						</p>
 					</div>
 				</div>
-			{/if}
+				{#if canManualReconnect}
+					<Button
+						variant="outline"
+						size="sm"
+						onclick={() => streamsStore.reconnectNow()}
+						class="shrink-0"
+					>
+						Reconnect now
+					</Button>
+				{/if}
+			</div>
+		{/if}
 
+		{#if connection.live && partialOutage}
+			<div
+				role="status"
+				data-testid="live-partial-outage-notice"
+				class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
+			>
+				<div class="flex min-w-0 items-start gap-2.5">
+					<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
+					<div>
+						<p class="font-heading font-semibold text-fg-primary">
+							{offlineScopedServers.length === 1
+								? `${offlineServerNames} is offline`
+								: `${offlineScopedServers.length} media servers are offline`}
+						</p>
+						<p class="mt-0.5 text-fg-secondary">
+							Active counts and streams exclude unreachable
+							{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
+						</p>
+					</div>
+				</div>
+				{#if authStore.isAdmin}
+					<a href="/admin" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
+						Check servers
+					</a>
+				{/if}
+			</div>
+		{/if}
+
+		{#if compactIdleViewer}
 			<section
 				aria-label="Active Streams"
 				data-testid="viewer-idle-strip"
@@ -706,73 +867,6 @@
 					Active Streams ({selectedServerId ? visibleStreams.length : streamsStore.totalCount})
 				{/if}
 			</h2>
-
-			{#if !connection.live && streamsStore.lastEventAtMs !== null && visibleStreams.length > 0}
-				<!-- The cards below are what Miru last heard; say so rather than present them as current.
-				     Keep role="status" on static copy only so the 1 Hz age counter doesn't spam screen readers. -->
-				<div
-					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
-					data-testid="live-stale-notice"
-				>
-					<div class="flex min-w-0 items-start gap-2.5">
-						<WifiOff class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-						<div>
-							<p role="status" class="font-heading font-semibold text-fg-primary">
-								Not receiving live updates
-								<span class="sr-only">
-									{streamsStore.status === 'offline'
-										? 'Live updates are offline.'
-										: 'Miru is reconnecting and will catch up on its own.'}
-								</span>
-							</p>
-							<p class="mt-0.5 text-fg-secondary">
-								This shows what was playing {lastUpdateLabel}.
-								{streamsStore.status === 'offline'
-									? 'Live updates are offline.'
-									: 'Miru is reconnecting and will catch up on its own.'}
-							</p>
-						</div>
-					</div>
-					{#if canManualReconnect}
-						<Button
-							variant="outline"
-							size="sm"
-							onclick={() => streamsStore.reconnectNow()}
-							class="shrink-0"
-						>
-							Reconnect now
-						</Button>
-					{/if}
-				</div>
-			{/if}
-
-			{#if connection.live && partialOutage}
-				<div
-					role="status"
-					data-testid="live-partial-outage-notice"
-					class="flex flex-wrap items-start justify-between gap-3 rounded-xl border border-warning/40 bg-warning-soft px-3.5 py-2.5 text-xs"
-				>
-					<div class="flex min-w-0 items-start gap-2.5">
-						<CircleAlert class="mt-0.5 h-4 w-4 shrink-0 text-warning" aria-hidden="true" />
-						<div>
-							<p class="font-heading font-semibold text-fg-primary">
-								{offlineScopedServers.length === 1
-									? `${offlineServerNames} is offline`
-									: `${offlineScopedServers.length} media servers are offline`}
-							</p>
-							<p class="mt-0.5 text-fg-secondary">
-								Active counts and streams exclude unreachable
-								{offlineScopedServers.length === 1 ? ' server' : ` servers (${offlineServerNames})`}.
-							</p>
-						</div>
-					</div>
-					{#if authStore.isAdmin}
-						<a href="/admin" class={buttonVariants({ variant: 'outline', size: 'sm' })}>
-							Check servers
-						</a>
-					{/if}
-				</div>
-			{/if}
 
 			{#each terminations.notices as notice (notice.key)}
 				{@const NoticeIcon = notice.overdue ? CircleAlert : CheckCircle2}
@@ -951,6 +1045,8 @@
 			loading={hasLoadedRecent ? refreshingRecent : loadingRecent}
 			error={recentError}
 			onRetry={() => void recentPlaysQuery.refetch()}
+			onOpenPlay={openPlayDetail}
+			selectedPlayId={playDetailOpen ? selectedPlayId : null}
 			{analyticsHref}
 			showUser={authStore.isAdmin}
 			arrivedIds={recentArrivals}
@@ -964,6 +1060,58 @@
 		{/if}
 	{/if}
 </div>
+
+<Sheet
+	bind:open={playDetailOpen}
+	onOpenChange={(v) => (playDetailOpen = v)}
+	title="Play Details"
+	description="Stream quality, player, and session timing"
+>
+	{#if playDetailLoading}
+		<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
+			<span class="sr-only">Loading play details…</span>
+			<div class="flex items-start gap-3.5">
+				<Skeleton rounded="lg" class="h-24 w-16 shrink-0" />
+				<div class="flex min-w-0 flex-1 flex-col gap-2 pt-0.5">
+					<Skeleton class="h-5 w-3/4 max-w-52" />
+					<Skeleton tone="muted" class="h-3.5 w-1/2 max-w-36" />
+					<div class="flex flex-wrap gap-1.5 pt-0.5">
+						<Skeleton rounded="md" class="h-5 w-20" />
+						<Skeleton tone="muted" rounded="md" class="h-5 w-16" />
+					</div>
+				</div>
+			</div>
+			<div class="flex flex-col gap-2 rounded-xl bg-elevated p-3">
+				<div class="flex items-center justify-between">
+					<Skeleton class="h-3.5 w-20" />
+					<Skeleton class="h-3.5 w-28" />
+				</div>
+				<Skeleton rounded="full" class="h-1.5 w-full" />
+			</div>
+			<div class="grid grid-cols-2 gap-2.5">
+				{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
+					<div class="flex flex-col gap-1.5 rounded-lg border border-border p-2.5">
+						<Skeleton tone="muted" class="h-3 w-16" />
+						<Skeleton class="h-4 w-24" />
+					</div>
+				{/each}
+			</div>
+		</div>
+	{:else if playDetailError}
+		<div
+			role="alert"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft p-3 text-xs text-danger"
+		>
+			<span>{playDetailError}</span>
+			<Button variant="outline" size="sm" onclick={() => void playDetailQuery.refetch()}>Retry</Button>
+		</div>
+	{:else if playDetail}
+		<PlayDetailContent
+			detail={playDetail}
+			onopenMedia={(ratingKey, meta) => void openMediaFromPlayDetail(ratingKey, meta)}
+		/>
+	{/if}
+</Sheet>
 
 {#if authStore.isAdmin && TerminateStreamSheetComponent}
 	<TerminateStreamSheetComponent

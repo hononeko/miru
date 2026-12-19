@@ -420,6 +420,21 @@
 				title: 'Connected to Miru, but all configured media servers are offline'
 			};
 		}
+		if (connection.live && serversStore.hasPartialOutage) {
+			const offlineNames = serversStore.configuredServers
+				.filter((server) => !server.reachable)
+				.map((server) => serversStore.disambiguatedNamesById.get(server.id) ?? server.name);
+			const verb = offlineNames.length === 1 ? 'is' : 'are';
+			return {
+				label: 'Degraded',
+				shortLabel: 'Degraded',
+				tone: 'warning' as const,
+				dotClass: 'bg-warning',
+				textClass: 'text-warning',
+				pulse: false,
+				title: `Connected to Miru, but ${offlineNames.join(', ')} ${verb} offline`
+			};
+		}
 		return {
 			label: connection.label,
 			shortLabel: connectionShortLabel,
@@ -459,6 +474,19 @@
 				tone: singleServerStatus.tone,
 				pulse: singleServerStatus.kind === 'live',
 				mobileLabel
+			};
+		}
+		if (connection.live && serversStore.loaded && serversStore.configuredServers.length === 0) {
+			return {
+				name: 'Media servers',
+				label: 'No servers',
+				dotClass: 'bg-fg-muted',
+				textClass: 'text-fg-secondary',
+				title: 'No media servers configured yet',
+				srDescription: null,
+				tone: 'neutral' as const,
+				pulse: false,
+				mobileLabel: 'No servers'
 			};
 		}
 		const name = singleServer?.name || telemetryTargetLabel;

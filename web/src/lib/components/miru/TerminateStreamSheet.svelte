@@ -68,6 +68,10 @@
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
 	let lastStreamId = $state<string | null>(null);
+	const isApplePlatform =
+		typeof navigator !== 'undefined' &&
+		/(Mac|iPhone|iPad|iPod)/i.test(navigator.platform || navigator.userAgent || '');
+	const submitShortcutLabel = isApplePlatform ? '⌘↵' : 'Ctrl+Enter';
 
 	$effect(() => {
 		const nextId = stream ? `${stream.serverId}:${stream.sessionKey}:${stream.media.ratingKey}` : null;
@@ -357,8 +361,22 @@
 					placeholder="Optional message shown on the viewer's screen"
 					class="resize-y rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-60"
 				></textarea>
-				<span id="terminate-default-hint" class="text-xs text-pretty text-fg-muted">
-					Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.
+				<span
+					id="terminate-default-hint"
+					class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-pretty text-fg-muted"
+				>
+					<span>Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.</span>
+					{#if !streamEnded}
+						<span
+							data-testid="terminate-shortcut-hint"
+							class="hidden items-center gap-1 whitespace-nowrap sm:inline-flex"
+						>
+							<kbd class="rounded border border-border-strong bg-elevated px-1.5 py-0.5 font-mono text-xs leading-none text-fg-muted">
+								{submitShortcutLabel}
+							</kbd>
+							<span>to send</span>
+						</span>
+					{/if}
 				</span>
 			</label>
 

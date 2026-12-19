@@ -18,6 +18,10 @@
 		onRetry?: () => void;
 		analyticsHref: string;
 		showUser?: boolean;
+		/** Opens full play diagnostics (`PlayDetailContent`) when clicked */
+		onOpenPlay?: (play: HistoryItemDto) => void;
+		/** Highlights the currently selected play when its details sheet is open */
+		selectedPlayId?: string | null;
 		/** Play IDs that just arrived from a finished live stream (drives sweepIn + handoff accent). */
 		arrivedIds?: ReadonlySet<string>;
 		class?: string;
@@ -30,6 +34,8 @@
 		onRetry,
 		analyticsHref,
 		showUser = true,
+		onOpenPlay,
+		selectedPlayId = null,
 		arrivedIds,
 		class: className = ''
 	}: Props = $props();
@@ -116,7 +122,8 @@
 						{showUser}
 						showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 						showPoster
-						clickableCard
+						selected={selectedPlayId === item.id}
+						onopen={onOpenPlay ? () => onOpenPlay(item) : undefined}
 						class={arrived ? 'miru-recent-arrived' : undefined}
 					/>
 				</div>

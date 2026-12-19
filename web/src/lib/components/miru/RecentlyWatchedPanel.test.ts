@@ -63,12 +63,15 @@ describe('RecentlyWatchedPanel', () => {
 		);
 	});
 
-	it('renders standalone full-card clickable PlayRow poster cards in a 2-column grid and hides viewer names when showUser is false', async () => {
+	it('renders accessible article PlayRow poster cards with concise media and play-detail triggers and hides viewer names when showUser is false', async () => {
 		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const onOpenPlay = vi.fn();
+		const items = [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')];
 		const { container, rerender } = render(RecentlyWatchedPanel, {
 			props: {
-				items: [makePlay('h-1', 'Spirited Away'), makePlay('h-2', 'Akira')],
+				items,
 				showUser: true,
+				onOpenPlay,
 				analyticsHref: '/history'
 			}
 		});
@@ -77,21 +80,25 @@ describe('RecentlyWatchedPanel', () => {
 		expect(screen.getByText('Akira')).toBeTruthy();
 		expect(container.querySelector('.xl\\:grid-cols-2')).toBeTruthy();
 		const firstRow = screen.getAllByTestId('play-row')[0];
-		expect(firstRow.tagName).toBe('BUTTON');
+		expect(firstRow.tagName).toBe('ARTICLE');
 		expect(firstRow.className).toContain('border-border');
 		expect(firstRow.className).toContain('bg-surface');
 		expect(container.querySelector('img[src="/api/v1/media/rk-h-1/thumb?serverId=srv-1&w=160"]')).toBeTruthy();
 		expect(screen.getAllByText(/Alice/).length).toBe(2);
 
-		await fireEvent.click(firstRow);
+		await fireEvent.click(screen.getByRole('button', { name: 'Spirited Away' }));
 		expect(openSpy).toHaveBeenCalledWith(
 			'rk-h-1',
 			expect.objectContaining({ serverId: 'srv-1' })
 		);
 
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Spirited Away' }));
+		expect(onOpenPlay).toHaveBeenCalledWith(items[0]);
+
 		rerender({
 			items: [{ ...makePlay('h-1', 'Spirited Away'), thumbUrl: null }],
 			showUser: false,
+			onOpenPlay,
 			analyticsHref: '/history'
 		});
 		expect(screen.queryByText(/Alice/)).toBeNull();

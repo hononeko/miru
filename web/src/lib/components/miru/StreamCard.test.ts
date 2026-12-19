@@ -466,7 +466,8 @@ describe('StreamCard layout with a long server name', () => {
 		authStore.principal = null;
 	});
 
-	it('surfaces paused duration (>=60s), container remux diffs, and same-codec video transcode arrows', () => {
+	it('surfaces paused duration (>=60s) and same-codec video transcode arrows inline while keeping container remux diffs inside Details', async () => {
+		const { fireEvent } = await import('@testing-library/svelte');
 		const stream = makeStream('paused');
 		stream.pausedDurationSec = 1_140;
 		stream.technical = {
@@ -483,7 +484,10 @@ describe('StreamCard layout with a long server name', () => {
 		render(StreamCard, { props: { stream } });
 		expect(screen.getByText('Paused · 19m')).toBeTruthy();
 		expect(screen.getByText('4K H264 → H264')).toBeTruthy();
-		expect(screen.getByText('MKV → MP4')).toBeTruthy();
+		expect(screen.queryByText('MKV → MP4')).toBeNull();
+
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Dune: Part Two' }));
+		expect(screen.getByTestId('stream-diagnostics').textContent).toContain('MKV → MP4');
 	});
 
 	it('crossfades with blur between playing and paused without remounting on paused-minute ticks', async () => {
@@ -626,10 +630,10 @@ describe('StreamCard layout with a long server name', () => {
 		expect(article?.className).toContain('border-danger/70');
 	});
 
-	it('surfaces inline buffer percentage, high-contrast buffer bar, aria-valuetext, and expandable diagnostics', async () => {
+	it('spans the technical strip full width, moves nominal buffer into Details, surfaces inline buffer only when buffering or slow, and wraps IPv6 addresses', async () => {
 		const { fireEvent } = await import('@testing-library/svelte');
 		const stream = makeStream('playing');
-		stream.player = { ...stream.player, ipAddress: '192.168.1.42' };
+		stream.player = { ...stream.player, ipAddress: '2001:0db8:85a3:0000:0000:8a2e:0370:7334' };
 		stream.technical = {
 			...stream.technical,
 			streamDecision: 'transcode',
@@ -640,10 +644,21 @@ describe('StreamCard layout with a long server name', () => {
 			transcodeProgress: 68,
 			throttled: true
 		};
-		const { container } = render(StreamCard, { props: { stream } });
+		const { container, rerender } = render(StreamCard, { props: { stream } });
+
+		const article = container.querySelector('article')!;
+		const techStrip = screen.getByTestId('stream-card-tech');
+		// Full-width technical strip is a direct child of <article> (outside the poster row)
+		expect(techStrip.parentElement).toBe(article);
+		// No standalone middle-dot flex children that can orphan on wrap
+		const directDotChildren = Array.from(techStrip.children).filter(
+			(el) => el.textContent?.trim() === '·'
+		);
+		expect(directDotChildren).toHaveLength(0);
 
 		expect(screen.getByText('1080P HEVC')).toBeTruthy();
-		expect(screen.getByText('Buffer 68%')).toBeTruthy();
+		// Nominal buffer percentage stays out of the collapsed technical strip
+		expect(screen.queryByText('Buffer 68%')).toBeNull();
 		expect(container.querySelector('.bg-cyan\\/65')).toBeTruthy();
 		const progressbar = screen.getByRole('progressbar');
 		expect(progressbar.getAttribute('aria-valuetext')).toContain('transcoder buffered to 68%');
@@ -653,10 +668,23 @@ describe('StreamCard layout with a long server name', () => {
 		await fireEvent.click(detailsBtn);
 
 		const diag = screen.getByTestId('stream-diagnostics');
-		expect(diag.textContent).toContain('192.168.1.42');
+		expect(diag.parentElement).toBe(article);
+		expect(diag.textContent).toContain('2001:0db8:85a3:0000:0000:8a2e:0370:7334');
+		const ipDd = screen.getByText('2001:0db8:85a3:0000:0000:8a2e:0370:7334');
+		expect(ipDd.className).toContain('wrap-anywhere');
 		expect(diag.textContent).toContain('MKV → MP4');
 		expect(diag.textContent).toContain('68%');
 		expect(diag.textContent).toContain('buffered ahead of playback');
+
+		// When buffering or transcoding < 1.0x, Buffer % surfaces inline on the technical strip
+		await rerender({
+			stream: {
+				...stream,
+				state: 'buffering',
+				technical: { ...stream.technical, throttled: false, transcodeSpeed: 0.7 }
+			}
+		});
+		expect(screen.getByText('Buffer 68%')).toBeTruthy();
 	});
 
 	it('disables Terminate when offline and shows inline termination status with overdue resend hook', async () => {

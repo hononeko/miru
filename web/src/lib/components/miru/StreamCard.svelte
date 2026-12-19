@@ -269,11 +269,13 @@
 	const isSlowTranscode = $derived(!stream.technical.throttled && transcodeSpeed !== null && transcodeSpeed < 1);
 	const isCriticalSlowTranscode = $derived(isSlowTranscode && transcodeSpeed !== null && transcodeSpeed < 0.8);
 	const hasTranscodeSpeedInfo = $derived(stream.technical.throttled || transcodeSpeed !== null);
+	const showInlineBuffer = $derived(bufferPct !== null && (isBuffering || isSlowTranscode));
 	const hasDiagnostics = $derived(
 		Boolean(
 			stream.player.ipAddress ||
 				stream.player.product ||
 				stream.technical.container ||
+				containerChain ||
 				bufferPct !== null ||
 				hasTranscodeSpeedInfo
 		)
@@ -475,130 +477,134 @@
 					{/if}
 				</div>
 			</div>
+		</div>
+	</div>
 
-			<div class="flex flex-wrap items-center gap-x-1.5 gap-y-1 font-mono text-xs text-fg-secondary">
-				<StatusBadge tone={decision.tone} class="mr-1 font-sans">{decision.label}</StatusBadge>
+	<div
+		data-testid="stream-card-tech"
+		class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-mono text-xs text-fg-secondary"
+	>
+		<StatusBadge tone={decision.tone} class="shrink-0 font-sans">{decision.label}</StatusBadge>
+		{#if videoChain || audioChain}
+			<span class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
 				{#if videoChain}
-					<span>{videoChain}</span>
+					<span class="truncate">{videoChain}</span>
 				{/if}
 				{#if videoChain && audioChain}
 					<span aria-hidden="true" class="text-fg-muted">·</span>
 				{/if}
 				{#if audioChain}
-					<span>{audioChain}</span>
+					<span class="truncate">{audioChain}</span>
 				{/if}
-				{#if (videoChain || audioChain) && containerChain}
-					<span aria-hidden="true" class="text-fg-muted">·</span>
+			</span>
+		{/if}
+		{#if hasTranscodeSpeedInfo}
+			<span
+				title={stream.technical.throttled
+					? 'Transcoder is ahead of playback and resting'
+					: isStalledTranscode
+						? 'Transcoder has stalled at 0.0x; playback will buffer'
+						: isSlowTranscode
+							? 'Transcoding slower than real time; playback may buffer'
+							: undefined}
+				class={cn(
+					'whitespace-nowrap tabular-nums',
+					stream.technical.throttled
+						? 'font-medium text-fg-secondary'
+						: isCriticalSlowTranscode
+							? 'font-semibold text-danger'
+							: isSlowTranscode
+								? 'font-semibold text-warning'
+								: 'font-medium text-cyan-hi'
+				)}
+			>
+				{#if stream.technical.throttled}
+					Throttled{transcodeSpeed ? ` (ahead · ${transcodeSpeed.toFixed(1)}x)` : ' (ahead)'}
+				{:else if isStalledTranscode}
+					0.0x speed (stalled)
+				{:else if transcodeSpeed !== null}
+					{transcodeSpeed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
 				{/if}
-				{#if containerChain}
-					<span title="Container remux">{containerChain}</span>
-				{/if}
-				{#if (videoChain || audioChain || containerChain) && hasTranscodeSpeedInfo}
-					<span aria-hidden="true" class="text-fg-muted">·</span>
-				{/if}
-				{#if hasTranscodeSpeedInfo}
-					<span
-						title={stream.technical.throttled
-							? 'Transcoder is ahead of playback and resting'
-							: isStalledTranscode
-								? 'Transcoder has stalled at 0.0x; playback will buffer'
-								: isSlowTranscode
-									? 'Transcoding slower than real time; playback may buffer'
-									: undefined}
-						class={cn(
-							'tabular-nums',
-							stream.technical.throttled
-								? 'font-medium text-fg-secondary'
-								: isCriticalSlowTranscode
-									? 'font-semibold text-danger'
-									: isSlowTranscode
-										? 'font-semibold text-warning'
-										: 'font-medium text-cyan-hi'
-						)}
-					>
-						{#if stream.technical.throttled}
-							Throttled{transcodeSpeed ? ` (ahead · ${transcodeSpeed.toFixed(1)}x)` : ' (ahead)'}
-						{:else if isStalledTranscode}
-							0.0x speed (stalled)
-						{:else if transcodeSpeed !== null}
-							{transcodeSpeed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
-						{/if}
-					</span>
-				{/if}
-				{#if bufferPct !== null}
-					<span aria-hidden="true" class="text-fg-muted">·</span>
-					<span class="text-fg-muted tabular-nums">Buffer {Math.round(bufferPct)}%</span>
-				{/if}
-				{#if hasDiagnostics}
-					<button
-						type="button"
-						aria-expanded={detailsOpen}
-						onclick={() => (detailsOpen = !detailsOpen)}
-						class="ml-auto -my-1 inline-flex min-h-8 cursor-pointer items-center gap-0.5 rounded px-1.5 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
-					>
-						<span>Details</span><span class="sr-only"> for {titles.primary}</span>
-						<ChevronDown
-							aria-hidden="true"
-							class={cn(
-								'h-3 w-3 transition-transform duration-150 motion-reduce:transition-none',
-								detailsOpen && 'rotate-180'
-							)}
-						/>
-					</button>
-				{/if}
-			</div>
-
-			{#if detailsOpen && hasDiagnostics}
-				<dl
-					data-testid="stream-diagnostics"
-					class="grid grid-cols-2 gap-x-3 gap-y-1 rounded-md bg-elevated/70 px-2.5 py-2 text-xs"
-				>
-					{#if stream.player.product || stream.player.platform}
-						{@const clientSummary = [stream.player.product, stream.player.platform]
-							.filter(Boolean)
-							.join(' · ')}
-						<div class="min-w-0">
-							<dt class="text-fg-muted">Client</dt>
-							<dd class="truncate font-mono text-fg-primary" title={clientSummary}>
-								{clientSummary}
-							</dd>
-						</div>
-					{/if}
-					{#if stream.player.ipAddress}
-						<div class="min-w-0">
-							<dt class="text-fg-muted">Address</dt>
-							<dd
-								data-testid="stream-diagnostics-address"
-								class="min-w-0 font-mono wrap-anywhere text-fg-primary"
-							>
-								{stream.player.ipAddress}
-							</dd>
-						</div>
-					{/if}
-					{#if stream.technical.container}
-						{@const containerLabel = containerChain ?? stream.technical.container.toUpperCase()}
-						<div class="min-w-0">
-							<dt class="text-fg-muted">Container</dt>
-							<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
-								{containerLabel}
-							</dd>
-						</div>
-					{/if}
-					{#if bufferPct !== null}
-						<div class="min-w-0">
-							<dt class="text-fg-muted">Transcode buffer</dt>
-							<dd class="font-mono text-fg-primary tabular-nums">{Math.round(bufferPct)}%</dd>
-						</div>
-					{/if}
-					{#if stream.technical.throttled}
-						<div class="col-span-2 text-fg-secondary">
-							Throttled means the transcoder has buffered ahead of playback and is resting.
-						</div>
-					{/if}
-				</dl>
-			{/if}
-		</div>
+			</span>
+		{/if}
+		{#if showInlineBuffer && bufferPct !== null}
+			<span
+				class={cn(
+					'whitespace-nowrap tabular-nums',
+					isCriticalSlowTranscode ? 'font-semibold text-danger' : 'font-medium text-warning'
+				)}
+			>
+				Buffer {Math.round(bufferPct)}%
+			</span>
+		{/if}
+		{#if hasDiagnostics}
+			<button
+				type="button"
+				aria-expanded={detailsOpen}
+				onclick={() => (detailsOpen = !detailsOpen)}
+				class="ml-auto -my-1 inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1.5 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
+			>
+				<span>Details</span><span class="sr-only"> for {titles.primary}</span>
+				<ChevronDown
+					aria-hidden="true"
+					class={cn(
+						'h-3 w-3 transition-transform duration-150 motion-reduce:transition-none',
+						detailsOpen && 'rotate-180'
+					)}
+				/>
+			</button>
+		{/if}
 	</div>
+
+	{#if detailsOpen && hasDiagnostics}
+		<dl
+			data-testid="stream-diagnostics"
+			class="grid grid-cols-2 gap-x-3 gap-y-1.5 rounded-md bg-elevated/70 px-2.5 py-2 text-xs"
+		>
+			{#if stream.player.product || stream.player.platform}
+				{@const clientSummary = [stream.player.product, stream.player.platform]
+					.filter(Boolean)
+					.join(' · ')}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Client</dt>
+					<dd class="truncate font-mono text-fg-primary" title={clientSummary}>
+						{clientSummary}
+					</dd>
+				</div>
+			{/if}
+			{#if stream.player.ipAddress}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Address</dt>
+					<dd
+						data-testid="stream-diagnostics-address"
+						class="min-w-0 font-mono wrap-anywhere text-fg-primary"
+					>
+						{stream.player.ipAddress}
+					</dd>
+				</div>
+			{/if}
+			{#if stream.technical.container || containerChain}
+				{@const containerLabel = containerChain ?? stream.technical.container?.toUpperCase()}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Container</dt>
+					<dd class="truncate font-mono text-fg-primary" title={containerLabel}>
+						{containerLabel}
+					</dd>
+				</div>
+			{/if}
+			{#if bufferPct !== null}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Transcode buffer</dt>
+					<dd class="font-mono text-fg-primary tabular-nums">{Math.round(bufferPct)}%</dd>
+				</div>
+			{/if}
+			{#if stream.technical.throttled}
+				<div class="col-span-2 text-fg-secondary">
+					Throttled means the transcoder has buffered ahead of playback and is resting.
+				</div>
+			{/if}
+		</dl>
+	{/if}
 
 	<!-- Progress + Transcode Buffer Bar -->
 	<div class="mt-auto flex flex-col gap-1.5">

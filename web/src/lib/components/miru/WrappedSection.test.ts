@@ -436,4 +436,56 @@ describe('WrappedSection', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Open Summary/ }));
 		expect(screen.getByText(/Combined across all servers — annual playback summary/)).toBeTruthy();
 	});
+
+	it('passes Open Summary trigger as anchorEl from sheet, renders Retry on error, and uses text-sm on topMediaTile (F21, F24, F27)', async () => {
+		const openSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const onretry = vi.fn();
+		const wrapped = makeWrapped({
+			topMoviesRankingMode: 'viewers',
+			topMovies: [
+				{ ratingKey: 'm-1', title: 'Dune', playCount: 4, completedPlayCount: 3, uniqueViewers: 1, watchDurationSec: 20_000 }
+			]
+		});
+
+		const { rerender } = render(WrappedSection, {
+			wrapped,
+			year: 2026,
+			years: [2026],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays',
+			onretry
+		});
+
+		// topMediaTile primary value aligned to text-sm (F27)
+		const topTileValue = screen.getByText('Dune');
+		expect(topTileValue.className).toContain('text-sm');
+
+		const openSummaryBtn = screen.getByRole('button', { name: /Open Summary/ });
+		await fireEvent.click(openSummaryBtn);
+		await fireEvent.click(screen.getByRole('button', { name: /1\. Dune/ }));
+
+		expect(openSpy).toHaveBeenCalledWith(
+			'm-1',
+			expect.objectContaining({
+				anchorEl: openSummaryBtn
+			})
+		);
+
+		// Error banner renders Retry wired to onretry (F24)
+		await rerender({
+			wrapped: null,
+			error: 'Timeout loading highlights',
+			year: 2026,
+			years: [2026],
+			onyearchange: vi.fn(),
+			subjectName: 'Alice',
+			analyticsMetric: 'plays',
+			onretry
+		});
+		const alert = screen.getByRole('alert');
+		expect(alert.textContent).toContain('Timeout loading highlights');
+		await fireEvent.click(screen.getByRole('button', { name: 'Retry' }));
+		expect(onretry).toHaveBeenCalledTimes(1);
+	});
 });

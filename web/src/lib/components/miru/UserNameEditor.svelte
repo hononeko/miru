@@ -5,6 +5,7 @@
 	import type { LinkedUserProfileDto, UserDetailResponse, UserSummaryDto } from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import { PAGE_TITLE_CLASS } from '$components/ui/PageHeader.svelte';
+	import { cn } from '$lib/utils';
 
 	type Props = {
 		/** The person whose name this shows and, for admins, edits. */
@@ -27,6 +28,7 @@
 	let error = $state<string | null>(null);
 	let message = $state<string | null>(null);
 	let inputEl = $state<HTMLInputElement | null>(null);
+	let editBtnEl = $state<HTMLButtonElement | null>(null);
 	let lastUserId: string | null = null;
 	let messageTimer: ReturnType<typeof setTimeout> | null = null;
 
@@ -74,6 +76,12 @@
 		inputEl?.select();
 	}
 
+	async function exitEditingAndRestoreFocus() {
+		editing = false;
+		await tick();
+		editBtnEl?.focus();
+	}
+
 	async function save(displayName: string | null, successMessage: string) {
 		clearMessageTimer();
 		saving = true;
@@ -85,13 +93,13 @@
 					body: { displayName }
 				})
 			);
-			editing = false;
 			message = successMessage;
 			messageTimer = setTimeout(() => {
 				message = null;
 				messageTimer = null;
 			}, 4000);
 			onsaved?.(saved);
+			await exitEditingAndRestoreFocus();
 		} catch (e) {
 			const fieldError = e instanceof MiruApiError ? e.fieldErrors?.displayName : undefined;
 			error = fieldError
@@ -122,14 +130,25 @@
 				maxlength={MAX_NAME_LENGTH}
 				autocomplete="off"
 				placeholder={fallbackName}
+				aria-invalid={error ? 'true' : undefined}
+				aria-describedby={error ? 'user-display-name-error user-display-name-hint' : 'user-display-name-hint'}
 				bind:value={draft}
 				disabled={saving}
-				onkeydown={(e) => {
-					if (e.key === 'Escape') editing = false;
+				oninput={() => {
+					if (error) error = null;
 				}}
-				class="min-w-0 flex-1 basis-full rounded-lg border border-input-border bg-canvas px-3 py-1.5 font-display text-lg font-bold text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:max-w-sm sm:basis-0"
+				onkeydown={(e) => {
+					if (e.key === 'Escape') {
+						e.preventDefault();
+						void exitEditingAndRestoreFocus();
+					}
+				}}
+				class={cn(
+					'min-w-0 flex-1 basis-full rounded-lg border bg-canvas px-3 py-1.5 font-display text-lg font-bold text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:max-w-sm sm:basis-0',
+					error ? 'border-danger' : 'border-input-border'
+				)}
 			/>
-			<Button type="submit" size="sm" disabled={saving}>Save</Button>
+			<Button type="submit" size="sm" disabled={saving} class="min-h-11 sm:min-h-8">Save</Button>
 			{#if user.hasCustomDisplayName}
 				<Button
 					type="button"
@@ -137,15 +156,23 @@
 					size="sm"
 					disabled={saving}
 					onclick={() => void save(null, 'Name cleared. The names from the servers show again.')}
+					class="min-h-11 sm:min-h-8"
 				>
 					Use server names
 				</Button>
 			{/if}
-			<Button type="button" variant="ghost" size="sm" disabled={saving} onclick={() => (editing = false)}>
+			<Button
+				type="button"
+				variant="ghost"
+				size="sm"
+				disabled={saving}
+				onclick={() => void exitEditingAndRestoreFocus()}
+				class="min-h-11 sm:min-h-8"
+			>
 				Cancel
 			</Button>
 		</div>
-		<p class="text-xs text-fg-muted">
+		<p id="user-display-name-hint" class="text-xs text-fg-muted">
 			Shown everywhere in Miru.
 			{#if serverNames.length > 0}
 				Names on the servers:
@@ -155,18 +182,19 @@
 			{/if}
 		</p>
 		{#if error}
-			<p role="alert" class="text-xs text-danger">{error}</p>
+			<p id="user-display-name-error" role="alert" class="text-xs text-danger">{error}</p>
 		{/if}
 	</form>
 {:else}
 	<h1 class={PAGE_TITLE_CLASS}>{shownName}</h1>
 	{#if canEdit}
 		<button
+			bind:this={editBtnEl}
 			type="button"
 			aria-label="Edit name"
 			title="Edit name"
 			onclick={() => void startEditing()}
-			class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-95 motion-reduce:active:scale-100"
+			class="inline-flex h-11 w-11 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-95 motion-reduce:active:scale-100 sm:h-8 sm:w-8"
 		>
 			<Pencil class="h-3.5 w-3.5" />
 		</button>

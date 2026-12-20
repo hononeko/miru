@@ -32,17 +32,23 @@
 	import PasswordStrengthChecklist from './PasswordStrengthChecklist.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import {
+		USERNAME_FORMAT_HINT,
 		accountLabel,
 		deleteAccountDescription,
 		deleteAccountGuardReason,
 		disableToggleGuardReason,
+		formatAccountUpdateNotice,
+		formatAuthProviderLabel,
 		isNoAuthAccount,
 		isUnclaimedAccount,
 		roleChangeGuardReason,
 		roleChoice,
 		sameIdSet,
-		suggestUsernameFromMediaUser
+		suggestUsernameFromMediaUser,
+		validateAccountEmail,
+		validateAccountUsername
 	} from '$lib/accounts';
+	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { smoothResize } from '$lib/actions/smoothResize';
 	import { optimizeAvatarFile, validateAvatarSourceFile } from '$lib/avatarUpload';
 	import { modalBanner } from '$lib/motion';
@@ -100,18 +106,23 @@
 	let profileSavedInSession = $state(false);
 	let profileNotice = $state<string | null>(null);
 	let formError = $state<string | null>(null);
-	let invalidField = $state<'password' | null>(null);
+	let invalidField = $state<'password' | 'adminConfirm' | null>(null);
+	let confirmAdminPromotion = $state(false);
 	let confirmDiscardOpen = $state(false);
 	let confirmEmailLinkingOpen = $state(false);
 	let deleteConfirmOpen = $state(false);
 	let mergeConfirmOpen = $state(false);
 	let dialogContentEl: HTMLDivElement | null = $state(null);
+	let overlayEl: HTMLDivElement | null = $state(null);
 	let removeAvatarPopoverEl: HTMLDivElement | null = $state(null);
 	let displayNameInputEl: HTMLInputElement | undefined = $state();
 	let deleteTriggerEl: HTMLButtonElement | null = $state(null);
 	let mergeTriggerEl: HTMLButtonElement | null = $state(null);
 	let passwordInputEl: HTMLInputElement | undefined = $state();
+	let adminConfirmCheckboxEl: HTMLInputElement | null = $state(null);
+	let keepEditingBtnEl: HTMLButtonElement | null = $state(null);
 	let bodyScrollEl: HTMLDivElement | undefined = $state();
+	let lastFocusedBeforeDiscard: HTMLElement | null = null;
 	let initializedForKey: string | null = null;
 
 	// Unclaimed profile activation & merge state
@@ -123,6 +134,19 @@
 	let activateRole = $state<MiruRole>('USER');
 	let activating = $state(false);
 	let activateError = $state<string | null>(null);
+	let activateInvalidField = $state<'username' | 'email' | 'password' | null>(null);
+	let activateUsernameInputEl: HTMLInputElement | undefined = $state();
+	let activateEmailInputEl: HTMLInputElement | undefined = $state();
+	let activatePasswordInputEl: HTMLInputElement | undefined = $state();
+
+	$effect(() => {
+		if (!dialogContentEl) return;
+		const drag = sheetDrag(dialogContentEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => requestClose()
+		});
+		return () => drag.destroy();
+	});
 
 	let mergeExpanded = $state(false);
 	let mergeTargetId = $state('');
@@ -154,6 +178,9 @@
 			managePassword.length > 0
 		);
 	});
+	const isPromotingToAdmin = $derived(
+		target !== null && !isUnclaimed && !hideSecurityTab && target.role !== 'ADMIN' && manageRole === 'ADMIN'
+	);
 	const hasUnsavedDraftChanges = $derived(profileDirty || linksChanged || securityDirty);
 
 	const tabOptions = $derived<ReadonlyArray<SegmentOption<ManageTab>>>(
@@ -166,7 +193,7 @@
 						dot: linksChanged,
 						dotLabel: '(unsaved changes)'
 					},
-					{ value: 'actions', label: 'Promote & Danger' }
+					{ value: 'actions', label: 'Account & Danger' }
 				]
 			: hideSecurityTab
 				? [
@@ -280,9 +307,11 @@
 		profileNotice = null;
 		formError = null;
 		invalidField = null;
+		confirmAdminPromotion = false;
 		confirmDiscardOpen = false;
 		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
+		lastFocusedBeforeDiscard = null;
 		activateExpanded = false;
 		activateUsername = suggestUsernameFromMediaUser(acc.displayName ?? '');
 		activatePassword = '';
@@ -290,6 +319,7 @@
 		activateEmail = '';
 		activateRole = 'USER';
 		activateError = null;
+		activateInvalidField = null;
 		mergeExpanded = false;
 		const firstReal = accounts.find((a) => !isUnclaimedAccount(a) && a.id !== acc.id);
 		mergeTargetId = firstReal?.id ?? '';
@@ -402,11 +432,14 @@
 	function resetTransientOnClose() {
 		formError = null;
 		invalidField = null;
+		confirmAdminPromotion = false;
 		activateError = null;
+		activateInvalidField = null;
 		mergeError = null;
 		confirmDiscardOpen = false;
 		confirmEmailLinkingOpen = false;
 		mergeConfirmOpen = false;
+		lastFocusedBeforeDiscard = null;
 		managePassword = '';
 		showManagePassword = false;
 		activatePassword = '';
@@ -418,10 +451,37 @@
 		removeAvatarError = null;
 	}
 
+	async function openDiscardConfirm() {
+		if (!confirmDiscardOpen) {
+			lastFocusedBeforeDiscard =
+				document.activeElement instanceof HTMLElement ? document.activeElement : null;
+			confirmDiscardOpen = true;
+		}
+		await tick();
+		keepEditingBtnEl?.focus();
+	}
+
+	async function dismissDiscardConfirm() {
+		confirmDiscardOpen = false;
+		await tick();
+		if (
+			lastFocusedBeforeDiscard &&
+			lastFocusedBeforeDiscard.isConnected &&
+			dialogContentEl?.contains(lastFocusedBeforeDiscard)
+		) {
+			lastFocusedBeforeDiscard.focus();
+		} else if (activeTab === 'profile' && displayNameInputEl) {
+			displayNameInputEl.focus();
+		} else {
+			dialogContentEl?.focus({ preventScroll: true });
+		}
+		lastFocusedBeforeDiscard = null;
+	}
+
 	function requestClose() {
 		if (anyBusy) return;
 		if (hasUnsavedDraftChanges) {
-			confirmDiscardOpen = true;
+			void openDiscardConfirm();
 			return;
 		}
 		open = false;
@@ -454,7 +514,7 @@
 			!removeAvatarOpen
 		) {
 			if (activeTab === 'actions' && isUnclaimed) {
-				if (activateExpanded && !activating && activateUsername.trim() && activatePassword) {
+				if (activateExpanded && !activating) {
 					e.preventDefault();
 					void handleActivate();
 					return;
@@ -556,8 +616,19 @@
 			patchBody.password = managePassword;
 		}
 
+		if (isPromotingToAdmin && !confirmAdminPromotion) {
+			formError = 'Confirm the Admin role warning in Access & Security before saving.';
+			invalidField = 'adminConfirm';
+			activeTab = 'security';
+			await tick();
+			adminConfirmCheckboxEl?.focus();
+			return;
+		}
+
 		const hasCoreChanges = Object.keys(patchBody).length > 0;
 		const hasLinkChanges = linksChanged;
+		const didResetPassword = Boolean(patchBody.password);
+		const didChangeDisplayName = Boolean(patchBody.displayName || patchBody.clearDisplayName);
 
 		if (!hasCoreChanges && !hasLinkChanges) {
 			if (profileSavedInSession) {
@@ -569,6 +640,7 @@
 
 		submitting = true;
 		try {
+			const before = target;
 			let latest = target;
 			if (hasCoreChanges) {
 				latest = unwrap(
@@ -589,11 +661,11 @@
 			target = latest;
 			managePassword = '';
 			await syncSelfPrincipalIfNeeded(latest.id);
-			const updatedNotice = isUnclaimedAccount(latest)
-				? `Updated unclaimed profile '${accountLabel(latest)}'.`
-				: isNoAuthAccount(latest)
-					? `Updated admin profile '${accountLabel(latest)}'.`
-					: `Updated account '${latest.username}'.`;
+			const updatedNotice = formatAccountUpdateNotice(before, latest, {
+				passwordReset: didResetPassword,
+				linksChanged: hasLinkChanges,
+				displayNameChanged: didChangeDisplayName
+			});
 			await onupdated?.(latest, updatedNotice);
 			open = false;
 			resetTransientOnClose();
@@ -757,18 +829,31 @@
 		const current = target;
 		if (!current || !isUnclaimedAccount(current) || activating || submitting) return;
 		activateError = null;
+		activateInvalidField = null;
 		if (hasUnsavedDraftChanges) {
 			activateError = 'Save or discard your pending profile/link changes before activating.';
 			return;
 		}
 		const trimmedUser = activateUsername.trim();
-		if (trimmedUser.length < 3) {
-			activateError = 'Username must be at least 3 characters.';
+		const usernameError = validateAccountUsername(trimmedUser);
+		if (usernameError) {
+			activateError = usernameError;
+			activateInvalidField = 'username';
+			activateUsernameInputEl?.focus();
+			return;
+		}
+		const emailError = validateAccountEmail(activateEmail);
+		if (emailError) {
+			activateError = emailError;
+			activateInvalidField = 'email';
+			activateEmailInputEl?.focus();
 			return;
 		}
 		const pwdError = validatePassword(activatePassword);
 		if (pwdError) {
 			activateError = pwdError;
+			activateInvalidField = 'password';
+			activatePasswordInputEl?.focus();
 			return;
 		}
 		activating = true;
@@ -852,6 +937,7 @@
 <Dialog.Root {open} onOpenChange={handleDialogOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
+			bind:ref={overlayEl}
 			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
@@ -873,6 +959,11 @@
 			}}
 			onEscapeKeydown={(e) => {
 				if (deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen) return;
+				if (confirmDiscardOpen) {
+					e.preventDefault();
+					void dismissDiscardConfirm();
+					return;
+				}
 				if (anyBusy || hasUnsavedDraftChanges) {
 					e.preventDefault();
 					requestClose();
@@ -880,17 +971,27 @@
 			}}
 			onInteractOutside={(e) => {
 				if (deleteConfirmOpen || mergeConfirmOpen || removeAvatarOpen) return;
-				if (anyBusy || hasUnsavedDraftChanges) {
+				if (anyBusy || hasUnsavedDraftChanges || confirmDiscardOpen) {
 					e.preventDefault();
-					requestClose();
+					if (confirmDiscardOpen) {
+						keepEditingBtnEl?.focus();
+					} else {
+						requestClose();
+					}
 				}
 			}}
-			class="fixed inset-x-0 bottom-0 z-50 flex h-[92dvh] max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-auto md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
+			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:h-auto md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
 		>
+			<div
+				data-sheet-drag-handle
+				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+			>
+				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+			</div>
 			{#if target}
 				<form onsubmit={handleSave} novalidate class="flex min-h-0 flex-1 flex-col md:flex-auto">
 					<!-- Fixed Header -->
-					<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
+					<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
 						<div class="flex items-start justify-between gap-3">
 							<div class="flex min-w-0 flex-1 items-start gap-3">
 								<ProxiedImage
@@ -928,9 +1029,9 @@
 											<Tag tone="primary">Miru Admin</Tag>
 											<Tag tone="neutral">No-auth</Tag>
 										{:else}
-											<Tag tone="neutral" mono>@{target.username}</Tag>
+											<Tag tone="neutral">@{target.username}</Tag>
 											<Tag tone={target.authProvider === 'OIDC' ? 'cyan' : 'neutral'}>
-												{target.authProvider}
+												{formatAuthProviderLabel(target.authProvider)}
 											</Tag>
 											<Tag tone={target.role === 'ADMIN' ? 'primary' : 'neutral'}>
 												{target.role === 'ADMIN' ? 'Miru Admin' : 'Miru User'}
@@ -981,10 +1082,12 @@
 							</span>
 							<div class="flex items-center gap-2">
 								<Button
+									bind:ref={keepEditingBtnEl}
 									type="button"
 									variant="ghost"
 									size="sm"
-									onclick={() => (confirmDiscardOpen = false)}
+									onclick={() => void dismissDiscardConfirm()}
+									class="min-h-11 sm:min-h-8"
 								>
 									Keep editing
 								</Button>
@@ -997,6 +1100,7 @@
 										open = false;
 										resetTransientOnClose();
 									}}
+									class="min-h-11 sm:min-h-8"
 								>
 									Discard
 								</Button>
@@ -1024,7 +1128,7 @@
 									formError = null;
 									invalidField = null;
 								}}
-								class="inline-flex h-7 w-7 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger/80 hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+								class="-mr-2 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-md text-danger/80 hover:bg-danger/10 hover:text-danger focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:mr-0 sm:h-7 sm:w-7"
 							>
 								<X class="h-3.5 w-3.5" />
 							</button>
@@ -1450,7 +1554,13 @@
 														{ value: 'ADMIN' as const, label: 'Admin', disabled: roleGuard !== null }
 													]}
 											value={manageRole}
-											onchange={(role) => (manageRole = role)}
+											onchange={(role) => {
+												manageRole = role;
+												if (role !== 'ADMIN') {
+													confirmAdminPromotion = false;
+													if (invalidField === 'adminConfirm') invalidField = null;
+												}
+											}}
 											label="Account role"
 											fullWidth
 										/>
@@ -1459,8 +1569,8 @@
 										{:else if target.authProvider === 'OIDC'}
 											<span class="text-xs text-fg-muted text-pretty">
 												{manageRole === 'AUTO'
-													? `Every SSO sign-in sets the role from the groups of the account${target.roleMode === 'AUTO' ? ` (currently ${target.role})` : ''}.`
-													: 'SSO sign-in leaves this role as it is. It still takes one of the groups Miru accepts.'}
+													? `Updated automatically from SSO groups on every sign-in${target.roleMode === 'AUTO' ? ` (currently ${target.role === 'ADMIN' ? 'Admin' : 'User'})` : ''}.`
+													: 'Fixed manually and kept across SSO sign-ins. Sign-in still requires membership in an allowed SSO group.'}
 											</span>
 										{:else}
 											<span class="text-xs text-fg-muted">
@@ -1468,6 +1578,40 @@
 													? 'Full administrative access.'
 													: 'Scoped to linked media-server users.'}
 											</span>
+										{/if}
+										{#if isPromotingToAdmin}
+											<div
+												role="alert"
+												class={cn(
+													'mt-1 flex flex-col gap-2 rounded-lg border px-3 py-2.5 text-xs',
+													invalidField === 'adminConfirm'
+														? 'border-danger bg-danger-soft text-danger'
+														: 'border-warning/40 bg-warning-soft text-warning'
+												)}
+											>
+												<div class="flex items-start gap-2">
+													<AlertTriangle aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0" />
+													<p class="text-pretty">
+														Promoting <strong>@{target.username}</strong> to Admin grants full access to all servers, settings, API keys, webhooks, and user accounts.
+													</p>
+												</div>
+												<label class="flex min-h-11 cursor-pointer items-center gap-2.5 md:min-h-8">
+													<Checkbox
+														bind:ref={adminConfirmCheckboxEl}
+														bind:checked={confirmAdminPromotion}
+														aria-invalid={invalidField === 'adminConfirm' ? 'true' : undefined}
+														aria-describedby={invalidField === 'adminConfirm'
+															? 'manage-account-error'
+															: undefined}
+														onchange={() => {
+															if (invalidField === 'adminConfirm') invalidField = null;
+														}}
+													/>
+													<span class="font-medium text-pretty">
+														I understand — grant full Admin access to @{target.username}
+													</span>
+												</label>
+											</div>
 										{/if}
 									</section>
 
@@ -1518,7 +1662,7 @@
 														if (invalidField === 'password') invalidField = null;
 													}}
 													class={cn(
-														'w-full rounded-lg border bg-canvas py-2 pr-10 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+														'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-12 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-0 sm:pr-10',
 														managePassword.length > 0 && 'font-mono',
 														invalidField === 'password' ? 'border-danger' : 'border-input-border'
 													)}
@@ -1527,7 +1671,7 @@
 													type="button"
 													aria-label={showManagePassword ? 'Hide password' : 'Show password'}
 													onclick={() => (showManagePassword = !showManagePassword)}
-													class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:right-1 sm:h-8 sm:w-8"
 												>
 													<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
 														<span class="miru-icon-swap-layer" data-active={showManagePassword ? 'true' : 'false'}>
@@ -1549,7 +1693,7 @@
 										<div class="flex items-start gap-2 rounded-xl border border-border bg-canvas/60 px-3.5 py-2.5 text-xs text-fg-muted">
 											<Info aria-hidden="true" class="mt-0.5 h-3.5 w-3.5 shrink-0 text-fg-muted" />
 											<span>
-												Password resets are unavailable for {target.authProvider} accounts; credentials are managed by the identity provider.
+												Password resets are unavailable for {formatAuthProviderLabel(target.authProvider)} accounts; credentials are managed by the identity provider.
 											</span>
 										</div>
 									{/if}
@@ -1638,29 +1782,57 @@
 																	</div>
 																{/if}
 																<div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
-																<label class="flex flex-col gap-1">
-																	<span class="font-heading text-xs font-semibold text-fg-primary">
+																<div class="flex flex-col gap-1">
+																	<label for="manage-account-activate-username" class="font-heading text-xs font-semibold text-fg-primary">
 																		Username
-																	</span>
+																	</label>
 																	<input
+																		id="manage-account-activate-username"
+																		bind:this={activateUsernameInputEl}
 																		type="text"
+																		minlength={3}
+																		maxlength={64}
 																		autocomplete="username"
 																		placeholder="e.g. alex"
+																		aria-invalid={activateInvalidField === 'username' ? 'true' : undefined}
+																		aria-describedby={activateInvalidField === 'username'
+																			? 'manage-account-activate-error manage-account-activate-username-hint'
+																			: 'manage-account-activate-username-hint'}
 																		bind:value={activateUsername}
+																		oninput={() => {
+																			if (activateInvalidField === 'username') activateInvalidField = null;
+																		}}
 																		onkeydown={handleActivateKeydown}
-																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+																		class={cn(
+																			'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+																			activateInvalidField === 'username' ? 'border-danger' : 'border-input-border'
+																		)}
 																	/>
-																</label>
+																	<span id="manage-account-activate-username-hint" class="text-xs text-fg-muted">
+																		{USERNAME_FORMAT_HINT}
+																	</span>
+																</div>
 																<label class="flex flex-col gap-1">
 																	<span class="font-heading text-xs font-semibold text-fg-primary">
 																		Email (optional)
 																	</span>
 																	<input
+																		bind:this={activateEmailInputEl}
 																		type="email"
 																		placeholder="name@example.com"
+																		aria-invalid={activateInvalidField === 'email' ? 'true' : undefined}
+																		aria-describedby={activateInvalidField === 'email'
+																			? 'manage-account-activate-error'
+																			: undefined}
 																		bind:value={activateEmail}
+																		oninput={() => {
+																			if (activateInvalidField === 'email') activateInvalidField = null;
+																		}}
 																		onkeydown={handleActivateKeydown}
-																		class="rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+																		class={cn(
+																			'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
+																			activateInvalidField === 'email' ? 'border-danger' : 'border-input-border'
+																		)}
 																	/>
 																</label>
 																</div>
@@ -1672,24 +1844,30 @@
 																<div class="relative">
 																	<input
 																		id="manage-account-activate-password"
+																		bind:this={activatePasswordInputEl}
 																		type={showActivatePassword ? 'text' : 'password'}
 																		autocomplete="new-password"
 																		placeholder="At least 12 characters"
-																		aria-describedby={activateError
+																		aria-invalid={activateInvalidField === 'password' ? 'true' : undefined}
+																		aria-describedby={activateInvalidField === 'password'
 																			? 'manage-account-activate-error manage-account-activate-password-rules'
 																			: 'manage-account-activate-password-rules'}
 																		bind:value={activatePassword}
+																		oninput={() => {
+																			if (activateInvalidField === 'password') activateInvalidField = null;
+																		}}
 																		onkeydown={handleActivateKeydown}
 																		class={cn(
-																			'w-full rounded-lg border border-input-border bg-canvas py-2 pr-10 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
-																			activatePassword.length > 0 && 'font-mono'
+																			'min-h-11 w-full rounded-lg border bg-canvas py-2 pr-12 pl-3 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:min-h-0 sm:pr-10',
+																			activatePassword.length > 0 && 'font-mono',
+																			activateInvalidField === 'password' ? 'border-danger' : 'border-input-border'
 																		)}
 																	/>
 																	<button
 																		type="button"
 																		aria-label={showActivatePassword ? 'Hide password' : 'Show password'}
 																		onclick={() => (showActivatePassword = !showActivatePassword)}
-																		class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+																		class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:right-1 sm:h-8 sm:w-8"
 																	>
 																		<span aria-hidden="true" class="miru-icon-swap h-4 w-4">
 																			<span class="miru-icon-swap-layer" data-active={showActivatePassword ? 'true' : 'false'}>
@@ -1726,8 +1904,9 @@
 																	type="button"
 																	variant="primary"
 																	size="sm"
-																	disabled={activating || !activateUsername.trim() || !activatePassword}
+																	disabled={activating}
 																	onclick={() => void handleActivate()}
+																	class="min-h-11 sm:min-h-8"
 																>
 																	<UserCheck class="h-3.5 w-3.5" />
 																	{activating ? 'Activating…' : 'Activate as Local Account'}
@@ -1740,7 +1919,9 @@
 																	onclick={() => {
 																		activateExpanded = false;
 																		activateError = null;
+																		activateInvalidField = null;
 																	}}
+																	class="min-h-11 sm:min-h-8"
 																>
 																	Cancel
 																</Button>
@@ -1817,7 +1998,7 @@
 																			value: acc.id,
 																			label: isNoAuthAccount(acc)
 																				? `${accountLabel(acc)} (No-auth)`
-																				: `${acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} (${acc.authProvider})`
+																				: `${acc.displayName ? `${acc.displayName} (@${acc.username})` : `@${acc.username}`} (${formatAuthProviderLabel(acc.authProvider)})`
 																		}))}
 																		bind:value={mergeTargetId}
 																		onchange={() => {
@@ -1949,7 +2130,7 @@
 										open = false;
 										resetTransientOnClose();
 									}}
-									class="min-h-10 sm:min-h-8"
+									class="min-h-11 sm:min-h-8"
 								>
 									{profileSavedInSession ? 'Done' : 'Close'}
 								</Button>
@@ -1960,7 +2141,7 @@
 									size="sm"
 									disabled={anyBusy}
 									onclick={requestClose}
-									class="min-h-10 sm:min-h-8"
+									class="min-h-11 sm:min-h-8"
 								>
 									Cancel
 								</Button>
@@ -1969,7 +2150,7 @@
 									variant="primary"
 									size="sm"
 									disabled={submitting || !hasUnsavedDraftChanges || conflictingLinkUsers.length > 0}
-									class="min-h-10 sm:min-h-8"
+									class="min-h-11 sm:min-h-8"
 								>
 									{submitting
 										? 'Saving…'

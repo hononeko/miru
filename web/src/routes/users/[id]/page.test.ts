@@ -16,12 +16,23 @@ import { serversStore } from '$stores/servers.svelte';
 import { streamsStore } from '$stores/streams.svelte';
 import UserProfilePage from './+page.svelte';
 
-vi.mock('$app/state', () => ({
-	page: {
-		params: { id: 'u-1' },
-		url: new URL('http://localhost/users/u-1')
-	}
-}));
+vi.mock('$app/state', async () => {
+	const { SvelteMap } = await import('svelte/reactivity');
+	const paramMap = new SvelteMap<string, string>([['id', 'u-1']]);
+	return {
+		page: {
+			params: {
+				get id() {
+					return paramMap.get('id') ?? '';
+				},
+				set id(value: string) {
+					paramMap.set('id', value);
+				}
+			},
+			url: new URL('http://localhost/users/u-1')
+		}
+	};
+});
 
 vi.mock('$app/navigation', () => ({
 	goto: vi.fn()
@@ -156,10 +167,10 @@ describe('User profile Most Rewatched card', () => {
 		authStore.principal = null;
 	});
 
-	it('renders the Most Rewatched heading without a confusing refresh-like repeat icon', async () => {
+	it('renders the Most Rewatched heading with displayed range and without a confusing refresh-like repeat icon (F19)', async () => {
 		render(UserProfilePage);
 
-		const heading = await screen.findByRole('heading', { name: 'Most Rewatched' });
+		const heading = await screen.findByRole('heading', { name: 'Most Rewatched (30d)' });
 		await waitFor(() => {
 			expect(heading).toBeTruthy();
 		});
@@ -649,7 +660,8 @@ describe('User profile name', () => {
 
 			const emptyRender = render(UserProfilePage);
 			await waitFor(() => {
-				expect(screen.getAllByText('No plays yet').length).toBeGreaterThanOrEqual(5);
+				expect(screen.getAllByText('No plays in 30d').length).toBe(4);
+				expect(screen.getAllByText('No plays yet').length).toBe(3);
 			});
 			expect(emptyRender.container.textContent).not.toContain('0.0%');
 
@@ -1191,7 +1203,7 @@ describe('User profile flicker prevention (MRU-131)', () => {
 		expect(screen.queryByText('88')).toBeNull();
 	});
 
-	it('renders WrappedSection titled Highlights (outside Dec 1–Jan 7) before DailyActivityPanel', async () => {
+	it('renders WrappedSection titled Highlights (outside Dec 1–Jan 7) below DailyActivityPanel, Players & OS, and Recent Plays (F14)', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
 			vi.setSystemTime(new Date(2026, 6, 15)); // Jul 15 (off-season)
@@ -1222,10 +1234,18 @@ describe('User profile flicker prevention (MRU-131)', () => {
 
 			const highlightsHeading = await screen.findByRole('heading', { name: 'Highlights' });
 			const dailyHeading = await screen.findByRole('heading', { name: /per day/i });
+			const playersHeading = await screen.findByRole('heading', { name: 'Players & OS' });
+			const recentPlaysHeading = await screen.findByRole('heading', { name: 'Recent Plays' });
 
-			// Highlights section must appear BEFORE DailyActivityPanel in DOM order
+			// Operational telemetry (Daily Activity, Players & OS, Recent Plays) must appear BEFORE Highlights (F14)
 			expect(
-				highlightsHeading.compareDocumentPosition(dailyHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+				dailyHeading.compareDocumentPosition(highlightsHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(
+				playersHeading.compareDocumentPosition(highlightsHeading) & Node.DOCUMENT_POSITION_FOLLOWING
+			).toBeTruthy();
+			expect(
+				recentPlaysHeading.compareDocumentPosition(highlightsHeading) & Node.DOCUMENT_POSITION_FOLLOWING
 			).toBeTruthy();
 		} finally {
 			vi.useRealTimers();
@@ -1451,7 +1471,7 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		await fireEvent.click(await screen.findByRole('button', { name: 'Manage' }));
 
 		const tabs = await screen.findByRole('tablist', { name: 'Manage account sections' });
-		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Promote & Danger' }));
+		await fireEvent.click(within(tabs).getByRole('tab', { name: 'Account & Danger' }));
 		await fireEvent.click(screen.getByRole('button', { name: 'Delete' }));
 
 		const confirmDialog = await screen.findByRole('dialog', {
@@ -1530,5 +1550,233 @@ describe('User profile P1 critique fixes (F4, F5, F7, F12, F13)', () => {
 		serversStore.stale = true;
 		await waitFor(() => expect(screen.getByText('Playing · Dune · Stale')).toBeTruthy());
 		expect(container.querySelector('[data-badge="status"] .animate-ping-ring')).toBeNull();
+	});
+
+	it('shows @username and truncated 32-char Jellyfin externalUserId with tooltip, range-honest empty copy, Libraries heading, and Recent Plays scope note (F18, F19, F27)', async () => {
+		const jellyfinUuid = 'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6';
+		const unlinkedJellyfinDetail: UserDetailResponse = {
+			...sampleDetail,
+			totalPlays: 412,
+			totalWatchDurationSec: 100_000,
+			user: {
+				...sampleDetail.user,
+				username: 'jf_viewer',
+				displayName: 'Jellyfin Viewer',
+				externalUserId: jellyfinUuid,
+				accountId: null
+			}
+		};
+		const empty7dStats: UserStatsResponse = {
+			...sampleStats,
+			range: '7d',
+			totalPlays: 0,
+			totalWatchDurationSec: 0,
+			completedPlays: 0,
+			averageCompletionPercent: 0,
+			longestBingeStreakDays: 0,
+			maxDailyPlays: 0,
+			decisionBreakdown: {
+				directPlay: 0,
+				directStream: 0,
+				transcode: 0,
+				hwTranscode: 0,
+				total: 0,
+				directPlayPercent: 0,
+				directStreamPercent: 0,
+				transcodePercent: 0,
+				hwTranscodePercent: 0
+			},
+			libraryBreakdown: [
+				{ librarySectionTitle: 'Movies', playCount: 4, watchDurationSec: 7_200, percent: 100 }
+			]
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return { data: unlinkedJellyfinDetail, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: empty7dStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const { container } = render(UserProfilePage);
+		await screen.findByRole('heading', { name: 'Jellyfin Viewer' });
+
+		// F18: Unlinked header shows @username and truncated UUID with full-ID tooltip
+		const header = screen.getByTestId('page-header');
+		expect(header.textContent).toContain('@jf_viewer');
+		expect(header.textContent).toContain('#a1b2c3d4…');
+		expect(header.textContent).not.toContain(jellyfinUuid);
+		expect(container.querySelector(`[title="External ID: ${jellyfinUuid}"]`)).toBeTruthy();
+
+		// F19: Range-honest empty copy, Most Rewatched (7d), and Recent Plays scope note
+		expect(screen.getAllByText('No plays in 7d').length).toBe(4);
+		expect(screen.getByText('412 lifetime plays')).toBeTruthy();
+		expect(screen.getByRole('heading', { name: 'Most Rewatched (7d)' })).toBeTruthy();
+		expect(screen.getByText('Latest across all time')).toBeTruthy();
+
+		// F27: Libraries subheading above libraryBreakdown tags
+		expect(screen.getByRole('heading', { name: 'Libraries' })).toBeTruthy();
+	});
+
+	it('decouples statsQuery.error from detailQuery so header, Manage, and Recent Plays stay usable with Retry buttons (F24)', async () => {
+		let failStats = true;
+		let failWrapped = true;
+		const linkedAccount = {
+			id: 'acc-1',
+			username: 'vehkiya',
+			email: 'v@miru.local',
+			displayName: 'Vehkiya',
+			role: 'USER' as const,
+			roleMode: 'MANUAL' as const,
+			disabled: false,
+			authProvider: 'LOCAL' as const,
+			linkedMediaUserIds: ['u-1'],
+			mediaUserLinkMode: 'MANUAL' as const,
+			createdAtMs: 1_700_000_000_000,
+			updatedAtMs: 1_700_000_000_000
+		};
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string) => {
+			if (url === '/api/v1/users/{id}') {
+				return {
+					data: { ...sampleDetail, user: { ...sampleDetail.user, accountId: 'acc-1' } },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				if (failStats) {
+					return {
+						error: { status: 500, title: 'Error', detail: 'Stats timeout' },
+						response: new Response(null, { status: 500 })
+					};
+				}
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/stats/wrapped/{year}') {
+				if (failWrapped) {
+					return {
+						error: { status: 500, title: 'Error', detail: 'Wrapped unavailable' },
+						response: new Response(null, { status: 500 })
+					};
+				}
+				return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return {
+					data: { accounts: [linkedAccount], emailLinkingEnabled: false },
+					response: new Response(null, { status: 200 })
+				};
+			}
+			return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		render(UserProfilePage);
+
+		// Profile header, Manage button, and Recent Plays remain usable even when statsQuery fails!
+		await screen.findByRole('heading', { name: 'Vehkiya' });
+		await waitFor(() => expect(screen.getByRole('button', { name: 'Manage' })).toBeTruthy());
+		expect(screen.getByRole('heading', { name: 'Recent Plays' })).toBeTruthy();
+
+		const alerts = await screen.findAllByRole('alert');
+		const statsAlert = alerts.find((a) => a.textContent?.includes('Stats timeout'))!;
+		const wrappedAlert = alerts.find((a) => a.textContent?.includes('Wrapped unavailable'))!;
+		expect(statsAlert).toBeTruthy();
+		expect(wrappedAlert).toBeTruthy();
+
+		// Retry buttons recover both stats and wrapped independently
+		failStats = false;
+		await fireEvent.click(within(statsAlert).getByRole('button', { name: 'Retry' }));
+		await screen.findByRole('heading', { name: 'Most Rewatched (30d)' });
+
+		failWrapped = false;
+		await fireEvent.click(within(wrappedAlert).getByRole('button', { name: 'Retry' }));
+		await waitFor(() => expect(screen.queryByText('Wrapped unavailable')).toBeNull());
+	});
+
+	it('resets transient state (actionNotice, server filter, and open sheet) when navigating between two /users/[id] routes (F23)', async () => {
+		serversStore.servers = [
+			{
+				id: 'srv-1',
+				name: 'Home Plex',
+				serverType: 'plex',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			},
+			{
+				id: 'srv-2',
+				name: 'Studio Jellyfin',
+				serverType: 'jellyfin',
+				configured: true,
+				reachable: true,
+				websocketEnabled: true,
+				websocketState: 'CONNECTED'
+			}
+		];
+		serversStore.loaded = true;
+
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, opts?: { params?: { path?: { id?: string } } }) => {
+			if (url === '/api/v1/users/{id}') {
+				const id = opts?.params?.path?.id ?? 'u-1';
+				return {
+					data: {
+						...sampleDetail,
+						user: {
+							...sampleDetail.user,
+							id,
+							username: id === 'u-2' ? 'second_user' : 'vehkiya',
+							displayName: id === 'u-2' ? 'Second User' : 'Vehkiya'
+						}
+					},
+					response: new Response(null, { status: 200 })
+				};
+			}
+			if (url === '/api/v1/users/{id}/stats') {
+				return { data: sampleStats, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/admin/accounts') {
+				return { data: { accounts: [], emailLinkingEnabled: false }, response: new Response(null, { status: 200 }) };
+			}
+			if (url === '/api/v1/users') {
+				return { data: { users: [sampleDetail.user] }, response: new Response(null, { status: 200 }) };
+			}
+			return { data: sampleWrapped, response: new Response(null, { status: 200 }) };
+		}) as never);
+
+		const originalId = page.params.id;
+		try {
+			render(UserProfilePage);
+			await screen.findByRole('heading', { name: 'Vehkiya' });
+
+			// Select a server filter and open Connect Account sheet
+			await fireEvent.click(screen.getByRole('button', { name: /Studio Jellyfin/, pressed: false }));
+			expect(
+				screen.getByRole('button', { name: /Studio Jellyfin/, pressed: true })
+			).toBeTruthy();
+
+			await fireEvent.click(await screen.findByRole('button', { name: 'Connect Account' }));
+			await screen.findByRole('dialog', { name: /Connect Account · Vehkiya/ });
+
+			// Navigate to another /users/[id] route -> server filter resets to All and sheet closes
+			page.params.id = 'u-2';
+			await tick();
+			await screen.findByRole('heading', { name: 'Second User' });
+			expect(screen.queryByRole('dialog')).toBeNull();
+			expect(
+				screen.getByRole('button', { name: /All servers/i, pressed: true })
+			).toBeTruthy();
+		} finally {
+			page.params.id = originalId;
+		}
 	});
 });

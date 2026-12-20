@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { tick } from 'svelte';
 	import { Dialog } from 'bits-ui';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
@@ -7,6 +8,7 @@
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
 	import MediaUserPicker from './MediaUserPicker.svelte';
 	import { sameIdSet } from '$lib/accounts';
+	import { sheetDrag } from '$lib/actions/sheetDrag';
 	import { modalBanner } from '$lib/motion';
 	import { cn, shouldAutoFocusInput } from '$lib/utils';
 
@@ -34,12 +36,25 @@
 	let initialSelectedIds = $state<string[]>([]);
 	let submitting = $state(false);
 	let error = $state<string | null>(null);
-	let invalidName = $state(false);
+	let invalidField = $state<'displayName' | 'mediaUsers' | null>(null);
 	let confirmDiscardOpen = $state(false);
 	let bodyScrollEl: HTMLDivElement | undefined = $state();
 	let dialogContentEl: HTMLDivElement | null = $state(null);
+	let overlayEl: HTMLDivElement | null = $state(null);
 	let nameInputEl: HTMLInputElement | undefined = $state();
+	let mediaPickerContainerEl: HTMLDivElement | undefined = $state();
+	let keepEditingBtnEl: HTMLButtonElement | null = $state(null);
+	let lastFocusedBeforeDiscard: HTMLElement | null = null;
 	let wasOpen = false;
+
+	$effect(() => {
+		if (!dialogContentEl) return;
+		const drag = sheetDrag(dialogContentEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => requestClose()
+		});
+		return () => drag.destroy();
+	});
 
 	/** Set of media user IDs already owned by any account or unclaimed profile. */
 	const claimedMediaUserIds = $derived.by(() => {
@@ -66,8 +81,9 @@
 		if (open && !wasOpen) {
 			wasOpen = true;
 			error = null;
-			invalidName = false;
+			invalidField = null;
 			confirmDiscardOpen = false;
+			lastFocusedBeforeDiscard = null;
 			if (initialLinkedMediaUser) {
 				displayName = initialLinkedMediaUser.displayName || initialLinkedMediaUser.username;
 				const preselectId =
@@ -82,22 +98,49 @@
 		} else if (!open && wasOpen) {
 			wasOpen = false;
 			error = null;
-			invalidName = false;
+			invalidField = null;
 			confirmDiscardOpen = false;
+			lastFocusedBeforeDiscard = null;
 		}
 	});
 
 	function closeImmediate() {
 		open = false;
 		error = null;
-		invalidName = false;
+		invalidField = null;
 		confirmDiscardOpen = false;
+		lastFocusedBeforeDiscard = null;
+	}
+
+	async function openDiscardConfirm() {
+		if (!confirmDiscardOpen) {
+			lastFocusedBeforeDiscard =
+				document.activeElement instanceof HTMLElement ? document.activeElement : null;
+			confirmDiscardOpen = true;
+		}
+		await tick();
+		keepEditingBtnEl?.focus();
+	}
+
+	async function dismissDiscardConfirm() {
+		confirmDiscardOpen = false;
+		await tick();
+		if (
+			lastFocusedBeforeDiscard &&
+			lastFocusedBeforeDiscard.isConnected &&
+			dialogContentEl?.contains(lastFocusedBeforeDiscard)
+		) {
+			lastFocusedBeforeDiscard.focus();
+		} else {
+			nameInputEl?.focus() ?? dialogContentEl?.focus({ preventScroll: true });
+		}
+		lastFocusedBeforeDiscard = null;
 	}
 
 	function requestClose() {
 		if (submitting) return;
 		if (hasUnsavedChanges) {
-			confirmDiscardOpen = true;
+			void openDiscardConfirm();
 			return;
 		}
 		closeImmediate();
@@ -113,9 +156,6 @@
 
 	function handleDialogKeydown(e: KeyboardEvent) {
 		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !confirmDiscardOpen) {
-			if (availableMediaUsers.length === 0 || selectedMediaUserIds.length === 0 || !displayName.trim()) {
-				return;
-			}
 			const formEl = (e.currentTarget as HTMLElement | null)?.querySelector('form');
 			if (formEl) {
 				e.preventDefault();
@@ -126,6 +166,9 @@
 
 	/** Unified 1-click swap per server (matches ManageAccountSheet). */
 	function toggleMediaUser(id: string) {
+		if (invalidField === 'mediaUsers') {
+			invalidField = null;
+		}
 		if (selectedMediaUserIds.includes(id)) {
 			selectedMediaUserIds = selectedMediaUserIds.filter((x) => x !== id);
 			return;
@@ -142,18 +185,24 @@
 		e.preventDefault();
 		if (submitting) return;
 		error = null;
-		invalidName = false;
+		invalidField = null;
 		confirmDiscardOpen = false;
 
 		const trimmedName = displayName.trim();
 		if (!trimmedName) {
 			error = 'Enter a display name for this unclaimed profile.';
-			invalidName = true;
+			invalidField = 'displayName';
 			nameInputEl?.focus();
 			return;
 		}
 		if (selectedMediaUserIds.length === 0) {
-			error = 'Select at least one media-server user to link.';
+			error =
+				availableMediaUsers.length === 0
+					? 'All synced media-server users are already linked to an account or unclaimed profile.'
+					: 'Select at least one media-server user to link.';
+			invalidField = 'mediaUsers';
+			await tick();
+			mediaPickerContainerEl?.querySelector<HTMLElement>('button, input, a')?.focus();
 			return;
 		}
 
@@ -182,21 +231,31 @@
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
+			bind:ref={overlayEl}
 			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
 			bind:ref={dialogContentEl}
 			onkeydown={handleDialogKeydown}
 			onEscapeKeydown={(e) => {
+				if (confirmDiscardOpen) {
+					e.preventDefault();
+					void dismissDiscardConfirm();
+					return;
+				}
 				if (submitting || hasUnsavedChanges) {
 					e.preventDefault();
 					requestClose();
 				}
 			}}
 			onInteractOutside={(e) => {
-				if (submitting || hasUnsavedChanges) {
+				if (submitting || hasUnsavedChanges || confirmDiscardOpen) {
 					e.preventDefault();
-					requestClose();
+					if (confirmDiscardOpen) {
+						keepEditingBtnEl?.focus();
+					} else {
+						requestClose();
+					}
 				}
 			}}
 			onOpenAutoFocus={(e) => {
@@ -212,9 +271,15 @@
 			}}
 			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(760px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
 		>
+			<div
+				data-sheet-drag-handle
+				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+			>
+				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+			</div>
 			<form onsubmit={handleSubmit} novalidate class="flex min-h-0 flex-1 flex-col">
 				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
+				<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
 					<div class="flex items-start justify-between gap-3">
 						<div class="min-w-0 flex-1">
 							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
@@ -246,14 +311,22 @@
 						</span>
 						<div class="flex items-center gap-2">
 							<Button
+								bind:ref={keepEditingBtnEl}
 								type="button"
 								variant="ghost"
 								size="sm"
-								onclick={() => (confirmDiscardOpen = false)}
+								onclick={() => void dismissDiscardConfirm()}
+								class="min-h-11 sm:min-h-8"
 							>
 								Keep editing
 							</Button>
-							<Button type="button" variant="destructive" size="sm" onclick={closeImmediate}>
+							<Button
+								type="button"
+								variant="destructive"
+								size="sm"
+								onclick={closeImmediate}
+								class="min-h-11 sm:min-h-8"
+							>
 								Discard
 							</Button>
 						</div>
@@ -278,31 +351,42 @@
 						class="miru-overlay-scroll min-h-0 flex-1 overflow-y-auto px-5 py-4"
 					>
 						<div class="flex flex-col gap-4">
-							<label class="flex flex-col gap-1">
-								<span class="font-heading text-xs font-semibold text-fg-primary">Display Name</span>
+							<div class="flex flex-col gap-1">
+								<label for="create-unclaimed-display-name" class="font-heading text-xs font-semibold text-fg-primary">
+									Display Name
+								</label>
 								<input
+									id="create-unclaimed-display-name"
 									bind:this={nameInputEl}
 									type="text"
 									required
 									maxlength={100}
 									placeholder="e.g. Alex"
-									aria-invalid={invalidName ? 'true' : undefined}
-									aria-describedby={invalidName ? 'create-unclaimed-error' : undefined}
+									aria-invalid={invalidField === 'displayName' ? 'true' : undefined}
+									aria-describedby={invalidField === 'displayName'
+										? 'create-unclaimed-error create-unclaimed-name-hint'
+										: 'create-unclaimed-name-hint'}
 									bind:value={displayName}
 									oninput={() => {
-										if (invalidName) invalidName = false;
+										if (invalidField === 'displayName') invalidField = null;
 									}}
 									class={cn(
 										'rounded-lg border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring',
-										invalidName ? 'border-danger' : 'border-input-border'
+										invalidField === 'displayName' ? 'border-danger' : 'border-input-border'
 									)}
 								/>
-								<span class="text-xs text-fg-muted">
+								<span id="create-unclaimed-name-hint" class="text-xs text-fg-muted">
 									Shown everywhere in Miru for the linked media-server users. Can be changed or merged into a real account later.
 								</span>
-							</label>
+							</div>
 
-							<div class="flex flex-col gap-2.5">
+							<div
+								bind:this={mediaPickerContainerEl}
+								class={cn(
+									'flex flex-col gap-2.5 rounded-xl',
+									invalidField === 'mediaUsers' && 'ring-1 ring-danger/70 p-2 -m-2'
+								)}
+							>
 								<span class="font-heading text-xs font-semibold text-fg-primary">
 									Available Media-Server Users
 								</span>
@@ -339,7 +423,7 @@
 							size="sm"
 							disabled={submitting}
 							onclick={requestClose}
-							class="min-h-10 sm:min-h-8"
+							class="min-h-11 sm:min-h-8"
 						>
 							Cancel
 						</Button>
@@ -347,11 +431,8 @@
 							type="submit"
 							variant="primary"
 							size="sm"
-							disabled={submitting ||
-								availableMediaUsers.length === 0 ||
-								selectedMediaUserIds.length === 0 ||
-								!displayName.trim()}
-							class="min-h-10 sm:min-h-8"
+							disabled={submitting}
+							class="min-h-11 sm:min-h-8"
 						>
 							{submitting ? 'Creating…' : 'Create Unclaimed Profile'}
 						</Button>

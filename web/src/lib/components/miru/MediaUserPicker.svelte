@@ -8,7 +8,12 @@
 	import Button from '$components/ui/Button.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
-	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
+	import {
+		accountLabel,
+		formatExternalUserId,
+		isNoAuthAccount,
+		isUnclaimedAccount
+	} from '$lib/accounts';
 	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
@@ -41,6 +46,7 @@
 	}: Props = $props();
 
 	let search = $state('');
+	let selectionAnnouncement = $state('');
 
 	const selectedSet = $derived(new Set(selectedIds));
 
@@ -84,8 +90,23 @@
 		return [...groups.values()];
 	});
 
-	function formatExternalId(id: string): string {
-		return id.length > 10 ? `${id.slice(0, 8)}…` : id;
+	function handleToggle(mu: UserSummaryDto, group: ServerGroup) {
+		const serverLabel = group.serverName || group.serverId;
+		const userLabel = mu.displayName || mu.username;
+		if (selectedSet.has(mu.id)) {
+			selectionAnnouncement = `Deselected ${userLabel} on ${serverLabel}.`;
+		} else {
+			const previousOnServer = (selectedByServerId.get(group.serverId) ?? []).filter(
+				(item) => item.id !== mu.id
+			);
+			if (previousOnServer.length > 0) {
+				const prevNames = previousOnServer.map((item) => item.displayName || item.username).join(', ');
+				selectionAnnouncement = `Selected ${userLabel} on ${serverLabel}, replacing ${prevNames}.`;
+			} else {
+				selectionAnnouncement = `Selected ${userLabel} on ${serverLabel}.`;
+			}
+		}
+		ontoggle(mu.id);
 	}
 
 	function handleSearchKeydown(e: KeyboardEvent) {
@@ -123,14 +144,17 @@
 					onkeydown={handleSearchKeydown}
 					placeholder={searchPlaceholder}
 					aria-label={searchLabel}
-					class="h-10 w-full rounded-lg border border-input-border bg-canvas pr-9 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden"
+					class={cn(
+						'h-11 w-full rounded-lg border border-input-border bg-canvas pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden',
+						search.length > 0 ? 'pr-11 sm:pr-9' : 'pr-3'
+					)}
 				/>
 				{#if search.length > 0}
 					<button
 						type="button"
 						aria-label="Clear search"
 						onclick={() => (search = '')}
-						class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:right-1 sm:h-8 sm:w-8"
 					>
 						<X aria-hidden="true" class="h-3.5 w-3.5" />
 					</button>
@@ -153,6 +177,9 @@
 				</Button>
 			</div>
 		{:else}
+			<span class="sr-only" role="status" aria-live="polite" aria-atomic="true">
+				{selectionAnnouncement}
+			</span>
 			<div class="flex flex-col gap-3">
 				{#each serverGroups as group (group.serverId)}
 					{@const pickedOnServer = selectedByServerId.get(group.serverId) ?? []}
@@ -160,11 +187,16 @@
 						pickedOnServer.length === 1 ? ownerById?.get(pickedOnServer[0].id) : undefined}
 					<section class="rounded-xl bg-elevated p-3.5">
 						<div class="flex flex-wrap items-center justify-between gap-2">
-							<ServerBadge
-								serverId={group.serverId}
-								serverType={group.serverType}
-								serverName={group.serverName}
-							/>
+							<div class="flex flex-wrap items-center gap-2">
+								<ServerBadge
+									serverId={group.serverId}
+									serverType={group.serverType}
+									serverName={group.serverName}
+								/>
+								{#if group.users.length > 1}
+									<span class="text-xs text-fg-muted">Pick up to one</span>
+								{/if}
+							</div>
 							<span class="text-xs text-fg-muted">
 								{#if pickedOnServer.length === 0}
 									None selected
@@ -198,7 +230,7 @@
 								{@const showHandle =
 									Boolean(mu.displayName) &&
 									mu.username.toLowerCase() !== mu.displayName?.toLowerCase()}
-								{@const shortExternalId = formatExternalId(mu.externalUserId)}
+								{@const shortExternalId = formatExternalUserId(mu.externalUserId)}
 								{@const ownerName = otherOwner
 									? isUnclaimedAccount(otherOwner) || isNoAuthAccount(otherOwner)
 										? accountLabel(otherOwner)
@@ -207,7 +239,7 @@
 								<button
 									type="button"
 									aria-pressed={selected}
-									onclick={() => ontoggle(mu.id)}
+									onclick={() => handleToggle(mu, group)}
 									class={cn(
 										'group flex min-h-12 w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] motion-reduce:transition-none motion-reduce:active:scale-100 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
 										selected

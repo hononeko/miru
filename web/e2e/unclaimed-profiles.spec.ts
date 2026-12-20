@@ -89,11 +89,11 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		await page.emulateMedia({ colorScheme: 'light' });
 		await assertWcagAA(page, 'manage unclaimed profile mobile 390x844 light');
 
-		// Restore desktop viewport, switch to Promote & Danger tab, and Activate as Local Account
+		// Restore desktop viewport, switch to Account & Danger tab, and Activate as Local Account
 		await page.setViewportSize({ width: 1280, height: 800 });
 		await dialog
 			.getByRole('tablist', { name: 'Manage account sections' })
-			.getByRole('tab', { name: 'Promote & Danger' })
+			.getByRole('tab', { name: 'Account & Danger' })
 			.click();
 		await dialog.getByRole('button', { name: 'Activate' }).click();
 		await dialog.locator('input[autocomplete="username"]').fill('unified_bob');
@@ -117,11 +117,11 @@ test.describe.serial('Unclaimed profiles E2E (cross-server linking, activate, me
 		const mergeDialog = page.getByRole('dialog', { name: /Manage Unclaimed Profile/i });
 		await mergeDialog
 			.getByRole('tablist', { name: 'Manage account sections' })
-			.getByRole('tab', { name: 'Promote & Danger' })
+			.getByRole('tab', { name: 'Account & Danger' })
 			.click();
 		await mergeDialog.getByRole('button', { name: 'Merge' }).click();
 		await mergeDialog.getByLabel('Target Account').click();
-		await page.getByRole('option', { name: 'Unified Bob (@unified_bob) (LOCAL)' }).click();
+		await page.getByRole('option', { name: 'Unified Bob (@unified_bob) (Local)' }).click();
 		const conflictBox = mergeDialog.locator('input[type="checkbox"]').last();
 		if (await conflictBox.isVisible()) {
 			const isConflict = await mergeDialog.getByText(/Replace target account's existing link/).isVisible();

@@ -95,6 +95,114 @@ export function sameIdSet(a: ReadonlyArray<string>, b: ReadonlyArray<string>): b
 	return b.every((id) => setA.has(id));
 }
 
+const USERNAME_REGEX = /^[A-Za-z0-9._-]+$/;
+const SIMPLE_EMAIL_REGEX = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+export const MIN_USERNAME_LENGTH = 3;
+export const MAX_USERNAME_LENGTH = 64;
+export const USERNAME_FORMAT_HINT = '3–64 characters: letters, numbers, ".", "_", or "-"';
+
+export function formatAuthProviderLabel(authProvider: string | null | undefined): string {
+	switch (authProvider?.toUpperCase()) {
+		case 'LOCAL':
+			return 'Local';
+		case 'OIDC':
+			return 'SSO';
+		case 'NONE':
+			return 'No-auth';
+		case 'UNCLAIMED':
+			return 'Unclaimed';
+		default:
+			return authProvider?.trim() || 'Unknown';
+	}
+}
+
+export function formatExternalUserId(id: string): string {
+	return id.length > 10 ? `${id.slice(0, 8)}…` : id;
+}
+
+export function validateAccountUsername(raw: string): string | null {
+	const trimmed = raw.trim();
+	if (!trimmed) {
+		return 'Enter a username for this account.';
+	}
+	if (trimmed.length < MIN_USERNAME_LENGTH || trimmed.length > MAX_USERNAME_LENGTH) {
+		return `Username must be ${MIN_USERNAME_LENGTH}–${MAX_USERNAME_LENGTH} characters.`;
+	}
+	if (!USERNAME_REGEX.test(trimmed)) {
+		return 'Username may only contain letters, numbers, ".", "_", and "-".';
+	}
+	if (/^__miru_/i.test(trimmed)) {
+		return 'Usernames starting with "__miru_" are reserved.';
+	}
+	return null;
+}
+
+export function validateAccountEmail(raw: string): string | null {
+	const trimmed = raw.trim();
+	if (!trimmed) return null;
+	if (!SIMPLE_EMAIL_REGEX.test(trimmed)) {
+		return 'Enter a valid email address or leave it blank.';
+	}
+	return null;
+}
+
+export function formatAccountUpdateNotice(
+	before: AccountResponse,
+	after: AccountResponse,
+	options: {
+		passwordReset?: boolean;
+		linksChanged?: boolean;
+		displayNameChanged?: boolean;
+	} = {}
+): string {
+	if (isUnclaimedAccount(after)) {
+		return `Updated unclaimed profile '${accountLabel(after)}'.`;
+	}
+	if (isNoAuthAccount(after)) {
+		return `Updated admin profile '${accountLabel(after)}'.`;
+	}
+
+	const outcomes: string[] = [];
+	const roleChanged = before.role !== after.role || before.roleMode !== after.roleMode;
+	if (roleChanged) {
+		if (after.roleMode === 'AUTO') {
+			outcomes.push('role set to follow SSO groups');
+		} else if (after.role === 'ADMIN') {
+			outcomes.push('promoted to Admin');
+		} else {
+			outcomes.push('role changed to User');
+		}
+	}
+
+	const becameDisabled = !before.disabled && after.disabled;
+	const becameEnabled = before.disabled && !after.disabled;
+	const passwordReset = Boolean(options.passwordReset);
+
+	if (becameDisabled && passwordReset) {
+		outcomes.push('account disabled, password reset, and active sessions revoked');
+	} else if (becameDisabled) {
+		outcomes.push('account disabled and active sessions revoked');
+	} else {
+		if (becameEnabled) {
+			outcomes.push('account re-enabled');
+		}
+		if (passwordReset) {
+			outcomes.push('password reset and active sessions revoked');
+		}
+	}
+
+	if (outcomes.length > 0) {
+		return `Updated account '${after.username}': ${outcomes.join('; ')}.`;
+	}
+	if (options.linksChanged && !options.displayNameChanged) {
+		return `Updated media links for '${after.username}'.`;
+	}
+	if (options.displayNameChanged && !options.linksChanged) {
+		return `Updated display name for '${after.username}'.`;
+	}
+	return `Updated account '${after.username}'.`;
+}
+
 /** Suggests a valid Miru username derived from a media-server username. */
 export function suggestUsernameFromMediaUser(raw: string): string {
 	const cleaned = raw

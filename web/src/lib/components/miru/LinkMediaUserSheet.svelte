@@ -14,6 +14,8 @@
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { accountLabel, isNoAuthAccount, isUnclaimedAccount } from '$lib/accounts';
+	import { sheetDrag } from '$lib/actions/sheetDrag';
+	import { cn } from '$lib/utils';
 	import { authStore } from '$stores/auth.svelte';
 
 	type Props = {
@@ -42,6 +44,17 @@
 
 	let search = $state('');
 	let bodyScrollEl: HTMLDivElement | undefined = $state();
+	let dialogContentEl: HTMLDivElement | null = $state(null);
+	let overlayEl: HTMLDivElement | null = $state(null);
+
+	$effect(() => {
+		if (!dialogContentEl) return;
+		const drag = sheetDrag(dialogContentEl, {
+			getOverlay: () => overlayEl,
+			onDismiss: () => handleOpenChange(false)
+		});
+		return () => drag.destroy();
+	});
 
 	const viewerName = $derived(mediaUser ? mediaUser.displayName || mediaUser.username : '');
 
@@ -81,14 +94,22 @@
 <Dialog.Root {open} onOpenChange={handleOpenChange}>
 	<Dialog.Portal>
 		<Dialog.Overlay
+			bind:ref={overlayEl}
 			class="miru-modal-backdrop fixed inset-0 z-50 data-[state=open]:animate-fade-in data-[state=closed]:animate-sheet-overlay-out md:data-[state=closed]:animate-fade-out"
 		/>
 		<Dialog.Content
-			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[86dvh] md:w-[min(640px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
+			bind:ref={dialogContentEl}
+			class="fixed inset-x-0 bottom-0 z-50 flex max-h-[92dvh] flex-col overflow-hidden rounded-t-2xl border-t border-border-strong bg-surface shadow-2xl focus:outline-none data-[state=open]:animate-sheet-up data-[state=closed]:animate-sheet-down md:inset-auto md:top-1/2 md:left-1/2 md:max-h-[88dvh] md:w-[min(640px,calc(100vw-2rem))] md:-translate-x-1/2 md:-translate-y-1/2 md:rounded-2xl md:border md:data-[state=open]:animate-fade-in md:data-[state=closed]:animate-fade-out safe-pb"
 		>
+			<div
+				data-sheet-drag-handle
+				class="flex shrink-0 cursor-grab touch-none justify-center pt-2.5 pb-1 active:cursor-grabbing md:hidden"
+			>
+				<div class="h-1 w-10 rounded-full bg-border-strong"></div>
+			</div>
 			{#if mediaUser}
 				<!-- Fixed Header -->
-				<div class="shrink-0 border-b border-border px-5 pt-4 pb-3.5">
+				<div class="shrink-0 border-b border-border px-5 pt-2 pb-3.5 md:pt-4">
 					<div class="flex items-start justify-between gap-3">
 						<div class="min-w-0 flex-1">
 							<Dialog.Title class="truncate font-heading text-base font-semibold text-fg-primary">
@@ -169,7 +190,7 @@
 													open = false;
 													oncreateaccount(mediaUser);
 												}}
-												class="min-h-10 w-full sm:min-h-8"
+												class="min-h-11 w-full sm:min-h-8"
 											>
 												<UserPlus class="h-3.5 w-3.5" />
 												Create Local Account
@@ -195,7 +216,7 @@
 													open = false;
 													oncreateunclaimed(mediaUser);
 												}}
-												class="min-h-10 w-full sm:min-h-8"
+												class="min-h-11 w-full sm:min-h-8"
 											>
 												<Users class="h-3.5 w-3.5" />
 												Create Unclaimed Profile
@@ -233,14 +254,17 @@
 												bind:value={search}
 												placeholder="Filter accounts…"
 												aria-label="Filter existing accounts"
-												class="h-10 w-full rounded-lg border border-input-border bg-canvas pr-9 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden"
+												class={cn(
+													'h-11 w-full rounded-lg border border-input-border bg-canvas pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-9 [&::-webkit-search-cancel-button]:hidden',
+													search.length > 0 ? 'pr-11 sm:pr-9' : 'pr-3'
+												)}
 											/>
 											{#if search.length > 0}
 												<button
 													type="button"
 													aria-label="Clear search"
 													onclick={() => (search = '')}
-													class="absolute top-1/2 right-1 inline-flex h-8 w-8 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+													class="absolute top-1/2 right-0 inline-flex h-11 w-11 -translate-y-1/2 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:right-1 sm:h-8 sm:w-8"
 												>
 													<X aria-hidden="true" class="h-3.5 w-3.5" />
 												</button>
@@ -335,7 +359,7 @@
 						variant="ghost"
 						size="sm"
 						onclick={() => handleOpenChange(false)}
-						class="min-h-10 sm:min-h-8"
+						class="min-h-11 sm:min-h-8"
 					>
 						Cancel
 					</Button>

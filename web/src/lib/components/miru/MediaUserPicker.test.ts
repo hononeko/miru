@@ -1,6 +1,6 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { PrincipalResponse } from '$api/types';
+import type { PrincipalResponse, UserSummaryDto } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import MediaUserPicker from './MediaUserPicker.svelte';
 
@@ -57,5 +57,67 @@ describe('MediaUserPicker', () => {
 
 		expect(screen.getByText('No media-server users synced yet.')).toBeTruthy();
 		expect(screen.queryByRole('link', { name: 'Go to Admin → Servers' })).toBeNull();
+	});
+
+	it('announces same-server selection swaps politely via aria-live and shows single-select cue (F20)', async () => {
+		const mediaUsers: UserSummaryDto[] = [
+			{
+				id: 'mu-1',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				externalUserId: '10',
+				username: 'alice_p',
+				displayName: 'Alice',
+				hasCustomDisplayName: false,
+				isAdmin: false,
+				isStreaming: false,
+				activeStreamCount: 0,
+				totalPlays: 1,
+				totalWatchDurationSec: 60
+			},
+			{
+				id: 'mu-2',
+				serverId: 'srv-plex',
+				serverName: 'Home Plex',
+				serverType: 'plex',
+				externalUserId: '20',
+				username: 'bob_p',
+				displayName: 'Bob',
+				hasCustomDisplayName: false,
+				isAdmin: false,
+				isStreaming: false,
+				activeStreamCount: 0,
+				totalPlays: 1,
+				totalWatchDurationSec: 60
+			}
+		];
+		let selectedIds = ['mu-1'];
+		const ontoggle = vi.fn((id: string) => {
+			selectedIds = selectedIds.includes(id) ? [] : [id];
+		});
+
+		const { rerender } = render(MediaUserPicker, {
+			props: {
+				mediaUsers,
+				selectedIds,
+				ontoggle
+			}
+		});
+
+		expect(screen.getByText('Pick up to one')).toBeTruthy();
+
+		// Swapping from Alice to Bob announces replacement politely
+		await fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+		expect(ontoggle).toHaveBeenCalledWith('mu-2');
+		const liveRegion = screen.getByRole('status');
+		expect(liveRegion.getAttribute('aria-live')).toBe('polite');
+		expect(liveRegion.textContent?.trim()).toBe('Selected Bob on Home Plex, replacing Alice.');
+
+		await rerender({ mediaUsers, selectedIds: ['mu-2'], ontoggle });
+
+		// Clicking Bob again announces deselection
+		await fireEvent.click(screen.getByRole('button', { name: /Bob/ }));
+		expect(liveRegion.textContent?.trim()).toBe('Deselected Bob on Home Plex.');
 	});
 });

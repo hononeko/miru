@@ -1153,7 +1153,7 @@
 						<a
 							href="/wrapped"
 							aria-current={wrappedRouteActive ? 'page' : undefined}
-							aria-label={`${wrappedSeasonYear} Year in Review`}
+							aria-label={`${wrappedSeasonYear} Review — Year in Review`}
 							title={`${wrappedSeasonYear} Year in Review`}
 							data-testid="mobile-header-wrapped-link"
 							class={cn(

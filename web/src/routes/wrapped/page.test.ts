@@ -1206,9 +1206,8 @@ describe('Year in Review (/wrapped)', () => {
 		expect(within(standoutBtn).getByText('Watch Time')).toBeTruthy();
 		expect(within(standoutBtn).getByText('Completion')).toBeTruthy();
 		expect(within(standoutBtn).getByText('Single sitting')).toBeTruthy();
-		expect(standoutBtn.getAttribute('aria-label')).toBe(
-			'Standout Pick: Past Lives (2023). Watched 2h after arrival · single sitting. 1h 46m, 98% completed'
-		);
+		expect(standoutBtn.hasAttribute('aria-label')).toBe(false);
+		expect(standoutBtn.textContent).toContain('Past Lives (2023)');
 
 		// Zero <p> inside any <button>, and zero <div> inside Standout Pick or ranking buttons
 		for (const btn of Array.from(container.querySelectorAll('button'))) {

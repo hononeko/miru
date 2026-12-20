@@ -100,7 +100,7 @@ describe('HighlightPatternCard', () => {
 		expect(screen.getByText('14 films').className).toContain('truncate');
 	});
 
-	it('clamps unwrapped subtitles with text-pretty, avoids block elements inside button, and provides a concise punctuated aria-label', () => {
+	it('clamps unwrapped subtitles with text-pretty, avoids block elements inside button, and preserves visible text in accessible name (WCAG 2.5.3)', () => {
 		render(HighlightPatternCard, {
 			eyebrow: 'Busiest Day',
 			headline: 'Busiest Day: Nov 18',
@@ -114,18 +114,15 @@ describe('HighlightPatternCard', () => {
 		expect(subtitle.className).toContain('line-clamp-3');
 		expect(subtitle.className).toContain('text-pretty');
 
-		const button = screen.getByRole('button', {
-			name: 'Busiest Day: Nov 18. 6.2h · 18 plays. View details for The Thing'
-		});
-		expect(button.getAttribute('aria-label')).toBe(
-			'Busiest Day: Nov 18. 6.2h · 18 plays. View details for The Thing'
-		);
+		const button = screen.getByRole('button', { name: /Busiest Day: Nov 18/ });
+		expect(button.hasAttribute('aria-label')).toBe(false);
 		expect(button.querySelector('p')).toBeNull();
 		expect(button.querySelector('div')).toBeNull();
 		expect(button.textContent).toContain('Logged 6.2h across 18 plays on Nov 18');
+		expect(button.textContent).toContain('View details for The Thing');
 	});
 
-	it('prepends eyebrow in aria-label when headline does not already start with eyebrow', () => {
+	it('includes eyebrow, headline, subtitle, and metric in button content without aria-label mismatch', () => {
 		render(HighlightPatternCard, {
 			eyebrow: 'October Ritual',
 			headline: 'Spooky Rewatch: The Thing',
@@ -135,9 +132,11 @@ describe('HighlightPatternCard', () => {
 			onselect: vi.fn()
 		});
 
-		const button = screen.getByRole('button', {
-			name: 'October Ritual: Spooky Rewatch: The Thing. 3rd October'
-		});
+		const button = screen.getByRole('button', { name: /Spooky Rewatch: The Thing/ });
+		expect(button.hasAttribute('aria-label')).toBe(false);
+		expect(button.textContent).toContain('October Ritual');
+		expect(button.textContent).toContain('Returned every October');
+		expect(button.textContent).toContain('3rd October');
 		expect(button.querySelector('p')).toBeNull();
 	});
 });

@@ -525,7 +525,7 @@ describe('AppShell sign out', () => {
 			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 			const mobileHeaderWrapped = screen.getByTestId('mobile-header-wrapped-link');
 			expect(mobileHeaderWrapped.getAttribute('href')).toBe('/wrapped');
-			expect(mobileHeaderWrapped.getAttribute('aria-label')).toBe('2026 Year in Review');
+			expect(mobileHeaderWrapped.getAttribute('aria-label')).toBe('2026 Review — Year in Review');
 			expect(mobileHeaderWrapped.textContent?.replace(/\s+/g, ' ').trim()).toBe('2026 Review');
 			expect(mobileHeaderWrapped.className).toContain('min-h-11');
 			expect(mobileHeaderWrapped.className).toContain('miru-seasonal-shimmer');

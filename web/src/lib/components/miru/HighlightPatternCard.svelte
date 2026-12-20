@@ -57,30 +57,6 @@
 		if (!title || headline.toLowerCase().includes(title.toLowerCase())) return null;
 		return title;
 	});
-	const buttonAriaLabel = $derived.by(() => {
-		const parts: string[] = [];
-		const normalizedEyebrow = eyebrow.trim();
-		const normalizedHeadline = headline.trim();
-		if (
-			normalizedEyebrow &&
-			normalizedHeadline &&
-			!normalizedHeadline.toLowerCase().startsWith(normalizedEyebrow.toLowerCase())
-		) {
-			parts.push(`${normalizedEyebrow}: ${normalizedHeadline}`);
-		} else if (normalizedHeadline) {
-			parts.push(normalizedHeadline);
-		} else if (normalizedEyebrow) {
-			parts.push(normalizedEyebrow);
-		}
-		const normalizedMetric = metricLabel.trim();
-		if (normalizedMetric) {
-			parts.push(normalizedMetric);
-		}
-		if (detailTargetTitle) {
-			parts.push(`View details for ${detailTargetTitle}`);
-		}
-		return parts.join('. ');
-	});
 
 	/**
 	 * Inside raised rows (`bg-elevated`), swap `bg-elevated` icon containers to `bg-surface`
@@ -190,13 +166,15 @@
 		>
 			{metricLabel}
 		</span>
+		{#if detailTargetTitle}
+			<span class="sr-only"> — View details for {detailTargetTitle}</span>
+		{/if}
 	</span>
 {/snippet}
 
 {#if isInteractive && mediaRef && onselect}
 	<button
 		type="button"
-		aria-label={buttonAriaLabel}
 		title={detailTargetTitle ? `View details for ${detailTargetTitle}` : undefined}
 		data-pattern-theme={theme ?? 'neutral'}
 		onclick={(e) => onselect(mediaRef, e.currentTarget)}

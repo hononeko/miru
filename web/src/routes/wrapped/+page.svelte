@@ -87,13 +87,6 @@
 		return parts.slice(3, -1).join(':');
 	}
 
-	function formatButtonAriaLabel(parts: ReadonlyArray<string | null | undefined>): string {
-		return parts
-			.map((part) => part?.trim())
-			.filter((part): part is string => Boolean(part))
-			.join('. ');
-	}
-
 	const wrappedSeason = $derived(isWrappedSeason(new Date(), preferencesStore.prefs.timeZone));
 	const defaultWrappedYear = $derived(
 		getDefaultWrappedYear(new Date(), preferencesStore.prefs.timeZone)
@@ -744,12 +737,6 @@
 							<button
 								type="button"
 								data-testid="standout-pick-card"
-								aria-label={formatButtonAriaLabel([
-									`Standout Pick: ${standoutTitle}`,
-									standoutReason,
-									`${formatDurationSec(standoutPick.watchDurationSec)}, ${formatStatPercent(standoutPick.completionPercent, 0)} completed`,
-									standoutServer
-								])}
 								onclick={(e) => openMedia(standoutPick, false, e.currentTarget)}
 								class="group flex w-full cursor-pointer items-center gap-3.5 rounded-2xl border border-primary/35 bg-surface p-3 text-left shadow-xs transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-primary/60 hover:bg-elevated/45 active:scale-[0.995] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring dark:shadow-none motion-reduce:transition-none motion-reduce:active:scale-100 sm:gap-4"
 							>
@@ -887,11 +874,6 @@
 									{@const movieServer = resolveServerLabel(movie.serverId)}
 									<button
 										type="button"
-										aria-label={formatButtonAriaLabel([
-											topMoviesMode === 'longest' ? movieLabel : `#${idx + 1} ${movieLabel}`,
-											movieMeta,
-											movieServer
-										])}
 										onclick={(e) => openMedia(movie, false, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
@@ -944,11 +926,6 @@
 									{@const showServer = resolveServerLabel(show.serverId)}
 									<button
 										type="button"
-										aria-label={formatButtonAriaLabel([
-											`#${idx + 1} ${showLabel}`,
-											showMeta,
-											showServer
-										])}
 										onclick={(e) => openMedia(show, true, e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
@@ -995,11 +972,6 @@
 									{@const rewatchServer = resolveServerLabel(item.serverId)}
 									<button
 										type="button"
-										aria-label={formatButtonAriaLabel([
-											`#${idx + 1} ${rewatchTitle}`,
-											`${rewatchMeta}, ${rewatchCount}x`,
-											rewatchServer
-										])}
 										onclick={(e) => openMedia(item, item.mediaType === 'show', e.currentTarget)}
 										class="group flex w-full cursor-pointer items-center justify-between gap-2.5 rounded-lg bg-elevated px-3 py-2 text-left transition-[background-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:bg-subtle/70 active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
 									>
@@ -1064,11 +1036,6 @@
 							{@const trackServer = resolveServerLabel(track.serverId)}
 							<button
 								type="button"
-								aria-label={formatButtonAriaLabel([
-									`#${idx + 1} ${trackTitle}`,
-									trackMeta,
-									trackServer
-								])}
 								onclick={(e) =>
 									openMedia(
 										{

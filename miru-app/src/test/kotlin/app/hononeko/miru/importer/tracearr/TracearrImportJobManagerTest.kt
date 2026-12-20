@@ -242,4 +242,109 @@ class TracearrImportJobManagerTest :
                 dir.toFile().deleteRecursively()
             }
         }
+
+        test("cancels active running job, handles unexpected exceptions, and prunes expired or overflowing completed jobs") {
+            val dir = Files.createTempDirectory("miru-tracearr-job-edge-test-")
+            val handle = DatabaseFactory.createAndMigrate(DatabaseConfig.Sqlite(dir.resolve("miru.db").toString())).shouldBeRight()
+            var nowMs = 1_000_000L
+            var mode = "hang"
+            val gate = CompletableDeferred<Unit>()
+            val source =
+                object : TracearrDataSource {
+                    override suspend fun inspect(): Either<MiruError, TracearrInspectSnapshot> =
+                        when (mode) {
+                            "throw" -> throw IllegalStateException("unexpected crash")
+                            "internal" -> Either.Left(MiruError.InternalError("internal boom", IllegalArgumentException("root")))
+                            else ->
+                                Either.Right(
+                                    TracearrInspectSnapshot(
+                                        tracearrVersion = "2.5.0",
+                                        servers = listOf(TracearrSourceServer("t-1", "Plex", "plex", historical = true)),
+                                    ),
+                                )
+                        }
+
+                    override suspend fun fetchUsers(
+                        onRateLimitWait: (Long) -> Unit,
+                    ): Either<MiruError, List<TracearrSourceUserIdentity>> {
+                        if (mode == "hang") gate.await()
+                        return Either.Right(emptyList())
+                    }
+
+                    override suspend fun streamHistory(
+                        tracearrServerId: String,
+                        sinceMs: Long?,
+                        onRateLimitWait: (Long) -> Unit,
+                        onRow: suspend (TracearrSourceHistoryRow) -> Either<MiruError, Unit>,
+                    ): Either<MiruError, Unit> = Either.Right(Unit)
+                }
+            val service =
+                TracearrImporterService(
+                    dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
+                    importPort =
+                        MiruCanonicalHistoryImportPort(
+                            mediaServerRepository = ExposedMediaServerRepository(handle),
+                            userRepository = ExposedUserRepository(handle),
+                            playbackHistoryRepository = ExposedPlaybackHistoryRepository(handle),
+                        ),
+                )
+            val manager =
+                TracearrImportJobManager(
+                    tracearrImporterService = service,
+                    completedJobTtlMs = 1_000L,
+                    maxRetainedFinishedJobs = 2,
+                    clock = { nowMs },
+                )
+            val req =
+                StartTracearrImportRequest(
+                    baseUrl = "http://tracearr.local:3000",
+                    apiToken = "trr_pub_secret",
+                    dryRun = false,
+                    serverMappings =
+                        listOf(
+                            TracearrServerMappingRequest("t-1", TracearrServerTargetMode.CREATE_PLACEHOLDER, miruServerId = "  "),
+                        ),
+                )
+            try {
+                // Nonexistent job returns 404 on cancelOrDeleteJob
+                manager.cancelOrDeleteJob("missing-job").shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                // Cancel active running job
+                val activeJob = manager.startJob(req).shouldBeRight()
+                manager.cancelOrDeleteJob(activeJob.jobId).shouldBeRight()
+                manager.getJob(activeJob.jobId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                // Unexpected exception fails job gracefully
+                mode = "throw"
+                val throwJob = manager.startJob(req).shouldBeRight()
+                eventually(5.seconds) {
+                    manager.getJob(throwJob.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.FAILED
+                }
+
+                // InternalError cause path (advance clock so throwJob is strictly oldest)
+                nowMs += 10L
+                mode = "internal"
+                val errJob = manager.startJob(req).shouldBeRight()
+                eventually(5.seconds) {
+                    manager.getJob(errJob.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.FAILED
+                }
+
+                // Overflow maxRetainedJobs=2 evicts oldest completed job; advancing past TTL prunes remaining
+                mode = "ok"
+                nowMs += 100L
+                val okJob = manager.startJob(req).shouldBeRight()
+                eventually(5.seconds) {
+                    manager.getJob(okJob.jobId).shouldBeRight().status shouldBe TracearrImportJobStatus.COMPLETED
+                }
+                manager.getJob(throwJob.jobId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+
+                nowMs += 5_000L
+                manager.getJob(okJob.jobId).shouldBeLeft().shouldBeInstanceOf<MiruError.NotFound>()
+            } finally {
+                gate.complete(Unit)
+                manager.stop()
+                handle.close()
+                dir.toFile().deleteRecursively()
+            }
+        }
     })

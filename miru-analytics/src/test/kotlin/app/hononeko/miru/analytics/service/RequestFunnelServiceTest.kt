@@ -19,6 +19,7 @@ import app.hononeko.miru.persistence.model.PersonalWaitingRequestRecord
 import app.hononeko.miru.persistence.model.RequestFunnelFilter
 import app.hononeko.miru.persistence.model.RequestFunnelReportRecord
 import app.hononeko.miru.persistence.model.RequestFunnelRequesterRecord
+import app.hononeko.miru.persistence.model.RequestFunnelRequesterSort
 import app.hononeko.miru.persistence.model.RequestFunnelStagesRecord
 import app.hononeko.miru.persistence.model.SeerrRequestCacheRecord
 import app.hononeko.miru.persistence.model.TimeToFirstPlayBucketKey
@@ -687,6 +688,29 @@ class RequestFunnelServiceTest :
             val failClosed = noCheckerService.getPersonalRequestFunnel(linkedViewer).shouldBeRight()
             failClosed.waitingToWatchTotalCount shouldBe 0
             failClosed.waitingToWatch shouldBe emptyList()
+
+            // Exercise all requester sort orders, ALL range, TV mediaType, and cached encoded responses
+            val fullService =
+                RequestFunnelService(
+                    externalIntegrationRepository = FunnelFakeIntegrationRepo(seerrRecord()),
+                    seerrRequestRepository = FunnelFakeSeerrRepo(cachedCount = 10L, report = sampleReport()),
+                    mediaServerRepository = serverRepo(),
+                    userRepository = userRepo(),
+                    authAccountRepository = accountRepo(),
+                    statsCache = cache,
+                    clock = { nowMs },
+                )
+            for (sort in RequestFunnelRequesterSort.entries) {
+                fullService
+                    .getRequestFunnelRequestersEncoded(
+                        ADMIN,
+                        rangeRaw = "all",
+                        mediaTypeRaw = "tv",
+                        sortRaw = sort.wireValue,
+                    ).shouldBeRight()
+            }
+            fullService.getRequestFunnelEncoded(ADMIN, rangeRaw = "all", mediaTypeRaw = "tv").shouldBeRight()
+            fullService.getRequestFunnelEncoded(ADMIN, rangeRaw = "all", mediaTypeRaw = "tv").shouldBeRight()
 
             cache.close()
         }

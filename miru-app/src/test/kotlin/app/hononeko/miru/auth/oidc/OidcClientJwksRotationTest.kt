@@ -328,4 +328,98 @@ class OidcClientJwksRotationTest :
                 client.getDiscovery().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
             }
         }
+
+        test("rejects unsafe discovery URLs, handles token endpoint OIDC errors, missing userinfoEndpoint, and network failures") {
+            val badEndpoints =
+                listOf(
+                    """{"issuer":"https://idp.example.com","authorization_endpoint":"ftp://idp/auth",""" +
+                        """"token_endpoint":"https://idp/t","jwks_uri":"https://idp/j"}""",
+                    """{"issuer":"https://idp.example.com","authorization_endpoint":"https://user:pw@idp/auth",""" +
+                        """"token_endpoint":"https://idp/t","jwks_uri":"https://idp/j"}""",
+                    """{"issuer":"https://idp.example.com","authorization_endpoint":"https://idp/auth",""" +
+                        """"token_endpoint":"https://idp/t","jwks_uri":"https://idp/j","userinfo_endpoint":"https://bad host/u"}""",
+                    """{"issuer":"https://idp.example.com","authorization_endpoint":"https://idp/auth",""" +
+                        """"token_endpoint":"https://idp/t","jwks_uri":"https://idp/j","end_session_endpoint":"http:///no-host"}""",
+                )
+            for (discJson in badEndpoints) {
+                OidcClient(
+                    config =
+                        OidcConfig(
+                            enabled = true,
+                            issuerUrl = "https://idp.example.com",
+                            clientId = "miru-client",
+                            redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                            adminGroups = setOf("miru-admins"),
+                        ),
+                    engine =
+                        MockEngine {
+                            respond(
+                                discJson,
+                                HttpStatusCode.OK,
+                                headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                            )
+                        },
+                ).use { client ->
+                    client.getDiscovery().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                }
+            }
+
+            // Missing userinfo_endpoint returns Right(null); token 400 OIDC error JSON & network errors map cleanly
+            val minimalDiscovery =
+                """
+                {
+                  "issuer": "https://idp.example.com",
+                  "authorization_endpoint": "https://idp.example.com/authorize",
+                  "token_endpoint": "https://idp.example.com/token",
+                  "jwks_uri": "https://idp.example.com/jwks"
+                }
+                """.trimIndent()
+            var tokenMode = "oidc-error"
+            OidcClient(
+                config =
+                    OidcConfig(
+                        enabled = true,
+                        issuerUrl = "https://idp.example.com",
+                        clientId = "miru-client",
+                        clientSecret = "super-oidc-secret",
+                        redirectUri = "http://localhost:8080/api/v1/auth/oidc/callback",
+                        adminGroups = setOf("miru-admins"),
+                    ),
+                engine =
+                    MockEngine { req ->
+                        when (req.url.encodedPath) {
+                            "/.well-known/openid-configuration" ->
+                                respond(
+                                    minimalDiscovery,
+                                    HttpStatusCode.OK,
+                                    headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                )
+                            "/token" ->
+                                when (tokenMode) {
+                                    "oidc-error" ->
+                                        respond(
+                                            """{"error":"invalid_grant","error_description":"code expired"}""",
+                                            HttpStatusCode.BadRequest,
+                                            headersOf(HttpHeaders.ContentType, ContentType.Application.Json.toString()),
+                                        )
+                                    "plain-error" -> respond("upstream failed", HttpStatusCode.BadGateway)
+                                    else -> throw IOException("socket reset with super-oidc-secret")
+                                }
+                            "/jwks" -> throw IOException("jwks down")
+                            else -> respond("not found", HttpStatusCode.NotFound)
+                        }
+                    },
+            ).use { client ->
+                client.fetchUserInfo("at-1").shouldBeRight() shouldBe null
+
+                client.exchangeCode("code-1", "ver-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                tokenMode = "plain-error"
+                client.exchangeCode("code-1", "ver-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+                tokenMode = "io-error"
+                val netErr = client.exchangeCode("code-1", "ver-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                netErr.message.contains("super-oidc-secret") shouldBe false
+
+                client.verifyIdToken("a.b.c", null).shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            }
+        }
     })

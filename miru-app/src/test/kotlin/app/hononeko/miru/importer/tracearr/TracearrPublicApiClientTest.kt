@@ -325,5 +325,99 @@ class TracearrPublicApiClientTest :
             TracearrPublicApiClient.parseRetryAfterMs("999", now) shouldBe 60_000L
             TracearrPublicApiClient.parseRetryAfterMs("invalid", now) shouldBe 5_000L
             TracearrPublicApiClient.parseRetryAfterMs(null, now) shouldBe 5_000L
+            // Valid HTTP-date 10 seconds in the future
+            val httpDate =
+                java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME.format(
+                    java.time.Instant.ofEpochMilli(now + 10_000L).atOffset(java.time.ZoneOffset.UTC),
+                )
+            TracearrPublicApiClient.parseRetryAfterMs(httpDate, now) shouldBe 10_000L
+        }
+
+        test("paces consecutive requests, exhausts 429 retries, handles non-object JSON roots, and maps 403/502/504") {
+            var nowMs = 10_000L
+            val pacingDelays = mutableListOf<Long>()
+            val okEngine =
+                MockEngine { req ->
+                    when {
+                        req.url.encodedPath.endsWith("/servers") ->
+                            respond("""{"data":[]}""", HttpStatusCode.OK, jsonHeaders)
+                        else ->
+                            respond("""{"data":[],"meta":{"nextCursor":null}}""", HttpStatusCode.OK, jsonHeaders)
+                    }
+                }
+            TracearrPublicApiClient
+                .create(
+                    rawBaseUrl = "http://tracearr.local:3000",
+                    rawApiToken = "trr_pub_pace",
+                    engine = okEngine,
+                    dnsResolver = lanDns,
+                    minRequestSpacingMs = 500L,
+                    clock = { nowMs },
+                    delayFn = { ms ->
+                        pacingDelays += ms
+                        nowMs += ms
+                    },
+                ).shouldBeRight()
+                .use { client ->
+                    client.inspect().shouldBeRight()
+                    nowMs += 100L
+                    client.fetchUsers().shouldBeRight()
+                }
+            pacingDelays shouldBe listOf(400L)
+
+            // Exhausted 429 retries -> UpstreamUnavailable
+            val rateLimitedEngine = MockEngine { respond("", HttpStatusCode.TooManyRequests, headersOf(HttpHeaders.RetryAfter, "1")) }
+            TracearrPublicApiClient
+                .create("http://tracearr.local:3000", "trr_pub_429", rateLimitedEngine, lanDns, minRequestSpacingMs = 0L, delayFn = {})
+                .shouldBeRight()
+                .use { client ->
+                    client.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                }
+
+            // 403 -> UpstreamAuthError; primitive JSON root -> ValidationError; bad users/history JSON -> UpstreamUnavailable
+            TracearrPublicApiClient
+                .create(
+                    "http://tracearr.local:3000",
+                    "trr_pub_403",
+                    MockEngine { respond("no", HttpStatusCode.Forbidden) },
+                    lanDns,
+                    minRequestSpacingMs = 0L,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { it.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>() }
+
+            TracearrPublicApiClient
+                .create(
+                    "http://tracearr.local:3000",
+                    "trr_pub_prim",
+                    MockEngine { respond("\"hello\"", HttpStatusCode.OK, jsonHeaders) },
+                    lanDns,
+                    minRequestSpacingMs = 0L,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { it.inspect().shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>() }
+
+            TracearrPublicApiClient
+                .create(
+                    "http://tracearr.local:3000",
+                    "trr_pub_badu",
+                    MockEngine { respond("{bad", HttpStatusCode.OK, jsonHeaders) },
+                    lanDns,
+                    minRequestSpacingMs = 0L,
+                    delayFn = {},
+                ).shouldBeRight()
+                .use { client ->
+                    client.fetchUsers().shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                    client
+                        .streamHistory("tsrv-1", null) { Either.Right(Unit) }
+                        .shouldBeLeft()
+                        .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+                }
+
+            // Control char in token rejected
+            TracearrPublicApiClient
+                .create("http://tracearr.local:3000", "bad\ntoken", okEngine, lanDns)
+                .shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.ValidationError>()
         }
     })

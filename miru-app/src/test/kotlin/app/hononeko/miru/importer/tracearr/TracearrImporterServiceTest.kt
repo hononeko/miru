@@ -668,6 +668,225 @@ class TracearrImporterServiceTest :
                         ),
                     ).shouldBeLeft()
                     .shouldBeInstanceOf<MiruError.ValidationError>()
+
+                // Blank tracearrServerId and EXISTING_SERVER without miruServerId
+                service
+                    .import(
+                        source,
+                        TracearrImportOptions(
+                            serverMappings = listOf(TracearrServerMappingRequest("  ", TracearrServerTargetMode.CREATE_PLACEHOLDER)),
+                        ),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                service
+                    .import(
+                        source,
+                        TracearrImportOptions(
+                            serverMappings =
+                                listOf(
+                                    TracearrServerMappingRequest("t-plex", TracearrServerTargetMode.EXISTING_SERVER, "   "),
+                                ),
+                        ),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
+                service
+                    .import(
+                        source,
+                        TracearrImportOptions(
+                            serverMappings =
+                                listOf(
+                                    TracearrServerMappingRequest(
+                                        "t-plex",
+                                        TracearrServerTargetMode.EXISTING_SERVER,
+                                        "missing-miru-srv",
+                                    ),
+                                ),
+                        ),
+                    ).shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.NotFound>()
+            }
+        }
+
+        test("handles Tracearr edge-case rows: userRef fallback, admin match, bad timestamps, tracks, and dry-run") {
+            withTestDb { serverRepo, userRepo, historyRepo, accountRepo ->
+                val now = 1_750_000_000_000L
+
+                val plex =
+                    serverRepo
+                        .upsert(
+                            MediaServerRecord(
+                                id = "srv-plex-edge",
+                                serverType = "plex",
+                                name = "Edge Plex",
+                                machineId = "mach-edge",
+                                baseUrl = "http://plex:32400",
+                                createdAtMs = now,
+                                updatedAtMs = now,
+                            ),
+                        ).shouldBeRight()
+                // Existing Plex admin whose externalUserId != "1" and no plexAccountId on Tracearr user -> matches by admin username!
+                userRepo
+                    .upsert(
+                        UserRecord(
+                            id = "u-admin",
+                            serverId = plex.id,
+                            externalUserId = "99999",
+                            username = "admin_owner",
+                            isAdmin = true,
+                            createdAtMs = now,
+                            updatedAtMs = now,
+                        ),
+                    ).shouldBeRight()
+
+                val snapshot =
+                    TracearrInspectSnapshot(
+                        tracearrVersion = "2.5.0",
+                        servers = listOf(TracearrSourceServer("t-plex", "  ", "plex", historical = false)),
+                    )
+                val users =
+                    listOf(
+                        TracearrSourceUserIdentity(
+                            id = "tu-admin",
+                            username = "admin_owner",
+                            accounts =
+                                listOf(
+                                    TracearrSourceServerAccount(
+                                        serverId = "t-plex",
+                                        serverType = "plex",
+                                        serverUserId = "su-admin",
+                                        externalUserId = "1",
+                                        username = "",
+                                    ),
+                                ),
+                        ),
+                    )
+                val rows =
+                    listOf(
+                        // Valid track with userRef.id fallback (no serverUserId), missing ratingKey, zero bitrate & channels
+                        TracearrSourceHistoryRow(
+                            id = "row-track-1",
+                            referenceId = "  ",
+                            state = "stopped",
+                            mediaType = "track",
+                            mediaTitle = "Bohemian Rhapsody",
+                            artistName = "Queen",
+                            albumName = "A Night at the Opera",
+                            mediaId = "mid-77",
+                            ratingKey = "  ",
+                            startedAt = "2025-06-01T10:00:00Z",
+                            stoppedAt = "2025-06-01T10:05:55Z",
+                            durationMs = 355_000L,
+                            bitrate = 0,
+                            sourceAudioChannels = 0,
+                            videoDecision = "direct_play",
+                            audioDecision = "direct_play",
+                            subtitleInfo = TracearrSubtitleInfo(decision = "  "),
+                            user = TracearrHistoryUserRef(id = "tu-fallback", serverUserId = "  ", username = "  ", thumbUrl = "  "),
+                        ),
+                        // Episode matched to existing Plex admin via username fallback + invalid stoppedAt < startedAt clamped/rejected
+                        TracearrSourceHistoryRow(
+                            id = "row-ep-1",
+                            referenceId = "ref-ep-1",
+                            state = "stopped",
+                            mediaType = "episode",
+                            mediaTitle = "Pilot",
+                            showTitle = "Breaking Bad",
+                            seasonNumber = 1,
+                            episodeNumber = 1,
+                            ratingKey = "ep-100",
+                            startedAt = "2025-06-02T10:00:00Z",
+                            stoppedAt = "2025-06-02T10:45:00Z",
+                            transcodeInfo = TracearrTranscodeInfo(reasons = listOf("VideoCodecNotSupported", "  ")),
+                            user = TracearrHistoryUserRef(serverUserId = "su-admin", username = "admin_owner"),
+                        ),
+                        // Malformed: invalid timestamps
+                        TracearrSourceHistoryRow(
+                            id = "row-bad-ts",
+                            state = "stopped",
+                            mediaType = "movie",
+                            mediaTitle = "Bad Dates",
+                            startedAt = "not-a-timestamp",
+                            stoppedAt = "2025-06-02T11:00:00Z",
+                            user = TracearrHistoryUserRef(serverUserId = "su-admin"),
+                        ),
+                        // Malformed: stoppedAt < startedAt
+                        TracearrSourceHistoryRow(
+                            id = "row-rev-ts",
+                            state = "stopped",
+                            mediaType = "movie",
+                            mediaTitle = "Time Travel",
+                            startedAt = "2025-06-02T12:00:00Z",
+                            stoppedAt = "2025-06-02T11:00:00Z",
+                            user = TracearrHistoryUserRef(serverUserId = "su-admin"),
+                        ),
+                        // Malformed: missing both id and referenceId
+                        TracearrSourceHistoryRow(
+                            id = "  ",
+                            referenceId = "  ",
+                            state = "stopped",
+                            mediaType = "movie",
+                            mediaTitle = "No ID",
+                            startedAt = "2025-06-02T12:00:00Z",
+                            stoppedAt = "2025-06-02T13:00:00Z",
+                            user = TracearrHistoryUserRef(serverUserId = "su-admin"),
+                        ),
+                    )
+                val source =
+                    object : TracearrDataSource {
+                        override suspend fun inspect() = Either.Right(snapshot)
+
+                        override suspend fun fetchUsers(onRateLimitWait: (Long) -> Unit) = Either.Right(users)
+
+                        override suspend fun streamHistory(
+                            tracearrServerId: String,
+                            sinceMs: Long?,
+                            onRateLimitWait: (Long) -> Unit,
+                            onRow: suspend (TracearrSourceHistoryRow) -> Either<MiruError, Unit>,
+                        ): Either<MiruError, Unit> {
+                            for (r in rows) onRow(r).onLeft { return Either.Left(it) }
+                            return Either.Right(Unit)
+                        }
+                    }
+
+                val service =
+                    TracearrImporterService(
+                        dataSourceFactory = TracearrDataSourceFactory { _, _ -> Either.Right(source) },
+                        importPort =
+                            MiruCanonicalHistoryImportPort(
+                                mediaServerRepository = serverRepo,
+                                userRepository = userRepo,
+                                playbackHistoryRepository = historyRepo,
+                                authAccountRepository = accountRepo,
+                            ),
+                    )
+
+                // Dry-run against existing Plex server exercises dry-run path + row validation
+                val dryReport =
+                    service
+                        .import(
+                            source,
+                            TracearrImportOptions(
+                                dryRun = true,
+                                serverMappings =
+                                    listOf(TracearrServerMappingRequest("t-plex", TracearrServerTargetMode.EXISTING_SERVER, plex.id)),
+                            ),
+                        ).shouldBeRight()
+                dryReport.historyImported shouldBe 2
+                dryReport.malformedRows shouldBe 3
+
+                // Real import against existing Plex server
+                val realReport =
+                    service
+                        .import(
+                            source,
+                            TracearrImportOptions(
+                                dryRun = false,
+                                serverMappings =
+                                    listOf(TracearrServerMappingRequest("t-plex", TracearrServerTargetMode.EXISTING_SERVER, plex.id)),
+                            ),
+                        ).shouldBeRight()
+                realReport.historyImported shouldBe 2
+                realReport.malformedRows shouldBe 3
             }
         }
     })

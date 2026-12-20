@@ -82,9 +82,29 @@ class AvatarImageValidatorTest :
         test("compares by content and never prints the image bytes") {
             val first = AvatarImageValidator.validate(PNG_BYTES).shouldBeRight()
             val second = AvatarImageValidator.validate(PNG_BYTES.copyOf()).shouldBeRight()
+            val jpeg = AvatarImageValidator.validate(JPEG_BYTES, "   ").shouldBeRight()
+            first shouldBe first
             first shouldBe second
+            first.equals("not-avatar") shouldBe false
+            (first == jpeg) shouldBe false
+            (first == first.copy(contentType = "image/webp")) shouldBe false
             first.hashCode() shouldBe second.hashCode()
             first.toString() shouldBe "ValidatedAvatarImage(size=${PNG_BYTES.size}, contentType=image/png)"
             first.toString() shouldNotContain "["
+
+            // Corrupted magic bytes at intermediate positions are rejected
+            for (idx in 1 until 8) {
+                val badPng = PNG_BYTES.copyOf().also { it[idx] = (it[idx].toInt() xor 0xFF).toByte() }
+                AvatarImageValidator.detectImageContentType(badPng) shouldBe null
+            }
+            for (idx in 1 until 3) {
+                val badJpg = JPEG_BYTES.copyOf().also { it[idx] = 0x00 }
+                AvatarImageValidator.detectImageContentType(badJpg) shouldBe null
+            }
+            for (idx in listOf(1, 2, 3, 8, 9, 10, 11)) {
+                val badWebp = WEBP_BYTES.copyOf().also { it[idx] = 'X'.code.toByte() }
+                AvatarImageValidator.detectImageContentType(badWebp) shouldBe null
+            }
+            AvatarImageValidator.detectImageContentType(byteArrayOf(0xFF.toByte(), 0xD8.toByte())) shouldBe null
         }
     })

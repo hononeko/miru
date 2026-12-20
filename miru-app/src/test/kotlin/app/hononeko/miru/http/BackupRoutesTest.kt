@@ -596,6 +596,47 @@ class BackupRoutesTest :
                         .delete("/api/v1/admin/backups/s3") {
                             cookie(SESSION_COOKIE_NAME, adminToken)
                         }.status shouldBe HttpStatusCode.NoContent
+
+                    // Malformed JSON payloads & invalid enum wire values return 400 Bad Request
+                    client
+                        .patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("{bad-json")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    client
+                        .patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("[1,2,3]")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    client
+                        .patch("/api/v1/admin/backups/policy") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"retentionCount":"not-a-number"}""")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    client
+                        .put("/api/v1/admin/backups/s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("{bad-json")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    client
+                        .put("/api/v1/admin/backups/s3") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"enabled":true,"endpoint":"https://s3.example.com","bucket":"b","storageMode":"invalid_mode"}""")
+                        }.status shouldBe HttpStatusCode.BadRequest
+
+                    client
+                        .delete("/api/v1/admin/backups/miru-backup-1?location=bogus") {
+                            cookie(SESSION_COOKIE_NAME, adminToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
                 }
             }
         }

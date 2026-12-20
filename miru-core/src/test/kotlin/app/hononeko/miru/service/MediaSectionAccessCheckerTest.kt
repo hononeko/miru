@@ -6,18 +6,26 @@ import app.hononeko.miru.adapter.ServerAdapterResolver
 import app.hononeko.miru.auth.AuthSource
 import app.hononeko.miru.auth.MiruPrincipal
 import app.hononeko.miru.auth.MiruRole
+import app.hononeko.miru.domain.error.MiruError
 import app.hononeko.miru.persistence.model.LibrarySectionRecord
 import app.hononeko.miru.persistence.model.ResolvedLibraryAccess
+import app.hononeko.miru.persistence.model.UserRecord
 import app.hononeko.miru.persistence.repository.LibraryRepository
+import app.hononeko.miru.persistence.repository.UserRepository
+import arrow.core.left
 import arrow.core.right
+import io.kotest.assertions.arrow.core.shouldBeLeft
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.booleans.shouldBeFalse
 import io.kotest.matchers.booleans.shouldBeTrue
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.types.shouldBeInstanceOf
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
+import java.util.concurrent.atomic.AtomicLong
 
 class MediaSectionAccessCheckerTest :
     FunSpec({
@@ -112,5 +120,138 @@ class MediaSectionAccessCheckerTest :
 
             coVerify(exactly = 1) { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) }
             coVerify(exactly = 0) { serverAdapter.fetchMediaSectionKey(any()) }
+        }
+
+        test("requireAnyLibraryAccess and requireAccessForKnownSection cover cache TTL, disabled cache, and invalidation") {
+            val clock = AtomicLong(10_000L)
+            var cacheEnabled = true
+            val repo = mockk<LibraryRepository>(relaxed = true)
+            val serverAdapter = adapter()
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns
+                ResolvedLibraryAccess(allLibrariesServerIds = setOf("srv-1"), allowedSections = emptySet()).right()
+            coEvery { repo.findSection("srv-1", "1") } returns (null as LibrarySectionRecord?).right()
+
+            val checker =
+                MediaSectionAccessChecker(
+                    libraryRepository = repo,
+                    adapter = serverAdapter,
+                    clock = clock::get,
+                    cacheTtlMs = 5_000L,
+                    maxCacheEntries = 2,
+                    isCacheActive = { cacheEnabled },
+                )
+
+            checker.requireAnyLibraryAccess(admin, "rk-1").shouldBeRight().shouldBeNull()
+            checker.requireAnyLibraryAccess(unlinkedUser, "rk-1").shouldBeLeft().shouldBeInstanceOf<MiruError.Forbidden>()
+
+            // Populate cache, hit cache, expire TTL, invalidate, and disable cache
+            checker.requireAnyLibraryAccess(linkedUser, "rk-1").shouldBeRight()
+            checker.requireAnyLibraryAccess(linkedUser, "rk-1").shouldBeRight()
+            coVerify(exactly = 1) { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) }
+
+            clock.addAndGet(6_000L)
+            checker.requireAnyLibraryAccess(linkedUser, "rk-1").shouldBeRight()
+            coVerify(exactly = 2) { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) }
+
+            checker.invalidateCache()
+            checker.requireAnyLibraryAccess(linkedUser, "rk-1").shouldBeRight()
+            coVerify(exactly = 3) { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) }
+
+            cacheEnabled = false
+            checker.requireAccessForKnownSection(linkedUser, "rk-1", null, serverId = "srv-1").shouldBeRight()
+            checker.requireAccessForKnownSection(linkedUser, "rk-2", null, serverId = "srv-other").shouldBeLeft()
+            checker.requireAccessForKnownSection(admin, "rk-2", null, serverId = "srv-other").shouldBeRight()
+            checker.requireAccessForKnownSection(linkedUser, "rk-3", "1", serverId = "srv-1").shouldBeRight()
+        }
+
+        test("requireAccessForRatingKey covers DB lookup, upstream NotFound/error, multi-server unscoped, and unrestricted servers") {
+            val repo = mockk<LibraryRepository>(relaxed = true)
+            val userRepo = mockk<UserRepository>(relaxed = true)
+            val plexAdapter = adapter(supportsLibraryAccess = true)
+            val siloAdapter = adapter(supportsLibraryAccess = false)
+
+            coEvery { repo.findAccessibleLibrariesForMediaUsers(setOf("u-alice")) } returns
+                ResolvedLibraryAccess(
+                    allLibrariesServerIds = emptySet(),
+                    allowedSections = setOf("srv-plex" to "1"),
+                ).right()
+            coEvery { userRepo.findByIds(setOf("u-alice")) } returns
+                listOf(
+                    UserRecord(
+                        id = "u-alice",
+                        serverId = "srv-silo",
+                        externalUserId = "ext-1",
+                        username = "alice",
+                        displayName = "Alice",
+                        email = null,
+                        thumbUrl = null,
+                        isAdmin = false,
+                        createdAtMs = 1L,
+                        updatedAtMs = 1L,
+                    ),
+                ).right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-db-ok") } returns setOf("srv-plex" to "1").right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-db-deny") } returns setOf("srv-plex" to "2").right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-404") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-err") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSectionKeysByRatingKey("rk-up-ok") } returns emptySet<Pair<String, String>>().right()
+            coEvery { repo.findSection("srv-plex", "1") } returns (null as LibrarySectionRecord?).right()
+            coEvery { repo.findSectionsByKey("1") } returns emptyList<LibrarySectionRecord>().right()
+
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-404") } returns MiruError.NotFound("media", "rk-404").left()
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-err") } returns MiruError.UpstreamUnavailable("plex", "502").left()
+            coEvery { plexAdapter.fetchMediaSectionKey("rk-up-ok") } returns "1".right()
+
+            val resolver =
+                ServerAdapterResolver.of(
+                    adapterForServer = { serverId ->
+                        when (serverId) {
+                            "srv-plex" -> plexAdapter
+                            "srv-silo" -> siloAdapter
+                            else -> null
+                        }
+                    },
+                    capabilitiesForServer = { serverId ->
+                        when (serverId) {
+                            "srv-silo" -> MediaServerCapabilities(supportsLibraryAccess = false)
+                            else -> MediaServerCapabilities(supportsLibraryAccess = true)
+                        }
+                    },
+                    activeServerAdapters = { listOf("srv-plex" to plexAdapter, "srv-silo" to siloAdapter) },
+                )
+
+            val checker =
+                MediaSectionAccessChecker(
+                    libraryRepository = repo,
+                    adapterResolver = resolver,
+                    maxCacheEntries = 2,
+                    userRepository = userRepo,
+                )
+
+            // Scoped DB hit (allowed + denied) and unrestricted server bypass
+            checker.requireAccessForRatingKey(linkedUser, "rk-db-ok", serverId = "srv-plex").shouldBeRight()
+            checker.requireAccessForRatingKey(linkedUser, "rk-db-deny", serverId = "srv-plex").shouldBeLeft()
+            checker.requireAccessForRatingKey(linkedUser, "rk-anything", serverId = "srv-silo").shouldBeRight()
+            checker.requireAccessForRatingKey(linkedUser, "rk-anything", serverId = "srv-unknown").shouldBeLeft()
+
+            // Scoped upstream fallback: NotFound -> Forbidden, UpstreamUnavailable -> propagated, ok -> allowed
+            checker.requireAccessForRatingKey(linkedUser, "rk-404", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
+            checker.requireAccessForRatingKey(linkedUser, "rk-err", serverId = "srv-plex").shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+            checker.requireAccessForRatingKey(linkedUser, "rk-up-ok", serverId = "srv-plex").shouldBeRight()
+
+            // Unscoped lookup across active servers succeeds via srv-silo unrestricted capability
+            checker.requireAccessForRatingKey(linkedUser, "rk-404", serverId = null).shouldBeRight()
+
+            // Unscoped lookup with only plexAdapter propagates UpstreamUnavailable on rk-err and Forbidden on empty adapters
+            val plexOnlyChecker = MediaSectionAccessChecker(repo, ServerAdapterResolver.single(plexAdapter, "srv-plex"))
+            plexOnlyChecker.requireAccessForRatingKey(linkedUser, "rk-err", serverId = null).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
+
+            val emptyResolver = ServerAdapterResolver.of(adapterForServer = { null }, activeServerAdapters = { emptyList() })
+            val emptyChecker = MediaSectionAccessChecker(repo, emptyResolver)
+            emptyChecker.requireAccessForRatingKey(linkedUser, "rk-404", serverId = null).shouldBeLeft()
+                .shouldBeInstanceOf<MiruError.Forbidden>()
         }
     })

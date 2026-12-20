@@ -239,4 +239,66 @@ class PlexOAuthClientTest :
             val authorized = PlexPinPollResult.Authorized("secret-poll-tok")
             authorized.toString() shouldNotContain "secret-poll-tok"
         }
+
+        test("handles expired/404 pin polls, protocol inference, IPv6 sorting, invalid connection URIs, and probe missing machineId") {
+            val nowMs = 1_700_000_000_000L
+            val edgeEngine =
+                MockEngine { request ->
+                    when {
+                        request.url.encodedPath.endsWith("/pins/1") ->
+                            respond("""{"id":1,"code":"A","authToken":"  ","expiresIn":0}""", HttpStatusCode.OK, jsonHeaders)
+                        request.url.encodedPath.endsWith("/pins/2") ->
+                            respond("Not found", HttpStatusCode.NotFound)
+                        request.url.encodedPath.endsWith("/pins/3") ->
+                            respond("Forbidden", HttpStatusCode.Forbidden)
+                        request.url.encodedPath.endsWith("/resources") ->
+                            respond(
+                                """[
+                                  {
+                                    "name":"Home Plex",
+                                    "clientIdentifier":"mach-edge",
+                                    "provides":"client, server",
+                                    "accessToken":"  ",
+                                    "connections":[
+                                      {"uri":"ftp://invalid.local:32400"},
+                                      {"uri":"https://user:pass@bad.local:32400"},
+                                      {"uri":"http://[fd00::1]:32400","local":true,"ipv6":true},
+                                      {"uri":"https://192-168-1-9.plex.direct:32400","local":true,"ipv6":false},
+                                      {"uri":"http://192.168.1.9:32400"}
+                                    ]
+                                  },
+                                  {
+                                    "name":"Player Only",
+                                    "clientIdentifier":"player-1",
+                                    "provides":"player",
+                                    "connections":[]
+                                  }
+                                ]""".trimIndent(),
+                                HttpStatusCode.OK,
+                                jsonHeaders,
+                            )
+                        request.url.encodedPath.endsWith("/identity") ->
+                            respond("""{"MediaContainer":{"machineIdentifier":"  "}}""", HttpStatusCode.OK, jsonHeaders)
+                        else -> respond("Not found", HttpStatusCode.NotFound)
+                    }
+                }
+            val client = PlexOAuthClient(httpClient = createPlexHttpClient(engine = edgeEngine), clock = { nowMs })
+
+            client.pollPin(1L, "A", "cid-1").shouldBeRight() shouldBe PlexPinPollResult.Expired
+            client.pollPin(2L, "A", "cid-1").shouldBeRight() shouldBe PlexPinPollResult.Expired
+            client.pollPin(3L, "A", "cid-1").shouldBeLeft().shouldBeInstanceOf<MiruError.UpstreamAuthError>()
+
+            val servers = client.fetchResources("tok-1", "cid-1").shouldBeRight()
+            servers.size shouldBe 1
+            servers[0].accessToken shouldBe null
+            // Invalid ftp:// and userinfo URIs stripped; IPv4 local sorted ahead of IPv6 local; missing protocol inferred from URI
+            servers[0].connections.map { it.uri to it.protocol } shouldBe
+                listOf(
+                    "https://192-168-1-9.plex.direct:32400" to "https",
+                    "http://[fd00::1]:32400" to "http",
+                    "http://192.168.1.9:32400" to "http",
+                )
+
+            client.verifyServerIdentity("http://plex.local:32400").shouldBeLeft()
+        }
     })

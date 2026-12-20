@@ -1,3 +1,5 @@
+import kotlinx.kover.gradle.plugin.dsl.CoverageUnit
+
 plugins {
     base
     alias(libs.plugins.kover)
@@ -22,6 +24,23 @@ dependencies {
     kover(project(":miru-persistence"))
     kover(project(":miru-api"))
     kover(project(":miru-app"))
+}
+
+kover {
+    reports {
+        filters {
+            excludes {
+                // Exclude pure @Serializable DTO/model classes whose compiler-generated
+                // write$Self / SerializationConstructorMarker bitmasks inflate missed branches.
+                annotatedBy("kotlinx.serialization.Serializable")
+            }
+        }
+        verify {
+            rule("Minimum backend branch coverage") {
+                minBound(70, CoverageUnit.BRANCH)
+            }
+        }
+    }
 }
 
 tasks.named("check") {

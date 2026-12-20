@@ -205,6 +205,22 @@ class WebhookUrlSafetyTest :
                 WebhookUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.50:8081/a") shouldBe false
                 WebhookUrlSafety.isSameOrigin("http://192.168.1.50/a", "https://192.168.1.50/a") shouldBe false
                 WebhookUrlSafety.isSameOrigin("http://192.168.1.50:8080/a", "http://192.168.1.99:8080/a") shouldBe false
+                WebhookUrlSafety.isSameOrigin("not a url", "http://192.168.1.50/a") shouldBe false
+                WebhookUrlSafety.isSameOrigin("http://192.168.1.50/a", "not a url") shouldBe false
+                WebhookUrlSafety.isSameOrigin("ftp://192.168.1.50/a", "ftp://192.168.1.50/b") shouldBe false
+                WebhookUrlSafety.isSameOrigin("http:///no-host", "http:///no-host") shouldBe false
+            }
+
+            test("handles blank error messages, blank secrets, DEL chars, and non-canonical numeric host in resolveAndValidateHost") {
+                WebhookUrlSafety.sanitizeErrorMessage(null) shouldBe "Unknown webhook delivery error"
+                WebhookUrlSafety.sanitizeErrorMessage("   ") shouldBe "Unknown webhook delivery error"
+                WebhookUrlSafety.sanitizeErrorMessage("err\u007Fmsg", listOf("", "   ")) shouldBe "errmsg"
+                WebhookUrlSafety.validateUrl("https://example.com/hook\u007F").shouldBeLeft()
+                WebhookUrlSafety.validateUrl("https://example.com:99999/hook").shouldBeLeft()
+                WebhookUrlSafety
+                    .resolveAndValidateHost("2130706433", DnsResolver { listOf(InetAddress.getByName("93.184.216.34")) })
+                    .shouldBeLeft()
+                    .shouldBeInstanceOf<MiruError.ValidationError>()
             }
         }
     })

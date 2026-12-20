@@ -851,6 +851,31 @@ class StreamControlRoutesTest :
                 harness.service.terminateStream(adminLogin.principal, "plex-track-1", "Maintenance").shouldBeRight()
                 val audit = harness.auditRepo.query(TerminationAuditFilter()).shouldBeRight().items.first()
                 audit.mediaTitle shouldBe "Nujabes — Feather"
+
+                testApplication {
+                    setupControlApp(harness)
+                    // Audit endpoint valid & invalid query params (source, action, limit, offset)
+                    client
+                        .get("/api/v1/admin/guardrails/audit?source=manual&action=terminated&limit=10&offset=0") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.OK
+                    client
+                        .get("/api/v1/admin/guardrails/audit?source=invalid") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/admin/guardrails/audit?action=invalid") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/admin/guardrails/audit?limit=notanint") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                    client
+                        .get("/api/v1/admin/guardrails/audit?offset=notanint") {
+                            cookie(SESSION_COOKIE_NAME, adminLogin.signedToken)
+                        }.status shouldBe HttpStatusCode.BadRequest
+                }
             }
         }
     })

@@ -247,6 +247,57 @@ class CsrfGuardTest :
                             contentType(ContentType.Application.Json)
                             setBody("""{"name":"referer-same-origin","role":"USER"}""")
                         }.status shouldBe HttpStatusCode.Created
+
+                    // Sec-Fetch-Site: none (direct user action / non-browser) succeeds
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header("Sec-Fetch-Site", "none")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"fetch-none","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Created
+
+                    // Quoted Forwarded header with explicit port matches Referer with port
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header("Forwarded", """for=10.0.0.1;proto="https";host="miru.internal.example:8443"""")
+                            header(HttpHeaders.Referrer, "https://miru.internal.example:8443/settings")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"forwarded-quoted-port","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Created
+
+                    // Sec-Fetch-Site: cross-site without Origin, invalid Referer, and empty Bearer token are blocked
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header("Sec-Fetch-Site", "cross-site")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"no-origin","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header(HttpHeaders.Referrer, "not a valid uri")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"bad-referer","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header(HttpHeaders.Authorization, "Bearer ")
+                            header("Sec-Fetch-Site", "cross-site")
+                            header(HttpHeaders.Origin, "https://evil.example.com")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"empty-bearer","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Forbidden
+
+                    // Invalid X-Forwarded-Proto falls back to local scheme
+                    client
+                        .post("/api/v1/admin/api-keys") {
+                            header("X-Forwarded-Proto", "ftp")
+                            header("X-Forwarded-Host", "miru.internal.example")
+                            header(HttpHeaders.Origin, "http://miru.internal.example")
+                            contentType(ContentType.Application.Json)
+                            setBody("""{"name":"invalid-xfp","role":"USER"}""")
+                        }.status shouldBe HttpStatusCode.Created
                 }
             }
         }

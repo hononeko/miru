@@ -277,6 +277,139 @@
 }
 
 /* --------------------------------------------------------------------------
+   Kintsugi — Porcelain (Light) & True OLED Lacquer (Dark)
+   -------------------------------------------------------------------------- */
+:root[data-palette='kintsugi'] {
+	--background: #f8f5ee;
+	--card: #fffdf9;
+	--secondary: #efe9dc;
+	--muted: #e0d8c7;
+	--border: #d4cab6;
+	--ring-muted: #bab09a;
+
+	--foreground: #262018;
+	--muted-fg: #574c3e;
+	--subtle-fg: #615547;
+
+	--primary: #7a4d0c;
+	--primary-text: #70460a;
+	--primary-soft: #f7eedc;
+	--primary-fg: #ffffff;
+
+	--accent: #4d4338;
+	--accent-hi: #302820;
+	--accent-soft: #eee9e1;
+	--accent-fg: #ffffff;
+
+	--input-border: #827664;
+	--focus-ring: #7a4d0c;
+	--switch-on: #7a4d0c;
+	--switch-knob-on: #ffffff;
+
+	--status-direct-play: #047857;
+	--status-direct-play-soft: #ecfaf2;
+	--status-direct-stream: #0369a1;
+	--status-direct-stream-soft: #eef7fc;
+	--status-hw-transcode: #6b35b5;
+	--status-hw-transcode-soft: #f6f1fc;
+	--status-sw-transcode: #9e1071;
+	--status-sw-transcode-soft: #fdf0f8;
+	--success: #166534;
+	--success-soft: #eefaf1;
+	--warning: #694e00;
+	--warning-soft: #fbf2df;
+	--destructive: #d4174a;
+	--destructive-fg: #ffffff;
+	--destructive-soft: #fcf0f2;
+	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 25%, var(--destructive-soft));
+	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 68%, #1a0508);
+	--hold-confirm-shimmer: rgb(255 255 255 / 0.35);
+
+	--chart-1: #7a4d0c;
+	--chart-2: #214ea6;
+	--chart-3: #2a241e;
+	--chart-4: #c89b44;
+
+	--heat-1: #867559;
+	--heat-2: #7d6230;
+	--heat-3: #734b12;
+	--heat-4: #4a2e06;
+
+	--buffer-bar: #58626e;
+
+	--live-glow: rgb(122 77 12 / 0.26);
+	--modal-backdrop-bg: rgb(24 18 12 / 0.56);
+	--modal-backdrop-filter: blur(3px) brightness(0.84) saturate(0.88);
+	--btn-sheen: rgb(255 248 232 / 0.28);
+	--progress-shimmer: rgb(255 248 232 / 0.46);
+}
+
+:root[data-palette='kintsugi'].dark {
+	--background: #000000;
+	--card: #100e0b;
+	--secondary: #1b1712;
+	--muted: #25201a;
+	--border: #3a3228;
+	--ring-muted: #524739;
+
+	--foreground: #f4efe6;
+	--muted-fg: #c4b9a8;
+	--subtle-fg: #9a8f7d;
+
+	--primary: #e8b948;
+	--primary-text: #f2cc6e;
+	--primary-soft: #2b2109;
+	--primary-fg: #140f05;
+
+	--accent: #6e6050;
+	--accent-hi: #d4c7b4;
+	--accent-soft: #211c15;
+	--accent-fg: #ffffff;
+
+	--input-border: #786a59;
+	--focus-ring: #e8b948;
+	--switch-on: #e8b948;
+	--switch-knob-on: #140f05;
+
+	--status-direct-play: #10b981;
+	--status-direct-play-soft: #0a261b;
+	--status-direct-stream: #38bdf8;
+	--status-direct-stream-soft: #0a2333;
+	--status-hw-transcode: #9c7fd7;
+	--status-hw-transcode-soft: #221834;
+	--status-sw-transcode: #ff8acd;
+	--status-sw-transcode-soft: #301426;
+	--success: #4ade80;
+	--success-soft: #0d2618;
+	--warning: #eccd8c;
+	--warning-soft: #2b1f07;
+	--destructive: #f43f5e;
+	--destructive-fg: #1a0508;
+	--destructive-soft: #2e1015;
+	--hold-confirm-fill: color-mix(in srgb, var(--destructive) 42%, var(--destructive-soft));
+	--hold-confirm-fg: color-mix(in srgb, var(--destructive) 38%, #ffffff);
+	--hold-confirm-shimmer: rgb(255 228 230 / 0.14);
+
+	--chart-1: #e8b948;
+	--chart-2: #6c9cf2;
+	--chart-3: #d46e9b;
+	--chart-4: #70519e;
+
+	--heat-1: #766957;
+	--heat-2: #9c8550;
+	--heat-3: #c4a14c;
+	--heat-4: #e8b948;
+
+	--buffer-bar: #d4c7b4;
+
+	--live-glow: rgb(232 185 72 / 0.36);
+	--modal-backdrop-bg: rgb(0 0 0 / 0.70);
+	--modal-backdrop-filter: blur(3px) brightness(0.78) saturate(0.88);
+	--btn-sheen: rgb(20 15 5 / 0.16);
+	--progress-shimmer: rgb(20 15 5 / 0.22);
+}
+
+/* --------------------------------------------------------------------------
    Catppuccin — Latte (Light) & Mocha (Dark)
    -------------------------------------------------------------------------- */
 :root[data-palette='catppuccin'] {

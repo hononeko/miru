@@ -773,7 +773,8 @@ describe('Settings page (/settings)', () => {
 
 		const paletteGroup = within(appearance).getByRole('radiogroup', { name: 'Color palette' });
 		const radios = within(paletteGroup).getAllByRole('radio');
-		expect(radios).toHaveLength(7);
+		expect(radios).toHaveLength(8);
+		expect(paletteGroup.querySelector('[data-palette-option="kintsugi"]')).toBeTruthy();
 
 		// Roving tabindex: only checked Hononeko radio has tabindex=0
 		expect(radios[0].getAttribute('aria-checked')).toBe('true');

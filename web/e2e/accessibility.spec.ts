@@ -166,7 +166,7 @@ test.describe('Accessibility: no WCAG 2.2 AA violations', () => {
 		}) => {
 			test.setTimeout(120_000);
 			const { miru, adminCookie } = a11yEnv;
-			const altPalettes = ['monochrome', 'oled-cobalt', 'catppuccin', 'nord', 'gruvbox', 'rose-pine'] as const;
+			const altPalettes = ['monochrome', 'oled-cobalt', 'kintsugi', 'catppuccin', 'nord', 'gruvbox', 'rose-pine'] as const;
 			const context = await browser.newContext({
 				colorScheme,
 				reducedMotion: 'reduce',

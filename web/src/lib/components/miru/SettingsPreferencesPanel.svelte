@@ -373,7 +373,7 @@
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
 
-{#snippet paletteTile(palette: PaletteDefinition, featured = false)}
+{#snippet paletteTile(palette: PaletteDefinition)}
 	{@const selected = effectivePaletteId === palette.id}
 	{@const swatch = palette.swatches[themeStore.resolved]}
 	{@const variant = palette.variantLabel[themeStore.resolved]}
@@ -388,7 +388,6 @@
 		onkeydown={(e) => handlePaletteKeydown(e, palette.id)}
 		class={cn(
 			'group flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
-			featured && 'sm:col-span-2',
 			selected
 				? 'border-accent bg-accent-soft/75 shadow-xs dark:shadow-none'
 				: 'border-border bg-canvas/60 hover:border-border-strong hover:bg-elevated/70'
@@ -565,7 +564,7 @@
 						<span class="text-xs font-medium text-fg-muted">Miru Originals</span>
 						<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
 							{#each MIRU_PALETTES as palette (palette.id)}
-								{@render paletteTile(palette, palette.id === DEFAULT_PALETTE)}
+								{@render paletteTile(palette)}
 							{/each}
 						</div>
 					</div>

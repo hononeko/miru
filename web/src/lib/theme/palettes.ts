@@ -69,6 +69,18 @@ export const PALETTES: readonly PaletteDefinition[] = [
 		themeColor: { light: '#F4F6FB', dark: '#000000' }
 	},
 	{
+		id: 'kintsugi',
+		name: 'Kintsugi',
+		group: 'miru',
+		variantLabel: { light: 'Porcelain', dark: 'Lacquer' },
+		description: 'True black OLED lacquer with burnished gold and porcelain.',
+		swatches: {
+			light: { canvas: '#F8F5EE', card: '#FFFDF9', primary: '#7A4D0C', accent: '#4D4338' },
+			dark: { canvas: '#000000', card: '#100E0B', primary: '#E8B948', accent: '#6E6050' }
+		},
+		themeColor: { light: '#F8F5EE', dark: '#000000' }
+	},
+	{
 		id: 'catppuccin',
 		name: 'Catppuccin',
 		group: 'community',

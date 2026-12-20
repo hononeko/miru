@@ -8531,7 +8531,7 @@ components:
           enum: [system, dark, light]
         palette:
           type: string
-          enum: [hononeko, monochrome, oled-cobalt, catppuccin, nord, gruvbox, rose-pine]
+          enum: [hononeko, monochrome, oled-cobalt, kintsugi, catppuccin, nord, gruvbox, rose-pine]
           default: hononeko
           description: Selected color palette preset (orthogonal to light/dark/system theme mode).
         timeFormat:
@@ -8577,7 +8577,7 @@ components:
           enum: [system, dark, light]
         palette:
           type: string
-          enum: [hononeko, monochrome, oled-cobalt, catppuccin, nord, gruvbox, rose-pine]
+          enum: [hononeko, monochrome, oled-cobalt, kintsugi, catppuccin, nord, gruvbox, rose-pine]
           description: Selected color palette preset. Omit to keep the existing value.
         timeFormat:
           type: string

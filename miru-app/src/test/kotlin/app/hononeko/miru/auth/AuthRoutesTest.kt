@@ -1631,6 +1631,7 @@ class AuthRoutesTest :
                     val changes =
                         listOf<Pair<String, UserPreferencesResponse.() -> UserPreferencesResponse>>(
                             """{"theme":"light"}""" to { copy(theme = "light") },
+                            """{"palette":"kintsugi"}""" to { copy(palette = "kintsugi") },
                             """{"palette":"rose-pine"}""" to { copy(palette = "rose-pine") },
                             """{"palette":null}""" to { this },
                             """{"palette":"  nord  "}""" to { copy(palette = "nord") },

@@ -2571,7 +2571,7 @@ class AuthService(
         const val DEFAULT_SHOW_DASHBOARD_HIGHLIGHTS = true
         val ALLOWED_THEMES = listOf("system", "dark", "light")
         val ALLOWED_PALETTES =
-            listOf("hononeko", "monochrome", "oled-cobalt", "catppuccin", "nord", "gruvbox", "rose-pine")
+            listOf("hononeko", "monochrome", "oled-cobalt", "kintsugi", "catppuccin", "nord", "gruvbox", "rose-pine")
         val ALLOWED_TIME_FORMATS = listOf("24h", "12h")
         val ALLOWED_DATE_FORMATS = listOf("iso", "mdy", "dmy")
         val ALLOWED_STATS_RANGES = listOf("7d", "30d", "90d", "all")

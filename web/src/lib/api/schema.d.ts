@@ -2475,7 +2475,7 @@ export interface components {
              * @default hononeko
              * @enum {string}
              */
-            palette: "hononeko" | "monochrome" | "oled-cobalt" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
+            palette: "hononeko" | "monochrome" | "oled-cobalt" | "kintsugi" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
             /** @enum {string} */
             timeFormat: "24h" | "12h";
             /** @enum {string} */
@@ -2512,7 +2512,7 @@ export interface components {
              * @description Selected color palette preset. Omit to keep the existing value.
              * @enum {string}
              */
-            palette?: "hononeko" | "monochrome" | "oled-cobalt" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
+            palette?: "hononeko" | "monochrome" | "oled-cobalt" | "kintsugi" | "catppuccin" | "nord" | "gruvbox" | "rose-pine";
             /** @enum {string} */
             timeFormat?: "24h" | "12h";
             /** @enum {string} */

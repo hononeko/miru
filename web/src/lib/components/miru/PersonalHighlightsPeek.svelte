@@ -141,12 +141,14 @@
 				<a href="/profile" class="font-heading font-semibold text-cyan-hi hover:underline">Profile</a>.
 			</p>
 			<div class="flex shrink-0 items-center gap-1.5">
-				<Button variant="outline" size="sm" onclick={handleUndoDismiss}>Undo</Button>
+				<Button variant="outline" size="sm" onclick={handleUndoDismiss} class="min-h-11 sm:min-h-8">
+					Undo
+				</Button>
 				<button
 					type="button"
 					onclick={() => (dismissedJustNow = false)}
 					aria-label="Close undo notice"
-					class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="-mr-1.5 inline-flex h-11 w-11 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:-mr-1 sm:h-8 sm:w-8"
 				>
 					<X class="h-3.5 w-3.5" aria-hidden="true" />
 				</button>

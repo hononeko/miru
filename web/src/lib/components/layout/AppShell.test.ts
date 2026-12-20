@@ -470,6 +470,57 @@ describe('AppShell media server status', () => {
 		expect(sidebarStatus()).toBeNull();
 		expect(mobileTrigger()).toBeNull();
 	});
+
+	it('declutters the mobile top bar: omits stream count from Live pill, collapses multi-dot server status at narrow widths, and yields the seasonal pill when degraded or narrow', async () => {
+		vi.useFakeTimers({ toFake: ['Date'] });
+		try {
+			vi.setSystemTime(new Date(2026, 11, 15)); // In seasonal window
+			streamsStore.status = 'connected';
+			streamsStore.streams = [
+				{ sessionKey: 's1' },
+				{ sessionKey: 's2' },
+				{ sessionKey: 's3' }
+			] as never;
+			setServers([plex, { ...jellyfin, reachable: true, websocketState: 'CONNECTED' }]);
+
+			render(AppShell);
+
+			// Mobile top-bar Live pill drops "· 3" count
+			const mobileBadge = document.querySelector('header [data-badge="status"]')!;
+			expect(mobileBadge.textContent?.trim()).toBe('Live');
+			expect(mobileBadge.textContent).not.toContain('· 3');
+
+			// ServerStatusPopover collapses per-server dots into 1 aggregate dot below sm:
+			const trigger = mobileTrigger()!;
+			const aggregateDot = within(trigger).getByTestId('server-status-aggregate-dot');
+			expect(aggregateDot.className).toContain('sm:hidden');
+			const individualDots = within(trigger).getAllByTestId('server-status-individual-dot');
+			expect(individualDots).toHaveLength(2);
+			for (const dot of individualDots) {
+				expect(dot.className).toContain('hidden');
+				expect(dot.className).toContain('sm:inline-block');
+			}
+
+			// Multi-server seasonal pill yields below sm:
+			const wrappedLink = screen.getByTestId('mobile-header-wrapped-link');
+			expect(wrappedLink.className).toContain('hidden');
+			expect(wrappedLink.className).toContain('sm:inline-flex');
+
+			// Partial outage hides the seasonal pill entirely on non-/wrapped routes
+			serversStore.servers = [plex, jellyfin];
+			await tick();
+			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
+
+			// Single-server healthy also omits "· 3" and yields seasonal pill below 360px
+			serversStore.servers = [plex];
+			await tick();
+			expect(document.querySelector('header [data-badge="status"]')?.textContent?.trim()).toBe('Live');
+			const singleWrapped = screen.getByTestId('mobile-header-wrapped-link');
+			expect(singleWrapped.className).toContain('min-[360px]:inline-flex');
+		} finally {
+			vi.useRealTimers();
+		}
+	});
 });
 
 describe('AppShell sign out', () => {

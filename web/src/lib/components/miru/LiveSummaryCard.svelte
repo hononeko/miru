@@ -1,7 +1,7 @@
 <script lang="ts">
 	import type { ActiveStreamDto } from '$api/types';
 	import { smoothResize } from '$lib/actions/smoothResize';
-	import { cn, formatBandwidthKbps, formatCount, formatStatPercent, getDecisionMeta, statBarWidth } from '$lib/utils';
+	import { cn, formatBandwidthKbps, formatStatPercent, getDecisionMeta, statBarWidth } from '$lib/utils';
 	import Gauge from '@lucide/svelte/icons/gauge';
 	import Radio from '@lucide/svelte/icons/radio';
 
@@ -351,8 +351,10 @@
 							class={cn('h-2 w-2 shrink-0 rounded-full', row.swatchClass, stale && 'opacity-60 saturate-50')}
 						></span>
 						<span class={cn('font-medium', stale ? 'text-fg-secondary' : 'text-fg-primary')}>{row.label}</span>
-						<span class="font-mono text-fg-secondary tabular-nums">
-							{formatCount(row.count, 'stream', 'streams')} · {formatBandwidthKbps(row.kbps)}
+						<span class="font-sans text-fg-secondary">
+							<span class="font-mono tabular-nums">{row.count}</span>{' '}{row.count === 1
+								? 'stream'
+								: 'streams'} · <span class="font-mono tabular-nums">{formatBandwidthKbps(row.kbps)}</span>
 						</span>
 					</span>
 				{/each}

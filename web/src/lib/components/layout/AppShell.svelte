@@ -405,9 +405,6 @@
 	});
 
 	const connection = $derived(describeLiveConnection(streamsStore.status));
-	const connectionShortLabel = $derived(
-		connection.live && streamsStore.totalCount > 0 ? `${connection.label} · ${streamsStore.totalCount}` : connection.label
-	);
 	const liveUpdatesDisplay = $derived.by(() => {
 		if (connection.live && serversStore.allOffline) {
 			return {
@@ -437,7 +434,7 @@
 		}
 		return {
 			label: connection.label,
-			shortLabel: connectionShortLabel,
+			shortLabel: connection.label,
 			tone: connection.tone,
 			dotClass: connection.dotClass,
 			textClass: 'text-fg-secondary',
@@ -455,12 +452,6 @@
 	);
 	const singleServerDisplay = $derived.by(() => {
 		if (singleServer && singleServerStatus && connection.live) {
-			const isReachableActive =
-				singleServerStatus.kind === 'live' || singleServerStatus.kind === 'polling';
-			const mobileLabel =
-				isReachableActive && streamsStore.totalCount > 0
-					? `${singleServerStatus.label} · ${streamsStore.totalCount}`
-					: singleServerStatus.label;
 			return {
 				name: singleServer.name || telemetryTargetLabel,
 				label: singleServerStatus.label,
@@ -473,7 +464,7 @@
 				srDescription: singleServerStatus.description,
 				tone: singleServerStatus.tone,
 				pulse: singleServerStatus.kind === 'live',
-				mobileLabel
+				mobileLabel: singleServerStatus.label
 			};
 		}
 		if (connection.live && serversStore.loaded && serversStore.configuredServers.length === 0) {
@@ -501,9 +492,21 @@
 			srDescription: null,
 			tone: connection.tone,
 			pulse: connection.live,
-			mobileLabel: connectionShortLabel
+			mobileLabel: connection.label
 		};
 	});
+
+	const mobileHeaderDegraded = $derived(
+		serversStore.allOffline ||
+			serversStore.hasPartialOutage ||
+			singleServerStatus?.kind === 'offline' ||
+			singleServerStatus?.kind === 'reconnecting' ||
+			streamsStore.status === 'reconnecting' ||
+			(serversStore.loaded && !connection.live)
+	);
+	const showMobileWrappedLink = $derived(
+		wrappedSeason && (wrappedRouteActive || !mobileHeaderDegraded)
+	);
 
 	const collapsedStatus = $derived.by(() => {
 		if (serversStore.hasMultipleServers) {
@@ -1175,9 +1178,9 @@
 					</StatusBadge>
 				{/if}
 			</div>
-			{#if wrappedSeason || serversStore.hasMultipleServers}
+			{#if showMobileWrappedLink || serversStore.hasMultipleServers}
 				<div class="flex shrink-0 items-center gap-1.5 sm:gap-2">
-					{#if wrappedSeason}
+					{#if showMobileWrappedLink}
 						<a
 							href="/wrapped"
 							aria-current={wrappedRouteActive ? 'page' : undefined}
@@ -1185,10 +1188,15 @@
 							title={`${wrappedSeasonYear} Year in Review`}
 							data-testid="mobile-header-wrapped-link"
 							class={cn(
-								'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								'min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 								wrappedRouteActive
-									? 'border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
-									: 'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80'
+									? 'inline-flex border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
+									: cn(
+											'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80',
+											serversStore.hasMultipleServers
+												? 'hidden sm:inline-flex'
+												: 'hidden min-[360px]:inline-flex'
+										)
 							)}
 						>
 							<Sparkles

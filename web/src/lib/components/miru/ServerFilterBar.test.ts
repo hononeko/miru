@@ -90,23 +90,33 @@ describe('ServerFilterBar', () => {
 		const jfBtn = within(group).getByRole('button', { name: /Studio Jellyfin/ });
 		expect(jfBtn.getAttribute('aria-pressed')).toBe('false');
 		expect(jfBtn.querySelector('[data-status]')?.getAttribute('data-status')).toBe('offline');
+		expect(jfBtn.querySelector('[data-server-glyph="jellyfin"]')).toBeTruthy();
 		expect(jfBtn.textContent).toContain('(Offline)');
 		expect(jfBtn.querySelector('.sr-only')?.textContent).toContain('Offline');
 
 		const plexBtn = within(group).getByRole('button', { name: /Kerrlab Plex/ });
+		expect(plexBtn.querySelector('[data-server-glyph="plex"]')).toBeTruthy();
 		expect(plexBtn.querySelector('.sr-only')?.textContent).toContain('Live');
 		expect(plexBtn.textContent).not.toContain('(Live)');
 
 		await fireEvent.click(jfBtn);
 		expect(onchange).toHaveBeenCalledWith('srv-2');
+		onchange.mockClear();
 
-		// Arrow / Home / End keyboard navigation across inline buttons
+		// Arrow / Home / End keys move focus across inline toggle buttons without auto-selecting
+		allBtn.focus();
 		await fireEvent.keyDown(allBtn, { key: 'ArrowRight' });
-		expect(onchange).toHaveBeenCalledWith('srv-1');
-		await fireEvent.keyDown(allBtn, { key: 'End' });
-		expect(onchange).toHaveBeenCalledWith('srv-3');
-		await fireEvent.keyDown(jfBtn, { key: 'Home' });
-		expect(onchange).toHaveBeenCalledWith(null);
+		expect(document.activeElement).toBe(plexBtn);
+		expect(onchange).not.toHaveBeenCalled();
+
+		const archiveBtn = within(group).getByRole('button', { name: /Archive Plex/ });
+		await fireEvent.keyDown(plexBtn, { key: 'End' });
+		expect(document.activeElement).toBe(archiveBtn);
+		expect(onchange).not.toHaveBeenCalled();
+
+		await fireEvent.keyDown(archiveBtn, { key: 'Home' });
+		expect(document.activeElement).toBe(allBtn);
+		expect(onchange).not.toHaveBeenCalled();
 	});
 
 	it('switches to a compact Popover picker on desktop when 4 or more servers exist', async () => {
@@ -148,6 +158,8 @@ describe('ServerFilterBar', () => {
 		const allOption = within(listbox).getByRole('option', { name: /All Servers/ });
 		expect(allOption.getAttribute('aria-selected')).toBe('true');
 		expect(allOption.textContent).toContain('2/3 up');
+		// Opening the Popover hands focus into the selected listbox option
+		await waitFor(() => expect(document.activeElement).toBe(allOption));
 
 		const jfOption = within(listbox).getByRole('option', { name: /Studio Jellyfin \(4K HDR\)/ });
 		expect(jfOption.textContent).toContain('JELLYFIN');
@@ -205,6 +217,8 @@ describe('ServerFilterBar', () => {
 		await fireEvent.click(screen.getByTestId('server-filter-trigger'));
 
 		const search = await screen.findByRole('searchbox', { name: 'Filter servers' });
+		// Opening a searchable Popover hands focus directly to the filter input
+		await waitFor(() => expect(document.activeElement).toBe(search));
 		await fireEvent.input(search, { target: { value: 'jellyfin' } });
 
 		const listbox = screen.getByRole('listbox', { name: 'Media servers' });
@@ -236,12 +250,13 @@ describe('ServerFilterBar', () => {
 		serversStore.loaded = true;
 
 		const onchange = vi.fn();
-		render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
+		const { rerender } = render(ServerFilterBar, { props: { selectedServerId: null, onchange } });
 
 		const trigger = screen.getByTestId('server-filter-trigger');
 		expect(trigger.getAttribute('aria-haspopup')).toBe('dialog');
 		expect(trigger.textContent).toContain('All Servers');
 		expect(trigger.textContent).toContain('2 servers');
+		expect(screen.queryByTestId('server-filter-clear')).toBeNull();
 
 		await fireEvent.click(trigger);
 
@@ -264,6 +279,17 @@ describe('ServerFilterBar', () => {
 		await waitFor(() => {
 			expect(screen.queryByRole('dialog')).toBeNull();
 		});
+
+		// When filtered on mobile, a 1-tap × clear button resets to All Servers without opening the sheet
+		onchange.mockClear();
+		await rerender({ selectedServerId: 'srv-2', onchange });
+		const clearBtn = screen.getByTestId('server-filter-clear');
+		expect(clearBtn.getAttribute('aria-label')).toBe('Clear server filter');
+		expect(clearBtn.className).toContain('h-11');
+		expect(clearBtn.className).toContain('w-11');
+		await fireEvent.click(clearBtn);
+		expect(onchange).toHaveBeenCalledWith(null);
+		expect(screen.queryByRole('dialog')).toBeNull();
 	});
 
 	it('supports keyboard navigation across listbox options and from the search input', async () => {

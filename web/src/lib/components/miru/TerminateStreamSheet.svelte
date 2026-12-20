@@ -29,6 +29,8 @@
 		streamEnded?: boolean;
 		/** True when live SSE updates are disconnected or reconnecting */
 		stale?: boolean;
+		/** True when the browser is offline and termination requests cannot be dispatched */
+		offline?: boolean;
 		/** Optional initial message prefilled when retrying an overdue termination */
 		initialReason?: string;
 	};
@@ -59,6 +61,7 @@
 		onTerminated,
 		streamEnded = false,
 		stale = false,
+		offline = false,
 		initialReason = ''
 	}: Props = $props();
 
@@ -168,7 +171,7 @@
 	}
 
 	function handleTextareaKeydown(e: KeyboardEvent) {
-		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting && !streamEnded) {
+		if ((e.metaKey || e.ctrlKey) && e.key === 'Enter' && !submitting && !streamEnded && !offline) {
 			e.preventDefault();
 			formEl?.requestSubmit();
 		}
@@ -176,7 +179,7 @@
 
 	async function handleSubmit(e: SubmitEvent) {
 		e.preventDefault();
-		if (!stream || submitting || streamEnded) return;
+		if (!stream || submitting || streamEnded || offline) return;
 		const targetSessionId = stream.sessionId?.trim() || stream.sessionKey;
 		if (!targetSessionId) return;
 
@@ -223,6 +226,15 @@
 				>
 					This stream has already stopped — no action needed.
 				</div>
+			{:else if offline}
+				<div
+					role="status"
+					data-testid="terminate-stream-offline"
+					transition:modalBanner
+					class="rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-fg-primary"
+				>
+					You&rsquo;re offline &mdash; termination can&rsquo;t be sent until Miru reconnects.
+				</div>
 			{:else if stale}
 				<div
 					role="status"
@@ -238,9 +250,13 @@
 				<div
 					transition:modalBanner={{ duration: 220 }}
 					role="alert"
+					data-testid="terminate-stream-error"
 					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
 				>
-					{error}
+					<p class="font-medium">{error}</p>
+					<p class="mt-1 text-fg-secondary">
+						Check that the media server is reachable and try again, or verify whether the stream already ended.
+					</p>
 				</div>
 			{/if}
 
@@ -366,7 +382,7 @@
 					class="flex flex-wrap items-center justify-between gap-x-3 gap-y-1 text-xs text-pretty text-fg-muted"
 				>
 					<span>Leaving this blank sends &ldquo;Stream terminated by administrator&rdquo;.</span>
-					{#if !streamEnded}
+					{#if !streamEnded && !offline}
 						<span
 							data-testid="terminate-shortcut-hint"
 							class="hidden items-center gap-1 whitespace-nowrap sm:inline-flex"
@@ -392,13 +408,13 @@
 				</Button>
 				<Button
 					type="submit"
-					variant="destructive"
+					variant="destructiveSolid"
 					size="lg"
-					disabled={submitting || streamEnded}
-					class="flex-1 !border-danger !bg-danger !text-danger-fg hover:!bg-danger/90"
+					disabled={submitting || streamEnded || offline}
+					class="flex-1"
 				>
 					<OctagonX class="h-4 w-4" aria-hidden="true" />
-					{submitting ? 'Terminating…' : streamEnded ? 'Stream Stopped' : 'Terminate Stream'}
+					{submitting ? 'Terminating…' : streamEnded ? 'Stream Stopped' : offline ? 'Offline' : 'Terminate Stream'}
 				</Button>
 			</div>
 		</form>

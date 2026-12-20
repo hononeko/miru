@@ -4,6 +4,7 @@
 	import type { ActiveStreamDto } from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
 	import Button from '$components/ui/Button.svelte';
+	import Timestamp from '$components/ui/Timestamp.svelte';
 	import ProxiedImage from './ProxiedImage.svelte';
 	import ServerBadge from './ServerBadge.svelte';
 	import { authStore } from '$stores/auth.svelte';
@@ -18,6 +19,7 @@
 		formatLivePlayerLabel,
 		formatMediaTitle,
 		formatResolutionLabel,
+		formatStreamDecision,
 		getDecisionMeta
 	} from '$lib/utils';
 
@@ -270,12 +272,26 @@
 	const isCriticalSlowTranscode = $derived(isSlowTranscode && transcodeSpeed !== null && transcodeSpeed < 0.8);
 	const hasTranscodeSpeedInfo = $derived(stream.technical.throttled || transcodeSpeed !== null);
 	const showInlineBuffer = $derived(bufferPct !== null && (isBuffering || isSlowTranscode));
+	const videoDecisionLabel = $derived(
+		isTrack
+			? null
+			: formatStreamDecision(
+					stream.technical.videoDecision,
+					stream.technical.videoDecision?.trim().toLowerCase() === 'transcode'
+						? stream.technical.hwTranscode
+						: undefined
+				)
+	);
+	const audioDecisionLabel = $derived(formatStreamDecision(stream.technical.audioDecision));
 	const hasDiagnostics = $derived(
 		Boolean(
 			stream.player.ipAddress ||
 				stream.player.product ||
 				stream.technical.container ||
 				containerChain ||
+				videoDecisionLabel ||
+				audioDecisionLabel ||
+				stream.startedAtMs ||
 				bufferPct !== null ||
 				hasTranscodeSpeedInfo
 		)
@@ -371,7 +387,7 @@
 					</button>
 				</div>
 				<div
-					class="flex min-w-0 flex-nowrap items-center gap-1.5 @sm:max-w-[64%] @sm:shrink-0 @sm:flex-wrap @sm:justify-end"
+					class="flex min-w-0 flex-wrap items-center gap-1.5 @sm:max-w-[64%] @sm:shrink-0 @sm:justify-end"
 					data-testid="stream-card-status"
 				>
 					{#if serversStore.hasMultipleServers}
@@ -379,6 +395,7 @@
 							serverId={stream.serverId}
 							serverType={stream.serverType}
 							serverName={stream.serverName}
+							omitRedundantType
 						/>
 					{/if}
 					<span
@@ -482,11 +499,11 @@
 
 	<div
 		data-testid="stream-card-tech"
-		class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-mono text-xs text-fg-secondary"
+		class="flex flex-wrap items-center gap-x-2.5 gap-y-1.5 font-sans text-xs text-fg-secondary"
 	>
 		<StatusBadge tone={decision.tone} class="shrink-0 font-sans">{decision.label}</StatusBadge>
 		{#if videoChain || audioChain}
-			<span class="inline-flex max-w-full items-center gap-1.5 whitespace-nowrap">
+			<span class="inline-flex max-w-full items-center gap-1.5 font-mono whitespace-nowrap">
 				{#if videoChain}
 					<span class="truncate">{videoChain}</span>
 				{/if}
@@ -500,15 +517,16 @@
 		{/if}
 		{#if hasTranscodeSpeedInfo}
 			<span
+				data-testid="stream-transcode-speed"
 				title={stream.technical.throttled
 					? 'Transcoder is ahead of playback and resting'
 					: isStalledTranscode
 						? 'Transcoder has stalled at 0.0x; playback will buffer'
 						: isSlowTranscode
-							? 'Transcoding slower than real time; playback may buffer'
-							: undefined}
+							? 'Transcoding slower than real time (>1.0x keeps ahead of playback)'
+							: 'Transcoding faster than real time (>1.0x keeps ahead of playback)'}
 				class={cn(
-					'whitespace-nowrap tabular-nums',
+					'font-sans whitespace-nowrap',
 					stream.technical.throttled
 						? 'font-medium text-fg-secondary'
 						: isCriticalSlowTranscode
@@ -519,22 +537,24 @@
 				)}
 			>
 				{#if stream.technical.throttled}
-					Throttled{transcodeSpeed ? ` (ahead · ${transcodeSpeed.toFixed(1)}x)` : ' (ahead)'}
+					Throttled{#if transcodeSpeed} (ahead · <span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span>){:else} (ahead){/if}
 				{:else if isStalledTranscode}
-					0.0x speed (stalled)
+					<span class="font-mono tabular-nums">0.0x</span> speed (stalled)
 				{:else if transcodeSpeed !== null}
-					{transcodeSpeed.toFixed(1)}x speed{isSlowTranscode ? ' (slow)' : ''}
+					<span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span> speed{isSlowTranscode ? ' (slow)' : ''}
 				{/if}
 			</span>
 		{/if}
 		{#if showInlineBuffer && bufferPct !== null}
 			<span
+				data-testid="stream-inline-buffer"
+				title="Percent of media pre-transcoded ahead of current playback"
 				class={cn(
-					'whitespace-nowrap tabular-nums',
+					'font-sans whitespace-nowrap',
 					isCriticalSlowTranscode ? 'font-semibold text-danger' : 'font-medium text-warning'
 				)}
 			>
-				Buffer {Math.round(bufferPct)}%
+				Buffer <span class="font-mono tabular-nums">{Math.round(bufferPct)}%</span>
 			</span>
 		{/if}
 		{#if hasDiagnostics}
@@ -542,7 +562,7 @@
 				type="button"
 				aria-expanded={detailsOpen}
 				onclick={() => (detailsOpen = !detailsOpen)}
-				class="ml-auto -my-1 inline-flex min-h-8 shrink-0 cursor-pointer items-center gap-0.5 rounded px-1.5 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-6"
+				class="ml-auto -my-2 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-0.5 rounded px-2 font-sans text-xs font-medium text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:my-0 sm:min-h-8 sm:px-1.5"
 			>
 				<span>Details</span><span class="sr-only"> for {titles.primary}</span>
 				<ChevronDown
@@ -567,7 +587,7 @@
 					.join(' · ')}
 				<div class="min-w-0">
 					<dt class="text-fg-muted">Client</dt>
-					<dd class="truncate font-mono text-fg-primary" title={clientSummary}>
+					<dd class="truncate font-sans text-fg-primary" title={clientSummary}>
 						{clientSummary}
 					</dd>
 				</div>
@@ -583,6 +603,22 @@
 					</dd>
 				</div>
 			{/if}
+			{#if videoDecisionLabel}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Video</dt>
+					<dd data-testid="stream-diagnostics-video" class="truncate font-sans text-fg-primary">
+						{videoDecisionLabel}
+					</dd>
+				</div>
+			{/if}
+			{#if audioDecisionLabel}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Audio</dt>
+					<dd data-testid="stream-diagnostics-audio" class="truncate font-sans text-fg-primary">
+						{audioDecisionLabel}
+					</dd>
+				</div>
+			{/if}
 			{#if stream.technical.container || containerChain}
 				{@const containerLabel = containerChain ?? stream.technical.container?.toUpperCase()}
 				<div class="min-w-0">
@@ -592,15 +628,39 @@
 					</dd>
 				</div>
 			{/if}
+			{#if stream.startedAtMs}
+				<div class="min-w-0">
+					<dt class="text-fg-muted">Started</dt>
+					<dd data-testid="stream-diagnostics-started" class="truncate font-mono text-fg-primary tabular-nums">
+						<Timestamp at={stream.startedAtMs} />
+					</dd>
+				</div>
+			{/if}
 			{#if bufferPct !== null}
 				<div class="min-w-0">
 					<dt class="text-fg-muted">Transcode buffer</dt>
-					<dd class="font-mono text-fg-primary tabular-nums">{Math.round(bufferPct)}%</dd>
+					<dd class="text-fg-primary">
+						<span class="font-mono tabular-nums">{Math.round(bufferPct)}%</span>
+						<span class="font-sans text-fg-muted">(pre-transcoded ahead)</span>
+					</dd>
 				</div>
 			{/if}
 			{#if stream.technical.throttled}
 				<div class="col-span-2 text-fg-secondary">
 					Throttled means the transcoder has buffered ahead of playback and is resting.
+				</div>
+			{:else if transcodeSpeed !== null}
+				<div class="col-span-2 text-fg-secondary" data-testid="stream-diagnostics-speed-hint">
+					{#if isStalledTranscode}
+						Transcode speed is <span class="font-mono tabular-nums">0.0x</span> — transcoder has stalled and
+						playback will buffer.
+					{:else if isSlowTranscode}
+						Transcode speed is <span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span> —
+						below real time (<span class="font-mono tabular-nums">&gt;1.0x</span> keeps ahead of playback).
+					{:else}
+						Transcode speed is <span class="font-mono tabular-nums">{transcodeSpeed.toFixed(1)}x</span> —
+						<span class="font-mono tabular-nums">&gt;1.0x</span> keeps ahead of playback.
+					{/if}
 				</div>
 			{/if}
 		</dl>
@@ -624,7 +684,7 @@
 				<div
 					data-buffer-bar
 					title={`Transcode buffer: ${Math.round(bufferPct)}%`}
-					class="absolute inset-0 origin-left rounded-full bg-cyan/65 transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none dark:bg-cyan/75"
+					class="absolute inset-0 origin-left rounded-full bg-buffer-bar transition-transform duration-500 ease-[var(--ease-out-quart)] motion-reduce:transition-none"
 					style:transform={`scaleX(${(bufferPct / 100).toFixed(5)})`}
 				></div>
 			{/if}
@@ -673,16 +733,21 @@
 							onTerminate(stream);
 						}
 					}}
-					title={offline ? 'Unavailable while offline' : `Terminate stream for ${displayUser}`}
+					title={offline
+						? 'Unavailable while offline'
+						: terminationNotice?.overdue
+							? `Send termination again for ${displayUser}`
+							: `Terminate stream for ${displayUser}`}
 					class="min-h-11 shrink-0 text-fg-secondary hover:border-danger/60 hover:bg-danger-soft hover:text-danger sm:min-h-8"
 				>
 					<OctagonX class="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-					{terminating ? 'Terminating…' : 'Terminate'}
+					{terminating ? 'Terminating…' : terminationNotice?.overdue ? 'Send again' : 'Terminate'}
 				</Button>
 			{/if}
 		</div>
 		{#if terminationNotice}
 			<div
+				role={terminationNotice.overdue ? 'alert' : 'status'}
 				data-testid="stream-card-termination-status"
 				class={cn(
 					'flex flex-wrap items-center justify-between gap-2 rounded-md border px-2.5 py-1.5 text-xs',
@@ -693,7 +758,7 @@
 			>
 				<span>
 					{terminationNotice.overdue
-						? 'Still active — server accepted stop request, client may be buffered.'
+						? 'Still active — server accepted stop request, client may be buffered. You can send it again.'
 						: 'Termination sent — waiting for client check-in.'}
 				</span>
 			</div>

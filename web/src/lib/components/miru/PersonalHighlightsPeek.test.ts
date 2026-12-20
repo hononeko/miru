@@ -252,16 +252,26 @@ describe('PersonalHighlightsPeek', () => {
 
 		const dismissBtn = within(region).getByRole('button', { name: 'Dismiss highlights' });
 		expect(dismissBtn.getAttribute('title')).toBe('Hide for this period (restore anytime in Profile)');
-		expect(dismissBtn.className).toContain('h-9');
-		expect(dismissBtn.className).toContain('w-9');
+		expect(dismissBtn.className).toContain('h-11');
+		expect(dismissBtn.className).toContain('w-11');
+		expect(dismissBtn.className).toContain('sm:h-8');
+		expect(dismissBtn.className).toContain('sm:w-8');
 		await fireEvent.click(dismissBtn);
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBe('2026-04:evergreen');
 		expect(screen.queryByTestId('personal-highlights-peek')).toBeNull();
 
-		// Inline undo strip restores highlights and clears localStorage
+		// Inline undo strip restores highlights and clears localStorage (with 44px mobile touch targets)
 		const undoStrip = screen.getByTestId('personal-highlights-undo');
 		expect(undoStrip.textContent).toContain('Restore anytime in');
-		await fireEvent.click(within(undoStrip).getByRole('button', { name: 'Undo' }));
+		const undoBtn = within(undoStrip).getByRole('button', { name: 'Undo' });
+		expect(undoBtn.className).toContain('min-h-11');
+		expect(undoBtn.className).toContain('sm:min-h-8');
+		const closeUndoBtn = within(undoStrip).getByRole('button', { name: 'Close undo notice' });
+		expect(closeUndoBtn.className).toContain('h-11');
+		expect(closeUndoBtn.className).toContain('w-11');
+		expect(closeUndoBtn.className).toContain('sm:h-8');
+		expect(closeUndoBtn.className).toContain('sm:w-8');
+		await fireEvent.click(undoBtn);
 		expect(localStorage.getItem(HIGHLIGHTS_DISMISSED_STORAGE_KEY)).toBeNull();
 		const restored = await screen.findByRole('region', { name: 'Highlights & Patterns' });
 		expect(within(restored).getByText('Personal')).toBeTruthy();

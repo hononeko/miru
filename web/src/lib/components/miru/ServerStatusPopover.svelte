@@ -24,6 +24,20 @@
 		statuses.filter(({ status }) => status.kind !== 'offline' && status.kind !== 'unknown').length
 	);
 	const degraded = $derived(!allUnknown && upCount < statuses.length);
+	const anyReconnecting = $derived(
+		!degraded && !allUnknown && statuses.some(({ status }) => status.kind === 'reconnecting')
+	);
+	const aggregateDotClass = $derived(
+		degraded
+			? 'bg-danger'
+			: anyReconnecting
+				? 'bg-warning animate-pulse motion-reduce:animate-none'
+				: allUnknown
+					? 'bg-fg-muted'
+					: statuses.some(({ status }) => status.kind === 'live')
+						? 'bg-success'
+						: 'bg-cyan'
+	);
 	const visibleSummary = $derived(allUnknown ? `?/${statuses.length} unknown` : `${upCount}/${statuses.length} up`);
 	// Starts with the visible count, so the name contains what sighted users see (WCAG 2.5.3)
 	const summaryLabel = $derived(
@@ -43,11 +57,17 @@
 			className
 		)}
 	>
+		<span
+			aria-hidden="true"
+			data-testid="server-status-aggregate-dot"
+			class={cn('h-2 w-2 shrink-0 rounded-full sm:hidden', aggregateDotClass)}
+		></span>
 		{#each statuses as { server, status } (server.id)}
 			<span
 				aria-hidden="true"
+				data-testid="server-status-individual-dot"
 				class={cn(
-					'h-2 w-2 rounded-full',
+					'hidden h-2 w-2 rounded-full sm:inline-block',
 					status.dotClass,
 					status.kind === 'reconnecting' && 'animate-pulse motion-reduce:animate-none'
 				)}

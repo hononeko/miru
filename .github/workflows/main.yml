@@ -547,6 +547,7 @@ jobs:
             --e2e-json "$RUNNER_TEMP/reports/playwright-results.json" \
             --e2e-html-dir "$RUNNER_TEMP/reports/playwright-html" \
             --helm-xml "$RUNNER_TEMP/reports/helm/helm-unittest.xml" \
+            --web-dir web \
             --out-dir "$RUNNER_TEMP/site" \
             --summary-md "$GITHUB_STEP_SUMMARY" \
             --pages-url "$PAGES_URL"

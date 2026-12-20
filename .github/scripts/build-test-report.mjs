@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Generates a static GitHub Pages quality dashboard, Shields.io badge JSONs,
+// Generates a static GitHub Pages quality report, Shields.io badge JSONs,
 // summary.json, and optional GitHub Step Summary Markdown from Miru's CI test
 // and coverage outputs. Zero external dependencies (runs on Node 20+ or Bun).
 
@@ -7,6 +7,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
+
+const FONT_ASSETS = [
+	{
+		family: 'Josefin Sans',
+		weight: '100 700',
+		src: 'node_modules/@fontsource-variable/josefin-sans/files/josefin-sans-latin-wght-normal.woff2',
+		dest: 'josefin-sans.woff2'
+	},
+	{
+		family: 'Montserrat',
+		weight: '100 900',
+		src: 'node_modules/@fontsource-variable/montserrat/files/montserrat-latin-wght-normal.woff2',
+		dest: 'montserrat.woff2'
+	},
+	{
+		family: 'Inter',
+		weight: '100 900',
+		src: 'node_modules/@fontsource-variable/inter/files/inter-latin-wght-normal.woff2',
+		dest: 'inter.woff2'
+	},
+	{
+		family: 'JetBrains Mono',
+		weight: '100 800',
+		src: 'node_modules/@fontsource-variable/jetbrains-mono/files/jetbrains-mono-latin-wght-normal.woff2',
+		dest: 'jetbrains-mono.woff2'
+	}
+];
 
 function round1(value) {
 	return Math.round(value * 10) / 10;
@@ -318,7 +345,39 @@ export function renderMarkdownSummary(summary, pagesUrl) {
 	return `${lines.join('\n')}\n`;
 }
 
-export function renderHtml(summary) {
+const ICONS = {
+	logo: `<svg width="30" height="30" viewBox="0 0 64 64" fill="none" aria-hidden="true">
+		<rect width="64" height="64" rx="16" fill="#E07A2C"/>
+		<rect x="1.5" y="1.5" width="61" height="61" rx="14.5" fill="none" stroke="#FBF6EE" stroke-opacity="0.22" stroke-width="3"/>
+		<circle cx="32" cy="32" r="20" stroke="#FBF6EE" stroke-opacity="0.95" stroke-width="4"/>
+		<circle cx="32" cy="32" r="10" fill="#1F4D3A" stroke="#8FB09C" stroke-width="1.5"/>
+		<circle cx="38" cy="24" r="3.5" fill="#FBF6EE"/>
+	</svg>`,
+	check: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 6 9 17l-5-5"/></svg>`,
+	alert: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.25" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="10"/><line x1="12" x2="12" y1="8" y2="12"/><line x1="12" x2="12.01" y1="16" y2="16"/></svg>`,
+	arrowRight: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 12h14"/><path d="m12 5 7 7-7 7"/></svg>`,
+	sun: `<svg class="icon-sun" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"/><path d="M12 2v2"/><path d="M12 20v2"/><path d="m4.93 4.93 1.41 1.41"/><path d="m17.66 17.66 1.41 1.41"/><path d="M2 12h2"/><path d="M20 12h2"/><path d="m6.34 17.66-1.41 1.41"/><path d="m19.07 4.93-1.41 1.41"/></svg>`,
+	moon: `<svg class="icon-moon" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3a6 6 0 0 0 9 9 9 9 0 1 1-9-9Z"/></svg>`,
+	chevron: `<svg class="chevron" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>`,
+	search: `<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><path d="m21 21-4.3-4.3"/></svg>`
+};
+
+function renderFontFaceCss(bundledFonts) {
+	if (!Array.isArray(bundledFonts) || bundledFonts.length === 0) return '';
+	return bundledFonts
+		.map(
+			(font) => `@font-face {
+			font-family: "${font.family}";
+			src: url("./fonts/${font.dest}") format("woff2");
+			font-weight: ${font.weight};
+			font-style: normal;
+			font-display: swap;
+		}`
+		)
+		.join('\n\t\t');
+}
+
+export function renderHtml(summary, assets = {}) {
 	const repo = summary.repository || 'hononeko/miru';
 	const repoUrl = `https://github.com/${repo}`;
 	const commitUrl = summary.commit ? `${repoUrl}/commit/${summary.commit}` : repoUrl;
@@ -326,24 +385,42 @@ export function renderHtml(summary) {
 	const e2eSuite = summary.suites.find((s) => s.id === 'e2e');
 	const playwrightLink = e2eSuite?.reportPath ? `./${e2eSuite.reportPath}` : null;
 	const allPassed = summary.totals.failed === 0 && summary.totals.tests > 0;
-	const statusBadge = allPassed ? 'All checks passing' : `${formatNumber(summary.totals.failed)} failing`;
+	const statusBadge = allPassed
+		? `All ${summary.suites.length} suites passing`
+		: summary.totals.tests === 0
+			? 'No test results'
+			: `${formatNumber(summary.totals.failed)} failing`;
 	const statusClass = allPassed ? 'status-ok' : 'status-fail';
+	const statusIcon = allPassed ? ICONS.check : ICONS.alert;
+	const formattedTime = summary.generatedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC');
+	const fontFaceCss = renderFontFaceCss(assets.fonts);
 
 	const suiteRows = summary.suites
 		.map((s) => {
-			const linkCell = s.reportPath
-				? `<a class="inline-link" href="./${escapeHtml(s.reportPath)}">Open report &rarr;</a>`
+			let reportHref = s.reportPath ? `./${s.reportPath}` : null;
+			let reportLabel = 'Playwright';
+			if (s.id === 'backend-unit' && koverLink) {
+				reportHref = koverLink;
+				reportLabel = 'Kover';
+			}
+			const linkCell = reportHref
+				? `<a class="inline-link" href="${escapeHtml(reportHref)}">${escapeHtml(reportLabel)} ${ICONS.arrowRight}</a>`
 				: '<span class="muted">Summary</span>';
 			const passedExtra =
-				s.flaky && s.flaky > 0 ? ` <span class="muted">(${formatNumber(s.flaky)} retried)</span>` : '';
+				s.flaky && s.flaky > 0
+					? ` <span class="sub-inline">(${formatNumber(s.flaky)} retried)</span>`
+					: '';
 			return `<tr>
-				<td><strong>${escapeHtml(s.label)}</strong><div class="sub">${escapeHtml(s.description)}</div></td>
-				<td class="num">${formatNumber(s.suitesCount)}</td>
-				<td class="num ok">${formatNumber(s.passed)}${passedExtra}</td>
-				<td class="num muted">${formatNumber(s.skipped)}</td>
-				<td class="num ${s.failed > 0 ? 'fail' : 'muted'}">${formatNumber(s.failed)}</td>
-				<td class="num muted">${escapeHtml(formatDuration(s.durationMs))}</td>
-				<td class="num">${linkCell}</td>
+				<td class="suite-cell" data-label="Suite">
+					<div class="suite-name">${escapeHtml(s.label)}</div>
+					<div class="sub">${escapeHtml(s.description)}</div>
+				</td>
+				<td class="num muted col-files" data-label="Files">${formatNumber(s.suitesCount)}</td>
+				<td class="num ok" data-label="Passed">${formatNumber(s.passed)}${passedExtra}</td>
+				<td class="num muted col-skipped" data-label="Skipped">${formatNumber(s.skipped)}</td>
+				<td class="num ${s.failed > 0 ? 'fail' : 'muted'} col-failed" data-label="Failed">${formatNumber(s.failed)}</td>
+				<td class="num muted" data-label="Duration">${escapeHtml(formatDuration(s.durationMs))}</td>
+				<td class="col-report" data-label="Report">${linkCell}</td>
 			</tr>`;
 		})
 		.join('\n');
@@ -358,19 +435,22 @@ export function renderHtml(summary) {
 					{ name: 'Methods', data: c.method },
 					{ name: 'Classes', data: c.class }
 				];
-				const metricCards = metrics
+				const metricCells = metrics
 					.map(
-						(m) => `<div class="cov-pill">
-						<div class="cov-pill-head"><span>${escapeHtml(m.name)}</span><strong>${m.data.percent.toFixed(1)}%</strong></div>
-						<div class="bar"><span style="width:${Math.min(100, Math.max(0, m.data.percent))}%"></span></div>
-						<div class="sub">${formatNumber(m.data.covered)} / ${formatNumber(m.data.total)}</div>
+						(m) => `<div class="cov-item">
+						<div class="cov-head">
+							<span class="cov-label">${escapeHtml(m.name)}</span>
+							<strong class="cov-pct">${m.data.percent.toFixed(1)}%</strong>
+						</div>
+						<div class="bar" aria-hidden="true"><span style="width:${Math.min(100, Math.max(0, m.data.percent))}%"></span></div>
+						<div class="cov-ratio">${formatNumber(m.data.covered)} / ${formatNumber(m.data.total)}</div>
 					</div>`
 					)
 					.join('\n');
 
 				const pkgRows = c.packages
 					.map(
-						(p) => `<tr>
+						(p) => `<tr data-pkg="${escapeHtml(p.name.toLowerCase())}">
 						<td><code>${escapeHtml(p.name)}</code></td>
 						<td class="num">${p.line.percent.toFixed(1)}%</td>
 						<td class="num muted">${formatNumber(p.line.covered)} / ${formatNumber(p.line.total)}</td>
@@ -380,32 +460,45 @@ export function renderHtml(summary) {
 					)
 					.join('\n');
 
-				return `<section class="card">
+				return `<section class="section" aria-labelledby="coverage-heading">
 					<div class="section-head">
 						<div>
-							<h2>Backend Coverage (Kover)</h2>
-							<p class="sub">Merged unit-test coverage across all five Kotlin modules. PRs enforce &ge;80% changed-line coverage.</p>
+							<h2 id="coverage-heading">Backend Coverage (Kover)</h2>
+							<p class="section-sub">Merged unit-test coverage across all five Kotlin modules. PRs enforce &ge;80% changed-line coverage.</p>
 						</div>
-						${koverLink ? `<a class="btn" href="${escapeHtml(koverLink)}">Browse Kover HTML &rarr;</a>` : ''}
 					</div>
-					<div class="cov-grid">${metricCards}</div>
+					<div class="cov-strip">${metricCells}</div>
 					${
 						c.packages.length > 0
-							? `<details class="pkg-details">
-								<summary>Package breakdown (${formatNumber(c.packages.length)} packages)</summary>
-								<div class="table-wrap">
-									<table>
-										<thead>
-											<tr>
-												<th>Package</th>
-												<th class="num">Line %</th>
-												<th class="num">Lines</th>
-												<th class="num">Branch %</th>
-												<th class="num">Method %</th>
-											</tr>
-										</thead>
-										<tbody>${pkgRows}</tbody>
-									</table>
+							? `<details class="pkg-details" id="pkg-details">
+								<summary>
+									<span class="summary-left">${ICONS.chevron} <span>Package breakdown</span></span>
+									<span class="summary-count">${formatNumber(c.packages.length)} packages</span>
+								</summary>
+								<div class="pkg-body">
+									<div class="pkg-toolbar">
+										<label class="pkg-search" for="pkg-filter">
+											${ICONS.search}
+											<span class="sr-only">Filter Kotlin packages</span>
+											<input id="pkg-filter" type="search" placeholder="Filter packages (e.g. auth, persistence, http)..." autocomplete="off" />
+										</label>
+										<span class="pkg-match" id="pkg-match" aria-live="polite">${formatNumber(c.packages.length)} packages</span>
+									</div>
+									<div class="table-wrap">
+										<table class="ledger-table pkg-table">
+											<thead>
+												<tr>
+													<th scope="col">Package</th>
+													<th scope="col" class="num">Line %</th>
+													<th scope="col" class="num">Lines</th>
+													<th scope="col" class="num">Branch %</th>
+													<th scope="col" class="num">Method %</th>
+												</tr>
+											</thead>
+											<tbody id="pkg-tbody">${pkgRows}</tbody>
+										</table>
+										<p class="pkg-empty" id="pkg-empty" hidden>No packages match that filter.</p>
+									</div>
 								</div>
 							</details>`
 							: ''
@@ -419,234 +512,1069 @@ export function renderHtml(summary) {
 <head>
 	<meta charset="utf-8" />
 	<meta name="viewport" content="width=device-width, initial-scale=1" />
-	<title>Miru — Test &amp; Coverage Report</title>
+	<title>Miru — Quality &amp; Test Report</title>
 	<meta name="description" content="Latest automated unit, PostgreSQL integration, frontend, Playwright E2E, Helm chart, and Kover coverage reports from Miru main." />
+	<meta name="color-scheme" content="light dark" />
+	${assets.hasFavicon ? '<link rel="icon" type="image/svg+xml" href="./favicon.svg" />' : ''}
+	<script>
+		(function () {
+			try {
+				var saved = localStorage.getItem('miru-report-theme');
+				if (saved === 'light' || saved === 'dark') {
+					document.documentElement.setAttribute('data-theme', saved);
+				}
+			} catch (e) {}
+		})();
+	</script>
 	<style>
+		${fontFaceCss}
+
 		:root {
 			color-scheme: light dark;
-			--bg: #0b0e14;
-			--surface: #121722;
-			--surface-2: #182030;
-			--border: rgba(255, 255, 255, 0.09);
-			--text: #eef2f8;
-			--muted: #93a1b7;
-			--accent: #6ea8fe;
-			--ok: #3dd68c;
-			--fail: #ff6b6b;
-			--radius: 12px;
+			--font-wordmark: "Josefin Sans", ui-sans-serif, system-ui, -apple-system, sans-serif;
+			--font-heading: "Montserrat", ui-sans-serif, system-ui, -apple-system, sans-serif;
+			--font-body: "Inter", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+			--font-mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+
+			/* Hononeko Core — Light */
+			--bg: #f5f7f5;
+			--surface: #ffffff;
+			--raised: #e9eee9;
+			--border: #d6dcd6;
+			--border-strong: #bcc3bb;
+			--field-edge: #7b8a82;
+			--text: #16302a;
+			--muted: #4d6359;
+			--subtle: #57695f;
+			--pine: #1f4d3a;
+			--pine-ink: #12301f;
+			--pine-soft: #e6efe9;
+			--tabby: #e07a2c;
+			--tabby-ink: #a84b18;
+			--tabby-soft: #fdf0e3;
+			--ok: #166534;
+			--ok-soft: #f0fdf4;
+			--fail: #d4174a;
+			--fail-soft: #fff1f2;
+			--focus: #1f4d3a;
+			--bar-fill: #1f4d3a;
+
+			/* Spruce Masthead */
+			--mast-bg: #12301f;
+			--mast-seam: #e07a2c;
+			--mast-text: #ffffff;
+			--mast-muted: #b7cfc0;
+			--mast-link: #f4a259;
+			--mast-surface: #08130d;
+			--mast-ghost-bg: #192921;
+			--mast-ghost-hover: #24382d;
+			--mast-divider: #24382d;
+			--mast-border: #718f7e;
+			--mast-btn-bg: #f08a3c;
+			--mast-btn-hover: #f4a259;
+			--mast-btn-fg: #1a0e05;
+			--mast-ok-bg: #0c2617;
+			--mast-ok-fg: #4ade80;
+			--mast-ok-border: #1f4d3a;
+			--mast-fail-bg: #331115;
+			--mast-fail-fg: #fda4af;
+			--mast-fail-border: #842434;
+
+			--radius-sm: 6px;
+			--radius-md: 8px;
+			--radius-card: 12px;
+			--radius-pill: 9999px;
+			--shadow-hairline: 0 1px 2px rgb(18 48 31 / 0.05);
 		}
-		@media (prefers-color-scheme: light) {
-			:root {
-				--bg: #f6f8fb;
-				--surface: #ffffff;
-				--surface-2: #f0f4f9;
-				--border: rgba(15, 23, 42, 0.1);
-				--text: #0f172a;
-				--muted: #526075;
-				--accent: #2563eb;
-				--ok: #15803d;
-				--fail: #dc2626;
+
+		@media (prefers-color-scheme: dark) {
+			:root:not([data-theme="light"]) {
+				--bg: #030705;
+				--surface: #08130d;
+				--raised: #112019;
+				--border: #24382d;
+				--border-strong: #31453a;
+				--field-edge: #536a5d;
+				--text: #e7ebe4;
+				--muted: #a9bbaf;
+				--subtle: #7d9186;
+				--pine: #5c7a68;
+				--pine-ink: #b7cfc0;
+				--pine-soft: #15261c;
+				--tabby: #f08a3c;
+				--tabby-ink: #f4a259;
+				--tabby-soft: #311602;
+				--ok: #4ade80;
+				--ok-soft: #0c2617;
+				--fail: #f43f5e;
+				--fail-soft: #331115;
+				--focus: #5c7a68;
+				--bar-fill: #5c7a68;
+
+				--mast-bg: #08130d;
+				--mast-seam: #f08a3c;
+				--mast-surface: #112019;
+				--mast-ghost-bg: #112019;
+				--mast-ghost-hover: #192921;
+				--shadow-hairline: 0 1px 2px rgb(0 0 0 / 0.25);
 			}
 		}
+
+		:root[data-theme="dark"] {
+			color-scheme: dark;
+			--bg: #030705;
+			--surface: #08130d;
+			--raised: #112019;
+			--border: #24382d;
+			--border-strong: #31453a;
+			--field-edge: #536a5d;
+			--text: #e7ebe4;
+			--muted: #a9bbaf;
+			--subtle: #7d9186;
+			--pine: #5c7a68;
+			--pine-ink: #b7cfc0;
+			--pine-soft: #15261c;
+			--tabby: #f08a3c;
+			--tabby-ink: #f4a259;
+			--tabby-soft: #311602;
+			--ok: #4ade80;
+			--ok-soft: #0c2617;
+			--fail: #f43f5e;
+			--fail-soft: #331115;
+			--focus: #5c7a68;
+			--bar-fill: #5c7a68;
+
+			--mast-bg: #08130d;
+			--mast-seam: #f08a3c;
+			--mast-surface: #112019;
+			--mast-ghost-bg: #112019;
+			--mast-ghost-hover: #192921;
+			--shadow-hairline: 0 1px 2px rgb(0 0 0 / 0.25);
+		}
+
+		:root[data-theme="light"] {
+			color-scheme: light;
+		}
+
 		* { box-sizing: border-box; }
+
+		::selection {
+			background: color-mix(in srgb, var(--tabby) 28%, transparent);
+			color: var(--text);
+		}
+
+		html {
+			scrollbar-color: var(--border-strong) var(--bg);
+			scrollbar-width: thin;
+		}
+
 		body {
 			margin: 0;
-			font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+			font-family: var(--font-body);
+			font-size: 0.875rem;
+			line-height: 1.5;
 			background: var(--bg);
 			color: var(--text);
-			line-height: 1.5;
+			-webkit-font-smoothing: antialiased;
 		}
-		.wrap { max-width: 1040px; margin: 0 auto; padding: 32px 20px 56px; }
-		header {
+
+		a {
+			color: var(--tabby-ink);
+			text-decoration: none;
+			text-underline-offset: 3px;
+		}
+
+		a:hover { text-decoration: underline; }
+
+		:focus-visible {
+			outline: 2px solid var(--focus);
+			outline-offset: 2px;
+		}
+
+		.sr-only {
+			position: absolute;
+			width: 1px;
+			height: 1px;
+			padding: 0;
+			margin: -1px;
+			overflow: hidden;
+			clip: rect(0, 0, 0, 0);
+			white-space: nowrap;
+			border: 0;
+		}
+
+		/* Masthead */
+		.masthead {
+			background: var(--mast-bg);
+			color: var(--mast-text);
+			border-bottom: 3px solid var(--mast-seam);
+		}
+
+		.masthead :focus-visible {
+			outline-color: var(--mast-link);
+		}
+
+		.masthead-inner {
+			max-width: 1120px;
+			margin: 0 auto;
+			padding: 20px 32px 26px;
+		}
+
+		.mast-top {
 			display: flex;
 			flex-wrap: wrap;
 			justify-content: space-between;
-			align-items: flex-start;
-			gap: 16px;
-			margin-bottom: 24px;
+			align-items: center;
+			gap: 12px 20px;
+			padding-bottom: 18px;
+			margin-bottom: 18px;
+			border-bottom: 1px solid var(--mast-divider);
 		}
-		.brand { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
-		h1 { margin: 0; font-size: 1.6rem; letter-spacing: -0.02em; }
-		h2 { margin: 0; font-size: 1.1rem; letter-spacing: -0.01em; }
-		.pill {
+
+		.brand {
+			display: inline-flex;
+			align-items: center;
+			gap: 11px;
+			color: var(--mast-text);
+			text-decoration: none;
+		}
+
+		.brand:hover { text-decoration: none; }
+
+		.wordmark {
+			font-family: var(--font-wordmark);
+			font-size: 1.5rem;
+			font-weight: 700;
+			line-height: 1.1;
+			letter-spacing: 0.025em;
+			color: var(--mast-text);
+		}
+
+		.kanji {
+			font-family: var(--font-body);
+			font-size: 0.875rem;
+			font-weight: 500;
+			color: var(--mast-muted);
+		}
+
+		.mast-nav {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 8px 16px;
+		}
+
+		.mast-nav a {
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--mast-muted);
+			padding: 6px 2px;
+		}
+
+		.mast-nav a:hover {
+			color: var(--mast-text);
+			text-decoration: none;
+		}
+
+		.theme-toggle {
+			display: inline-flex;
+			align-items: center;
+			gap: 6px;
+			height: 34px;
+			padding: 0 11px;
+			border-radius: var(--radius-md);
+			border: 1px solid var(--mast-border);
+			background: var(--mast-surface);
+			color: var(--mast-text);
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			cursor: pointer;
+			transition: background-color 140ms ease, border-color 140ms ease;
+		}
+
+		.theme-toggle:hover {
+			background: var(--mast-ghost-hover);
+		}
+
+		.icon-sun { display: none; }
+		.icon-moon { display: inline-block; }
+
+		@media (prefers-color-scheme: dark) {
+			:root:not([data-theme="light"]) .icon-sun { display: inline-block; }
+			:root:not([data-theme="light"]) .icon-moon { display: none; }
+		}
+
+		:root[data-theme="dark"] .icon-sun { display: inline-block; }
+		:root[data-theme="dark"] .icon-moon { display: none; }
+		:root[data-theme="light"] .icon-sun { display: none; }
+		:root[data-theme="light"] .icon-moon { display: inline-block; }
+
+		.mast-main {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			align-items: flex-end;
+			gap: 18px 24px;
+		}
+
+		.mast-title h1 {
+			margin: 0 0 10px;
+			font-family: var(--font-heading);
+			font-size: 1.5rem;
+			font-weight: 700;
+			line-height: 1.25;
+			letter-spacing: -0.02em;
+			color: var(--mast-text);
+			text-wrap: balance;
+		}
+
+		.meta-row {
+			display: flex;
+			flex-wrap: wrap;
+			align-items: center;
+			gap: 8px 14px;
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-weight: 500;
+			color: var(--mast-muted);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.meta-row a {
+			color: var(--mast-link);
+			font-weight: 600;
+		}
+
+		.status-pill {
 			display: inline-flex;
 			align-items: center;
 			gap: 6px;
 			padding: 4px 10px;
-			border-radius: 999px;
-			font-size: 0.8rem;
+			border-radius: var(--radius-pill);
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
 			font-weight: 600;
-			border: 1px solid var(--border);
+			border: 1px solid transparent;
 		}
-		.status-ok { color: var(--ok); background: color-mix(in srgb, var(--ok) 12%, transparent); border-color: color-mix(in srgb, var(--ok) 35%, transparent); }
-		.status-fail { color: var(--fail); background: color-mix(in srgb, var(--fail) 12%, transparent); border-color: color-mix(in srgb, var(--fail) 35%, transparent); }
-		.meta { color: var(--muted); font-size: 0.88rem; margin-top: 6px; display: flex; flex-wrap: wrap; gap: 12px; }
-		.nav { display: flex; flex-wrap: wrap; gap: 8px; }
-		a { color: var(--accent); text-decoration: none; }
-		a:hover { text-decoration: underline; }
-		.btn {
+
+		.status-ok {
+			background: var(--mast-ok-bg);
+			color: var(--mast-ok-fg);
+			border-color: var(--mast-ok-border);
+		}
+
+		.status-fail {
+			background: var(--mast-fail-bg);
+			color: var(--mast-fail-fg);
+			border-color: var(--mast-fail-border);
+		}
+
+		.mast-actions {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 10px;
+		}
+
+		.btn-primary,
+		.btn-ghost,
+		.btn-outline {
 			display: inline-flex;
 			align-items: center;
-			gap: 6px;
-			padding: 7px 12px;
-			border-radius: 8px;
-			font-size: 0.86rem;
-			font-weight: 500;
-			border: 1px solid var(--border);
-			background: var(--surface);
-			color: var(--text);
+			justify-content: center;
+			gap: 7px;
+			height: 38px;
+			padding: 0 15px;
+			border-radius: var(--radius-md);
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 700;
+			text-decoration: none;
+			white-space: nowrap;
+			transition: background-color 140ms ease, border-color 140ms ease;
+		}
+
+		.btn-primary {
+			background: var(--mast-btn-bg);
+			color: var(--mast-btn-fg);
+			border: 1px solid transparent;
+		}
+
+		.btn-primary:hover {
+			background: var(--mast-btn-hover);
 			text-decoration: none;
 		}
-		.btn:hover { background: var(--surface-2); text-decoration: none; }
-		.kpi-grid {
+
+		.btn-ghost {
+			background: var(--mast-ghost-bg);
+			color: var(--mast-text);
+			border: 1px solid var(--mast-border);
+		}
+
+		.btn-ghost:hover {
+			background: var(--mast-ghost-hover);
+			text-decoration: none;
+		}
+
+		.btn-outline {
+			background: var(--surface);
+			color: var(--text);
+			border: 1px solid var(--border-strong);
+			height: 36px;
+			font-weight: 600;
+		}
+
+		.btn-outline:hover {
+			background: var(--raised);
+			text-decoration: none;
+		}
+
+		/* Main sheet */
+		.sheet {
+			max-width: 1120px;
+			margin: 0 auto;
+			padding: 28px 32px 56px;
+		}
+
+		.proof-bar {
 			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+			grid-template-columns: repeat(4, minmax(0, 1fr));
 			gap: 14px;
-			margin-bottom: 20px;
+			margin-bottom: 32px;
 		}
-		.kpi {
+
+		.proof-box {
 			background: var(--surface);
 			border: 1px solid var(--border);
-			border-radius: var(--radius);
+			border-radius: var(--radius-card);
 			padding: 16px 18px;
+			box-shadow: var(--shadow-hairline);
 		}
-		.kpi-label { font-size: 0.8rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
-		.kpi-value { font-size: 1.85rem; font-weight: 700; font-variant-numeric: tabular-nums; margin-top: 4px; }
-		.kpi-sub { font-size: 0.82rem; color: var(--muted); margin-top: 2px; }
-		.card {
-			background: var(--surface);
-			border: 1px solid var(--border);
-			border-radius: var(--radius);
-			padding: 20px;
-			margin-bottom: 20px;
+
+		.proof-label {
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--muted);
 		}
+
+		.proof-value {
+			font-family: var(--font-mono);
+			font-size: 1.5rem;
+			font-weight: 700;
+			line-height: 1.33;
+			letter-spacing: -0.025em;
+			font-variant-numeric: tabular-nums;
+			margin-top: 6px;
+			color: var(--text);
+		}
+
+		.proof-value.ok { color: var(--ok); }
+		.proof-value.fail { color: var(--fail); }
+
+		.proof-sub {
+			font-size: 0.75rem;
+			color: var(--subtle);
+			margin-top: 4px;
+		}
+
+		.section {
+			margin-bottom: 32px;
+		}
+
 		.section-head {
 			display: flex;
 			flex-wrap: wrap;
 			justify-content: space-between;
+			align-items: flex-end;
+			gap: 12px 20px;
+			margin-bottom: 12px;
+		}
+
+		.section-head h2 {
+			margin: 0;
+			font-family: var(--font-heading);
+			font-size: 1rem;
+			font-weight: 700;
+			line-height: 1.4;
+			color: var(--text);
+		}
+
+		.section-sub {
+			margin: 3px 0 0;
+			font-size: 0.875rem;
+			color: var(--muted);
+			max-width: 68ch;
+		}
+
+		/* Ledger tables */
+		.table-wrap {
+			overflow-x: auto;
+			-webkit-overflow-scrolling: touch;
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-card);
+			box-shadow: var(--shadow-hairline);
+		}
+
+		.pkg-body .table-wrap {
+			border: 0;
+			border-radius: 0;
+			box-shadow: none;
+		}
+
+		.ledger-table {
+			width: 100%;
+			border-collapse: collapse;
+			font-size: 0.875rem;
+		}
+
+		.ledger-table th,
+		.ledger-table td {
+			padding: 12px 16px;
+			border-bottom: 1px solid var(--border);
+			text-align: left;
+			vertical-align: middle;
+		}
+
+		.ledger-table thead th {
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--muted);
+			background: var(--raised);
+			white-space: nowrap;
+		}
+
+		.ledger-table tbody tr:last-child td {
+			border-bottom: none;
+		}
+
+		.ledger-table tbody tr:hover td {
+			background: color-mix(in srgb, var(--raised) 48%, transparent);
+		}
+
+		.ledger-table tfoot td {
+			border-top: 1px solid var(--border-strong);
+			border-bottom: none;
+			background: color-mix(in srgb, var(--raised) 40%, transparent);
+			font-weight: 600;
+		}
+
+		.ledger-table tfoot td:first-child {
+			font-family: var(--font-heading);
+		}
+
+		.ledger-table th.num,
+		.ledger-table td.num,
+		.ledger-table th.col-report,
+		.ledger-table td.col-report {
+			text-align: right;
+		}
+
+		.ledger-table td.col-report {
+			font-family: var(--font-body);
+			font-size: 0.75rem;
+			white-space: nowrap;
+		}
+
+		.suite-name {
+			font-family: var(--font-heading);
+			font-size: 0.875rem;
+			font-weight: 600;
+			color: var(--text);
+		}
+
+		.sub {
+			font-size: 0.75rem;
+			color: var(--muted);
+			margin-top: 2px;
+		}
+
+		.sub-inline {
+			font-family: var(--font-body);
+			font-size: 0.75rem;
+			font-weight: 400;
+			color: var(--muted);
+		}
+
+		.num {
+			text-align: right;
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-weight: 500;
+			font-variant-numeric: tabular-nums;
+			white-space: nowrap;
+		}
+
+		.ok { color: var(--ok); font-weight: 600; }
+		.fail { color: var(--fail); font-weight: 600; }
+		.muted { color: var(--muted); }
+
+		.inline-link {
+			display: inline-flex;
+			align-items: center;
+			gap: 4px;
+			min-height: 24px;
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--tabby-ink);
+			white-space: nowrap;
+		}
+
+		/* Coverage strip */
+		.cov-strip {
+			display: grid;
+			grid-template-columns: repeat(5, minmax(0, 1fr));
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-card);
+			box-shadow: var(--shadow-hairline);
+			overflow: hidden;
+		}
+
+		.cov-item {
+			padding: 15px 16px;
+			border-right: 1px solid var(--border);
+		}
+
+		.cov-item:last-child { border-right: none; }
+
+		.cov-head {
+			display: flex;
+			justify-content: space-between;
+			align-items: baseline;
+			gap: 8px;
+		}
+
+		.cov-label {
+			font-family: var(--font-heading);
+			font-size: 0.75rem;
+			font-weight: 600;
+			color: var(--muted);
+		}
+
+		.cov-pct {
+			font-family: var(--font-mono);
+			font-size: 1rem;
+			font-weight: 700;
+			font-variant-numeric: tabular-nums;
+			color: var(--text);
+		}
+
+		.bar {
+			height: 6px;
+			background: var(--raised);
+			border-radius: var(--radius-pill);
+			overflow: hidden;
+			margin: 10px 0 7px;
+		}
+
+		.bar span {
+			display: block;
+			height: 100%;
+			background: var(--bar-fill);
+			border-radius: var(--radius-pill);
+		}
+
+		.cov-ratio {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			color: var(--subtle);
+			font-variant-numeric: tabular-nums;
+		}
+
+		/* Package disclosure */
+		.pkg-details {
+			margin-top: 14px;
+			background: var(--surface);
+			border: 1px solid var(--border);
+			border-radius: var(--radius-card);
+			box-shadow: var(--shadow-hairline);
+			overflow: hidden;
+		}
+
+		.pkg-details summary {
+			list-style: none;
+			display: flex;
+			justify-content: space-between;
 			align-items: center;
 			gap: 12px;
-			margin-bottom: 14px;
+			padding: 13px 16px;
+			cursor: pointer;
+			font-family: var(--font-heading);
+			font-size: 0.875rem;
+			font-weight: 600;
+			color: var(--text);
+			user-select: none;
 		}
-		.sub { color: var(--muted); font-size: 0.84rem; margin: 2px 0 0; }
-		.table-wrap { overflow-x: auto; }
-		table { width: 100%; border-collapse: collapse; font-size: 0.9rem; }
-		th, td { padding: 10px 12px; border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }
-		th { font-size: 0.78rem; text-transform: uppercase; letter-spacing: 0.04em; color: var(--muted); font-weight: 600; }
-		tbody tr:last-child td { border-bottom: none; }
-		tfoot td { border-top: 1px solid var(--border); border-bottom: none; font-weight: 600; }
-		.num { text-align: right; font-variant-numeric: tabular-nums; white-space: nowrap; }
-		.ok { color: var(--ok); }
-		.fail { color: var(--fail); }
-		.muted { color: var(--muted); }
-		.inline-link { font-weight: 500; white-space: nowrap; }
-		.cov-grid {
-			display: grid;
-			grid-template-columns: repeat(auto-fit, minmax(165px, 1fr));
-			gap: 12px;
+
+		.pkg-details summary::-webkit-details-marker { display: none; }
+
+		.pkg-details summary:hover {
+			background: color-mix(in srgb, var(--raised) 50%, transparent);
 		}
-		.cov-pill {
-			background: var(--surface-2);
-			border: 1px solid var(--border);
-			border-radius: 10px;
-			padding: 12px 14px;
+
+		.pkg-details summary:focus-visible {
+			outline-offset: -2px;
+			border-radius: var(--radius-card);
 		}
-		.cov-pill-head { display: flex; justify-content: space-between; font-size: 0.88rem; margin-bottom: 8px; font-variant-numeric: tabular-nums; }
-		.bar { height: 6px; background: var(--border); border-radius: 999px; overflow: hidden; margin-bottom: 6px; }
-		.bar span { display: block; height: 100%; background: var(--ok); border-radius: 999px; }
-		.pkg-details { margin-top: 16px; }
-		.pkg-details summary { cursor: pointer; font-weight: 500; font-size: 0.9rem; color: var(--accent); padding: 4px 0; }
-		.pkg-details .table-wrap { margin-top: 10px; }
-		code { font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace; font-size: 0.84em; }
+
+		.summary-left {
+			display: inline-flex;
+			align-items: center;
+			gap: 8px;
+		}
+
+		.summary-count {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			font-weight: 500;
+			color: var(--muted);
+		}
+
+		.chevron {
+			color: var(--muted);
+			transition: transform 160ms ease;
+		}
+
+		.pkg-details[open] .chevron {
+			transform: rotate(180deg);
+		}
+
+		.pkg-body {
+			border-top: 1px solid var(--border);
+		}
+
+		.pkg-toolbar {
+			display: flex;
+			flex-wrap: wrap;
+			justify-content: space-between;
+			align-items: center;
+			gap: 10px 16px;
+			padding: 12px 16px;
+			background: color-mix(in srgb, var(--raised) 55%, transparent);
+			border-bottom: 1px solid var(--border);
+		}
+
+		.pkg-search {
+			display: inline-flex;
+			align-items: center;
+			gap: 8px;
+			flex: 1 1 260px;
+			max-width: 380px;
+			padding: 0 11px;
+			height: 36px;
+			background: var(--surface);
+			border: 1px solid var(--field-edge);
+			border-radius: var(--radius-md);
+			color: var(--muted);
+		}
+
+		.pkg-search:focus-within {
+			border-color: var(--focus);
+			box-shadow: 0 0 0 2px color-mix(in srgb, var(--focus) 20%, transparent);
+		}
+
+		.pkg-search input {
+			width: 100%;
+			border: 0;
+			outline: 0;
+			background: transparent;
+			color: var(--text);
+			font-family: var(--font-body);
+			font-size: 0.875rem;
+			caret-color: var(--tabby);
+		}
+
+		.pkg-search input::placeholder {
+			color: var(--subtle);
+		}
+
+		.pkg-match {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			color: var(--muted);
+			font-variant-numeric: tabular-nums;
+		}
+
+		.pkg-table code {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+			color: var(--text);
+		}
+
+		.pkg-empty {
+			margin: 0;
+			padding: 20px 16px;
+			text-align: center;
+			font-size: 0.875rem;
+			color: var(--muted);
+		}
+
+		/* Footer */
 		footer {
 			display: flex;
 			flex-wrap: wrap;
 			justify-content: space-between;
-			gap: 12px;
+			align-items: center;
+			gap: 10px 20px;
+			padding-top: 20px;
+			border-top: 1px solid var(--border);
+			font-size: 0.75rem;
 			color: var(--muted);
-			font-size: 0.82rem;
-			margin-top: 24px;
 		}
-		.footer-links { display: flex; flex-wrap: wrap; gap: 14px; }
+
+		footer code {
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+		}
+
+		.footer-links {
+			display: flex;
+			flex-wrap: wrap;
+			gap: 14px;
+			font-family: var(--font-mono);
+			font-size: 0.75rem;
+		}
+
+		/* Responsive */
+		@media (max-width: 900px) {
+			.proof-bar {
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+			}
+
+			.cov-strip {
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+			}
+
+			.cov-item {
+				border-bottom: 1px solid var(--border);
+			}
+
+			.cov-item:nth-child(2n) {
+				border-right: none;
+			}
+
+			.cov-item:last-child {
+				grid-column: 1 / -1;
+				border-right: none;
+				border-bottom: none;
+			}
+		}
+
+		@media (max-width: 640px) {
+			.masthead-inner {
+				padding: 16px 16px 20px;
+			}
+
+			.sheet {
+				padding: 20px 16px 40px;
+			}
+
+			.mast-actions {
+				width: 100%;
+			}
+
+			.mast-actions a {
+				flex: 1 1 auto;
+			}
+
+			.proof-bar {
+				grid-template-columns: repeat(2, minmax(0, 1fr));
+				gap: 10px;
+				margin-bottom: 24px;
+			}
+
+			.proof-box {
+				padding: 13px 14px;
+			}
+
+			.proof-value {
+				font-size: 1.5rem;
+			}
+
+			.suites-table thead {
+				display: none;
+			}
+
+			.suites-table,
+			.suites-table tbody,
+			.suites-table tfoot,
+			.suites-table tr {
+				display: block;
+				width: 100%;
+			}
+
+			.suites-table tbody tr,
+			.suites-table tfoot tr {
+				display: grid;
+				grid-template-columns: repeat(3, minmax(0, 1fr));
+				gap: 8px 12px;
+				padding: 14px 16px;
+				border-bottom: 1px solid var(--border);
+			}
+
+			.suites-table tbody tr:last-child {
+				border-bottom: none;
+			}
+
+			.suites-table tfoot tr {
+				border-top: 1px solid var(--border-strong);
+				border-bottom: none;
+				background: color-mix(in srgb, var(--raised) 40%, transparent);
+			}
+
+			.ledger-table.suites-table td,
+			.ledger-table.suites-table td.num,
+			.ledger-table.suites-table td.col-report,
+			.ledger-table.suites-table tfoot td {
+				display: block;
+				padding: 0;
+				border: 0;
+				background: transparent;
+				text-align: left;
+			}
+
+			.ledger-table.suites-table tfoot td.col-report {
+				display: none;
+			}
+
+			.suites-table tbody tr:hover td {
+				background: transparent;
+			}
+
+			.suites-table .suite-cell,
+			.suites-table tfoot td:first-child {
+				grid-column: 1 / -1;
+				margin-bottom: 2px;
+			}
+
+			.suites-table td.num::before {
+				content: attr(data-label);
+				display: block;
+				font-family: var(--font-heading);
+				font-size: 0.75rem;
+				font-weight: 600;
+				color: var(--muted);
+				margin-bottom: 2px;
+			}
+
+			.suites-table td.col-report::before {
+				display: none;
+			}
+
+			.suites-table td.col-report {
+				grid-column: 1 / -1;
+				padding-top: 4px;
+			}
+
+			.ledger-table.pkg-table th,
+			.ledger-table.pkg-table td {
+				padding: 10px 12px;
+			}
+		}
+
+		@media (prefers-reduced-motion: reduce) {
+			*, *::before, *::after {
+				transition-duration: 0.01ms !important;
+			}
+		}
 	</style>
 </head>
 <body>
-	<div class="wrap">
-		<header>
-			<div>
-				<div class="brand">
-					<h1>Miru (&#x898B;&#x308B;) &middot; Quality Report</h1>
-					<span class="pill ${statusClass}">${escapeHtml(statusBadge)}</span>
+	<header class="masthead">
+		<div class="masthead-inner">
+			<div class="mast-top">
+				<a class="brand" href="${escapeHtml(repoUrl)}">
+					${ICONS.logo}
+					<span class="wordmark">Miru</span>
+					<span class="kanji">&#x898B;&#x308B;</span>
+				</a>
+				<nav class="mast-nav" aria-label="Project links">
+					<a href="${escapeHtml(repoUrl)}">GitHub</a>
+					<a href="https://hononeko.app/miru/">Website</a>
+					<a href="./summary.json">summary.json</a>
+					<button type="button" class="theme-toggle" id="theme-toggle" aria-label="Toggle color theme">
+						${ICONS.sun}${ICONS.moon}
+						<span id="theme-label">Theme</span>
+					</button>
+				</nav>
+			</div>
+			<div class="mast-main">
+				<div class="mast-title">
+					<h1>Main Branch Quality &amp; Test Report</h1>
+					<div class="meta-row">
+						<span class="status-pill ${statusClass}">${statusIcon}<span>${escapeHtml(statusBadge)}</span></span>
+						${summary.shortCommit ? `<span>commit <a href="${escapeHtml(commitUrl)}">${escapeHtml(summary.shortCommit)}</a></span>` : ''}
+						${summary.runUrl ? `<span>workflow <a href="${escapeHtml(summary.runUrl)}">Main Validation</a></span>` : ''}
+						<time datetime="${escapeHtml(summary.generatedAt)}">${escapeHtml(formattedTime)}</time>
+					</div>
 				</div>
-				<div class="meta">
-					<span>Branch: <code>main</code></span>
-					${summary.shortCommit ? `<span>Commit: <a href="${escapeHtml(commitUrl)}"><code>${escapeHtml(summary.shortCommit)}</code></a></span>` : ''}
-					${summary.runUrl ? `<span>Workflow: <a href="${escapeHtml(summary.runUrl)}">Main Validation</a></span>` : ''}
-					<span>Updated: <time datetime="${escapeHtml(summary.generatedAt)}">${escapeHtml(summary.generatedAt.replace('T', ' ').replace(/\.\d+Z$/, ' UTC'))}</time></span>
+				<div class="mast-actions">
+					${koverLink ? `<a class="btn-primary" href="${escapeHtml(koverLink)}">Browse Kover HTML ${ICONS.arrowRight}</a>` : ''}
+					${playwrightLink ? `<a class="btn-ghost" href="${escapeHtml(playwrightLink)}">Playwright E2E Report ${ICONS.arrowRight}</a>` : ''}
 				</div>
 			</div>
-			<nav class="nav" aria-label="External links">
-				<a class="btn" href="${escapeHtml(repoUrl)}">GitHub</a>
-				<a class="btn" href="https://hononeko.app/miru/">Website</a>
-				${koverLink ? `<a class="btn" href="${escapeHtml(koverLink)}">Kover HTML</a>` : ''}
-				${playwrightLink ? `<a class="btn" href="${escapeHtml(playwrightLink)}">Playwright HTML</a>` : ''}
-			</nav>
-		</header>
+		</div>
+	</header>
 
-		<section class="kpi-grid" aria-label="Summary metrics">
-			<div class="kpi">
-				<div class="kpi-label">Automated Tests</div>
-				<div class="kpi-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}</div>
-				<div class="kpi-sub">${formatNumber(summary.totals.tests)} total across ${summary.suites.length} suites</div>
+	<main class="sheet">
+		<section class="proof-bar" aria-label="Verification summary">
+			<div class="proof-box">
+				<div class="proof-label">Automated Tests</div>
+				<div class="proof-value ${allPassed ? 'ok' : 'fail'}">${formatNumber(summary.totals.passed)}</div>
+				<div class="proof-sub">${formatNumber(summary.totals.failed)} failed across ${summary.suites.length} suites</div>
 			</div>
-			<div class="kpi">
-				<div class="kpi-label">Backend Line Coverage</div>
-				<div class="kpi-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%` : '—'}</div>
-				<div class="kpi-sub">${summary.coverage ? `${formatNumber(summary.coverage.line.covered)} / ${formatNumber(summary.coverage.line.total)} lines (Kover)` : 'Unavailable'}</div>
+			<div class="proof-box">
+				<div class="proof-label">Backend Line Coverage</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.line.percent.toFixed(1)}%` : '—'}</div>
+				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.line.covered)} / ${formatNumber(summary.coverage.line.total)} lines (Kover)` : 'Unavailable'}</div>
 			</div>
-			<div class="kpi">
-				<div class="kpi-label">Backend Branch Coverage</div>
-				<div class="kpi-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%` : '—'}</div>
-				<div class="kpi-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
+			<div class="proof-box">
+				<div class="proof-label">Backend Branch Coverage</div>
+				<div class="proof-value">${summary.coverage ? `${summary.coverage.branch.percent.toFixed(1)}%` : '—'}</div>
+				<div class="proof-sub">${summary.coverage ? `${formatNumber(summary.coverage.branch.covered)} / ${formatNumber(summary.coverage.branch.total)} branches` : 'Unavailable'}</div>
 			</div>
-			<div class="kpi">
-				<div class="kpi-label">E2E &amp; Accessibility</div>
-				<div class="kpi-value">${e2eSuite ? formatNumber(e2eSuite.passed) : '—'}</div>
-				<div class="kpi-sub">${e2eSuite ? `${formatNumber(e2eSuite.suitesCount)} Playwright spec files` : 'Unavailable'}</div>
+			<div class="proof-box">
+				<div class="proof-label">E2E &amp; Accessibility</div>
+				<div class="proof-value">${e2eSuite ? formatNumber(e2eSuite.passed) : '—'}</div>
+				<div class="proof-sub">${e2eSuite ? `${formatNumber(e2eSuite.suitesCount)} Playwright + Axe specs` : 'Unavailable'}</div>
 			</div>
 		</section>
 
-		<section class="card">
+		<section class="section" aria-labelledby="suites-heading">
 			<div class="section-head">
 				<div>
-					<h2>Test Suites</h2>
-					<p class="sub">Collected from the latest full <code>main</code> CI run across backend, PostgreSQL Testcontainers, SvelteKit PWA, Playwright E2E, and Helm chart tests.</p>
+					<h2 id="suites-heading">Test Suites</h2>
+					<p class="section-sub">Collected from the latest full <code>main</code> CI run across Kotlin unit, PostgreSQL Testcontainers, SvelteKit PWA, Chromium E2E, and Helm templates.</p>
 				</div>
-				${playwrightLink ? `<a class="btn" href="${escapeHtml(playwrightLink)}">Browse Playwright Report &rarr;</a>` : ''}
 			</div>
 			<div class="table-wrap">
-				<table>
+				<table class="ledger-table suites-table">
 					<thead>
 						<tr>
-							<th>Suite</th>
-							<th class="num">Files / Suites</th>
-							<th class="num">Passed</th>
-							<th class="num">Skipped</th>
-							<th class="num">Failed</th>
-							<th class="num">Duration</th>
-							<th class="num">Details</th>
+							<th scope="col">Suite</th>
+							<th scope="col" class="num">Files</th>
+							<th scope="col" class="num">Passed</th>
+							<th scope="col" class="num">Skipped</th>
+							<th scope="col" class="num">Failed</th>
+							<th scope="col" class="num">Duration</th>
+							<th scope="col" class="col-report">Report</th>
 						</tr>
 					</thead>
 					<tbody>${suiteRows}</tbody>
 					<tfoot>
 						<tr>
 							<td>Total</td>
-							<td class="num">${formatNumber(summary.totals.suites)}</td>
-							<td class="num ${allPassed ? 'ok' : ''}">${formatNumber(summary.totals.passed)}</td>
-							<td class="num muted">${formatNumber(summary.totals.skipped)}</td>
-							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}">${formatNumber(summary.totals.failed)}</td>
-							<td class="num muted">—</td>
-							<td></td>
+							<td class="num" data-label="Files">${formatNumber(summary.totals.suites)}</td>
+							<td class="num ${allPassed ? 'ok' : ''}" data-label="Passed">${formatNumber(summary.totals.passed)}</td>
+							<td class="num muted" data-label="Skipped">${formatNumber(summary.totals.skipped)}</td>
+							<td class="num ${summary.totals.failed > 0 ? 'fail' : 'muted'}" data-label="Failed">${formatNumber(summary.totals.failed)}</td>
+							<td class="num muted" data-label="Duration">—</td>
+							<td class="col-report"></td>
 						</tr>
 					</tfoot>
 				</table>
@@ -656,14 +1584,74 @@ export function renderHtml(summary) {
 		${coverageSection}
 
 		<footer>
-			<span>Published automatically from GitHub Actions on <code>main</code>.</span>
+			<span>Published automatically from GitHub Actions on <code>main</code> &middot; Hononeko</span>
 			<div class="footer-links">
 				<a href="./summary.json">summary.json</a>
 				<a href="./badges/tests.json">badges/tests.json</a>
 				<a href="./badges/coverage.json">badges/coverage.json</a>
 			</div>
 		</footer>
-	</div>
+	</main>
+
+	<script>
+		(function () {
+			var root = document.documentElement;
+			var btn = document.getElementById('theme-toggle');
+			var label = document.getElementById('theme-label');
+			var mq = window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)');
+
+			function activeTheme() {
+				var explicit = root.getAttribute('data-theme');
+				if (explicit === 'dark' || explicit === 'light') return explicit;
+				return mq && mq.matches ? 'dark' : 'light';
+			}
+
+			function syncThemeUi() {
+				var current = activeTheme();
+				if (label) label.textContent = current === 'dark' ? 'Light' : 'Dark';
+				if (btn) btn.setAttribute('aria-label', current === 'dark' ? 'Switch to light theme' : 'Switch to dark theme');
+			}
+
+			if (btn) {
+				btn.addEventListener('click', function () {
+					var next = activeTheme() === 'dark' ? 'light' : 'dark';
+					root.setAttribute('data-theme', next);
+					try { localStorage.setItem('miru-report-theme', next); } catch (e) {}
+					syncThemeUi();
+				});
+			}
+
+			if (mq && mq.addEventListener) {
+				mq.addEventListener('change', syncThemeUi);
+			}
+			syncThemeUi();
+
+			var filterInput = document.getElementById('pkg-filter');
+			var tbody = document.getElementById('pkg-tbody');
+			var matchEl = document.getElementById('pkg-match');
+			var emptyEl = document.getElementById('pkg-empty');
+			if (filterInput && tbody) {
+				var rows = Array.prototype.slice.call(tbody.querySelectorAll('tr'));
+				var total = rows.length;
+				filterInput.addEventListener('input', function () {
+					var q = filterInput.value.trim().toLowerCase();
+					var shown = 0;
+					for (var i = 0; i < rows.length; i += 1) {
+						var name = rows[i].getAttribute('data-pkg') || '';
+						var visible = !q || name.indexOf(q) !== -1;
+						rows[i].hidden = !visible;
+						if (visible) shown += 1;
+					}
+					if (matchEl) {
+						matchEl.textContent = q ? shown + ' / ' + total + ' packages' : total + ' packages';
+					}
+					if (emptyEl) {
+						emptyEl.hidden = shown > 0;
+					}
+				});
+			}
+		})();
+	</script>
 </body>
 </html>
 `;
@@ -676,12 +1664,36 @@ function copyDirIfExists(src, dest) {
 	return true;
 }
 
+function bundleStaticAssets(webDir, outDir) {
+	const bundled = { fonts: [], hasFavicon: false };
+	if (!webDir || !fs.existsSync(webDir)) return bundled;
+
+	const fontsOut = path.join(outDir, 'fonts');
+	for (const font of FONT_ASSETS) {
+		const srcPath = path.join(webDir, font.src);
+		if (fs.existsSync(srcPath)) {
+			fs.mkdirSync(fontsOut, { recursive: true });
+			fs.copyFileSync(srcPath, path.join(fontsOut, font.dest));
+			bundled.fonts.push(font);
+		}
+	}
+
+	const faviconSrc = path.join(webDir, 'static', 'favicon.svg');
+	if (fs.existsSync(faviconSrc)) {
+		fs.copyFileSync(faviconSrc, path.join(outDir, 'favicon.svg'));
+		bundled.hasFavicon = true;
+	}
+
+	return bundled;
+}
+
 export function buildReport(options) {
 	const outDir = options.outDir;
 	fs.mkdirSync(path.join(outDir, 'badges'), { recursive: true });
 
 	const koverCopied = copyDirIfExists(options.koverHtmlDir, path.join(outDir, 'kover'));
 	const playwrightCopied = copyDirIfExists(options.e2eHtmlDir, path.join(outDir, 'playwright'));
+	const assets = bundleStaticAssets(options.webDir, outDir);
 
 	const suites = [];
 
@@ -775,13 +1787,13 @@ export function buildReport(options) {
 	fs.writeFileSync(path.join(outDir, 'summary.json'), `${JSON.stringify(summary, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'tests.json'), `${JSON.stringify(badges.tests, null, 2)}\n`);
 	fs.writeFileSync(path.join(outDir, 'badges', 'coverage.json'), `${JSON.stringify(badges.coverage, null, 2)}\n`);
-	fs.writeFileSync(path.join(outDir, 'index.html'), renderHtml(summary));
+	fs.writeFileSync(path.join(outDir, 'index.html'), renderHtml(summary, assets));
 
 	if (options.summaryMd) {
 		fs.appendFileSync(options.summaryMd, renderMarkdownSummary(summary, options.pagesUrl));
 	}
 
-	return { summary, badges };
+	return { summary, badges, assets };
 }
 
 function parseArgs(argv) {
@@ -820,6 +1832,10 @@ function parseArgs(argv) {
 				break;
 			case '--helm-xml':
 				opts.helmXml = next;
+				i += 1;
+				break;
+			case '--web-dir':
+				opts.webDir = next;
 				i += 1;
 				break;
 			case '--out-dir':

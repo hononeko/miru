@@ -262,11 +262,40 @@ test('buildReport generates site artifacts, badges, HTML, and Markdown summary e
 		assert.match(html, /kover\/index\.html/);
 		assert.match(html, /playwright\/index\.html/);
 		assert.match(html, /abcdef1/);
+		assert.match(html, /id="theme-toggle"/);
+		assert.match(html, /id="pkg-filter"/);
+		assert.match(html, /#12301f/);
+		assert.match(html, /#e07a2c/);
 
 		const md = fs.readFileSync(summaryMd, 'utf8');
 		assert.match(md, /Published Quality & Test Report/);
 		assert.match(md, /246/);
 		assert.match(md, /93\.0%/);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});
+
+test('buildReport bundles self-hosted fonts and favicon when webDir is provided', () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'miru-report-assets-'));
+	try {
+		const fakeWeb = path.join(tmp, 'web');
+		const outDir = path.join(tmp, 'site');
+		const fontDir = path.join(fakeWeb, 'node_modules', '@fontsource-variable', 'josefin-sans', 'files');
+		fs.mkdirSync(fontDir, { recursive: true });
+		fs.mkdirSync(path.join(fakeWeb, 'static'), { recursive: true });
+		fs.writeFileSync(path.join(fontDir, 'josefin-sans-latin-wght-normal.woff2'), 'woff2');
+		fs.writeFileSync(path.join(fakeWeb, 'static', 'favicon.svg'), '<svg/>');
+
+		const { assets } = buildReport({ webDir: fakeWeb, outDir });
+		assert.equal(assets.hasFavicon, true);
+		assert.equal(assets.fonts.length, 1);
+		assert.ok(fs.existsSync(path.join(outDir, 'favicon.svg')));
+		assert.ok(fs.existsSync(path.join(outDir, 'fonts', 'josefin-sans.woff2')));
+
+		const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+		assert.match(html, /href="\.\/favicon\.svg"/);
+		assert.match(html, /url\("\.\/fonts\/josefin-sans\.woff2"\)/);
 	} finally {
 		fs.rmSync(tmp, { recursive: true, force: true });
 	}

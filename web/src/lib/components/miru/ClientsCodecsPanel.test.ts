@@ -99,8 +99,8 @@ describe('ClientsCodecsPanel', () => {
 		expect(popover.textContent).toContain('FLAC');
 		expect(popover.textContent).toContain('OPUS');
 
-		// The count readout reports every codec seen, not just the ones named.
-		expect(screen.getByText('11')).toBeTruthy();
+		// The count readout reports every codec seen with inline units (F21).
+		expect(screen.getByText('11 codecs')).toBeTruthy();
 	});
 
 	it('hides an empty codec list and keeps the other', () => {
@@ -361,5 +361,51 @@ describe('ClientsCodecsPanel', () => {
 		await fireEvent.keyDown(document.activeElement ?? document.body, { key: 'Escape' });
 		await waitFor(() => expect(screen.queryByTestId('segmented-bar-popover')).toBeNull());
 		expect(document.activeElement).toBe(codecBtn);
+	});
+
+	it('renders inline count units in headers and offers Filter in Playback Log drill-downs in player/platform popovers (F13, F21)', async () => {
+		const onInspectPlayer = vi.fn();
+		const onInspectPlatform = vi.fn();
+		const clientStats: ClientStatsResponse = {
+			range: '30d',
+			fromMs: 1_700_000_000_000,
+			totalPlays: 40,
+			totalWatchDurationSec: 90_000,
+			transcodeOrRemuxPlays: 0,
+			players: [
+				{ name: 'Infuse', playCount: 20, watchDurationSec: 50_000, percent: 50 },
+				{ name: 'Plex Web', playCount: 20, watchDurationSec: 40_000, percent: 50 }
+			],
+			platforms: [{ name: 'tvOS', playCount: 40, watchDurationSec: 90_000, percent: 100 }],
+			videoCodecs: [{ name: 'HEVC', playCount: 40, watchDurationSec: 90_000, percent: 100 }],
+			audioCodecs: [],
+			transcodeReasons: []
+		};
+
+		render(ClientsCodecsPanel, {
+			props: { clientStats, loading: false, onInspectPlayer, onInspectPlatform }
+		});
+
+		expect(screen.getByText('2 players')).toBeTruthy();
+		expect(screen.getByText('1 platform')).toBeTruthy();
+		expect(screen.getByText('1 codec')).toBeTruthy();
+
+		await fireEvent.click(screen.getByRole('button', { name: /Infuse/ }));
+		const playerPopover = await screen.findByTestId('breakdown-row-popover');
+		await fireEvent.click(within(playerPopover).getByRole('button', { name: /Filter in Playback Log/ }));
+		expect(onInspectPlayer).toHaveBeenCalledWith({
+			name: 'Infuse',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
+
+		await fireEvent.click(screen.getByRole('button', { name: /tvOS/ }));
+		const platformPopover = await screen.findByTestId('breakdown-row-popover');
+		await fireEvent.click(within(platformPopover).getByRole('button', { name: /Filter in Playback Log/ }));
+		expect(onInspectPlatform).toHaveBeenCalledWith({
+			name: 'tvOS',
+			range: '30d',
+			fromMs: 1_700_000_000_000
+		});
 	});
 });

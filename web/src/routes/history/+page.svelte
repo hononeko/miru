@@ -5,8 +5,10 @@
 	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowUp from '@lucide/svelte/icons/arrow-up';
 	import ArrowUpDown from '@lucide/svelte/icons/arrow-up-down';
+	import ChevronDown from '@lucide/svelte/icons/chevron-down';
 	import ChevronLeft from '@lucide/svelte/icons/chevron-left';
 	import ChevronRight from '@lucide/svelte/icons/chevron-right';
+	import RotateCcw from '@lucide/svelte/icons/rotate-ccw';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
 	import type {
@@ -16,6 +18,8 @@
 		HistoryItemDto,
 		StatsRange,
 		TranscodeCauseCode,
+		TranscodeCausesScope,
+		TranscodeCausesStatsResponse,
 		UserSummaryDto
 	} from '$api/types';
 	import StatusBadge from '$components/ui/StatusBadge.svelte';
@@ -24,10 +28,12 @@
 	import Timestamp from '$components/ui/Timestamp.svelte';
 	import PlayRow from '$components/miru/PlayRow.svelte';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
+	import Select, { type SelectOption } from '$components/ui/Select.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
 	import Skeleton from '$components/ui/Skeleton.svelte';
 	import PlayDetailContent from '$components/miru/PlayDetailContent.svelte';
 	import HistoryAnalyticsSection from '$components/miru/HistoryAnalyticsSection.svelte';
+	import type { ClientBreakdownDrilldown } from '$components/miru/ClientsCodecsPanel.svelte';
 	import PlaybackLogFilterBar, {
 		isCauseCompatibleWithDecisions,
 		VIDEO_ONLY_CAUSES,
@@ -40,9 +46,9 @@
 		type DecisionValue,
 		type MediaTypeValue
 	} from '$lib/historySearchShorthand';
-	import type {
-		TranscodeCauseDrilldown,
-		TranscodeDecisionDrilldown
+	import TranscodeCausesPanel, {
+		type TranscodeCauseDrilldown,
+		type TranscodeDecisionDrilldown
 	} from '$components/miru/TranscodeCausesPanel.svelte';
 	import ServerBadge from '$components/miru/ServerBadge.svelte';
 	import ServerFilterBar from '$components/miru/ServerFilterBar.svelte';
@@ -141,6 +147,12 @@
 	const VALID_SORT_DIRS = new Set<SortDirection>(['asc', 'desc']);
 	const VALID_OVERVIEW_RANGES = new Set<StatsRange>(['7d', '30d', '90d']);
 	const VALID_HEATMAP_RANGES = new Set<HeatmapRange>(['7d', '30d']);
+	const VALID_PAGE_SIZES = new Set<number>([25, 50, 100]);
+	const PAGE_SIZE_OPTIONS: ReadonlyArray<SelectOption<string>> = [
+		{ value: '25', label: '25 / page' },
+		{ value: '50', label: '50 / page' },
+		{ value: '100', label: '100 / page' }
+	];
 	const MANAGED_URL_PARAMS = [
 		'q',
 		'serverId',
@@ -156,12 +168,31 @@
 		'sortBy',
 		'sortDir',
 		'page',
+		'pageSize',
 		'overviewRange',
 		'heatmapRange'
 	] as const;
 
+	interface FilterSnapshot {
+		searchInput: string;
+		q: string;
+		userIds: string[];
+		mediaTypes: MediaTypeValue[];
+		decisions: DecisionValue[];
+		rangePreset: PlaybackLogRangePreset;
+		fromIso: string | null;
+		toIso: string | null;
+		transcodeCauses: TranscodeCauseCode[];
+		playerFilters: string[];
+		platformFilters: string[];
+	}
+
 	function normalizeOverviewRange(r: StatsRange): StatsRange {
 		return r === 'all' ? '30d' : r;
+	}
+
+	function alignedHeatmapRange(r: StatsRange): HeatmapRange {
+		return r === '7d' ? '7d' : '30d';
 	}
 
 	function canonicalizeSearchParams(params: Pick<URLSearchParams, 'entries'>): string {
@@ -215,15 +246,17 @@
 
 	let lastDefaultOverviewRange = normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange);
 	let overviewRange = $state<StatsRange>(lastDefaultOverviewRange);
-	let heatmapRange = $state<HeatmapRange>('7d');
+	let heatmapRange = $state<HeatmapRange>(alignedHeatmapRange(lastDefaultOverviewRange));
 
 	const defaultOverviewRange = $derived(normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange));
+	const defaultHeatmapRange = $derived(alignedHeatmapRange(defaultOverviewRange));
 
 	$effect(() => {
 		const nextDefault = defaultOverviewRange;
 		if (nextDefault !== lastDefaultOverviewRange) {
 			lastDefaultOverviewRange = nextDefault;
 			overviewRange = nextDefault;
+			heatmapRange = alignedHeatmapRange(nextDefault);
 		}
 	});
 
@@ -242,11 +275,15 @@
 	let platformFilters = $state<string[]>([]);
 	let sortBy = $state<SortField>('stopped_at');
 	let sortDir = $state<SortDirection>('desc');
-	let pageJumpInput = $state<string | number>('1');
+	let pageJumpInput = $state<string | number>('');
 	let jumpDate = $state('');
 	let maxJumpDate = $state(formatLocalIsoDate());
 	let jumpingToDate = $state(false);
 	let jumpStatus = $state<string | null>(null);
+	let highlightedJumpDate = $state<string | null>(null);
+	let drilldownUndo = $state<{ label: string; previous: FilterSnapshot } | null>(null);
+	let viewerCausesOpen = $state(false);
+	let viewerCausesScope = $state<TranscodeCausesScope>('video_transcode');
 	let playbackLogEl: HTMLElement | undefined = $state();
 
 	$effect(() => {
@@ -259,12 +296,31 @@
 	let detailOpen = $state(false);
 
 	let debounceTimer: ReturnType<typeof setTimeout> | null = null;
+	let jumpHighlightTimer: ReturnType<typeof setTimeout> | null = null;
 	let cancelPlaybackLogScroll: (() => void) | null = null;
 	let jumpAbortController: AbortController | null = null;
 	const SCROLL_AFTER_FILTER_MAX_WAIT_MS = 350;
+	const JUMP_HIGHLIGHT_MS = 5000;
 	let pendingScrollToLog = $state(false);
 	let pendingScrollFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 	let removePendingScrollCancelListeners: (() => void) | null = null;
+
+	function clearJumpHighlight() {
+		highlightedJumpDate = null;
+		if (jumpHighlightTimer !== null) {
+			clearTimeout(jumpHighlightTimer);
+			jumpHighlightTimer = null;
+		}
+	}
+
+	function triggerJumpHighlight(isoDate: string) {
+		clearJumpHighlight();
+		highlightedJumpDate = isoDate;
+		jumpHighlightTimer = setTimeout(() => {
+			highlightedJumpDate = null;
+			jumpHighlightTimer = null;
+		}, JUMP_HIGHLIGHT_MS);
+	}
 
 	function abortJumpRequest() {
 		if (jumpAbortController) {
@@ -331,6 +387,7 @@
 	onDestroy(() => {
 		abortJumpRequest();
 		if (debounceTimer) clearTimeout(debounceTimer);
+		clearJumpHighlight();
 		clearPendingScrollToLog();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = null;
@@ -405,6 +462,8 @@
 		searchInput = parsed.remainingText;
 		q = parsed.remainingText.trim();
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 		return true;
 	}
@@ -413,6 +472,8 @@
 		if (applySearchShorthand(val, 'typing')) return;
 		searchInput = val;
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		if (debounceTimer) clearTimeout(debounceTimer);
 		debounceTimer = setTimeout(() => {
 			q = val.trim();
@@ -428,6 +489,8 @@
 		if (applySearchShorthand(searchInput, 'commit')) return;
 		q = searchInput.trim();
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
@@ -439,7 +502,63 @@
 			sortDir = INITIAL_SORT_DIR[field];
 		}
 		jumpStatus = null;
+		clearJumpHighlight();
 		pageNum = 1;
+	}
+
+	function captureFilterSnapshot(): FilterSnapshot {
+		return {
+			searchInput,
+			q,
+			userIds: [...userIds],
+			mediaTypes: [...mediaTypes],
+			decisions: [...decisions],
+			rangePreset,
+			fromIso,
+			toIso,
+			transcodeCauses: [...transcodeCauses],
+			playerFilters: [...playerFilters],
+			platformFilters: [...platformFilters]
+		};
+	}
+
+	function restoreFilterSnapshot(snapshot: FilterSnapshot) {
+		if (debounceTimer) {
+			clearTimeout(debounceTimer);
+			debounceTimer = null;
+		}
+		abortJumpRequest();
+		jumpingToDate = false;
+		clearJumpHighlight();
+		searchInput = snapshot.searchInput;
+		q = snapshot.q;
+		userIds = [...snapshot.userIds];
+		mediaTypes = [...snapshot.mediaTypes];
+		decisions = [...snapshot.decisions];
+		rangePreset = snapshot.rangePreset;
+		fromIso = snapshot.fromIso;
+		toIso = snapshot.toIso;
+		transcodeCauses = [...snapshot.transcodeCauses];
+		playerFilters = [...snapshot.playerFilters];
+		platformFilters = [...snapshot.platformFilters];
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		drilldownUndo = null;
+		pageNum = 1;
+	}
+
+	function recordDrilldownUndo(label: string) {
+		if (hasActiveFilters) {
+			drilldownUndo = { label, previous: captureFilterSnapshot() };
+		} else {
+			drilldownUndo = null;
+		}
+	}
+
+	function undoDrilldown() {
+		if (!drilldownUndo) return;
+		restoreFilterSnapshot(drilldownUndo.previous);
 	}
 
 	function clearSearch() {
@@ -447,6 +566,8 @@
 		searchInput = '';
 		q = '';
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
@@ -454,6 +575,7 @@
 		if (debounceTimer) clearTimeout(debounceTimer);
 		abortJumpRequest();
 		jumpingToDate = false;
+		clearJumpHighlight();
 		searchInput = '';
 		q = '';
 		userIds = [];
@@ -468,6 +590,7 @@
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
+		drilldownUndo = null;
 		pageNum = 1;
 	}
 
@@ -475,15 +598,18 @@
 		selectedServerId = null;
 		userIds = [];
 		jumpStatus = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
 	function onRangeChange(preset: Exclude<PlaybackLogRangePreset, 'custom'>) {
 		abortJumpRequest();
 		jumpingToDate = false;
+		clearJumpHighlight();
 		jumpDate = '';
 		jumpStatus = null;
 		jumpError = null;
+		drilldownUndo = null;
 		rangePreset = preset;
 		if (preset === 'all') {
 			fromIso = null;
@@ -496,11 +622,27 @@
 		pageNum = 1;
 	}
 
+	function onCustomRangeApply(window: { from: string | null; to: string | null }) {
+		abortJumpRequest();
+		jumpingToDate = false;
+		clearJumpHighlight();
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		drilldownUndo = null;
+		rangePreset = 'custom';
+		fromIso = window.from;
+		toIso = window.to;
+		pageNum = 1;
+	}
+
 	function clearTimeWindow() {
 		rangePreset = 'all';
 		fromIso = null;
 		toIso = null;
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
@@ -510,6 +652,8 @@
 			isCauseCompatibleWithDecisions(cause, next)
 		);
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
@@ -519,25 +663,88 @@
 			decisions = reconcileDecisionsForCauses(next, decisions);
 		}
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
 	function onPlayersChange(next: string[]) {
 		playerFilters = normalizeDistinctStrings(next, true);
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
 	function onPlatformsChange(next: string[]) {
 		platformFilters = normalizeDistinctStrings(next, true);
 		jumpStatus = null;
+		drilldownUndo = null;
+		clearJumpHighlight();
 		pageNum = 1;
 	}
 
+	function sameOptionalText(a?: string | null, b?: string | null): boolean {
+		const left = a?.trim().toLowerCase() || null;
+		const right = b?.trim().toLowerCase() || null;
+		return left === right;
+	}
+
+	function applyDrilldownRange(
+		range?: TranscodeCausesStatsResponse['range'] | null,
+		fromMs?: number | null
+	) {
+		fromIso = fromMs != null ? new Date(fromMs).toISOString() : null;
+		toIso = null;
+		if (fromMs != null && range && range !== 'all' && range !== '1d') {
+			rangePreset = range;
+		} else if (fromMs != null) {
+			rangePreset = 'custom';
+		} else {
+			rangePreset = 'all';
+		}
+	}
+
 	function applyTranscodeCauseDrilldown(target: TranscodeCauseDrilldown) {
+		const nextPlayer = target.player?.trim() || null;
+		const rawPlatform = target.platform?.trim() || null;
+		const nextPlatform =
+			rawPlatform && (!nextPlayer || rawPlatform.toLowerCase() !== nextPlayer.toLowerCase())
+				? rawPlatform
+				: null;
+		const expectedDecision = target.scope === 'video_transcode' ? 'transcode' : '';
+		const isAlreadyActive =
+			activeTranscodeFilter !== null &&
+			activeTranscodeFilter.transcodeCause === target.transcodeCause &&
+			sameOptionalText(activeTranscodeFilter.player, nextPlayer) &&
+			sameOptionalText(activeTranscodeFilter.platform, nextPlatform) &&
+			(target.scope === 'video_transcode'
+				? activeTranscodeFilter.decision === expectedDecision
+				: activeTranscodeFilter.decision !== 'direct_play');
+
+		if (isAlreadyActive) {
+			transcodeCauses = [];
+			decisions = [];
+			playerFilters = [];
+			platformFilters = [];
+			rangePreset = 'all';
+			fromIso = null;
+			toIso = null;
+			drilldownUndo = null;
+			jumpStatus = null;
+			clearJumpHighlight();
+			pageNum = 1;
+			return;
+		}
+
+		const labelParts = [formatTranscodeCauseLabel(target.transcodeCause)];
+		if (nextPlayer) labelParts.push(nextPlayer);
+		recordDrilldownUndo(labelParts.join(' · '));
+
 		if (debounceTimer) clearTimeout(debounceTimer);
 		abortJumpRequest();
 		jumpingToDate = false;
+		clearJumpHighlight();
 		searchInput = '';
 		q = '';
 		userIds = [];
@@ -548,33 +755,33 @@
 
 		decisions = target.scope === 'video_transcode' ? ['transcode'] : [];
 		transcodeCauses = [target.transcodeCause];
-
-		const nextPlayer = target.player?.trim() || null;
-		const rawPlatform = target.platform?.trim() || null;
 		playerFilters = nextPlayer ? [nextPlayer] : [];
-		platformFilters =
-			rawPlatform && (!nextPlayer || rawPlatform.toLowerCase() !== nextPlayer.toLowerCase())
-				? [rawPlatform]
-				: [];
-
-		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
-		toIso = null;
-		if (target.fromMs != null && target.range && target.range !== 'all' && target.range !== '1d') {
-			rangePreset = target.range;
-		} else if (target.fromMs != null) {
-			rangePreset = 'custom';
-		} else {
-			rangePreset = 'all';
-		}
+		platformFilters = nextPlatform ? [nextPlatform] : [];
+		applyDrilldownRange(target.range, target.fromMs);
 
 		pageNum = 1;
 		scrollToPlaybackLogAfterFilter();
 	}
 
 	function applyTranscodeDecisionDrilldown(target: TranscodeDecisionDrilldown) {
+		if (activeDecisionFilter === target.decision) {
+			decisions = [];
+			rangePreset = 'all';
+			fromIso = null;
+			toIso = null;
+			drilldownUndo = null;
+			jumpStatus = null;
+			clearJumpHighlight();
+			pageNum = 1;
+			return;
+		}
+
+		recordDrilldownUndo(target.decision === 'hw_transcode' ? 'HW Transcode' : 'SW Transcode');
+
 		if (debounceTimer) clearTimeout(debounceTimer);
 		abortJumpRequest();
 		jumpingToDate = false;
+		clearJumpHighlight();
 		searchInput = '';
 		q = '';
 		userIds = [];
@@ -587,24 +794,69 @@
 		jumpStatus = null;
 		jumpError = null;
 
-		fromIso = target.fromMs != null ? new Date(target.fromMs).toISOString() : null;
-		toIso = null;
-		if (target.fromMs != null && target.range && target.range !== 'all' && target.range !== '1d') {
-			rangePreset = target.range;
-		} else if (target.fromMs != null) {
-			rangePreset = 'custom';
-		} else {
-			rangePreset = 'all';
-		}
+		applyDrilldownRange(target.range, target.fromMs);
 
 		pageNum = 1;
 		scrollToPlaybackLogAfterFilter();
 	}
 
-	function applyHeatmapWindow(window: { from: string; to: string }) {
+	function applyPlayerDrilldown(target: ClientBreakdownDrilldown) {
+		const name = target.name.trim();
+		if (!name) return;
+		recordDrilldownUndo(`Player: ${name}`);
+
 		if (debounceTimer) clearTimeout(debounceTimer);
 		abortJumpRequest();
 		jumpingToDate = false;
+		clearJumpHighlight();
+		searchInput = '';
+		q = '';
+		userIds = [];
+		mediaTypes = [];
+		decisions = [];
+		transcodeCauses = [];
+		playerFilters = [name];
+		platformFilters = [];
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		applyDrilldownRange(target.range, target.fromMs);
+		pageNum = 1;
+		scrollToPlaybackLogAfterFilter();
+	}
+
+	function applyPlatformDrilldown(target: ClientBreakdownDrilldown) {
+		const name = target.name.trim();
+		if (!name) return;
+		recordDrilldownUndo(`Platform: ${name}`);
+
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		clearJumpHighlight();
+		searchInput = '';
+		q = '';
+		userIds = [];
+		mediaTypes = [];
+		decisions = [];
+		transcodeCauses = [];
+		playerFilters = [];
+		platformFilters = [name];
+		jumpDate = '';
+		jumpStatus = null;
+		jumpError = null;
+		applyDrilldownRange(target.range, target.fromMs);
+		pageNum = 1;
+		scrollToPlaybackLogAfterFilter();
+	}
+
+	function applyWindowDrilldown(window: { from: string; to: string }, label: string) {
+		recordDrilldownUndo(label);
+
+		if (debounceTimer) clearTimeout(debounceTimer);
+		abortJumpRequest();
+		jumpingToDate = false;
+		clearJumpHighlight();
 		searchInput = '';
 		q = '';
 		userIds = [];
@@ -623,19 +875,49 @@
 		scrollToPlaybackLogAfterFilter();
 	}
 
+	function applyHeatmapWindow(window: { from: string; to: string }) {
+		applyWindowDrilldown(window, formatTimeWindow(window.from, window.to) || 'selected hour');
+	}
+
+	function applyDailyWindow(window: { from: string; to: string }) {
+		applyWindowDrilldown(window, formatTimeWindow(window.from, window.to) || 'selected day');
+	}
+
+	function applyDetailCauseFilter(cause: TranscodeCauseCode) {
+		detailOpen = false;
+		applyTranscodeCauseDrilldown({
+			transcodeCause: cause,
+			scope: VIDEO_ONLY_CAUSES.has(cause) ? 'video_transcode' : 'all_conversions'
+		});
+	}
+
 	function goToPage(target: number) {
 		if (totalPages <= 0) return;
 		const clamped = Math.min(Math.max(1, Math.floor(target)), totalPages);
 		pageNum = clamped;
-		pageJumpInput = String(clamped);
+		pageJumpInput = '';
 		jumpStatus = null;
+		clearJumpHighlight();
+		if (playbackLogEl && playbackLogEl.getBoundingClientRect().top < 0) {
+			scrollToPlaybackLog();
+		}
+	}
+
+	function onPageSizeChange(next: string) {
+		const parsed = Number.parseInt(next, 10);
+		if (!VALID_PAGE_SIZES.has(parsed) || parsed === pageSize) return;
+		pageSize = parsed;
+		pageNum = 1;
+		pageJumpInput = '';
+		jumpStatus = null;
+		clearJumpHighlight();
 	}
 
 	function submitPageJump(event: SubmitEvent) {
 		event.preventDefault();
 		const parsed = Number.parseInt(String(pageJumpInput ?? '').trim(), 10);
 		if (!Number.isFinite(parsed) || totalPages <= 0) {
-			pageJumpInput = String(pageNum);
+			pageJumpInput = '';
 			return;
 		}
 		goToPage(parsed);
@@ -700,6 +982,7 @@
 			jumpDate = '';
 			abortJumpRequest();
 			jumpingToDate = false;
+			clearJumpHighlight();
 			jumpStatus = null;
 			jumpError = null;
 			return;
@@ -712,11 +995,13 @@
 		if (trimmed > today) {
 			abortJumpRequest();
 			jumpingToDate = false;
+			clearJumpHighlight();
 			jumpStatus = 'Select today or an earlier date';
 			return;
 		}
 
 		if (liveSearchParsed.impossibleMatch) {
+			clearJumpHighlight();
 			jumpStatus = 'No matching plays to jump to';
 			return;
 		}
@@ -727,6 +1012,7 @@
 		jumpAbortController = controller;
 		const targetSortDir: SortDirection = sortBy === 'stopped_at' ? sortDir : 'desc';
 		const hadTimeWindow = Boolean(fromIso || toIso);
+		const hadCustomSort = sortBy !== 'stopped_at';
 		const sharedFilters = {
 			q: effectiveQ || undefined,
 			serverId: selectedServerId || undefined,
@@ -775,18 +1061,26 @@
 			sortBy = 'stopped_at';
 			sortDir = targetSortDir;
 			pageNum = targetPage;
-			pageJumpInput = String(targetPage);
+			pageJumpInput = '';
+
+			const resetParts: string[] = [];
+			if (hadTimeWindow) resetParts.push('time range reset to All time');
+			if (hadCustomSort) resetParts.push('sort reset to When');
+			const resetNote = resetParts.length > 0 ? ` (${resetParts.join(', ')})` : '';
 
 			const displayDate = formatCalendarDate(trimmed, preferencesStore.prefs.dateFormat);
 			if (knownTotalCount === 0) {
-				jumpStatus = 'No matching plays to jump to';
+				clearJumpHighlight();
+				jumpStatus = `No matching plays to jump to${resetNote}`;
 			} else if (countBefore >= knownTotalCount) {
+				clearJumpHighlight();
 				jumpStatus =
 					targetSortDir === 'desc'
-						? `No plays on or before ${displayDate} — showing page ${targetPage}`
-						: `No plays on or after ${displayDate} — showing page ${targetPage}`;
+						? `No plays on or before ${displayDate} — showing page ${targetPage}${resetNote}`
+						: `No plays on or after ${displayDate} — showing page ${targetPage}${resetNote}`;
 			} else {
-				jumpStatus = `Jumped to page ${targetPage} for ${displayDate}`;
+				triggerJumpHighlight(trimmed);
+				jumpStatus = `Jumped to page ${targetPage} for ${displayDate}${resetNote}`;
 			}
 		} catch (e) {
 			if (jumpAbortController !== controller || controller.signal.aborted) return;
@@ -877,10 +1171,13 @@
 		if (pageNum > 1) {
 			nextParams.set('page', String(pageNum));
 		}
+		if (pageSize !== 25) {
+			nextParams.set('pageSize', String(pageSize));
+		}
 		if (overviewRange !== defaultOverviewRange) {
 			nextParams.set('overviewRange', overviewRange);
 		}
-		if (heatmapRange !== '7d') {
+		if (heatmapRange !== defaultHeatmapRange) {
 			nextParams.set('heatmapRange', heatmapRange);
 		}
 		return nextParams;
@@ -1032,6 +1329,14 @@
 			pageNum = 1;
 		}
 
+		const rawPageSize = searchParams.get('pageSize')?.trim() ?? '';
+		const parsedPageSize = /^\d+$/.test(rawPageSize) ? Number.parseInt(rawPageSize, 10) : NaN;
+		if (VALID_PAGE_SIZES.has(parsedPageSize)) {
+			pageSize = parsedPageSize;
+		} else if (isSubsequentNavigation) {
+			pageSize = 25;
+		}
+
 		const rawOverviewRange = searchParams.get('overviewRange')?.trim().toLowerCase() ?? '';
 		if (VALID_OVERVIEW_RANGES.has(rawOverviewRange as StatsRange)) {
 			overviewRange = rawOverviewRange as StatsRange;
@@ -1043,7 +1348,7 @@
 		if (VALID_HEATMAP_RANGES.has(rawHeatmapRange as HeatmapRange)) {
 			heatmapRange = rawHeatmapRange as HeatmapRange;
 		} else if (isSubsequentNavigation) {
-			heatmapRange = '7d';
+			heatmapRange = defaultHeatmapRange;
 		}
 
 		if (jumpToLog && playbackLogEl) {
@@ -1104,7 +1409,8 @@
 	});
 
 	$effect(() => {
-		pageJumpInput = String(pageNum);
+		void pageNum;
+		pageJumpInput = '';
 	});
 
 	const historyUsersQuery = createMiruQuery<UserSummaryDto[]>(() => {
@@ -1312,7 +1618,40 @@
 		};
 	});
 
+	const viewerTranscodeCausesQuery = createMiruQuery<TranscodeCausesStatsResponse>(() => {
+		const r = overviewRange;
+		const m = preferencesStore.prefs.analyticsMetric;
+		const s = viewerCausesScope;
+		const sid = selectedServerId;
+		const enabled = !authStore.isAdmin && !authStore.isUnlinkedUser && viewerCausesOpen;
+		return {
+			key: enabled ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
+			enabled,
+			keepPreviousData: true,
+			fallbackError: 'Couldn’t load transcode root causes.',
+			fetcher: (signal) =>
+				api
+					.GET('/api/v1/stats/transcode-causes', {
+						params: {
+							query: {
+								range: r,
+								metric: m,
+								scope: s,
+								...(sid ? { serverId: sid } : {})
+							}
+						},
+						signal
+					})
+					.then(unwrap)
+		};
+	});
+
 	const items = $derived(liveSearchParsed.impossibleMatch ? [] : (historyLogQuery.data?.items ?? []));
+	const selectedIndex = $derived(selectedId ? items.findIndex((item) => item.id === selectedId) : -1);
+	const prevPlay = $derived(selectedIndex > 0 ? items[selectedIndex - 1] : null);
+	const nextPlay = $derived(
+		selectedIndex >= 0 && selectedIndex < items.length - 1 ? items[selectedIndex + 1] : null
+	);
 	const totalCount = $derived(
 		liveSearchParsed.impossibleMatch ? 0 : (historyLogQuery.data?.totalCount ?? 0)
 	);
@@ -1421,8 +1760,12 @@
 		onOverviewRangeChange={(next) => (overviewRange = next)}
 		{heatmapRange}
 		onHeatmapRangeChange={(next) => (heatmapRange = next)}
+		showTranscodeCauses={authStore.isAdmin}
 		{activeTranscodeFilter}
 		{activeDecisionFilter}
+		onInspectDay={applyDailyWindow}
+		onInspectPlayer={applyPlayerDrilldown}
+		onInspectPlatform={applyPlatformDrilldown}
 		onInspectHour={applyHeatmapWindow}
 		onInspectTranscodeCause={applyTranscodeCauseDrilldown}
 		onInspectTranscodeDecision={applyTranscodeDecisionDrilldown}
@@ -1440,22 +1783,22 @@
 				{#if selectedServerId && activeServerLabel}
 					<span
 						data-testid="playback-log-server-scope"
-						class="inline-flex h-7 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs"
+						class="inline-flex h-11 items-center rounded-md border border-cyan/35 bg-cyan-soft/70 text-xs sm:h-7"
 					>
 						<span class="shrink-0 select-none pl-2.5 pr-1.5 font-medium text-fg-secondary">Server</span>
-						<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
+						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
 						<span class="max-w-44 truncate px-2 font-heading font-semibold text-cyan-hi">
 							{activeServerLabel}
 						</span>
-						<span aria-hidden="true" class="h-3.5 w-px shrink-0 bg-cyan/25"></span>
+						<span aria-hidden="true" class="h-4 w-px shrink-0 bg-cyan/25 sm:h-3.5"></span>
 						<button
 							type="button"
 							onclick={clearServerScope}
 							aria-label={`Clear server filter (${activeServerLabel})`}
 							title="Show all servers"
-							class="inline-flex h-full w-7 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring"
+							class="inline-flex h-full w-11 shrink-0 cursor-pointer items-center justify-center rounded-r-[5px] text-cyan-hi/80 transition-colors hover:bg-cyan/20 hover:text-cyan-hi focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring sm:w-7"
 						>
-							<X class="h-3 w-3" aria-hidden="true" />
+							<X class="h-3.5 w-3.5 sm:h-3 sm:w-3" aria-hidden="true" />
 						</button>
 					</span>
 				{/if}
@@ -1473,8 +1816,11 @@
 		{onSearchCommit}
 		onClearSearch={clearSearch}
 		{rangePreset}
+		{fromIso}
+		{toIso}
 		{customWindowLabel}
 		{onRangeChange}
+		{onCustomRangeApply}
 		onClearTimeWindow={clearTimeWindow}
 		showUserFilter={authStore.isAdmin}
 		{users}
@@ -1482,12 +1828,16 @@
 		onUsersChange={(next) => {
 			userIds = [...next];
 			jumpStatus = null;
+			drilldownUndo = null;
+			clearJumpHighlight();
 			pageNum = 1;
 		}}
 		{mediaTypes}
 		onMediaTypesChange={(next) => {
 			mediaTypes = [...next];
 			jumpStatus = null;
+			drilldownUndo = null;
+			clearJumpHighlight();
 			pageNum = 1;
 		}}
 		{decisions}
@@ -1512,6 +1862,33 @@
 		onClearFilters={clearFilters}
 		unrecognizedSearchTokens={liveSearchParsed.unrecognizedTokens}
 	/>
+
+	{#if drilldownUndo}
+		<div
+			role="status"
+			data-testid="history-drilldown-banner"
+			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-cyan/35 bg-cyan-soft/55 px-3 py-2 text-xs text-fg-primary"
+		>
+			<span>
+				Filtered by <strong class="font-heading font-semibold text-cyan-hi">{drilldownUndo.label}</strong>
+				<span class="text-fg-secondary"> (replaced previous filters)</span>
+			</span>
+			<div class="flex items-center gap-1.5">
+				<Button variant="outline" size="sm" onclick={undoDrilldown} class="min-h-8">
+					<RotateCcw class="h-3.5 w-3.5" aria-hidden="true" />
+					<span>Undo</span>
+				</Button>
+				<button
+					type="button"
+					onclick={() => (drilldownUndo = null)}
+					aria-label="Dismiss drill-down notice"
+					class="inline-flex h-8 w-8 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+				>
+					<X class="h-3.5 w-3.5" aria-hidden="true" />
+				</button>
+			</div>
+		</div>
+	{/if}
 
 	{#if jumpStatus}
 		<p role="status" data-testid="history-jump-status" class="text-xs text-fg-muted">
@@ -1671,11 +2048,20 @@
 							{@const userLabel = mediaUserLabel(item.displayName || item.username || item.userId, item.userDeactivated)}
 							{@const playerLabel = item.playerName || item.playerProduct || item.playerPlatform || '—'}
 							{@const selected = selectedId === item.id && detailOpen}
+							{@const isJumpMatch =
+								highlightedJumpDate !== null &&
+								formatIsoDateInTimeZone(item.stoppedAtMs, preferencesStore.prefs.timeZone) ===
+									highlightedJumpDate}
 							<tr
+								data-jump-match={isJumpMatch ? 'true' : undefined}
 								onclick={() => openDetail(item.id)}
 								class={cn(
 									'cursor-pointer transition-colors',
-									selected ? 'bg-primary-soft/80' : 'hover:bg-elevated/70'
+									selected
+										? 'bg-primary-soft/80'
+										: isJumpMatch
+											? 'bg-cyan-soft/55 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/75'
+											: 'hover:bg-elevated/70'
 								)}
 							>
 								<td class="whitespace-nowrap px-4 py-3 font-mono text-xs text-fg-secondary tabular-nums">
@@ -1692,6 +2078,7 @@
 								<td class="max-w-[22rem] px-4 py-3">
 									<button
 										type="button"
+										title="View media details"
 										onclick={(e) => {
 											e.stopPropagation();
 											const sid = item.serverId?.trim();
@@ -1703,7 +2090,7 @@
 												anchorEl: e.currentTarget
 											});
 										}}
-										class="inline-flex min-h-6 max-w-full cursor-pointer items-center text-left text-fg-primary hover:text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
+										class="inline-flex min-h-6 max-w-full cursor-pointer items-center rounded-sm text-left text-fg-primary underline decoration-border-strong/80 underline-offset-2 transition-colors hover:text-cyan-hi hover:decoration-cyan-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 									>
 										<span class="block truncate font-heading text-xs font-semibold">
 											{titles.primary}
@@ -1816,11 +2203,16 @@
 			{/if}
 		{:else}
 			{#each items as item (item.id)}
+				{@const isJumpMatch =
+					highlightedJumpDate !== null &&
+					formatIsoDateInTimeZone(item.stoppedAtMs, preferencesStore.prefs.timeZone) ===
+						highlightedJumpDate}
 				<PlayRow
 					play={item}
 					showUser={authStore.isAdmin}
 					showServer={serversStore.hasMultipleServers || serversStore.isDisconnected(item.serverId)}
 					selected={selectedId === item.id && detailOpen}
+					highlighted={isJumpMatch}
 					causeHint={transcodeCauses.length > 0 &&
 					item.primaryTranscodeCause &&
 					!transcodeCauses.includes(item.primaryTranscodeCause)
@@ -1836,9 +2228,22 @@
 	<!-- Pagination Footer -->
 	{#if totalPages > 0}
 		<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
-			<span class="font-mono text-xs text-fg-muted tabular-nums">
-				Page {pageNum} of {totalPages} · {totalCount.toLocaleString()} total
-			</span>
+			<div class="flex flex-wrap items-center gap-2.5">
+				<span class="font-mono text-xs text-fg-muted tabular-nums">
+					Page {pageNum} of {totalPages} · {totalCount.toLocaleString()} total
+				</span>
+				<Select
+					options={PAGE_SIZE_OPTIONS}
+					value={String(pageSize)}
+					onchange={onPageSizeChange}
+					ariaLabel="Plays per page"
+					size="sm"
+					surface="surface"
+					fullWidth={false}
+					mono
+					class="h-8"
+				/>
+			</div>
 			<nav aria-label="History pagination" class="flex flex-wrap items-center gap-2">
 				<div class="flex items-center gap-1.5">
 					<Button
@@ -1888,7 +2293,7 @@
 					</Button>
 				</div>
 
-				{#if totalPages > 1}
+				{#if totalPages > 7}
 					<form onsubmit={submitPageJump} novalidate class="flex items-center gap-1.5">
 						<label for="history-page-jump" class="sr-only">Go to page</label>
 						<input
@@ -1897,9 +2302,10 @@
 							inputmode="numeric"
 							min={1}
 							max={totalPages}
+							placeholder="Page #"
 							bind:value={pageJumpInput}
 							aria-label="Go to page"
-							class="h-8 w-16 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+							class="h-8 w-20 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary placeholder:text-fg-muted tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
 						/>
 						<Button type="submit" variant="outline" size="sm" disabled={loading}>Go</Button>
 					</form>
@@ -1908,6 +2314,54 @@
 		</div>
 	{/if}
 	</section>
+
+	{#if !authStore.isAdmin}
+		<section
+			aria-label="Transcode diagnostics"
+			data-testid="viewer-transcode-causes-disclosure"
+			class="flex flex-col gap-3 border-t border-border pt-5"
+		>
+			<button
+				type="button"
+				aria-expanded={viewerCausesOpen}
+				onclick={() => (viewerCausesOpen = !viewerCausesOpen)}
+				class="flex min-h-11 w-full cursor-pointer items-center justify-between gap-3 rounded-xl border border-border bg-surface px-4 py-3 text-left transition-colors hover:border-border-strong hover:bg-elevated/45 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+			>
+				<div class="min-w-0">
+					<span class="block font-heading text-sm font-semibold text-fg-primary">
+						Transcode Root Causes
+					</span>
+					<span class="block text-xs text-fg-muted">
+						Technical stream conversion breakdown for your plays ({overviewRange})
+					</span>
+				</div>
+				<ChevronDown
+					aria-hidden="true"
+					class={cn(
+						'h-4 w-4 shrink-0 text-fg-muted transition-transform duration-200 ease-[var(--ease-out-quart)] motion-reduce:transition-none',
+						viewerCausesOpen && 'rotate-180'
+					)}
+				/>
+			</button>
+
+			{#if viewerCausesOpen}
+				<TranscodeCausesPanel
+					stats={viewerTranscodeCausesQuery.data ?? null}
+					scope={viewerCausesScope}
+					metric={preferencesStore.prefs.analyticsMetric}
+					loading={viewerTranscodeCausesQuery.loading && !viewerTranscodeCausesQuery.data}
+					refreshing={viewerTranscodeCausesQuery.refreshing}
+					error={viewerTranscodeCausesQuery.error}
+					onRetry={() => void viewerTranscodeCausesQuery.refetch()}
+					activeFilter={activeTranscodeFilter}
+					{activeDecisionFilter}
+					onchangeScope={(next) => (viewerCausesScope = next)}
+					onInspectCause={applyTranscodeCauseDrilldown}
+					onInspectDecision={applyTranscodeDecisionDrilldown}
+				/>
+			{/if}
+		</section>
+	{/if}
 	{/if}
 </div>
 
@@ -1918,8 +2372,42 @@
 	title="Play Details"
 	description="Stream quality, player, and session timing"
 >
+	{#snippet headerActions()}
+		{#if selectedIndex >= 0 && items.length > 1}
+			<div class="flex items-center gap-1" data-testid="play-detail-stepper">
+				<span class="mr-0.5 font-mono text-xs text-fg-muted tabular-nums">
+					{selectedIndex + 1}/{items.length}
+				</span>
+				<button
+					type="button"
+					disabled={!prevPlay}
+					onclick={() => {
+						if (prevPlay) selectedId = prevPlay.id;
+					}}
+					aria-label="Previous play"
+					title="Previous play"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
+				>
+					<ChevronLeft class="h-4 w-4" aria-hidden="true" />
+				</button>
+				<button
+					type="button"
+					disabled={!nextPlay}
+					onclick={() => {
+						if (nextPlay) selectedId = nextPlay.id;
+					}}
+					aria-label="Next play"
+					title="Next play"
+					class="inline-flex h-9 w-9 cursor-pointer items-center justify-center rounded-lg border border-border text-fg-secondary transition-colors hover:bg-elevated hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring disabled:pointer-events-none disabled:opacity-35 sm:h-8 sm:w-8"
+				>
+					<ChevronRight class="h-4 w-4" aria-hidden="true" />
+				</button>
+			</div>
+		{/if}
+	{/snippet}
+
 	{#if detailLoading}
-		<div role="status" aria-busy="true" class="flex flex-col gap-4 py-1">
+		<div role="status" aria-busy="true" data-testid="play-detail-skeleton" class="flex flex-col gap-4 py-1">
 			<span class="sr-only">Loading play details…</span>
 			<div class="flex items-start gap-3.5">
 				<Skeleton rounded="lg" class="h-24 w-16 shrink-0" />
@@ -1939,14 +2427,19 @@
 				</div>
 				<Skeleton rounded="full" class="h-1.5 w-full" />
 			</div>
-			<div class="grid grid-cols-2 gap-2.5">
-				{#each [0, 1, 2, 3, 4, 5] as idx (idx)}
-					<div class="flex flex-col gap-1.5 rounded-lg border border-border p-2.5">
-						<Skeleton tone="muted" class="h-3 w-16" />
-						<Skeleton class="h-4 w-24" />
+			{#each [0, 1, 2] as idx (idx)}
+				<div data-testid="play-detail-skeleton-block" class="flex flex-col gap-2.5 rounded-xl bg-elevated p-3.5">
+					<Skeleton class="h-3.5 w-32" />
+					<div class="flex items-center justify-between gap-2">
+						<Skeleton tone="muted" class="h-3 w-20" />
+						<Skeleton class="h-3.5 w-28" />
 					</div>
-				{/each}
-			</div>
+					<div class="flex items-center justify-between gap-2">
+						<Skeleton tone="muted" class="h-3 w-24" />
+						<Skeleton class="h-3.5 w-36" />
+					</div>
+				</div>
+			{/each}
 		</div>
 	{:else if detailError}
 		<div
@@ -1960,6 +2453,7 @@
 		<PlayDetailContent
 			{detail}
 			onopenMedia={(ratingKey, meta) => void openMediaFromDetail(ratingKey, meta)}
+			onFilterCause={applyDetailCauseFilter}
 		/>
 	{/if}
 </Sheet>

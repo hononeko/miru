@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import type { AnalyticsMetricPreference, DailyPlayStatDto, StatsGranularity, StatsRange } from '$api/types';
 	import OverlayScrollbar from '$components/ui/OverlayScrollbar.svelte';
@@ -35,6 +36,8 @@
 		loading?: boolean;
 		/** Animate vertical card height changes on desktop too (safe when not stretched beside a sibling card). */
 		smoothHeight?: boolean;
+		/** Optional in-page drill-down callback for filtering the Playback Log to the selected bucket. */
+		onInspectDay?: (window: { from: string; to: string }) => void;
 		class?: string;
 	};
 
@@ -48,6 +51,7 @@
 		timeZone = null,
 		loading = false,
 		smoothHeight = false,
+		onInspectDay,
 		class: className = ''
 	}: Props = $props();
 
@@ -223,16 +227,23 @@
 
 	const dateFormat = $derived(preferencesStore.prefs.dateFormat);
 
-	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
-		const params = new URLSearchParams();
+	function bucketWindow(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): { from: string; to: string } {
 		const bounds = zonedDateRangeBoundsMs(bucket.date, bucket.endDate, effectiveTimeZone ?? 'UTC');
 		if (bounds) {
-			params.set('from', new Date(bounds.fromMs).toISOString());
-			params.set('to', new Date(bounds.toMs).toISOString());
-		} else {
-			params.set('from', `${bucket.date}T00:00:00.000Z`);
-			params.set('to', `${bucket.endDate ?? bucket.date}T23:59:59.999Z`);
+			return {
+				from: new Date(bounds.fromMs).toISOString(),
+				to: new Date(bounds.toMs).toISOString()
+			};
 		}
+		return {
+			from: `${bucket.date}T00:00:00.000Z`,
+			to: `${bucket.endDate ?? bucket.date}T23:59:59.999Z`
+		};
+	}
+
+	function bucketHistoryHref(bucket: Pick<DailyPlayStatDto, 'date' | 'endDate'>): string {
+		const window = bucketWindow(bucket);
+		const params = new URLSearchParams(window);
 		if (selectedServerId) params.set('serverId', selectedServerId);
 		if (userId) params.set('userId', userId);
 		return `/history?${params.toString()}`;
@@ -274,6 +285,7 @@
 			formatTick={formatAxisTick}
 			onToggleByViewer={toggleByViewer}
 			onToggleHighlightViewer={toggleHighlightViewer}
+			{onInspectDay}
 		/>
 	{:else}
 		<div class="flex min-h-6 flex-wrap items-center justify-between gap-2">
@@ -286,10 +298,11 @@
 					<button
 						type="button"
 						onclick={() => barChart?.openPointById(peakDay.date)}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 text-xs font-medium text-cyan-hi transition-colors hover:bg-cyan-soft/70 hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.98] motion-reduce:active:scale-100"
+						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
-						<span>Peak:</span>
-						<span class="font-mono tabular-nums">
+						<span class="font-medium">Peak</span>
+						<span aria-hidden="true" class="text-cyan-hi/60">·</span>
+						<span class="font-mono font-semibold tabular-nums">
 							{metric === 'duration'
 								? formatDurationSec(peakDay.watchDurationSec)
 								: formatCount(peakDay.playCount, 'play', 'plays')} ({formatActivityBucketShort(peakDay, granularity, dateFormat)})
@@ -379,37 +392,25 @@
 							<p class="text-xs text-fg-muted">No plays recorded</p>
 						{/if}
 
-						{#if day.users.length > 0}
+						{#if authStore.isAdmin && day.users.length > 0}
 							<div class="flex flex-col gap-1">
 								<span class="font-heading text-xs font-semibold text-fg-muted">Viewers</span>
 								<div class="flex flex-wrap gap-1.5">
 									{#each day.users as viewer (viewer.userId)}
 										{@const viewerColor = showStackedUsers ? (dailyUserColorMap.get(viewer.userId) ?? DAILY_OTHER_COLOR) : null}
-										{#if authStore.isAdmin}
-											<a
-												href={`/users/${encodeURIComponent(viewer.userId)}`}
-												onclick={close}
-												class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
-											>
-												{#if viewerColor}
-													<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-												{/if}
-												<span class="font-medium">{userDisplayLabel(viewer)}</span>
-												<span class="font-mono text-xs text-fg-muted tabular-nums">
-													{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
-												</span>
-											</a>
-										{:else}
-											<span class="inline-flex items-center gap-1.5 text-xs text-fg-primary">
-												{#if viewerColor}
-													<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
-												{/if}
-												<span class="font-medium">{userDisplayLabel(viewer)}</span>
-												<span class="font-mono text-xs text-fg-muted tabular-nums">
-													{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
-												</span>
+										<a
+											href={`/users/${encodeURIComponent(viewer.userId)}`}
+											onclick={close}
+											class="inline-flex items-center gap-1.5 rounded-md border border-border bg-elevated px-2 py-0.5 text-xs text-fg-primary transition-colors hover:border-cyan/60 hover:text-cyan-hi"
+										>
+											{#if viewerColor}
+												<span class={cn('h-1.5 w-1.5 rounded-full', viewerColor)}></span>
+											{/if}
+											<span class="font-medium">{userDisplayLabel(viewer)}</span>
+											<span class="font-mono text-xs text-fg-muted tabular-nums">
+												{metric === 'duration' ? formatDurationSec(viewer.watchDurationSec) : viewer.playCount}
 											</span>
-										{/if}
+										</a>
 									{/each}
 								</div>
 							</div>
@@ -449,7 +450,7 @@
 														{displayTitle}
 													</p>
 													<p class="truncate text-xs text-fg-muted">
-														{dailyMediaKindLabel(item.mediaType)}{item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
+														{dailyMediaKindLabel(item.mediaType)}{authStore.isAdmin && item.users.length > 0 ? ` · ${item.users.join(', ')}` : ''}
 													</p>
 												</div>
 												<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
@@ -461,16 +462,31 @@
 									<OverlayScrollbar target={playedMediaScrollEl} />
 								</div>
 							</div>
-						{:else if day.playCount > 0}
-							<div class="pt-0.5">
+						{/if}
+
+						{#if day.playCount > 0}
+							<div class={cn(day.media.length > 0 ? 'border-t border-border pt-2' : 'pt-0.5')}>
 								<a
 									href={bucketHistoryHref(day)}
 									data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
-									onclick={close}
+									onclick={(e) => {
+										if (onInspectDay && e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey) {
+											e.preventDefault();
+											const window = bucketWindow(day);
+											close();
+											onInspectDay(window);
+											return;
+										}
+										close();
+									}}
 									class="inline-flex min-h-6 items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 								>
-									<span>View plays in log</span>
-									<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+									<span>{onInspectDay ? 'Filter in Playback Log' : 'View plays in log'}</span>
+									{#if onInspectDay}
+										<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+									{:else}
+										<ArrowRight class="h-3.5 w-3.5" aria-hidden="true" />
+									{/if}
 								</a>
 							</div>
 						{/if}

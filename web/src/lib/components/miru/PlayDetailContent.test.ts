@@ -1,5 +1,5 @@
-import { cleanup, render, screen } from '@testing-library/svelte';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/svelte';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { HistoryDetailResponse } from '$api/types';
 import { authStore } from '$stores/auth.svelte';
 import PlayDetailContent from './PlayDetailContent.svelte';
@@ -133,7 +133,7 @@ describe('PlayDetailContent', () => {
 		expect(container.textContent).not.toContain('REMUX');
 	});
 
-	it('shows Direct Stream and Hardware Accel No when only audio is transcoded on video media', () => {
+	it('shows Direct Stream and hides Hardware Accel when only audio is transcoded on video media', () => {
 		render(PlayDetailContent, {
 			props: {
 				detail: makeDetail({
@@ -157,7 +157,70 @@ describe('PlayDetailContent', () => {
 		expect(screen.queryByText('SW Transcode')).toBeNull();
 		expect(screen.getByText('4K · HEVC · Direct Stream')).toBeTruthy();
 		expect(screen.getByText('TRUEHD → AAC · Transcode')).toBeTruthy();
+		expect(screen.queryByText('Hardware Accel')).toBeNull();
+	});
+
+	it('renders Hardware Accel only on video transcodes (HW and SW), deduplicates Media info trigger, uses font-heading on h3, and lets Root Cause tags filter the log (F17, F25)', async () => {
+		const onopenMedia = vi.fn();
+		const onFilterCause = vi.fn();
+
+		// 1. Direct Play omits Hardware Accel
+		const { unmount } = render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					streamTech: {
+						streamDecision: 'direct_play',
+						videoDecision: 'direct_play',
+						audioDecision: 'direct_play',
+						hwTranscode: false,
+						videoCodec: 'hevc',
+						audioCodec: 'aac',
+						videoResolution: '1080p',
+						bandwidthKbps: 8_000
+					}
+				}),
+				onopenMedia,
+				onFilterCause
+			}
+		});
+		expect(screen.queryByText('Hardware Accel')).toBeNull();
+		// Single explicit Media info button (poster and h3 are not duplicate buttons)
+		expect(screen.getAllByRole('button', { name: /Media info/ })).toHaveLength(1);
+		expect(screen.queryByRole('button', { name: /View media details/ })).toBeNull();
+		const heading = screen.getByRole('heading', { level: 3, name: 'Spirited Away' });
+		expect(heading.className).toContain('font-heading');
+		expect(heading.className).toContain('text-lg');
+		expect(heading.className).not.toContain('font-display');
+		await fireEvent.click(screen.getByRole('button', { name: /Media info/ }));
+		expect(onopenMedia).toHaveBeenCalledOnce();
+		unmount();
+
+		// 2. SW Transcode shows Hardware Accel: No and clickable Root Cause filter buttons
+		render(PlayDetailContent, {
+			props: {
+				detail: makeDetail({
+					streamTech: {
+						streamDecision: 'transcode',
+						videoDecision: 'transcode',
+						audioDecision: 'direct_play',
+						hwTranscode: false,
+						videoCodec: 'hevc',
+						transcodeVideoCodec: 'h264',
+						videoResolution: '4k',
+						audioCodec: 'aac',
+						bandwidthKbps: 10_000,
+						primaryTranscodeCause: 'subtitle_burn_in',
+						transcodeCauses: ['subtitle_burn_in']
+					}
+				}),
+				onopenMedia,
+				onFilterCause
+			}
+		});
+		expect(screen.getByText('Hardware Accel')).toBeTruthy();
 		expect(screen.getByText('No')).toBeTruthy();
+		await fireEvent.click(screen.getByRole('button', { name: 'Subtitle Burn-in' }));
+		expect(onFilterCause).toHaveBeenCalledWith('subtitle_burn_in');
 	});
 
 	it('falls back to username and then userId when displayName is absent', () => {

@@ -57,6 +57,8 @@
 		/** @deprecated Whole-card `<button>` is no longer rendered for accessibility; use title/poster and `onopen` triggers instead. */
 		clickableCard?: boolean;
 		selected?: boolean;
+		/** Briefly highlight a row matching a Jump to date target. */
+		highlighted?: boolean;
 		/** Optional secondary-cause hint shown beneath the stream decision badge (e.g. "Primary: Incompatible Video Codec") */
 		causeHint?: string | null;
 		/** Opens the play's details; without it there is no Details button */
@@ -72,6 +74,7 @@
 		showPoster = false,
 		clickableCard: _clickableCard = false,
 		selected = false,
+		highlighted = false,
 		causeHint = null,
 		onopen,
 		class: className = ''
@@ -100,6 +103,14 @@
 			serverName: play.serverName,
 			anchorEl: event.currentTarget instanceof HTMLElement ? event.currentTarget : null
 		});
+	}
+
+	function handleBodyClick(event: MouseEvent) {
+		if (!onopen) return;
+		const target = event.target instanceof Element ? event.target : null;
+		if (target?.closest('a, button, input, select, textarea, [role="button"]')) return;
+		if (typeof window !== 'undefined' && window.getSelection?.()?.toString()) return;
+		onopen();
 	}
 </script>
 
@@ -171,13 +182,22 @@
 	</div>
 {/snippet}
 
+<!-- svelte-ignore a11y_no_static_element_interactions, a11y_click_events_have_key_events -->
 <div
 	data-testid="play-row"
+	data-jump-match={highlighted ? 'true' : undefined}
+	onclick={onopen ? handleBodyClick : undefined}
 	class={cn(
 		'flex h-full w-full text-left transition-colors',
 		showPoster ? 'flex-row items-start gap-3' : 'flex-col gap-2',
 		inset ? 'rounded-xl bg-elevated p-2' : 'rounded-2xl border p-3 shadow-xs dark:shadow-none',
-		!inset && (selected ? 'border-primary bg-primary-soft/60' : 'border-border bg-surface'),
+		!inset &&
+			(selected
+				? 'border-primary bg-primary-soft/60'
+				: highlighted
+					? 'border-cyan/60 bg-cyan-soft/45'
+					: 'border-border bg-surface'),
+		onopen && !inset && !selected && 'cursor-pointer hover:border-border-strong hover:bg-elevated/40',
 		className
 	)}
 >

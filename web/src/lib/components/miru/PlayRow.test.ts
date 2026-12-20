@@ -165,4 +165,27 @@ describe('PlayRow', () => {
 		expect(userEl.parentElement?.textContent).not.toContain('Sport Coupes Shootout');
 		expect(userEl.parentElement?.textContent).toContain('Living Room Apple TV 4K');
 	});
+
+	it('opens Play Details when tapping the non-link card body without double-firing on title/Details buttons, and highlights jump matches (F12, F24)', async () => {
+		const openMediaSpy = vi.spyOn(mediaDetailsModal, 'open').mockResolvedValue(undefined);
+		const onopen = vi.fn();
+		render(PlayRow, { props: { play, onopen, highlighted: true } });
+
+		const row = screen.getByTestId('play-row');
+		expect(row.getAttribute('data-jump-match')).toBe('true');
+
+		// Clicking non-button body text opens Play Details
+		await fireEvent.click(screen.getByText(/Good News About Hell/));
+		expect(onopen).toHaveBeenCalledTimes(1);
+
+		// Clicking the title button opens Media Details without calling onopen again
+		await fireEvent.click(screen.getByRole('button', { name: 'Severance' }));
+		expect(openMediaSpy).toHaveBeenCalledOnce();
+		expect(onopen).toHaveBeenCalledTimes(1);
+
+		// Clicking the explicit Details button calls onopen once (no double fire from outer div)
+		await fireEvent.click(screen.getByRole('button', { name: 'Details for Severance' }));
+		expect(onopen).toHaveBeenCalledTimes(2);
+		vi.restoreAllMocks();
+	});
 });

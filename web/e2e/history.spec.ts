@@ -52,14 +52,14 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		await expect(desktopRows).toHaveCount(25);
 
-		// Direct page navigation: numbered page button + Go to page input
-		await page.getByRole('navigation', { name: 'History pagination' }).getByRole('button', { name: 'Page 2' }).click();
+		// Direct page navigation: numbered page buttons (Go to page input only appears when totalPages > 7)
+		const paginationNav = page.getByRole('navigation', { name: 'History pagination' });
+		await paginationNav.getByRole('button', { name: 'Page 2' }).click();
 		await expect(page.getByText('Page 2 of 2 · 30 total')).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Page 2' })).toHaveAttribute('aria-current', 'page');
+		await expect(page.getByLabel('Go to page')).toHaveCount(0);
 
-		const pageJumpInput = page.getByLabel('Go to page');
-		await pageJumpInput.fill('1');
-		await page.getByRole('button', { name: 'Go', exact: true }).click();
+		await paginationNav.getByRole('button', { name: 'Page 1' }).click();
 		await expect(page.getByText('Page 1 of 2 · 30 total')).toBeVisible();
 		await expect(page.getByRole('button', { name: 'Page 1' })).toHaveAttribute('aria-current', 'page');
 

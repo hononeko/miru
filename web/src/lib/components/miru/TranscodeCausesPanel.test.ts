@@ -283,4 +283,28 @@ describe('TranscodeCausesPanel', () => {
 			fromMs: 1_700_000_000_000
 		});
 	});
+
+	it('hides duplicate SegmentedBar legend, distinguishes read-only format chips, and renders mobile per-cause HW/SW metadata (F11, F23)', () => {
+		const { container } = render(TranscodeCausesPanel, {
+			props: {
+				stats: makeStats(),
+				scope: 'video_transcode',
+				onchangeScope: vi.fn(),
+				onInspectCause: vi.fn()
+			}
+		});
+
+		// SegmentedBar legend buttons are hidden so Primary Causes acts as the single legend
+		expect(container.querySelectorAll('[data-segment-legend]')).toHaveLength(0);
+		expect(container.querySelectorAll('[data-segment-bar]').length).toBeGreaterThan(0);
+
+		// Mobile per-cause HW / SW badge sits on the secondary metadata line
+		const mobileHwSw = screen.getByTestId('cause-mobile-hw-sw-subtitle_burn_in');
+		expect(mobileHwSw.textContent).toContain('HW 1 · SW 5');
+		expect(mobileHwSw.className).toContain('sm:hidden');
+
+		// Read-only format chips carry dashed non-interactive styling
+		const formats = screen.getByTestId('transcode-affected-formats');
+		expect(formats.querySelector('.border-dashed')).toBeTruthy();
+	});
 });

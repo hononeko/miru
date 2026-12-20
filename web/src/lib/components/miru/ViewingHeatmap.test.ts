@@ -657,4 +657,40 @@ describe('ViewingHeatmap mobile / compact view', () => {
 			preferencesStore.prefs = { ...DEFAULT_USER_PREFERENCES };
 		}
 	});
+
+	it('marks the single peak cell with an inner dot, shows numeric legend thresholds, notes 4h peak shading on mobile, and hides usernames when showUser is false (F19, F20)', async () => {
+		vi.spyOn(api, 'GET').mockResolvedValue(
+			historyPage(
+				[
+					historyItem('ep', {
+						title: 'Dune',
+						displayName: 'Maya',
+						username: 'maya'
+					})
+				],
+				1
+			)
+		);
+
+		// Desktop: single peak marker, numeric legend thresholds, and hidden username when showUser=false
+		renderHeatmap('7d', { showUser: false, rangeNote: 'Max 30d window' });
+		expect(screen.getAllByTestId('heatmap-peak-marker')).toHaveLength(1);
+		const legend = screen.getByTestId('heatmap-legend');
+		expect(legend.textContent).toContain('0');
+		expect(legend.textContent).toContain('Peak (8 plays)');
+		expect(screen.getByText(/Max 30d window/)).toBeTruthy();
+
+		await fireEvent.click(peakCell());
+		const content = await screen.findByTestId('heatmap-cell-popover');
+		await waitFor(() => expect(within(content).getByText('Dune')).toBeTruthy());
+		expect(within(content).queryByText('Maya')).toBeNull();
+
+		// Mobile: 4h blocks peak-hour subtitle note and peak marker
+		cleanup();
+		mockCompactViewport(true);
+		renderHeatmap('7d', { showUser: false });
+		expect(screen.getByText(/4h blocks · shaded by peak hour/)).toBeTruthy();
+		expect(screen.getAllByTestId('heatmap-peak-marker')).toHaveLength(1);
+		expect(screen.getByTestId('heatmap-legend').textContent).toContain('Peak (8)');
+	});
 });

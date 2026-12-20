@@ -27,7 +27,7 @@
 		formatStatPercent,
 		statBarWidth
 	} from '$lib/utils';
-	import ClientsCodecsPanel from './ClientsCodecsPanel.svelte';
+	import ClientsCodecsPanel, { type ClientBreakdownDrilldown } from './ClientsCodecsPanel.svelte';
 	import DailyActivityPanel from './DailyActivityPanel.svelte';
 	import TopWatchedPanel from './TopWatchedPanel.svelte';
 	import TranscodeCausesPanel, {
@@ -43,8 +43,12 @@
 		onOverviewRangeChange?: (range: StatsRange) => void;
 		heatmapRange?: HeatmapRange;
 		onHeatmapRangeChange?: (range: HeatmapRange) => void;
+		showTranscodeCauses?: boolean;
 		activeTranscodeFilter?: ActiveTranscodeFilter | null;
 		activeDecisionFilter?: 'hw_transcode' | 'sw_transcode' | null;
+		onInspectDay?: (window: { from: string; to: string }) => void;
+		onInspectPlayer?: (target: ClientBreakdownDrilldown) => void;
+		onInspectPlatform?: (target: ClientBreakdownDrilldown) => void;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 		onInspectTranscodeCause?: (target: TranscodeCauseDrilldown) => void;
 		onInspectTranscodeDecision?: (target: TranscodeDecisionDrilldown) => void;
@@ -56,8 +60,12 @@
 		onOverviewRangeChange,
 		heatmapRange: controlledHeatmapRange,
 		onHeatmapRangeChange,
+		showTranscodeCauses = true,
 		activeTranscodeFilter = null,
 		activeDecisionFilter = null,
+		onInspectDay,
+		onInspectPlayer,
+		onInspectPlatform,
 		onInspectHour,
 		onInspectTranscodeCause,
 		onInspectTranscodeDecision
@@ -67,9 +75,13 @@
 		return r === 'all' ? '30d' : r;
 	}
 
+	function alignedHeatmapRange(r: StatsRange): HeatmapRange {
+		return r === '7d' ? '7d' : '30d';
+	}
+
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let localRange = $state<StatsRange>(lastDefaultRange);
-	let localHeatmapRange = $state<HeatmapRange>('7d');
+	let localHeatmapRange = $state<HeatmapRange>(alignedHeatmapRange(lastDefaultRange));
 	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
 
 	const range = $derived<StatsRange>(controlledOverviewRange ?? localRange);
@@ -162,8 +174,8 @@
 		const s = transcodeCausesScope;
 		const sid = selectedServerId;
 		return {
-			key: queryKeys.historyTranscodeCauses(r, m, s, sid),
-			enabled: !authStore.isUnlinkedUser,
+			key: showTranscodeCauses ? queryKeys.historyTranscodeCauses(r, m, s, sid) : null,
+			enabled: showTranscodeCauses && !authStore.isUnlinkedUser,
 			keepPreviousData: true,
 			fallbackError: 'Couldn’t load transcode root causes.',
 			fetcher: (signal) =>
@@ -222,37 +234,91 @@
 	const overviewError = $derived(overviewQuery.error);
 	const clientsError = $derived(clientsQuery.error);
 
+	type DecisionSummaryItem = {
+		key: string;
+		colorClass: string;
+		text: string;
+	};
+
 	const decisionSegments = $derived.by(() => {
 		const breakdown = overview?.decisionBreakdown;
 		if (!breakdown || !overview || overview.totalPlays <= 0) return [];
+		const audioTranscode = breakdown.audioTranscode ?? 0;
+		const videoTranscode = Math.max(0, breakdown.transcode - audioTranscode);
+		const hwTranscode = Math.min(videoTranscode, Math.max(0, breakdown.hwTranscode ?? 0));
+		const swTranscode = Math.max(0, videoTranscode - hwTranscode);
 		const audioTranscodePct = Math.max(0, breakdown.audioTranscodePercent ?? 0);
 		const videoTranscodePct = Math.max(0, breakdown.transcodePercent - audioTranscodePct);
-		return [
+		const hwShare = videoTranscode > 0 ? hwTranscode / videoTranscode : 0;
+		const hwTranscodePct = videoTranscodePct * hwShare;
+		const swTranscodePct = Math.max(0, videoTranscodePct - hwTranscodePct);
+
+		const segments: Array<{ key: string; colorClass: string; percent: number }> = [
 			{ key: 'direct-play', colorClass: 'bg-direct-play', percent: breakdown.directPlayPercent },
 			{ key: 'direct-stream', colorClass: 'bg-direct-stream', percent: breakdown.directStreamPercent },
-			{ key: 'audio-transcode', colorClass: 'bg-cyan', percent: audioTranscodePct },
-			{ key: 'transcode', colorClass: 'bg-hw-transcode', percent: videoTranscodePct }
-		].filter((segment) => segment.percent > 0);
+			{ key: 'audio-transcode', colorClass: 'bg-direct-stream', percent: audioTranscodePct }
+		];
+		if (hwTranscode > 0) {
+			segments.push({ key: 'hw-transcode', colorClass: 'bg-hw-transcode', percent: hwTranscodePct });
+		}
+		if (swTranscode > 0) {
+			segments.push({ key: 'sw-transcode', colorClass: 'bg-sw-transcode', percent: swTranscodePct });
+		} else if (hwTranscode === 0 && videoTranscodePct > 0) {
+			segments.push({ key: 'sw-transcode', colorClass: 'bg-sw-transcode', percent: videoTranscodePct });
+		}
+		return segments.filter((segment) => segment.percent > 0);
 	});
 
-	const decisionSummaryText = $derived.by(() => {
+	const decisionSummaryItems = $derived.by<DecisionSummaryItem[] | null>(() => {
 		const breakdown = overview?.decisionBreakdown;
 		if (!breakdown) return null;
-		if (breakdown.total <= 0) return 'No plays in this range';
+		if (breakdown.total <= 0) return [];
 		const audioTranscode = breakdown.audioTranscode ?? 0;
-		if (audioTranscode <= 0) {
-			return `${breakdown.directPlay.toLocaleString()} Direct Play · ${breakdown.directStream.toLocaleString()} Direct Stream · ${breakdown.transcode.toLocaleString()} Transcode`;
-		}
 		const videoTranscode = Math.max(0, breakdown.transcode - audioTranscode);
-		const parts = [
-			`${breakdown.directPlay.toLocaleString()} Direct Play`,
-			`${breakdown.directStream.toLocaleString()} Direct Stream`,
-			`${audioTranscode.toLocaleString()} Audio Transcode`
+		const hwTranscode = Math.min(videoTranscode, Math.max(0, breakdown.hwTranscode ?? 0));
+		const swTranscode = Math.max(0, videoTranscode - hwTranscode);
+
+		const items: DecisionSummaryItem[] = [
+			{
+				key: 'direct-play',
+				colorClass: 'bg-direct-play',
+				text: `${breakdown.directPlay.toLocaleString()} Direct Play`
+			},
+			{
+				key: 'direct-stream',
+				colorClass: 'bg-direct-stream',
+				text: `${breakdown.directStream.toLocaleString()} Direct Stream`
+			}
 		];
-		if (videoTranscode > 0) {
-			parts.push(`${videoTranscode.toLocaleString()} Transcode`);
+		if (audioTranscode > 0) {
+			items.push({
+				key: 'audio-transcode',
+				colorClass: 'bg-direct-stream',
+				text: `${audioTranscode.toLocaleString()} Audio Transcode`
+			});
 		}
-		return parts.join(' · ');
+		if (hwTranscode > 0) {
+			items.push({
+				key: 'hw-transcode',
+				colorClass: 'bg-hw-transcode',
+				text: `${hwTranscode.toLocaleString()} HW Transcode`
+			});
+		}
+		if (swTranscode > 0) {
+			items.push({
+				key: 'sw-transcode',
+				colorClass: 'bg-sw-transcode',
+				text: `${swTranscode.toLocaleString()} SW Transcode`
+			});
+		}
+		if (hwTranscode === 0 && swTranscode === 0 && audioTranscode === 0) {
+			items.push({
+				key: 'transcode',
+				colorClass: 'bg-hw-transcode',
+				text: '0 Transcode'
+			});
+		}
+		return items;
 	});
 </script>
 
@@ -323,9 +389,23 @@
 							{/each}
 						</div>
 					{/if}
-					<p class="text-xs text-pretty text-fg-muted tabular-nums">
-						{decisionSummaryText !== null ? decisionSummaryText : 'Unavailable'}
-					</p>
+					{#if decisionSummaryItems === null}
+						<p class="text-xs text-pretty text-fg-muted tabular-nums">Unavailable</p>
+					{:else if decisionSummaryItems.length === 0}
+						<p class="text-xs text-pretty text-fg-muted tabular-nums">No plays in this range</p>
+					{:else}
+						<div
+							data-testid="decision-breakdown-summary"
+							class="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-fg-muted tabular-nums"
+						>
+							{#each decisionSummaryItems as item (item.key)}
+								<span class="inline-flex items-center gap-1.5" data-decision-summary={item.key}>
+									<span aria-hidden="true" class={cn('h-2 w-2 shrink-0 rounded-full', item.colorClass)}></span>
+									<span>{item.text}</span>
+								</span>
+							{/each}
+						</div>
+					{/if}
 				{/if}
 			</div>
 
@@ -348,11 +428,15 @@
 						<Skeleton tone="muted" class="h-3.5 w-40 max-w-full" />
 					</div>
 				{:else}
-					<p class="text-xs text-pretty text-fg-muted tabular-nums">
+					<p class="text-xs text-pretty text-fg-muted tabular-nums" data-testid="watch-time-summary">
 						{#if overview}
-							{overview.totalPlays > 0
-								? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
-								: 'No plays in this range'}
+							{#if overview.totalPlays > 0}
+								{authStore.isAdmin
+									? `${formatCount(overview.totalPlays, 'play', 'plays')} · ${formatCount(overview.activeUsers, 'active user', 'active users')}`
+									: formatCount(overview.totalPlays, 'play', 'plays')}
+							{:else}
+								No plays in this range
+							{/if}
 						{:else}
 							Unavailable
 						{/if}
@@ -375,6 +459,7 @@
 				{selectedServerId}
 				timeZone={overview?.timeZone ?? effectiveTimeZone}
 				loading={loadingOverview && !overview}
+				{onInspectDay}
 				class="lg:col-span-3 xl:col-span-2"
 			/>
 
@@ -409,21 +494,25 @@
 			refreshing={refreshingClients}
 			error={clientsError}
 			onRetry={() => void clientsQuery.refetch()}
+			{onInspectPlayer}
+			{onInspectPlatform}
 		/>
-		<TranscodeCausesPanel
-			stats={transcodeCauses}
-			scope={transcodeCausesScope}
-			metric={analyticsMetric}
-			loading={loadingTranscodeCauses && !transcodeCauses}
-			refreshing={refreshingTranscodeCauses}
-			error={transcodeCausesQuery.error}
-			onRetry={() => void transcodeCausesQuery.refetch()}
-			activeFilter={activeTranscodeFilter}
-			{activeDecisionFilter}
-			onchangeScope={(next) => (transcodeCausesScope = next)}
-			onInspectCause={onInspectTranscodeCause}
-			onInspectDecision={onInspectTranscodeDecision}
-		/>
+		{#if showTranscodeCauses}
+			<TranscodeCausesPanel
+				stats={transcodeCauses}
+				scope={transcodeCausesScope}
+				metric={analyticsMetric}
+				loading={loadingTranscodeCauses && !transcodeCauses}
+				refreshing={refreshingTranscodeCauses}
+				error={transcodeCausesQuery.error}
+				onRetry={() => void transcodeCausesQuery.refetch()}
+				activeFilter={activeTranscodeFilter}
+				{activeDecisionFilter}
+				onchangeScope={(next) => (transcodeCausesScope = next)}
+				onInspectCause={onInspectTranscodeCause}
+				onInspectDecision={onInspectTranscodeDecision}
+			/>
+		{/if}
 		<ViewingHeatmap
 			{heatmap}
 			range={heatmapRange}
@@ -432,6 +521,8 @@
 			error={heatmapQuery.error}
 			onRetry={() => void heatmapQuery.refetch()}
 			serverId={selectedServerId}
+			showUser={authStore.isAdmin}
+			rangeNote={range === '90d' ? 'Max 30d window' : null}
 			onchangeRange={setHeatmapRange}
 			{onInspectHour}
 		/>

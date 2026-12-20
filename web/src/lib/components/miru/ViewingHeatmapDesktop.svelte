@@ -28,7 +28,8 @@
 		heatmapCellDescription,
 		heatmapCellIntensityClass,
 		heatmapHistoryHref,
-		heatmapHourWindow
+		heatmapHourWindow,
+		heatmapLegendScale
 	} from '$lib/heatmap';
 	import {
 		cn,
@@ -47,6 +48,8 @@
 		error?: string | null;
 		onRetry?: () => void;
 		serverId?: string | null;
+		showUser?: boolean;
+		rangeNote?: string | null;
 		onchangeRange: (range: HeatmapRange) => void;
 		onInspectHour?: (window: { from: string; to: string }) => void;
 	};
@@ -59,6 +62,8 @@
 		error = null,
 		onRetry,
 		serverId = null,
+		showUser = true,
+		rangeNote = null,
 		onchangeRange,
 		onInspectHour
 	}: Props = $props();
@@ -190,8 +195,9 @@
 	});
 
 	const CELL_BASE_CLASS =
-		'h-6 w-full cursor-pointer rounded-[4px] border transition-[border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring';
+		'inline-flex h-6 w-full cursor-pointer items-center justify-center rounded-[4px] border transition-[border-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-focus-ring';
 	const POPOVER_RING_CLASS = 'ring-2 ring-focus-ring ring-offset-1 ring-offset-surface';
+	const legendScale = $derived(heatmapLegendScale(heatmap, metric));
 
 	let highlightedCellEl: HTMLElement | null = null;
 
@@ -300,9 +306,10 @@
 					<button
 						type="button"
 						onclick={openPeakCell}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md border border-cyan/40 bg-cyan-soft/75 px-2 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/70 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
+						class="inline-flex min-h-7 cursor-pointer items-center gap-1 rounded-full border border-cyan/35 bg-cyan-soft/70 px-2.5 py-0.5 text-xs text-cyan-hi transition-[background-color,border-color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] hover:border-cyan/65 hover:bg-cyan-soft focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring active:scale-[0.97] motion-reduce:active:scale-100"
 					>
 						<span class="font-medium">Peak</span>
+						<span aria-hidden="true" class="text-cyan-hi/60">·</span>
 						<span class="font-mono font-semibold tabular-nums">
 							{heatmap.peakDayName} {formatCalendarMonthDay(heatmap.peakDate, dateFormat)} {formatHourOfDay(heatmap.peakHour, timeFormat)} {peakTzLabel}
 						</span>
@@ -310,7 +317,7 @@
 				{/if}
 			</div>
 			<p class="mt-0.5 text-xs text-fg-muted">
-				{tzLabel} · Shaded by {metric === 'duration' ? 'watch time' : 'play count'}
+				{tzLabel} · Shaded by {metric === 'duration' ? 'watch time' : 'play count'}{#if rangeNote}{' · '}{rangeNote}{/if}
 			</p>
 		</div>
 
@@ -435,11 +442,17 @@
 											? isSameCell(activeCell, cell)
 											: row === 0 && cell.hour === 0}
 										{@const isPopoverCell = isSameCell(popoverCell, cell)}
+										{@const isPeakCell = Boolean(
+											heatmap?.peakDate === cell.date &&
+												heatmap?.peakHour === cell.hour &&
+												cell.playCount > 0
+										)}
 										{@const desc = heatmapCellDescription(cell, dateFormat, timeFormat, cellZoneLabel(cell, day.cells))}
 										<button
 											type="button"
 											data-row={row}
 											data-hour={cell.hour}
+											data-peak={isPeakCell ? 'true' : undefined}
 											tabindex={isTabStop ? 0 : -1}
 											aria-label={desc}
 											aria-haspopup="dialog"
@@ -450,7 +463,15 @@
 											onclick={(e) => toggleCellPopover(cell, e.currentTarget, e)}
 											onkeydown={(e) => moveFocus(e, row, cell.hour)}
 											class={`${CELL_BASE_CLASS} ${heatmapCellIntensityClass(cell, heatmap, metric)}${isPopoverCell ? ` ${POPOVER_RING_CLASS}` : ''}`}
-										></button>
+										>
+											{#if isPeakCell}
+												<span
+													aria-hidden="true"
+													data-testid="heatmap-peak-marker"
+													class="h-1.5 w-1.5 rounded-full bg-surface shadow-xs"
+												></span>
+											{/if}
+										</button>
 									{/if}
 								{/each}
 							</div>
@@ -529,9 +550,11 @@
 											<p class="truncate font-medium text-fg-primary">{titles.primary}</p>
 											<p class="truncate text-xs text-fg-muted">{titles.secondary}</p>
 										</div>
-										<span class="max-w-24 shrink-0 truncate text-fg-secondary">
-											{item.displayName || item.username || item.userId}
-										</span>
+										{#if showUser}
+											<span class="max-w-24 shrink-0 truncate text-fg-secondary">
+												{item.displayName || item.username || item.userId}
+											</span>
+										{/if}
 										<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
 											{formatDurationSec(item.watchedDurationSec)}
 										</span>
@@ -604,14 +627,21 @@
 			{/if}
 		</div>
 
-		<div class="flex items-center gap-1.5 text-xs text-fg-muted">
-			<span>Less</span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-subtle/60"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-1"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-2"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-3"></span>
-			<span class="h-2.5 w-2.5 rounded-[2px] bg-heat-4"></span>
-			<span>Peak</span>
+		<div
+			data-testid="heatmap-legend"
+			class="flex items-center gap-1.5 text-xs text-fg-muted"
+		>
+			<span class="font-mono tabular-nums">{legendScale.zeroLabel}</span>
+			{#each legendScale.steps as step (step.colorClass)}
+				<span title={step.title} class={cn('h-2.5 w-2.5 rounded-[2px]', step.colorClass)}></span>
+			{/each}
+			<span>
+				{#if legendScale.peakLabel}
+					Peak (<span class="font-mono tabular-nums">{legendScale.peakLabel}</span>)
+				{:else}
+					Peak
+				{/if}
+			</span>
 		</div>
 	</div>
 </div>

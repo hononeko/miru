@@ -1,4 +1,5 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import { Popover } from 'bits-ui';
 	import type {
 		AnalyticsMetricPreference,
@@ -14,6 +15,12 @@
 	import { MOBILE_VIEWPORT_QUERY, useMediaQuery } from '$lib/viewport';
 	import { cn, formatCount, formatDurationSec, formatStatPercent, statBarWidth } from '$lib/utils';
 
+	export type ClientBreakdownDrilldown = {
+		name: string;
+		range?: ClientStatsResponse['range'];
+		fromMs?: number | null;
+	};
+
 	type Props = {
 		clientStats: ClientStatsResponse | null;
 		metric?: AnalyticsMetricPreference;
@@ -21,6 +28,8 @@
 		refreshing?: boolean;
 		error?: string | null;
 		onRetry?: () => void;
+		onInspectPlayer?: (target: ClientBreakdownDrilldown) => void;
+		onInspectPlatform?: (target: ClientBreakdownDrilldown) => void;
 	};
 
 	let {
@@ -29,7 +38,9 @@
 		loading = false,
 		refreshing = false,
 		error = null,
-		onRetry
+		onRetry,
+		onInspectPlayer,
+		onInspectPlatform
 	}: Props = $props();
 
 	type BreakdownTab = 'players' | 'platforms' | 'codecs';
@@ -90,6 +101,39 @@
 		rowAnchor = createPointerAxisAnchor(anchorEl, event);
 		rowTriggerEl = anchorEl;
 	}
+
+	function formatGroupCount(group: Pick<SectionGroup, 'stacked' | 'total' | 'unit'>): string {
+		if (!group.stacked && group.total > MAX_ROWS) {
+			return `Top ${MAX_ROWS} of ${group.total} ${group.unit[1]}`;
+		}
+		return formatCount(group.total, group.unit[0], group.unit[1]);
+	}
+
+	function inspectOpenRow() {
+		if (!openRow) return;
+		const { groupId, item } = openRow;
+		openRow = null;
+		rowAnchor = null;
+		rowTriggerEl = null;
+		const payload: ClientBreakdownDrilldown = {
+			name: item.name,
+			...(clientStats?.range ? { range: clientStats.range } : {}),
+			...(clientStats?.fromMs != null ? { fromMs: clientStats.fromMs } : {})
+		};
+		if (groupId === 'players') {
+			onInspectPlayer?.(payload);
+		} else if (groupId === 'platforms') {
+			onInspectPlatform?.(payload);
+		}
+	}
+
+	const canInspectOpenRow = $derived(
+		Boolean(
+			openRow &&
+				((openRow.groupId === 'players' && onInspectPlayer) ||
+					(openRow.groupId === 'platforms' && onInspectPlatform))
+		)
+	);
 
 	function singleList(items: ClientBreakdownItemDto[]): Pick<SectionGroup, 'lists' | 'total'> {
 		return { lists: [{ items: items.slice(0, MAX_ROWS) }], total: items.length };
@@ -339,15 +383,10 @@
 						{/if}
 					</div>
 					{#if loading && !clientStats}
-						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
+						<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-14 shrink-0" />
 					{:else}
-						<span
-							title={formatCount(activeGroup.total, activeGroup.unit[0], activeGroup.unit[1])}
-							class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
-						>
-							{!activeGroup.stacked && activeGroup.total > MAX_ROWS
-								? `Top ${MAX_ROWS} of ${activeGroup.total}`
-								: activeGroup.total}
+						<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+							{formatGroupCount(activeGroup)}
 						</span>
 					{/if}
 				</div>
@@ -389,13 +428,10 @@
 							{/if}
 						</div>
 						{#if loading && !clientStats}
-							<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-6 shrink-0" />
+							<Skeleton inline tone="muted" class="mt-0.5 h-3.5 w-14 shrink-0" />
 						{:else}
-							<span
-								title={formatCount(group.total, group.unit[0], group.unit[1])}
-								class="shrink-0 font-mono text-xs text-fg-muted tabular-nums"
-							>
-								{!group.stacked && group.total > MAX_ROWS ? `Top ${MAX_ROWS} of ${group.total}` : group.total}
+							<span class="shrink-0 font-mono text-xs text-fg-muted tabular-nums">
+								{formatGroupCount(group)}
 							</span>
 						{/if}
 					</div>
@@ -461,6 +497,18 @@
 							</dd>
 						</div>
 					</dl>
+					{#if canInspectOpenRow}
+						<div class="border-t border-border pt-2">
+							<button
+								type="button"
+								onclick={inspectOpenRow}
+								class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-sm font-heading text-xs font-semibold text-cyan-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>
+								<span>Filter in Playback Log</span>
+								<ArrowDown class="h-3.5 w-3.5" aria-hidden="true" />
+							</button>
+						</div>
+					{/if}
 				</div>
 			{/if}
 		</Popover.Content>

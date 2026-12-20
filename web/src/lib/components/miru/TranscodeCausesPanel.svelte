@@ -1,7 +1,9 @@
 <script lang="ts">
+	import ArrowDown from '@lucide/svelte/icons/arrow-down';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
 	import Info from '@lucide/svelte/icons/info';
+	import X from '@lucide/svelte/icons/x';
 	import type {
 		AnalyticsMetricPreference,
 		TranscodeCauseCode,
@@ -71,6 +73,7 @@
 	}: Props = $props();
 
 	const isNarrow = useMediaQuery('(max-width: 639px)');
+	let hoveredCauseLabel = $state<string | null>(null);
 
 	const CAUSE_COLORS = ['bg-chart-1', 'bg-chart-2', 'bg-chart-3', 'bg-chart-4'];
 	const REMAINING_COLOR = 'bg-fg-muted';
@@ -371,25 +374,45 @@
 			</div>
 		{/if}
 
-		<SegmentedBar segments={causeSegments} />
+		<SegmentedBar segments={causeSegments} showLegend={false} highlightedName={hoveredCauseLabel} />
 
 		<div class="grid grid-cols-1 gap-5 lg:grid-cols-12">
 			<!-- Ranked causes -->
 			<div class="flex flex-col gap-2 lg:col-span-7">
-				<h4 class="font-heading text-xs font-semibold text-fg-secondary">Primary Causes</h4>
+				<div class="flex items-center justify-between gap-2">
+					<h4 class="font-heading text-xs font-semibold text-fg-secondary">Primary Causes</h4>
+					{#if onInspectCause}
+						<span class="text-xs text-fg-muted">Click a cause to filter log</span>
+					{/if}
+				</div>
 				<div class="flex flex-col gap-1.5" data-testid="transcode-causes-list">
 					{#each causes as item, idx (item.cause)}
 						{@const active = isCauseRowActive(item.cause)}
+						{@const segmentName =
+							idx < CAUSE_COLORS.length
+								? item.label
+								: causes.length - CAUSE_COLORS.length === 1
+									? item.label
+									: 'Other causes'}
 						<button
 							type="button"
 							data-cause-row={item.cause}
 							aria-current={active ? 'true' : undefined}
+							aria-pressed={active}
+							onmouseenter={() => (hoveredCauseLabel = segmentName)}
+							onmouseleave={() => {
+								if (hoveredCauseLabel === segmentName) hoveredCauseLabel = null;
+							}}
+							onfocus={() => (hoveredCauseLabel = segmentName)}
+							onblur={() => {
+								if (hoveredCauseLabel === segmentName) hoveredCauseLabel = null;
+							}}
 							onclick={() => inspect({ transcodeCause: item.cause })}
 							class={cn(
-								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg px-3 py-2.5 text-left transition-[background-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+								'group flex w-full cursor-pointer flex-col gap-1.5 rounded-lg border px-3 py-2.5 text-left transition-[background-color,border-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 								active
-									? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
-									: 'bg-elevated/55 hover:bg-elevated'
+									? 'border-cyan/50 bg-cyan-soft/60 hover:bg-cyan-soft/80'
+									: 'border-transparent bg-elevated/55 hover:border-border-strong hover:bg-elevated'
 							)}
 						>
 							<div class="flex items-center justify-between gap-2 text-xs">
@@ -421,9 +444,27 @@
 										</span>
 									{/if}
 								</div>
-								<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-									{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
-								</span>
+								<div class="flex shrink-0 items-center gap-2">
+									<span class="font-mono text-xs text-fg-secondary tabular-nums">
+										{metric === 'duration' ? formatDurationSec(item.watchDurationSec) : item.playCount} · {formatStatPercent(item.percent)}
+									</span>
+									{#if onInspectCause}
+										{#if active}
+											<span
+												aria-hidden="true"
+												class="inline-flex items-center gap-0.5 rounded bg-cyan/20 px-1.5 py-0.5 font-heading text-xs font-semibold text-cyan-hi"
+											>
+												<X class="h-3 w-3" />
+												<span class="hidden sm:inline">Clear</span>
+											</span>
+										{:else}
+											<ArrowDown
+												aria-hidden="true"
+												class="h-3.5 w-3.5 text-fg-muted opacity-55 transition-all group-hover:translate-y-0.5 group-hover:text-cyan-hi group-hover:opacity-100 group-focus-visible:text-cyan-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
+											/>
+										{/if}
+									{/if}
+								</div>
 							</div>
 
 							<div class="h-1.5 w-full overflow-hidden rounded-full bg-subtle">
@@ -436,8 +477,22 @@
 								></div>
 							</div>
 
-							{#if item.topDetails.length > 0 || item.topPlayers.length > 0}
-								<div class="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-xs text-fg-muted">
+							{#if item.topDetails.length > 0 || item.topPlayers.length > 0 || item.hwCount > 0 || item.swCount > 0}
+								<div class="flex flex-wrap items-center gap-x-2 gap-y-1 text-xs text-fg-muted">
+									{#if item.hwCount > 0 || item.swCount > 0}
+										<span
+											data-testid={`cause-mobile-hw-sw-${item.cause}`}
+											class="inline-flex shrink-0 rounded bg-subtle/80 px-1.5 py-0.5 font-mono text-xs text-fg-secondary tabular-nums sm:hidden"
+										>
+											{#if item.hwCount > 0 && item.swCount > 0}
+												HW {item.hwCount} · SW {item.swCount}
+											{:else if item.hwCount > 0}
+												HW {item.hwCount}
+											{:else}
+												SW {item.swCount}
+											{/if}
+										</span>
+									{/if}
 									{#if item.topDetails.length > 0}
 										<span class="font-mono text-fg-secondary">
 											{item.topDetails.map((d) => d.label).join(', ')}
@@ -470,6 +525,7 @@
 								<button
 									type="button"
 									aria-current={active ? 'true' : undefined}
+									aria-pressed={active}
 									onclick={() =>
 										inspect({
 											transcodeCause: cc.cause,
@@ -477,10 +533,10 @@
 											platform: cc.platform
 										})}
 									class={cn(
-										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg px-2.5 py-2 text-left text-xs transition-[background-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
+										'group flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-left text-xs transition-[background-color,border-color,box-shadow,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-[0.99] focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100',
 										active
-											? 'bg-cyan-soft/60 ring-1 ring-inset ring-cyan/40 hover:bg-cyan-soft/80'
-											: 'hover:bg-elevated'
+											? 'border-cyan/50 bg-cyan-soft/60 hover:bg-cyan-soft/80'
+											: 'border-transparent hover:border-border-strong hover:bg-elevated'
 									)}
 								>
 									<div class="min-w-0">
@@ -499,9 +555,21 @@
 											</p>
 										{/if}
 									</div>
-									<span class="shrink-0 font-mono text-xs text-fg-secondary tabular-nums">
-										{metric === 'duration' ? formatDurationSec(cc.watchDurationSec) : cc.playCount} · {formatStatPercent(cc.percent, 0)}
-									</span>
+									<div class="flex shrink-0 items-center gap-1.5">
+										<span class="font-mono text-xs text-fg-secondary tabular-nums">
+											{metric === 'duration' ? formatDurationSec(cc.watchDurationSec) : cc.playCount} · {formatStatPercent(cc.percent, 0)}
+										</span>
+										{#if onInspectCause}
+											{#if active}
+												<X aria-hidden="true" class="h-3.5 w-3.5 text-cyan-hi" />
+											{:else}
+												<ArrowDown
+													aria-hidden="true"
+													class="h-3.5 w-3.5 text-fg-muted opacity-45 transition-all group-hover:translate-y-0.5 group-hover:text-cyan-hi group-hover:opacity-100 group-focus-visible:text-cyan-hi group-focus-visible:opacity-100 motion-reduce:transition-none"
+												/>
+											{/if}
+										{/if}
+									</div>
 								</button>
 							{/each}
 						</div>
@@ -513,7 +581,7 @@
 						<h4 class="font-heading text-xs font-semibold text-fg-secondary">Most Transcoded Formats</h4>
 						<div class="flex flex-wrap gap-1.5" data-testid="transcode-affected-formats">
 							{#each affectedFormats as fmt (`${fmt.kind}-${fmt.format}`)}
-								<Tag tone="neutral">
+								<Tag tone="neutral" class="cursor-default border border-dashed border-border-strong/70 bg-canvas/55">
 									<span class="font-mono font-semibold text-fg-primary">{fmt.format}</span>
 									<span class="text-fg-muted">
 										· {FORMAT_KIND_LABELS[fmt.kind] ?? fmt.kind} · <span class="font-mono tabular-nums">{metric === 'duration' ? formatDurationSec(fmt.watchDurationSec) : fmt.playCount}</span>

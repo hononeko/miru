@@ -1566,7 +1566,7 @@
 										aria-expanded={isExpanded}
 										aria-controls={panelId}
 										onclick={() => toggleRecentPlay(play.id)}
-										class="flex w-full cursor-pointer flex-col gap-2 rounded-lg px-2 py-2.5 text-left transition-colors duration-150 hover:bg-subtle/60 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between sm:gap-3"
+										class="flex w-full cursor-pointer flex-col gap-2 rounded-lg px-2 py-2.5 text-left transition-colors duration-150 hover:bg-surface/75 focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none sm:flex-row sm:items-center sm:justify-between sm:gap-3"
 									>
 										<div class="flex min-w-0 flex-1 flex-col gap-0.5">
 											{#if childLabel}
@@ -1580,7 +1580,7 @@
 														class={cn(
 															'truncate',
 															play.userDeactivated
-																? 'text-fg-muted'
+																? 'text-fg-secondary'
 																: 'font-medium text-fg-primary'
 														)}
 													>
@@ -1588,7 +1588,7 @@
 													</span>
 													<span class="text-fg-muted" aria-hidden="true">·</span>
 												{/if}
-												<span class="text-fg-muted">
+												<span class="text-fg-secondary">
 													<Timestamp at={play.stoppedAtMs} />
 												</span>
 											</div>

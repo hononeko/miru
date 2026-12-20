@@ -55,7 +55,7 @@ test.describe('AUTH_MODE=none persisted admin account', () => {
 
 		const identitySection = page.getByRole('region', { name: 'Identity & Account' });
 		await expect(identitySection).toBeVisible();
-		await expect(identitySection).toContainText('No-auth admin');
+		await expect(identitySection).toContainText('Authentication disabled');
 		await expect(identitySection).not.toContainText('__miru_noauth_admin__');
 
 		// Update display name and verify persistence across reload

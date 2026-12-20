@@ -620,15 +620,15 @@ jobs:
       matrix:
         shard:
           - name: core-analytics-api
-            tasks: ":miru-core:test :miru-analytics:test :miru-api:test :miru-core:koverGenerateArtifact :miru-analytics:koverGenerateArtifact :miru-api:koverGenerateArtifact"
+            tasks: ":miru-core:test :miru-analytics:test :miru-api:test"
             modules: "miru-core miru-analytics miru-api"
             write-shared-cache: false
           - name: persistence
-            tasks: ":miru-persistence:test :miru-persistence:koverGenerateArtifact"
+            tasks: ":miru-persistence:test"
             modules: "miru-persistence"
             write-shared-cache: false
           - name: app
-            tasks: ":miru-app:test :miru-app:koverGenerateArtifact"
+            tasks: ":miru-app:test"
             modules: "miru-app"
             write-shared-cache: true
     steps:
@@ -732,7 +732,6 @@ jobs:
           read -r -a shard_modules <<< "$SHARD_MODULES"
           for mod in "${shard_modules[@]}"; do
             mkdir -p "$out/$mod/build/kover/bin-reports" "$out/$mod/build/classes/kotlin/main" "$out/$mod/build/test-results/test"
-            cp "$mod/build/kover/jvm.artifact" "$out/$mod/build/kover/jvm.artifact"
             cp "$mod/build/kover/bin-reports/test.ic" "$out/$mod/build/kover/bin-reports/test.ic"
             cp -R "$mod/build/classes/kotlin/main/." "$out/$mod/build/classes/kotlin/main/"
             if [ -d "$mod/build/test-results/test" ]; then
@@ -767,6 +766,14 @@ jobs:
         with:
           cache-read-only: "true"
 
+      - name: Restore shared Gradle build cache for build-logic
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/gradle-build-cache
+          key: gradle-build-cache-v5-${{ runner.os }}-${{ hashFiles('miru-*/src/**', 'miru-*/build.gradle.kts', 'build-logic/**', 'build.gradle.kts', 'settings.gradle.kts', 'gradle.properties', '.java-version', 'gradle/**', 'docs/webhooks.md', 'docs/grafana/**', 'docs/environment-variables.md', '.env.example', 'charts/miru/files/**') }}
+          restore-keys: |
+            gradle-build-cache-v5-${{ runner.os }}-
+
       - name: Download unit test shard outputs
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
@@ -779,7 +786,7 @@ jobs:
           set -euo pipefail
           for mod in miru-core miru-analytics miru-persistence miru-api miru-app; do
             src="$RUNNER_TEMP/backend-unit-shards/$mod/build"
-            if [ ! -f "$src/kover/jvm.artifact" ] || [ ! -f "$src/kover/bin-reports/test.ic" ]; then
+            if [ ! -f "$src/kover/bin-reports/test.ic" ] || [ ! -d "$src/classes/kotlin/main" ]; then
               echo "::error::Missing Kover shard output for $mod"
               exit 1
             fi
@@ -789,12 +796,24 @@ jobs:
 
       - name: Generate merged Kover reports and verify branch floor
         env:
+          MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
           UPLOAD_REPORTS: ${{ inputs.upload-reports }}
         run: |
+          exclude_args=(
+            -x test
+            -x compileKotlin
+            -x compileJava
+            -x compileTestKotlin
+            -x compileTestJava
+            -x compileTestFixturesKotlin
+            -x compileTestFixturesJava
+            -x jar
+            -x processResources
+          )
           if [ "$UPLOAD_REPORTS" = "true" ]; then
-            ./gradlew :koverXmlReport :koverHtmlReport :koverVerify -x test -x koverGenerateArtifactJvm -x koverGenerateArtifact --no-daemon
+            ./gradlew :koverXmlReport :koverHtmlReport :koverVerify "${exclude_args[@]}" --no-daemon
           else
-            ./gradlew :koverXmlReport :koverVerify -x test -x koverGenerateArtifactJvm -x koverGenerateArtifact --no-daemon
+            ./gradlew :koverXmlReport :koverVerify "${exclude_args[@]}" --no-daemon
           fi
 
       # PRs that touch no source or build files (e.g. docs/CI/k8s-only) have no changed lines

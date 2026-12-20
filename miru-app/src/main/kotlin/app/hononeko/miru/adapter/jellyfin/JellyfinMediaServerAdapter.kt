@@ -12,6 +12,7 @@ import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
 import app.hononeko.miru.adapter.MediaUserLibraryAccess
@@ -56,6 +57,8 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.serialization.SerializationException
 import org.slf4j.LoggerFactory
 import java.util.concurrent.ConcurrentHashMap
@@ -160,6 +163,22 @@ class JellyfinMediaServerAdapter(
 
     /** Each library's title item types, by section key, as of the last [fetchLibrarySections] */
     private val sectionTitleTypes = ConcurrentHashMap<String, String>()
+    private val historyPlanMutex = Mutex()
+    private var cachedHistoryPlan: HistoryExportPlan? = null
+
+    private data class HistoryExportPlan(
+        val users: List<MediaUser>,
+        val sectionKeys: List<String>,
+        val excludedSectionKeys: Set<String>,
+    )
+
+    private data class HistoryCursorState(
+        val userIndex: Int,
+        val sectionIndex: Int,
+        val startIndex: Int,
+    ) {
+        fun encode(): String = "$userIndex:$sectionIndex:$startIndex"
+    }
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         executeJsonGet<JellyfinSystemInfoDto>(
@@ -906,6 +925,194 @@ class JellyfinMediaServerAdapter(
     private fun hasControlChars(value: String): Boolean =
         value.any { ch -> ch.code < ASCII_SPACE || ch.code == ASCII_DEL }
 
+    override suspend fun fetchPlaybackHistory(
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, MediaServerHistoryPage> =
+        either {
+            ensure(pageSize > 0) {
+                MiruError.ValidationError(
+                    message = "Invalid history page size",
+                    fieldErrors = mapOf("pageSize" to "must be greater than 0"),
+                )
+            }
+            val initialState = parseHistoryCursor(cursor).bind()
+            val normalizedExcluded =
+                excludedSectionKeys
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
+            val plan = resolveHistoryPlan(refresh = cursor == null, excludedSectionKeys = normalizedExcluded).bind()
+            if (plan.users.isEmpty() || plan.sectionKeys.isEmpty()) {
+                return@either MediaServerHistoryPage(items = emptyList(), nextCursor = null, totalEstimated = 0)
+            }
+            fetchNextNonEmptyHistoryPage(
+                plan = plan,
+                initialState = initialState,
+                pageSize = pageSize,
+                sinceMs = sinceMs,
+            ).bind()
+        }
+
+    private suspend fun fetchNextNonEmptyHistoryPage(
+        plan: HistoryExportPlan,
+        initialState: HistoryCursorState,
+        pageSize: Int,
+        sinceMs: Long?,
+    ): Either<MiruError, MediaServerHistoryPage> =
+        either {
+            var state: HistoryCursorState? = initialState
+            var totalUnsupported = 0
+            var summedTotalEstimate = 0
+            var allEstimatesKnown = true
+            val isSingleBucket = plan.users.size == 1 && plan.sectionKeys.size == 1
+
+            while (state != null) {
+                val current = state
+                if (current.userIndex >= plan.users.size) {
+                    return@either MediaServerHistoryPage(
+                        items = emptyList(),
+                        nextCursor = null,
+                        totalEstimated = if (allEstimatesKnown) summedTotalEstimate else null,
+                        skippedUnsupportedMedia = totalUnsupported,
+                    )
+                }
+                if (current.sectionIndex >= plan.sectionKeys.size) {
+                    state = HistoryCursorState(userIndex = current.userIndex + 1, sectionIndex = 0, startIndex = 0)
+                    continue
+                }
+
+                val user = plan.users[current.userIndex]
+                val sectionKey = plan.sectionKeys[current.sectionIndex]
+                val response =
+                    executeJsonGet<JellyfinItemsQueryResponse>(
+                        url = "$baseUrl/Users/${user.externalId}/Items",
+                        operation = "fetch playback history",
+                        notFoundResource = "Jellyfin playback history",
+                        notFoundId = "${user.externalId}:$sectionKey",
+                    ) {
+                        parameter("ParentId", sectionKey)
+                        parameter("Filters", "IsPlayed")
+                        parameter("Recursive", true)
+                        parameter("IncludeItemTypes", HISTORY_ITEM_TYPES)
+                        parameter("SortBy", "DatePlayed")
+                        parameter("SortOrder", "Descending")
+                        parameter("StartIndex", current.startIndex)
+                        parameter("Limit", pageSize)
+                        parameter("Fields", HISTORY_QUERY_FIELDS)
+                    }.bind()
+
+                val rawItems = response.items.orEmpty()
+                val mapped = JellyfinMapper.mapHistoryItems(user, sectionKey, rawItems, sinceMs)
+                totalUnsupported += mapped.skippedUnsupportedMedia
+                val recordCount = response.totalRecordCount
+                if (current.startIndex == 0) {
+                    if (recordCount != null) {
+                        summedTotalEstimate += recordCount
+                    } else {
+                        allEstimatesKnown = false
+                    }
+                }
+
+                val nextStart = current.startIndex + rawItems.size
+                val hasMoreInSection =
+                    !mapped.hitSinceBoundary &&
+                        rawItems.isNotEmpty() &&
+                        if (recordCount != null) nextStart < recordCount else rawItems.size >= pageSize
+                val nextState = advanceHistoryCursor(plan, current, hasMoreInSection, nextStart)
+
+                if (mapped.entries.isNotEmpty() || nextState == null) {
+                    val totalEstimated =
+                        when {
+                            isSingleBucket -> recordCount
+                            nextState == null && initialState == HistoryCursorState(0, 0, 0) && allEstimatesKnown ->
+                                summedTotalEstimate
+                            else -> null
+                        }
+                    return@either MediaServerHistoryPage(
+                        items = mapped.entries,
+                        nextCursor = nextState?.encode(),
+                        totalEstimated = totalEstimated,
+                        skippedUnsupportedMedia = totalUnsupported,
+                    )
+                }
+                state = nextState
+            }
+
+            MediaServerHistoryPage(items = emptyList(), nextCursor = null, skippedUnsupportedMedia = totalUnsupported)
+        }
+
+    private fun advanceHistoryCursor(
+        plan: HistoryExportPlan,
+        current: HistoryCursorState,
+        hasMoreInSection: Boolean,
+        nextStart: Int,
+    ): HistoryCursorState? =
+        when {
+            hasMoreInSection -> current.copy(startIndex = nextStart)
+            current.sectionIndex + 1 < plan.sectionKeys.size ->
+                HistoryCursorState(userIndex = current.userIndex, sectionIndex = current.sectionIndex + 1, startIndex = 0)
+            current.userIndex + 1 < plan.users.size ->
+                HistoryCursorState(userIndex = current.userIndex + 1, sectionIndex = 0, startIndex = 0)
+            else -> null
+        }
+
+    private suspend fun resolveHistoryPlan(
+        refresh: Boolean,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, HistoryExportPlan> =
+        either {
+            historyPlanMutex.withLock {
+                val existing = cachedHistoryPlan
+                if (!refresh && existing != null && existing.excludedSectionKeys == excludedSectionKeys) {
+                    return@either existing
+                }
+            }
+            val users =
+                fetchUsers()
+                    .bind()
+                    .filter { ID_REGEX.matches(it.externalId) }
+                    .sortedBy { it.externalId }
+            val sectionKeys =
+                fetchLibrarySections()
+                    .bind()
+                    .filter { it.type != LibrarySectionType.PHOTO && it.sectionKey !in excludedSectionKeys }
+                    .map { it.sectionKey }
+                    .distinct()
+                    .sorted()
+            val plan =
+                HistoryExportPlan(
+                    users = users,
+                    sectionKeys = sectionKeys,
+                    excludedSectionKeys = excludedSectionKeys,
+                )
+            historyPlanMutex.withLock { cachedHistoryPlan = plan }
+            plan
+        }
+
+    private fun parseHistoryCursor(cursor: String?): Either<MiruError.ValidationError, HistoryCursorState> =
+        either {
+            val trimmed = cursor?.trim()?.takeIf { it.isNotEmpty() } ?: return@either HistoryCursorState(0, 0, 0)
+            val parts = trimmed.split(':')
+            ensure(parts.size == 3) {
+                invalidHistoryCursorError()
+            }
+            val u = parts[0].toIntOrNull()
+            val s = parts[1].toIntOrNull()
+            val o = parts[2].toIntOrNull()
+            ensure(u != null && s != null && o != null && u >= 0 && s >= 0 && o >= 0) {
+                invalidHistoryCursorError()
+            }
+            HistoryCursorState(userIndex = u, sectionIndex = s, startIndex = o)
+        }
+
+    private fun invalidHistoryCursorError(): MiruError.ValidationError =
+        MiruError.ValidationError(
+            message = "Invalid history pagination cursor",
+            fieldErrors = mapOf("cursor" to "must have format '<userIndex>:<sectionIndex>:<startIndex>'"),
+        )
+
     private fun sanitizeMessage(raw: String?): String {
         val text = raw?.takeIf { it.isNotBlank() } ?: "unexpected upstream error"
         return if (config.apiKey.isNotEmpty()) {
@@ -924,6 +1131,9 @@ class JellyfinMediaServerAdapter(
         private const val MAX_ARTWORK_QUALITY = 100
         private const val DEFAULT_ARTWORK_CONTENT_TYPE = "application/octet-stream"
         private const val ITEM_QUERY_FIELDS = "MediaSources,MediaStreams,DateCreated,Overview,Genres,Studios,People,ParentId,ProviderIds"
+        private const val HISTORY_ITEM_TYPES = "Movie,Episode,Audio"
+        private const val HISTORY_QUERY_FIELDS =
+            "ProviderIds,RunTimeTicks,SeriesId,SeasonId,IndexNumber,ParentIndexNumber,ProductionYear,PremiereDate"
         private const val DETAILS_QUERY_FIELDS =
             "Overview,Genres,Studios,People,MediaSources,MediaStreams,DateCreated,ChildCount,RecursiveItemCount,ParentId,ProviderIds"
         private const val ASCII_SPACE = 0x20

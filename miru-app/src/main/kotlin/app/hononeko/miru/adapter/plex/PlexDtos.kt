@@ -357,3 +357,66 @@ data class PlexTvFriendDto(
     /** Machine identifiers from `<Server machineIdentifier="..."/>` child elements under `<User>`. */
     val serverMachineIds: Set<String> = emptySet(),
 )
+
+@Serializable
+data class PlexHistoryResponse(
+    @SerialName("MediaContainer")
+    val mediaContainer: PlexHistoryContainer,
+)
+
+@Serializable
+data class PlexHistoryContainer(
+    val size: Int? = null,
+    val totalSize: Int? = null,
+    val offset: Int? = null,
+    @SerialName("Metadata")
+    val metadata: List<PlexHistoryMetadataDto>? = null,
+)
+
+@Serializable
+data class PlexHistoryMetadataDto(
+    val historyKey: FlexibleString? = null,
+    val key: String? = null,
+    val ratingKey: FlexibleString? = null,
+    val parentKey: String? = null,
+    val grandparentKey: String? = null,
+    val title: String? = null,
+    val parentTitle: String? = null,
+    val grandparentTitle: String? = null,
+    val type: String? = null,
+    val thumb: String? = null,
+    val parentThumb: String? = null,
+    val grandparentThumb: String? = null,
+    val index: Int? = null,
+    val parentIndex: Int? = null,
+    val year: Int? = null,
+    val originallyAvailableAt: String? = null,
+    val viewedAt: Long? = null,
+    val accountID: FlexibleString? = null,
+    val deviceID: FlexibleString? = null,
+    val librarySectionID: FlexibleString? = null,
+    val duration: Long? = null,
+)
+
+@Serializable
+data class PlexDevicesResponse(
+    @SerialName("MediaContainer")
+    val mediaContainer: PlexDevicesContainer,
+)
+
+@Serializable
+data class PlexDevicesContainer(
+    val size: Int? = null,
+    @SerialName("Device")
+    val device: List<PlexDeviceDto>? = null,
+)
+
+@Serializable
+data class PlexDeviceDto(
+    val id: FlexibleString? = null,
+    val name: String? = null,
+    val product: String? = null,
+    val platform: String? = null,
+    val clientIdentifier: String? = null,
+    val createdAt: Long? = null,
+)

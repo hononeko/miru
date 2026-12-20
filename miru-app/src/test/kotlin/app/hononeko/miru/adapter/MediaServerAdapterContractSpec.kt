@@ -63,6 +63,7 @@ object MediaServerAdapterContractSpec {
         include(healthAndSessionsContract(label, harness))
         include(usersAndLibrariesContract(label, harness))
         include(detailsArtworkAndTerminationContract(label, harness))
+        include(historyExportContract(label, harness))
         include(errorMappingContract(label, harness))
     }
 
@@ -371,6 +372,44 @@ object MediaServerAdapterContractSpec {
             test("[$label] terminateSession returns an explicit failure when supportsTermination is false") {
                 val (adapter, _) = harness.createHealthyAdapter()
                 val err = adapter.terminateSession(harness.terminateSessionId, "Stopping stream").shouldBeLeft()
+                err.message shouldNotContain harness.secretToken
+            }
+        }
+    }
+
+    private fun historyExportContract(
+        label: String,
+        harness: Harness,
+    ) = funSpec {
+        val mode = harness.expectedCapabilities.historyExportMode
+        if (mode != HistoryExportMode.NONE) {
+            test("[$label] fetchPlaybackHistory validates cursor/pageSize and returns normalized history entries") {
+                val (adapter, recorded) = harness.createHealthyAdapter()
+
+                val callsBeforeBad = recorded().size
+                adapter.fetchPlaybackHistory(pageSize = 0).shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                adapter.fetchPlaybackHistory(cursor = "not-a-valid-cursor")
+                    .shouldBeLeft().shouldBeInstanceOf<MiruError.ValidationError>()
+                recorded().size shouldBe callsBeforeBad
+
+                val page = adapter.fetchPlaybackHistory(cursor = null, pageSize = 50).shouldBeRight()
+                page.items.isNotEmpty() shouldBe true
+                val first = page.items.first()
+                first.userExternalId.isNotBlank() shouldBe true
+                first.media.ratingKey.isNotBlank() shouldBe true
+                first.media.title.isNotBlank() shouldBe true
+                (first.media.mediaType in setOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK)) shouldBe true
+
+                recorded().forEach { req ->
+                    harness.assertAuthHeader(req)
+                    req.url.toString() shouldNotContain harness.secretToken
+                }
+            }
+        } else {
+            test("[$label] fetchPlaybackHistory fails explicitly when historyExportMode is NONE") {
+                val (adapter, _) = harness.createHealthyAdapter()
+                val err = adapter.fetchPlaybackHistory().shouldBeLeft()
+                err.shouldBeInstanceOf<MiruError.UpstreamUnavailable>()
                 err.message shouldNotContain harness.secretToken
             }
         }

@@ -6,6 +6,9 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerHistoryEntry
+import app.hononeko.miru.adapter.MediaServerHistoryPage
+import app.hononeko.miru.adapter.MediaServerHistoryPlayer
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
@@ -275,6 +278,164 @@ object PlexMapper {
     }
 
     fun mapMediaType(metadata: PlexMetadataDto): MediaType = mapPlexMediaType(metadata)
+
+    /**
+     * Maps a `/status/sessions/history/all` page into [MediaServerHistoryPage], filtering unsupported
+     * media types, excluded library sections, and entries older than [sinceMs].
+     */
+    @Suppress("LongParameterList")
+    fun mapHistoryPage(
+        container: PlexHistoryContainer,
+        offset: Int,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+        devicesById: Map<String, PlexDeviceDto>,
+        ownerUser: MediaUser?,
+    ): MediaServerHistoryPage {
+        val rawRows = container.metadata.orEmpty()
+        val entries = ArrayList<MediaServerHistoryEntry>(rawRows.size)
+        var skippedExcluded = 0
+        var skippedUnsupported = 0
+        var hitSinceBoundary = false
+
+        for (row in rawRows) {
+            val sectionId = row.librarySectionID?.trim()?.takeIf { it.isNotEmpty() }
+            if (sectionId != null && sectionId in excludedSectionKeys) {
+                skippedExcluded++
+                continue
+            }
+            val mediaType = mapPlexHistoryMediaType(row.type)
+            if (mediaType !in SUPPORTED_HISTORY_MEDIA_TYPES) {
+                skippedUnsupported++
+                continue
+            }
+            val viewedAtMs = row.viewedAt?.takeIf { it > 0L }?.times(MILLIS_PER_SECOND)
+            if (sinceMs != null && viewedAtMs != null && viewedAtMs < sinceMs) {
+                hitSinceBoundary = true
+                continue
+            }
+            entries +=
+                mapHistoryEntry(
+                    row = row,
+                    mediaType = mediaType,
+                    sectionId = sectionId,
+                    viewedAtMs = viewedAtMs,
+                    devicesById = devicesById,
+                    ownerUser = ownerUser,
+                )
+        }
+
+        val nextOffset = offset + rawRows.size
+        val totalSize = container.totalSize
+        val hasMore =
+            !hitSinceBoundary &&
+                rawRows.isNotEmpty() &&
+                if (totalSize != null) nextOffset < totalSize else rawRows.size >= pageSize
+
+        return MediaServerHistoryPage(
+            items = entries,
+            nextCursor = if (hasMore) nextOffset.toString() else null,
+            totalEstimated = totalSize,
+            skippedExcludedLibrary = skippedExcluded,
+            skippedUnsupportedMedia = skippedUnsupported,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun mapHistoryEntry(
+        row: PlexHistoryMetadataDto,
+        mediaType: MediaType,
+        sectionId: String?,
+        viewedAtMs: Long?,
+        devicesById: Map<String, PlexDeviceDto>,
+        ownerUser: MediaUser?,
+    ): MediaServerHistoryEntry {
+        val rawAccountId = row.accountID?.trim()?.takeIf { it.isNotEmpty() }
+        val isLocalOwner = rawAccountId == LOCAL_OWNER_USER_ID
+        val userExternalId =
+            when {
+                isLocalOwner -> ownerUser?.externalId?.takeIf { it.isNotBlank() } ?: LOCAL_OWNER_USER_ID
+                rawAccountId != null -> rawAccountId
+                else -> "unknown"
+            }
+        val userName = if (isLocalOwner) ownerUser?.username?.takeIf { it.isNotBlank() } else null
+
+        val sourcePlayId = normalizePlexHistoryKey(row.historyKey)
+        val ratingKey =
+            row.ratingKey?.trim()?.takeIf { it.isNotEmpty() }
+                ?: extractMetadataRatingKey(row.key)
+                ?: "plex-deleted:${sourcePlayId ?: viewedAtMs ?: 0L}"
+        val durationMs = row.duration?.takeIf { it > 0L }
+        val device = row.deviceID?.trim()?.takeIf { it.isNotEmpty() }?.let { devicesById[it] }
+        val player = device?.let(::mapHistoryPlayer)
+        val year = row.year ?: parsePlexYear(row.originallyAvailableAt)
+
+        val missingTimestamp = viewedAtMs == null
+        val startedAtMs =
+            when {
+                viewedAtMs == null -> null
+                durationMs != null -> (viewedAtMs - durationMs).coerceAtLeast(1L)
+                else -> viewedAtMs
+            }
+        val watchedDurationSec =
+            if (viewedAtMs != null && durationMs != null) {
+                (durationMs / MILLIS_PER_SECOND).toInt()
+            } else {
+                null
+            }
+
+        return MediaServerHistoryEntry(
+            sourcePlayId = sourcePlayId,
+            userExternalId = userExternalId,
+            userName = userName,
+            media =
+                StreamMedia(
+                    ratingKey = ratingKey,
+                    mediaType = mediaType,
+                    title = row.title?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown",
+                    parentTitle = row.parentTitle?.trim()?.takeIf { it.isNotEmpty() },
+                    grandparentTitle = row.grandparentTitle?.trim()?.takeIf { it.isNotEmpty() },
+                    parentIndex = row.parentIndex,
+                    index = row.index,
+                    year = year,
+                    durationMs = durationMs,
+                    thumbPath =
+                        row.thumb?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row.parentThumb?.trim()?.takeIf { it.isNotEmpty() }
+                            ?: row.grandparentThumb?.trim()?.takeIf { it.isNotEmpty() },
+                    grandparentThumbPath = row.grandparentThumb?.trim()?.takeIf { it.isNotEmpty() },
+                    librarySectionId = sectionId,
+                ),
+            player = player,
+            startedAtMs = startedAtMs,
+            stoppedAtMs = viewedAtMs,
+            viewOffsetMs = durationMs ?: 0L,
+            watchedDurationSec = watchedDurationSec,
+            reportedWatched = true,
+            missingTimestamp = missingTimestamp,
+        )
+    }
+
+    private fun mapHistoryPlayer(device: PlexDeviceDto): MediaServerHistoryPlayer {
+        val rawName = device.name?.trim()?.takeIf { it.isNotEmpty() }
+        val rawProduct = device.product?.trim()?.takeIf { it.isNotEmpty() }
+        val rawPlatform = device.platform?.trim()?.takeIf { it.isNotEmpty() }
+        val resolvedPlatform =
+            PlayerPlatformNormalizer.resolvePlatform(
+                platform = rawPlatform,
+                product = rawProduct,
+                title = rawName,
+            )
+        return MediaServerHistoryPlayer(
+            name = rawName ?: rawProduct,
+            product = rawProduct ?: rawName,
+            platform = resolvedPlatform ?: rawPlatform,
+            machineIdentifier =
+                device.clientIdentifier?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: device.id?.trim()?.takeIf { it.isNotEmpty() },
+        )
+    }
 
     internal fun selectedMediaId(metadata: PlexMetadataDto): String? =
         selectPrimaryMedia(metadata.media)?.id?.trim()?.takeIf { it.isNotEmpty() }
@@ -818,3 +979,43 @@ private fun selectPrimaryStream(
 ): PlexStreamDto? =
     streams?.firstOrNull { it.streamType == streamType && it.selected == true }
         ?: streams?.firstOrNull { it.streamType == streamType }
+
+private const val MILLIS_PER_SECOND = 1_000L
+private const val PLEX_HISTORY_KEY_PREFIX = "/status/sessions/history/"
+private const val PLEX_METADATA_KEY_PREFIX = "/library/metadata/"
+private val SUPPORTED_HISTORY_MEDIA_TYPES = setOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK)
+
+private fun mapPlexHistoryMediaType(raw: String?): MediaType =
+    when (raw?.trim()?.lowercase()) {
+        "movie" -> MediaType.MOVIE
+        "episode" -> MediaType.EPISODE
+        "track" -> MediaType.TRACK
+        "clip" -> MediaType.CLIP
+        else -> MediaType.UNKNOWN
+    }
+
+private fun normalizePlexHistoryKey(raw: String?): String? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    return if (trimmed.startsWith(PLEX_HISTORY_KEY_PREFIX)) {
+        trimmed.removePrefix(PLEX_HISTORY_KEY_PREFIX).trim().takeIf { it.isNotEmpty() } ?: trimmed
+    } else {
+        trimmed
+    }
+}
+
+private fun extractMetadataRatingKey(key: String?): String? {
+    val trimmed = key?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val idx = trimmed.indexOf(PLEX_METADATA_KEY_PREFIX)
+    if (idx < 0) return null
+    return trimmed
+        .substring(idx + PLEX_METADATA_KEY_PREFIX.length)
+        .substringBefore('/')
+        .substringBefore('?')
+        .trim()
+        .takeIf { it.isNotEmpty() }
+}
+
+private fun parsePlexYear(raw: String?): Int? {
+    val trimmed = raw?.trim()?.takeIf { it.length >= 4 } ?: return null
+    return trimmed.substring(0, 4).toIntOrNull()
+}

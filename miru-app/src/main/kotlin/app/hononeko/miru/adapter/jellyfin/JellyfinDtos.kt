@@ -117,6 +117,9 @@ data class JellyfinPersonDto(
 @Serializable
 data class JellyfinUserItemDataDto(
     @SerialName("Played") val played: Boolean? = null,
+    @SerialName("PlayCount") val playCount: Int? = null,
+    @SerialName("LastPlayedDate") val lastPlayedDate: String? = null,
+    @SerialName("PlaybackPositionTicks") val playbackPositionTicks: Long? = null,
     @SerialName("UnplayedItemCount") val unplayedItemCount: Int? = null,
 )
 

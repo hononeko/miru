@@ -6,6 +6,7 @@ import app.hononeko.miru.adapter.LibraryItemsPage
 import app.hononeko.miru.adapter.LibrarySectionInfo
 import app.hononeko.miru.adapter.LibrarySectionType
 import app.hononeko.miru.adapter.MediaItemDetails
+import app.hononeko.miru.adapter.MediaServerHistoryEntry
 import app.hononeko.miru.domain.MediaProviderGuid
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
@@ -23,9 +24,11 @@ import app.hononeko.miru.adapter.StreamPlayer
 import app.hononeko.miru.adapter.StreamTechnicalInfo
 import app.hononeko.miru.adapter.StreamUser
 import app.hononeko.miru.domain.TranscodeCauseClassifier
+import arrow.core.Either
 import java.net.Inet6Address
 import java.net.InetAddress
 import java.time.Instant
+import java.time.OffsetDateTime
 
 private const val TICKS_PER_MILLISECOND = 10_000L
 private const val BITS_PER_KILOBIT = 1_000
@@ -311,6 +314,130 @@ object JellyfinMapper {
                 }
         }
     }
+
+    internal data class MappedHistoryChunk(
+        val entries: List<MediaServerHistoryEntry>,
+        val skippedUnsupportedMedia: Int,
+        val hitSinceBoundary: Boolean,
+    )
+
+    internal fun mapHistoryItems(
+        user: MediaUser,
+        sectionKey: String,
+        items: List<JellyfinBaseItemDto>,
+        sinceMs: Long?,
+    ): MappedHistoryChunk {
+        val entries = ArrayList<MediaServerHistoryEntry>(items.size)
+        var skippedUnsupported = 0
+        var hitSinceBoundary = false
+
+        for (item in items) {
+            val mediaType = mapMediaType(item)
+            if (mediaType !in SUPPORTED_HISTORY_MEDIA_TYPES) {
+                skippedUnsupported++
+                continue
+            }
+            val ratingKey = item.id?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            val lastPlayedMs = parseEpochMillis(item.userData?.lastPlayedDate)
+            if (lastPlayedMs != null && sinceMs != null && lastPlayedMs < sinceMs) {
+                hitSinceBoundary = true
+                break
+            }
+            entries +=
+                mapHistoryEntry(
+                    user = user,
+                    sectionKey = sectionKey,
+                    item = item,
+                    ratingKey = ratingKey,
+                    mediaType = mediaType,
+                    lastPlayedMs = lastPlayedMs,
+                )
+        }
+
+        return MappedHistoryChunk(
+            entries = entries,
+            skippedUnsupportedMedia = skippedUnsupported,
+            hitSinceBoundary = hitSinceBoundary,
+        )
+    }
+
+    @Suppress("LongParameterList")
+    private fun mapHistoryEntry(
+        user: MediaUser,
+        sectionKey: String,
+        item: JellyfinBaseItemDto,
+        ratingKey: String,
+        mediaType: MediaType,
+        lastPlayedMs: Long?,
+    ): MediaServerHistoryEntry {
+        val durationMs = ticksToMs(item.runTimeTicks) ?: 0L
+        val externalGuids = MediaProviderGuid.fromJellyfinProviderIds(item.providerIds)
+        val primaryGuid = MediaProviderGuid.selectPrimary(externalGuids)
+        val missingTimestamp = lastPlayedMs == null
+        val startedAtMs =
+            when {
+                lastPlayedMs == null -> null
+                durationMs > 0L -> (lastPlayedMs - durationMs).coerceAtLeast(1L)
+                else -> lastPlayedMs
+            }
+        val watchedDurationSec =
+            when {
+                lastPlayedMs == null -> null
+                durationMs > 0L -> (durationMs / MILLIS_PER_SECOND).toInt()
+                else -> 0
+            }
+
+        return MediaServerHistoryEntry(
+            sourcePlayId = lastPlayedMs?.let { "${user.externalId}:$ratingKey:$it" },
+            userExternalId = user.externalId,
+            userName = user.username,
+            media =
+                StreamMedia(
+                    ratingKey = ratingKey,
+                    mediaType = mediaType,
+                    title = item.name?.trim()?.takeIf { it.isNotEmpty() } ?: "Unknown",
+                    parentTitle = resolveHistoryParentTitle(mediaType, item),
+                    grandparentTitle = resolveHistoryGrandparentTitle(mediaType, item),
+                    parentIndex = item.parentIndexNumber,
+                    index = item.indexNumber,
+                    year = item.productionYear ?: parseYearFromIso(item.premiereDate),
+                    durationMs = durationMs.takeIf { it > 0L },
+                    thumbPath = resolvePrimaryImagePath(item),
+                    librarySectionId = sectionKey,
+                    providerGuid = primaryGuid,
+                    externalGuids = externalGuids,
+                ),
+            startedAtMs = startedAtMs,
+            stoppedAtMs = lastPlayedMs,
+            viewOffsetMs = if (lastPlayedMs != null) durationMs else 0L,
+            watchedDurationSec = watchedDurationSec,
+            reportedCompletionPercent = if (lastPlayedMs != null) FULL_COMPLETION_PERCENT else null,
+            reportedWatched = true,
+            missingTimestamp = missingTimestamp,
+        )
+    }
+
+    private fun resolveHistoryParentTitle(
+        mediaType: MediaType,
+        item: JellyfinBaseItemDto,
+    ): String? =
+        when (mediaType) {
+            MediaType.EPISODE -> item.seasonName?.trim()?.takeIf { it.isNotEmpty() }
+            MediaType.TRACK -> item.album?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
+
+    private fun resolveHistoryGrandparentTitle(
+        mediaType: MediaType,
+        item: JellyfinBaseItemDto,
+    ): String? =
+        when (mediaType) {
+            MediaType.EPISODE -> item.seriesName?.trim()?.takeIf { it.isNotEmpty() }
+            MediaType.TRACK ->
+                item.albumArtist?.trim()?.takeIf { it.isNotEmpty() }
+                    ?: item.artists?.firstOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+            else -> null
+        }
 
     internal fun mapSectionType(raw: String?): LibrarySectionType =
         when (raw?.trim()?.lowercase()) {
@@ -912,7 +1039,21 @@ private fun parseYearFromIso(raw: String?): Int? {
     return trimmed.substring(0, 4).toIntOrNull()
 }
 
+private const val MILLIS_PER_SECOND = 1_000L
+private const val FULL_COMPLETION_PERCENT = 100.0
+private val SUPPORTED_HISTORY_MEDIA_TYPES = setOf(MediaType.MOVIE, MediaType.EPISODE, MediaType.TRACK)
+
 private fun parseEpochSeconds(raw: String?): Long? {
     val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
-    return runCatching { Instant.parse(trimmed).epochSecond }.getOrNull()
+    return Either.catch { Instant.parse(trimmed).epochSecond }.getOrNull()
+}
+
+internal fun parseEpochMillis(raw: String?): Long? {
+    val trimmed = raw?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+    val epochMs =
+        Either
+            .catch { OffsetDateTime.parse(trimmed).toInstant().toEpochMilli() }
+            .getOrNull()
+            ?: Either.catch { Instant.parse(trimmed).toEpochMilli() }.getOrNull()
+    return epochMs?.takeIf { it > 0L }
 }

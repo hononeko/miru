@@ -11,6 +11,7 @@ import app.hononeko.miru.adapter.MediaItemDetails
 import app.hononeko.miru.adapter.MediaServerAdapter
 import app.hononeko.miru.adapter.MediaServerCapabilities
 import app.hononeko.miru.adapter.MediaServerEvent
+import app.hononeko.miru.adapter.MediaServerHistoryPage
 import app.hononeko.miru.adapter.MediaTechnicalSpecs
 import app.hononeko.miru.adapter.MediaType
 import app.hononeko.miru.adapter.MediaUser
@@ -67,6 +68,7 @@ private const val DEFAULT_REQUEST_TIMEOUT_MS = 15_000L
 private const val SOURCE_SPECS_CACHE_SIZE = 512
 private const val SOURCE_SPECS_TTL_MS = 60L * 60L * 1000L
 private const val SOURCE_SPECS_RETRY_MS = 5L * 60L * 1000L
+private const val DEVICES_CACHE_TTL_MS = 5L * 60L * 1000L
 private const val LRU_LOAD_FACTOR = 0.75f
 
 private data class CachedSourceSpecs(
@@ -134,6 +136,7 @@ class PlexMediaServerAdapter(
     private val ownerMutex = Mutex()
     private val machineIdMutex = Mutex()
     private val sourceSpecsMutex = Mutex()
+    private val devicesMutex = Mutex()
     private val sourceSpecsCache =
         object : LinkedHashMap<String, CachedSourceSpecs>(SOURCE_SPECS_CACHE_SIZE, LRU_LOAD_FACTOR, true) {
             override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, CachedSourceSpecs>?): Boolean =
@@ -145,6 +148,12 @@ class PlexMediaServerAdapter(
 
     @Volatile
     private var cachedMachineId: String? = null
+
+    @Volatile
+    private var cachedDevices: Map<String, PlexDeviceDto>? = null
+
+    @Volatile
+    private var cachedDevicesAtMs: Long = 0L
 
     override suspend fun checkHealth(): Either<MiruError, ServerIdentity> =
         executeJsonGet<PlexServerInfoResponse>(
@@ -1208,6 +1217,124 @@ class PlexMediaServerAdapter(
             }
             trimmedSessionId to trimmedReason
         }
+
+    override suspend fun fetchPlaybackHistory(
+        cursor: String?,
+        pageSize: Int,
+        sinceMs: Long?,
+        excludedSectionKeys: Set<String>,
+    ): Either<MiruError, MediaServerHistoryPage> =
+        either {
+            ensure(pageSize > 0) {
+                MiruError.ValidationError(
+                    message = "Invalid history page size",
+                    fieldErrors = mapOf("pageSize" to "must be greater than 0"),
+                )
+            }
+            val offset = parseHistoryOffset(cursor).bind()
+            val normalizedExcluded =
+                excludedSectionKeys
+                    .mapNotNull { it.trim().takeIf(String::isNotEmpty) }
+                    .toSet()
+
+            val response =
+                executeJsonGet<PlexHistoryResponse>(
+                    url = "$baseUrl/status/sessions/history/all",
+                    operation = "fetch playback history",
+                    notFoundResource = "Plex playback history",
+                ) {
+                    parameter("X-Plex-Container-Start", offset)
+                    parameter("X-Plex-Container-Size", pageSize)
+                    parameter("sort", "viewedAt:desc")
+                    if (sinceMs != null && sinceMs > 0L) {
+                        url.encodedParameters.append("viewedAt>", (sinceMs / 1_000L).toString())
+                    }
+                }.bind()
+
+            val container = response.mediaContainer
+            val rawRows = container.metadata.orEmpty()
+            val devicesById =
+                if (rawRows.any { !it.deviceID.isNullOrBlank() }) {
+                    resolveDevicesBestEffort()
+                } else {
+                    emptyMap()
+                }
+            val ownerUser =
+                if (rawRows.any { it.accountID?.trim() == LOCAL_OWNER_USER_ID }) {
+                    resolveOwnerBestEffort()
+                } else {
+                    null
+                }
+
+            PlexMapper.mapHistoryPage(
+                container = container,
+                offset = offset,
+                pageSize = pageSize,
+                sinceMs = sinceMs,
+                excludedSectionKeys = normalizedExcluded,
+                devicesById = devicesById,
+                ownerUser = ownerUser,
+            )
+        }
+
+    private fun parseHistoryOffset(cursor: String?): Either<MiruError.ValidationError, Int> =
+        either {
+            val trimmed = cursor?.trim()?.takeIf { it.isNotEmpty() } ?: return@either 0
+            val parsed =
+                trimmed.toIntOrNull()
+                    ?: raise(
+                        MiruError.ValidationError(
+                            message = "Invalid history pagination cursor",
+                            fieldErrors = mapOf("cursor" to "must be a non-negative integer"),
+                        ),
+                    )
+            ensure(parsed >= 0) {
+                MiruError.ValidationError(
+                    message = "Invalid history pagination cursor",
+                    fieldErrors = mapOf("cursor" to "must be a non-negative integer"),
+                )
+            }
+            parsed
+        }
+
+    private suspend fun resolveDevicesBestEffort(): Map<String, PlexDeviceDto> {
+        val now = clock()
+        cachedDevices?.let { cached ->
+            if (now - cachedDevicesAtMs < DEVICES_CACHE_TTL_MS) {
+                return cached
+            }
+        }
+        return devicesMutex.withLock {
+            val lockedNow = clock()
+            cachedDevices?.let { cached ->
+                if (lockedNow - cachedDevicesAtMs < DEVICES_CACHE_TTL_MS) {
+                    return@withLock cached
+                }
+            }
+            val fetched =
+                executeJsonGet<PlexDevicesResponse>(
+                    url = "$baseUrl/devices",
+                    operation = "fetch devices",
+                    notFoundResource = "Plex devices",
+                ).fold(
+                    ifLeft = { error ->
+                        logger.debug("Optional Plex /devices lookup failed: {}", sanitizeMessage(error.message))
+                        emptyMap()
+                    },
+                    ifRight = { resp ->
+                        resp.mediaContainer.device
+                            .orEmpty()
+                            .mapNotNull { device ->
+                                val id = device.id?.trim()?.takeIf { it.isNotEmpty() } ?: return@mapNotNull null
+                                id to device
+                            }.toMap()
+                    },
+                )
+            cachedDevices = fetched
+            cachedDevicesAtMs = clock()
+            fetched
+        }
+    }
 
     private fun sanitizeMessage(raw: String?): String {
         val text = raw?.takeIf { it.isNotBlank() } ?: "unexpected upstream error"

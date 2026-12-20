@@ -143,7 +143,7 @@ describe('Settings page (/settings)', () => {
 		// Unlinked no-auth admin sees Manage Media Links in Account tab and no Live Activity highlights toggle
 		expect(screen.queryByRole('switch', { name: 'Show highlights on Live Activity' })).toBeNull();
 		await fireEvent.click(within(noAuthTablist).getByRole('tab', { name: 'Account' }));
-		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('No-auth admin');
+		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).toContain('Authentication disabled');
 		expect(screen.getByRole('region', { name: 'Identity & Account' }).textContent).not.toContain('__miru_noauth_admin__');
 		expect(screen.getByRole('button', { name: 'Manage media links' })).toBeTruthy();
 		expect(within(screen.getByTestId('page-header')).getByRole('link', { name: /Server & system settings/i }).getAttribute('href')).toBe('/admin');
@@ -377,10 +377,10 @@ describe('Settings page (/settings)', () => {
 		await fireEvent.input(input, { target: { value: '' } });
 		expect(within(identity).getByRole('button', { name: 'Use server name' }).getAttribute('type')).toBe('submit');
 
-		// While editing an existing custom name, Reset replaces the secondary "Use server name" action
+		// While editing an existing custom name, Discard replaces the secondary "Use server name" action
 		await fireEvent.input(input, { target: { value: 'Typo' } });
 		expect(within(identity).queryByRole('button', { name: 'Use server name' })).toBeNull();
-		await fireEvent.click(within(identity).getByRole('button', { name: 'Reset' }));
+		await fireEvent.click(within(identity).getByRole('button', { name: 'Discard' }));
 		expect(input.value).toBe('Elena K');
 
 		// Reset custom display name via Use server name when pristine
@@ -783,13 +783,16 @@ describe('Settings page (/settings)', () => {
 		}
 		expect(within(appearance).queryByRole('button', { name: 'Reset to default' })).toBeNull();
 
-		// Inline Telemetry Preview renders all 4 invariant stream-delivery badges + Offline
+		// Inline Telemetry Preview renders all 4 invariant stream-delivery badges + Offline (full labels, no live glow)
 		const preview = within(appearance).getByTestId('palette-telemetry-preview');
+		expect(preview.className).not.toContain('stream-card-live');
 		expect(preview.textContent).toContain('Direct Play');
 		expect(preview.textContent).toContain('Direct Stream');
-		expect(preview.textContent).toContain('HW');
-		expect(preview.textContent).toContain('SW');
+		expect(preview.textContent).toContain('HW Transcode');
+		expect(preview.textContent).toContain('SW Transcode');
 		expect(preview.textContent).toContain('Offline');
+		expect(preview.textContent).not.toContain('Primary');
+		expect(within(appearance).getByTestId('active-palette-summary').textContent).not.toMatch(/\((dark|light)\)$/i);
 
 		// 1. Click OLED Cobalt -> persists, updates summary, exposes Reset to default and inline Undo
 		const oledRadio = paletteGroup.querySelector('[data-palette-option="oled-cobalt"]') as HTMLButtonElement;
@@ -811,13 +814,18 @@ describe('Settings page (/settings)', () => {
 		});
 		expect(document.documentElement.dataset.palette).toBeUndefined();
 
-		// 3. Keyboard ArrowRight from Hononeko moves focus & selects Monochrome
+		// 3. Rapid keyboard ArrowRight x2 debounces to a single PUT and preserves Hononeko as Undo origin
+		const callsBeforeArrows = putSpy.mock.calls.length;
 		radios[0].focus();
 		await fireEvent.keyDown(radios[0], { key: 'ArrowRight' });
+		await fireEvent.keyDown(radios[1], { key: 'ArrowRight' });
+		expect(document.activeElement).toBe(radios[2]);
+		expect(document.documentElement.dataset.palette).toBe('oled-cobalt');
 		await waitFor(() => {
-			expect(preferencesStore.prefs.palette).toBe('monochrome');
+			expect(preferencesStore.prefs.palette).toBe('oled-cobalt');
+			expect(within(appearance).getByRole('button', { name: 'Undo' })).toBeTruthy();
 		});
-		expect(document.activeElement).toBe(radios[1]);
+		expect(putSpy.mock.calls.length).toBe(callsBeforeArrows + 1);
 
 		// 4. Reset to default returns to Hononeko
 		await fireEvent.click(within(appearance).getByRole('button', { name: 'Reset to default' }));

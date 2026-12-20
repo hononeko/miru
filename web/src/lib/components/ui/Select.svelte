@@ -68,6 +68,8 @@
 		searchable?: boolean;
 		/** Placeholder & aria-label for the search input when `searchable` is true. */
 		searchPlaceholder?: string;
+		/** Raise mobile trigger height to 44px (min-h-11) for touch ergonomics while keeping compact desktop height. */
+		mobileTouchTarget?: boolean;
 		class?: string;
 		contentClass?: string;
 	};
@@ -92,6 +94,7 @@
 		hideChevron = false,
 		searchable = false,
 		searchPlaceholder = 'Search options…',
+		mobileTouchTarget = false,
 		class: className = '',
 		contentClass = ''
 	}: Props = $props();
@@ -139,6 +142,11 @@
 
 	const activeOptionId = $derived(
 		activeIndex >= 0 && activeIndex < filteredOptions.length ? optionId(activeIndex) : undefined
+	);
+
+	const visibleTriggerLabel = $derived(displayLabel ?? selectedOption?.label ?? placeholder);
+	const searchableAriaLabel = $derived(
+		ariaLabel && visibleTriggerLabel ? `${ariaLabel}: ${visibleTriggerLabel}` : ariaLabel
 	);
 
 	$effect(() => {
@@ -220,17 +228,16 @@
 					{...props}
 					bind:this={triggerEl}
 					type="button"
-					role="combobox"
 					{id}
 					{disabled}
-					aria-label={ariaLabel}
-					aria-haspopup="listbox"
+					aria-label={searchableAriaLabel}
+					aria-haspopup="dialog"
 					aria-expanded={open}
-					aria-controls={open ? listboxId : undefined}
 					class={cn(
-						'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+						'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
 						fullWidth ? 'flex w-full' : 'inline-flex w-auto',
 						SIZE_CLASSES[size],
+						mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
 						SURFACE_CLASSES[surface],
 						mono && 'font-mono',
 						className
@@ -299,7 +306,7 @@
 						bind:value={searchQuery}
 						placeholder={searchPlaceholder}
 						aria-label={searchPlaceholder}
-						class="h-9 w-full rounded-lg border border-input-border bg-canvas pr-9 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring"
+						class="h-9 w-full rounded-lg border border-input-border bg-canvas pr-9 pl-8 text-xs text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
 					/>
 					{#if searchQuery}
 						<button
@@ -372,9 +379,10 @@
 		{id}
 		aria-label={ariaLabel}
 		class={cn(
-			'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
+			'group inline-flex cursor-pointer items-center justify-between gap-2 rounded-lg border border-input-border text-left text-fg-primary transition-[border-color,background-color] duration-150 hover:border-border-strong focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring disabled:cursor-not-allowed disabled:opacity-50',
 			fullWidth ? 'flex w-full' : 'inline-flex w-auto',
 			SIZE_CLASSES[size],
+			mobileTouchTarget && 'h-auto min-h-11 sm:h-9 sm:min-h-9',
 			SURFACE_CLASSES[surface],
 			mono && 'font-mono',
 			className

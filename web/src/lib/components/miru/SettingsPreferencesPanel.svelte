@@ -87,14 +87,17 @@
 		? `Auto (Browser — ${detectedBrowserTimeZone})`
 		: 'Auto (Browser)';
 
-	// Appearance & Motion (instant-save)
+	// Appearance & Motion (instant-save, viewport-anchored toast feedback)
 	let appearanceStatus = $state<'idle' | 'saved'>('idle');
 	let appearanceSavedPulse = $state(0);
 	let appearanceError = $state<string | null>(null);
 	let paletteUndoFrom = $state<PaletteId | null>(null);
+	let paletteBurstOrigin = $state<PaletteId | null>(null);
+	let pendingKeyboardPalette = $state<PaletteId | null>(null);
 	let failedPaletteRetry = $state<PaletteId | null>(null);
 	let appearanceSeq = 0;
 	let appearanceSavedTimer: ReturnType<typeof setTimeout> | null = null;
+	let paletteDebounceTimer: ReturnType<typeof setTimeout> | null = null;
 	const paletteButtonRefs = new Map<PaletteId, HTMLButtonElement>();
 
 	// Display & Analytics (instant-save with live preview)
@@ -127,9 +130,17 @@
 		}
 	}
 
+	function clearPaletteDebounce() {
+		if (paletteDebounceTimer !== null) {
+			clearTimeout(paletteDebounceTimer);
+			paletteDebounceTimer = null;
+		}
+	}
+
 	onDestroy(() => {
 		clearSavedTimer('appearance');
 		clearSavedTimer('display');
+		clearPaletteDebounce();
 	});
 
 	async function updateAppearancePref(
@@ -141,8 +152,10 @@
 		>,
 		options?: { offerUndoFrom?: PaletteId | null }
 	) {
+		clearPaletteDebounce();
+		pendingKeyboardPalette = null;
 		const seq = ++appearanceSeq;
-		const previousPalette = preferencesStore.prefs.palette;
+		const previousPalette = paletteBurstOrigin ?? preferencesStore.prefs.palette;
 		clearSavedTimer('appearance');
 		appearanceError = null;
 		failedPaletteRetry = null;
@@ -158,6 +171,7 @@
 		try {
 			await preferencesStore.updateImmediate(patch);
 			if (seq !== appearanceSeq) return;
+			paletteBurstOrigin = null;
 			paletteUndoFrom = nextUndoFrom;
 			appearanceSavedPulse = appearanceStatus === 'saved' ? appearanceSavedPulse + 1 : 1;
 			appearanceStatus = 'saved';
@@ -173,6 +187,7 @@
 			);
 		} catch (err) {
 			if (seq !== appearanceSeq) return;
+			paletteBurstOrigin = null;
 			appearanceStatus = 'idle';
 			appearanceSavedPulse = 0;
 			paletteUndoFrom = null;
@@ -192,9 +207,31 @@
 		}
 	}
 
-	function selectPalette(next: PalettePreference) {
-		if (next === preferencesStore.prefs.palette && failedPaletteRetry === null) return;
-		void updateAppearancePref({ palette: next });
+	function selectPalette(next: PalettePreference, opts?: { debounceMs?: number }) {
+		const currentEffective = pendingKeyboardPalette ?? preferencesStore.prefs.palette;
+		if (next === currentEffective && failedPaletteRetry === null) return;
+
+		if (opts?.debounceMs && opts.debounceMs > 0) {
+			// Preserve the pre-burst palette across rapid Arrow-key traversal so Undo returns to the starting palette
+			if (paletteBurstOrigin === null) {
+				paletteBurstOrigin = paletteUndoFrom ?? preferencesStore.prefs.palette;
+			}
+			pendingKeyboardPalette = next;
+			themeStore.setPalette(next);
+			clearPaletteDebounce();
+			const origin = paletteBurstOrigin;
+			paletteDebounceTimer = setTimeout(() => {
+				paletteDebounceTimer = null;
+				const target = pendingKeyboardPalette;
+				if (!target) return;
+				void updateAppearancePref({ palette: target }, { offerUndoFrom: origin !== target ? origin : null });
+			}, opts.debounceMs);
+			return;
+		}
+
+		// Direct click/tap persists immediately while keeping an active Undo origin if user clicks again mid-burst
+		const origin = paletteBurstOrigin ?? paletteUndoFrom ?? preferencesStore.prefs.palette;
+		void updateAppearancePref({ palette: next }, { offerUndoFrom: origin !== next ? origin : null });
 	}
 
 	function handlePaletteKeydown(event: KeyboardEvent, currentId: PaletteId) {
@@ -222,13 +259,14 @@
 		event.preventDefault();
 		const target = PALETTES[targetIndex];
 		paletteButtonRefs.get(target.id)?.focus();
-		selectPalette(target.id);
+		selectPalette(target.id, { debounceMs: 250 });
 	}
 
 	async function updateDisplayPref(patch: ImmediatePreferencesPatch) {
 		const seq = ++displaySeq;
 		clearSavedTimer('display');
 		displayError = null;
+		previewSampleMs = Date.now();
 		const wasDashboardHighlightsDisabled =
 			patch.showDashboardHighlights === true && !preferencesStore.prefs.showDashboardHighlights;
 		try {
@@ -317,13 +355,17 @@
 		reducedMotionActive && preferencesStore.prefs.smoothLiveProgress
 	);
 
+	const effectivePaletteId = $derived(pendingKeyboardPalette ?? preferencesStore.prefs.palette);
 	const activePalette = $derived(
-		PALETTE_BY_ID[preferencesStore.prefs.palette] ?? PALETTE_BY_ID[DEFAULT_PALETTE]
+		PALETTE_BY_ID[effectivePaletteId] ?? PALETTE_BY_ID[DEFAULT_PALETTE]
 	);
-	const activePaletteVariantSummary = $derived(
-		`${activePalette.name} · ${activePalette.variantLabel[themeStore.resolved]} (${themeStore.resolved})`
-	);
-	const isNonDefaultPalette = $derived(preferencesStore.prefs.palette !== DEFAULT_PALETTE);
+	const activePaletteVariantSummary = $derived.by(() => {
+		const variant = activePalette.variantLabel[themeStore.resolved];
+		return variant.toLowerCase() === themeStore.resolved
+			? `${activePalette.name} · ${variant}`
+			: `${activePalette.name} · ${variant} (${themeStore.resolved})`;
+	});
+	const isNonDefaultPalette = $derived(effectivePaletteId !== DEFAULT_PALETTE);
 
 	const previewTimeZoneLabel = $derived(
 		formatTimeZoneShortLabel(preferencesStore.prefs.timeZone, previewSampleMs)
@@ -331,9 +373,10 @@
 	const previewText = $derived(formatPreferencePreview(preferencesStore.prefs, previewSampleMs));
 </script>
 
-{#snippet paletteTile(palette: PaletteDefinition)}
-	{@const selected = preferencesStore.prefs.palette === palette.id}
+{#snippet paletteTile(palette: PaletteDefinition, featured = false)}
+	{@const selected = effectivePaletteId === palette.id}
 	{@const swatch = palette.swatches[themeStore.resolved]}
+	{@const variant = palette.variantLabel[themeStore.resolved]}
 	<button
 		type="button"
 		role="radio"
@@ -344,7 +387,8 @@
 		onclick={() => selectPalette(palette.id)}
 		onkeydown={(e) => handlePaletteKeydown(e, palette.id)}
 		class={cn(
-			'group flex min-h-12 w-full cursor-pointer items-center gap-2.5 rounded-lg border px-2.5 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+			'group flex min-h-12 w-full cursor-pointer items-center gap-3 rounded-lg border px-3 py-2 text-left transition-[border-color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring',
+			featured && 'sm:col-span-2',
 			selected
 				? 'border-accent bg-accent-soft/75 shadow-xs dark:shadow-none'
 				: 'border-border bg-canvas/60 hover:border-border-strong hover:bg-elevated/70'
@@ -372,23 +416,16 @@
 		</span>
 
 		<span class="min-w-0 flex-1">
-			<span class="flex items-center gap-1.5">
-				<span
-					class={cn(
-						'truncate font-heading text-xs font-semibold',
-						selected ? 'text-accent-hi' : 'text-fg-primary'
-					)}
-				>
-					{palette.name}
-				</span>
-				{#if palette.id === DEFAULT_PALETTE}
-					<span class="rounded bg-elevated px-1.5 py-0.5 text-xs leading-none font-medium text-fg-muted">
-						Default
-					</span>
-				{/if}
+			<span
+				class={cn(
+					'block truncate font-heading text-xs font-semibold',
+					selected ? 'text-accent-hi' : 'text-fg-primary'
+				)}
+			>
+				{palette.name}
 			</span>
 			<span class="block truncate text-xs text-fg-muted">
-				{palette.variantLabel[themeStore.resolved]}
+				{palette.id === DEFAULT_PALETTE ? `${variant} · Default` : variant}
 			</span>
 		</span>
 
@@ -406,15 +443,15 @@
 	</button>
 {/snippet}
 
-<div class="@container">
+<div>
 	{#if showInitialLoading}
 		<div
 			role="region"
 			aria-label="Loading preferences"
 			aria-busy="true"
-			class="grid grid-cols-1 gap-5 @4xl:grid-cols-12 @4xl:items-start"
+			class="grid grid-cols-1 gap-5 xl:grid-cols-12 xl:items-start"
 		>
-			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-5 dark:shadow-none">
+			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 xl:col-span-7 dark:shadow-none">
 				<div class="flex flex-col gap-1.5">
 					<Skeleton class="h-4 w-44" />
 					<Skeleton class="h-3 w-56" />
@@ -423,7 +460,7 @@
 				<Skeleton class="h-36 w-full rounded-lg" />
 				<Skeleton class="h-9 w-full rounded-lg" />
 			</div>
-			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none">
+			<div class="flex flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 xl:col-span-5 dark:shadow-none">
 				<div class="flex flex-col gap-1.5">
 					<Skeleton class="h-4 w-40" />
 					<Skeleton class="h-3 w-64" />
@@ -450,175 +487,189 @@
 			/>
 		</div>
 	{:else}
-	<div class="grid grid-cols-1 gap-5 @4xl:grid-cols-12 @4xl:items-start">
+	<div class="grid grid-cols-1 gap-5 xl:grid-cols-12 xl:items-start">
 	<!-- Appearance & Motion (instant-save) -->
 	<section
 		aria-labelledby="settings-appearance-heading"
-		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-5 dark:shadow-none"
+		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 xl:col-span-7 dark:shadow-none"
 	>
-		<div class="flex items-start justify-between gap-3">
-			<div class="flex min-w-0 flex-1 flex-col gap-1">
-				<h2 id="settings-appearance-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
-					Appearance &amp; Motion
-				</h2>
-				<p class="text-xs text-fg-secondary text-pretty">
-					Changes apply and save immediately.
-				</p>
-			</div>
-			<div class="flex min-h-6 shrink-0 items-center gap-1.5" aria-live="polite" aria-atomic="true">
-				{#if appearanceStatus === 'saved'}
-					{#key appearanceSavedPulse}
-						<span
-							role="status"
-							data-testid="appearance-saved-badge"
-							class={cn(
-								'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
-								appearanceSavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-							)}
-						>
-							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-							Saved
+		<div class="flex flex-col gap-1">
+			<h2 id="settings-appearance-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
+				Appearance &amp; Motion
+			</h2>
+			<p class="text-xs text-fg-secondary text-pretty">
+				Changes apply and save immediately.
+			</p>
+		</div>
+
+		<!-- Theme & Palette -->
+		<div class="flex flex-col gap-3">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				Theme &amp; palette
+			</h3>
+
+			<div class="flex flex-col gap-2">
+				<div class="flex items-center justify-between gap-2">
+					<span class="font-heading text-xs font-semibold text-fg-primary">Mode</span>
+					{#if preferencesStore.prefs.theme === 'system'}
+						<span class="text-xs text-fg-muted">
+							System ({themeStore.systemTheme})
 						</span>
-					{/key}
-					{#if paletteUndoFrom}
-						{@const undoTarget = paletteUndoFrom}
-						<button
-							type="button"
-							onclick={() =>
-								void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
-							class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-full border border-border bg-elevated px-2 py-0.5 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-						>
-							<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
-							Undo
-						</button>
 					{/if}
-				{/if}
+				</div>
+				<SegmentedControl
+					options={THEME_OPTIONS}
+					value={preferencesStore.prefs.theme}
+					onchange={(next) => void updateAppearancePref({ theme: next })}
+					label="Mode"
+					size="md"
+					surface="canvas"
+					mobileTouchTarget
+					fullWidth
+				/>
 			</div>
-		</div>
 
-		{#if appearanceError}
-			<div
-				role="alert"
-				class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger"
-			>
-				<span class="min-w-0 flex-1">{appearanceError}</span>
-				{#if failedPaletteRetry}
-					{@const retryTarget = failedPaletteRetry}
-					<button
-						type="button"
-						onclick={() => void updateAppearancePref({ palette: retryTarget })}
-						class="inline-flex min-h-7 shrink-0 cursor-pointer items-center rounded-md border border-danger/40 bg-surface px-2.5 py-1 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						Retry
-					</button>
-				{/if}
-			</div>
-		{/if}
-
-		<!-- Appearance Mode -->
-		<div class="flex flex-col gap-2">
-			<div class="flex items-center justify-between gap-2">
-				<span class="font-heading text-xs font-semibold text-fg-primary">Mode</span>
-				{#if preferencesStore.prefs.theme === 'system'}
-					<span class="text-xs text-fg-muted">
-						System ({themeStore.systemTheme})
-					</span>
-				{/if}
-			</div>
-			<SegmentedControl
-				options={THEME_OPTIONS}
-				value={preferencesStore.prefs.theme}
-				onchange={(next) => void updateAppearancePref({ theme: next })}
-				label="Mode"
-				size="md"
-				surface="canvas"
-				fullWidth
-			/>
-		</div>
-
-		<!-- Color Palette -->
-		<div class="flex flex-col gap-2.5 border-t border-border pt-4">
-			<div class="flex flex-wrap items-center justify-between gap-2">
-				<div class="flex min-w-0 items-baseline gap-2">
+			<div class="flex flex-col gap-2.5 pt-1">
+				<div class="flex items-center justify-between gap-2">
 					<span id="settings-palette-label" class="font-heading text-xs font-semibold text-fg-primary">
 						Color palette
 					</span>
-					<span class="truncate text-xs text-fg-muted" data-testid="active-palette-summary">
+					{#if isNonDefaultPalette}
+						<button
+							type="button"
+							onclick={() => selectPalette(DEFAULT_PALETTE)}
+							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-accent-soft/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2"
+						>
+							<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
+							Reset to default
+						</button>
+					{/if}
+				</div>
+
+				<div class="flex flex-col gap-0.5">
+					<p class="text-xs font-medium text-fg-secondary" data-testid="active-palette-summary">
 						{activePaletteVariantSummary}
-					</span>
-				</div>
-				{#if isNonDefaultPalette}
-					<button
-						type="button"
-						onclick={() => selectPalette(DEFAULT_PALETTE)}
-						class="inline-flex min-h-6 cursor-pointer items-center gap-1 rounded-md px-1.5 py-0.5 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-accent-soft/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring"
-					>
-						<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
-						Reset to default
-					</button>
-				{/if}
-			</div>
-			<p id="settings-palette-help" class="text-xs text-fg-muted text-pretty">
-				Adapts automatically to Light and Dark mode. Stream status colors stay consistent across palettes.
-			</p>
-
-			<div
-				role="radiogroup"
-				aria-labelledby="settings-palette-label"
-				aria-describedby="settings-palette-help"
-				class="flex flex-col gap-3"
-			>
-				<div class="flex flex-col gap-1.5">
-					<span class="text-xs font-medium text-fg-muted">Miru Originals</span>
-					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						{#each MIRU_PALETTES as palette (palette.id)}
-							{@render paletteTile(palette)}
-						{/each}
-					</div>
+					</p>
+					<p id="settings-palette-help" class="text-xs text-fg-muted text-pretty">
+						{activePalette.description} Stream status colors stay consistent across palettes.
+					</p>
 				</div>
 
-				<div class="flex flex-col gap-1.5">
-					<span class="text-xs font-medium text-fg-muted">Community</span>
-					<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
-						{#each COMMUNITY_PALETTES as palette (palette.id)}
-							{@render paletteTile(palette)}
-						{/each}
+				<div
+					role="radiogroup"
+					aria-labelledby="settings-palette-label"
+					aria-describedby="settings-palette-help"
+					class="flex flex-col gap-3"
+				>
+					<div class="flex flex-col gap-1.5">
+						<span class="text-xs font-medium text-fg-muted">Miru Originals</span>
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+							{#each MIRU_PALETTES as palette (palette.id)}
+								{@render paletteTile(palette, palette.id === DEFAULT_PALETTE)}
+							{/each}
+						</div>
 					</div>
-				</div>
-			</div>
 
-			<!-- Inline Telemetry Preview Strip -->
-			<div
-				data-testid="palette-telemetry-preview"
-				class="stream-card-shell stream-card-live mt-1 flex flex-col gap-2.5 rounded-lg border bg-canvas p-3"
-			>
-				<div class="flex flex-wrap items-center justify-between gap-2">
-					<div class="flex items-center gap-2">
-						<MiruLogo size={20} />
-						<span class="font-heading text-xs font-semibold text-fg-primary">
-							Telemetry preview
-						</span>
-					</div>
-					<div class="flex items-center gap-1.5">
-						<span class="inline-flex items-center rounded-md bg-primary px-2 py-0.5 font-heading text-xs font-semibold text-primary-fg">
-							Primary
-						</span>
-						<span class="inline-flex items-center rounded-md bg-accent-soft px-2 py-0.5 font-heading text-xs font-semibold text-accent-hi">
-							Accent
-						</span>
+					<div class="flex flex-col gap-1.5">
+						<span class="text-xs font-medium text-fg-muted">Community</span>
+						<div class="grid grid-cols-1 gap-2 sm:grid-cols-2">
+							{#each COMMUNITY_PALETTES as palette (palette.id)}
+								{@render paletteTile(palette)}
+							{/each}
+						</div>
 					</div>
 				</div>
-				<div class="flex flex-wrap items-center gap-1.5">
-					<StatusBadge tone="direct-play">Direct Play</StatusBadge>
-					<StatusBadge tone="direct-stream">Direct Stream</StatusBadge>
-					<StatusBadge tone="hw-transcode">HW</StatusBadge>
-					<StatusBadge tone="sw-transcode">SW</StatusBadge>
-					<StatusBadge tone="danger">Offline</StatusBadge>
+
+				<!-- Viewport-anchored Appearance instant-save & error feedback (DOM-adjacent to palette radiogroup for 1-Tab Undo/Retry) -->
+				<div
+					aria-live="polite"
+					aria-atomic="true"
+					class={cn(
+						'fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
+						appearanceStatus === 'idle' && !appearanceError && 'pointer-events-none'
+					)}
+				>
+					{#if appearanceError}
+						<div
+							role="alert"
+							class="flex flex-wrap items-center gap-2 rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-lg"
+						>
+							<span class="min-w-0 flex-1">{appearanceError}</span>
+							{#if failedPaletteRetry}
+								{@const retryTarget = failedPaletteRetry}
+								<button
+									type="button"
+									onclick={() => void updateAppearancePref({ palette: retryTarget })}
+									class="inline-flex min-h-11 shrink-0 cursor-pointer items-center rounded-lg border border-danger/40 bg-surface px-3 py-1 font-heading text-xs font-semibold text-danger transition-colors hover:bg-danger-soft focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2.5"
+								>
+									Retry
+								</button>
+							{/if}
+						</div>
+					{:else if appearanceStatus === 'saved'}
+						<div class="flex items-center gap-1.5 rounded-full border border-border bg-surface/95 p-1 pr-2 shadow-lg backdrop-blur-xs">
+							{#key appearanceSavedPulse}
+								<span
+									role="status"
+									data-testid="appearance-saved-badge"
+									class={cn(
+										'inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
+										appearanceSavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+									)}
+								>
+									<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+									Saved
+								</span>
+							{/key}
+							{#if paletteUndoFrom}
+								{@const undoTarget = paletteUndoFrom}
+								<button
+									type="button"
+									onclick={() =>
+										void updateAppearancePref({ palette: undoTarget }, { offerUndoFrom: null })}
+									class="inline-flex min-h-11 cursor-pointer items-center gap-1 rounded-full border border-border bg-elevated px-3 py-1 font-heading text-xs font-semibold text-fg-primary transition-colors hover:border-border-strong hover:text-accent-hi focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2.5"
+								>
+									<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
+									Undo
+								</button>
+							{/if}
+						</div>
+					{/if}
+				</div>
+
+				<!-- Flat Raised Telemetry Preview Row (zero live glow, zero nested border) -->
+				<div
+					data-testid="palette-telemetry-preview"
+					class="mt-1 flex flex-col gap-2.5 rounded-lg bg-elevated p-3"
+				>
+					<div class="flex flex-wrap items-center justify-between gap-2">
+						<div class="flex items-center gap-2">
+							<MiruLogo size={20} />
+							<span class="font-heading text-xs font-semibold text-fg-primary">
+								Telemetry preview
+							</span>
+						</div>
+						<span class="font-mono text-xs font-semibold text-accent-hi tabular-nums">
+							24.8 Mbps · 4K HEVC
+						</span>
+					</div>
+					<div class="flex flex-wrap items-center gap-1.5">
+						<StatusBadge tone="direct-play">Direct Play</StatusBadge>
+						<StatusBadge tone="direct-stream">Direct Stream</StatusBadge>
+						<StatusBadge tone="hw-transcode">HW Transcode</StatusBadge>
+						<StatusBadge tone="sw-transcode">SW Transcode</StatusBadge>
+						<StatusBadge tone="danger">Offline</StatusBadge>
+					</div>
 				</div>
 			</div>
 		</div>
 
+		<!-- Motion -->
 		<div class="flex flex-col gap-3 border-t border-border pt-4">
+			<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
+				Motion
+			</h3>
+
 			<div class="flex flex-col gap-1.5">
 				<div class="flex items-center justify-between gap-2">
 					<span class="font-heading text-xs font-semibold text-fg-primary">Animations</span>
@@ -635,6 +686,7 @@
 					label="Animations"
 					size="md"
 					surface="canvas"
+					mobileTouchTarget
 					fullWidth
 				/>
 				<p class="text-xs text-fg-muted text-pretty">
@@ -672,7 +724,6 @@
 						})}
 					aria-labelledby="settings-smooth-live-progress-label"
 					aria-describedby="settings-smooth-live-progress-desc"
-					class={smoothProgressPausedByMotion ? 'opacity-55' : ''}
 				/>
 			</div>
 		</div>
@@ -681,50 +732,25 @@
 	<!-- Display & Analytics (instant-save with live Preview) -->
 	<section
 		aria-labelledby="settings-display-heading"
-		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 @4xl:col-span-7 dark:shadow-none"
+		class="flex min-w-0 flex-col gap-4 rounded-xl border border-border bg-surface p-4 shadow-xs sm:p-5 xl:col-span-5 dark:shadow-none"
 	>
-		<div class="flex items-start justify-between gap-3">
-			<div class="flex min-w-0 flex-1 flex-col gap-1">
-				<h2 id="settings-display-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
-					Display &amp; Analytics
-				</h2>
-				<p class="text-xs text-fg-secondary text-pretty">
-					Timestamp formatting, timezone, and dashboard defaults save immediately.
-				</p>
-			</div>
-			<div class="flex min-h-6 shrink-0 items-center" aria-live="polite" aria-atomic="true">
-				{#if displayStatus === 'saved'}
-					{#key displaySavedPulse}
-						<span
-							role="status"
-							data-testid="display-saved-badge"
-							class={cn(
-								'inline-flex min-h-6 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
-								displaySavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
-							)}
-						>
-							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
-							Saved
-						</span>
-					{/key}
-				{/if}
-			</div>
+		<div class="flex flex-col gap-1">
+			<h2 id="settings-display-heading" class="font-heading text-base font-semibold text-fg-primary text-balance">
+				Display &amp; Analytics
+			</h2>
+			<p class="text-xs text-fg-secondary text-pretty">
+				Timestamp formatting, timezone, and dashboard defaults save immediately.
+			</p>
 		</div>
 
 		<div class="flex flex-col gap-5">
-			{#if displayError}
-				<div role="alert" class="rounded-lg border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger">
-					{displayError}
-				</div>
-			{/if}
-
 			<!-- Date & Time Format -->
 			<div class="flex flex-col gap-3">
 				<h3 class="font-heading text-sm font-semibold text-fg-primary text-balance">
 					Date &amp; time format
 				</h3>
 
-				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-1">
 					<div class="flex flex-col gap-1.5">
 						<span class="font-heading text-xs font-semibold text-fg-primary">Time format</span>
 						<SegmentedControl
@@ -734,6 +760,7 @@
 							label="Time format"
 							size="md"
 							surface="canvas"
+							mobileTouchTarget
 							fullWidth
 						/>
 					</div>
@@ -746,6 +773,7 @@
 							id="settings-date-format"
 							ariaLabel="Date layout"
 							size="md"
+							mobileTouchTarget
 							options={DATE_OPTIONS}
 							value={preferencesStore.prefs.dateFormat ?? 'iso'}
 							onchange={(next) => void updateDisplayPref({ dateFormat: next })}
@@ -761,6 +789,7 @@
 						id="settings-timezone"
 						ariaLabel="Timezone"
 						size="md"
+						mobileTouchTarget
 						mono
 						searchable
 						searchPlaceholder="Search city, region, or UTC offset…"
@@ -820,7 +849,7 @@
 					Dashboard defaults
 				</h3>
 
-				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+				<div class="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-1">
 					<div class="flex flex-col gap-1.5">
 						<span class="font-heading text-xs font-semibold text-fg-primary">Default stats range</span>
 						<SegmentedControl
@@ -830,6 +859,7 @@
 							label="Default stats range"
 							size="md"
 							surface="canvas"
+							mobileTouchTarget
 							mono
 							fullWidth
 						/>
@@ -847,6 +877,7 @@
 							label="Primary analytics metric"
 							size="md"
 							surface="canvas"
+							mobileTouchTarget
 							fullWidth
 						/>
 						<p class="text-xs text-fg-muted text-pretty">
@@ -888,6 +919,41 @@
 					</div>
 				{/if}
 			</div>
+		</div>
+
+		<!-- Viewport-anchored Display instant-save & error feedback -->
+		<div
+			aria-live="polite"
+			aria-atomic="true"
+			class={cn(
+				'fixed right-4 bottom-[calc(4.75rem+env(safe-area-inset-bottom,0px))] z-40 flex max-w-[calc(100vw-2rem)] flex-col items-end gap-2 md:right-6 md:bottom-6',
+				displayStatus === 'idle' && !displayError && 'pointer-events-none'
+			)}
+		>
+			{#if displayError}
+				<div
+					role="alert"
+					class="rounded-xl border border-danger/50 bg-danger-soft px-3.5 py-2.5 text-xs text-danger shadow-lg"
+				>
+					{displayError}
+				</div>
+			{:else if displayStatus === 'saved'}
+				<div class="flex items-center rounded-full border border-border bg-surface/95 p-1 shadow-lg backdrop-blur-xs">
+					{#key displaySavedPulse}
+						<span
+							role="status"
+							data-testid="display-saved-badge"
+							class={cn(
+								'inline-flex min-h-8 shrink-0 items-center gap-1 rounded-full bg-success-soft px-2.5 py-0.5 font-heading text-xs font-semibold text-success',
+								displaySavedPulse > 1 ? 'animate-save-repulse' : 'animate-save-pulse'
+							)}
+						>
+							<Check class="h-3 w-3 shrink-0" aria-hidden="true" />
+							Saved
+						</span>
+					{/key}
+				</div>
+			{/if}
 		</div>
 	</section>
 	</div>

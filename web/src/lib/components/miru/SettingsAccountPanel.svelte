@@ -10,6 +10,7 @@
 	import Link2 from '@lucide/svelte/icons/link-2';
 	import Trash2 from '@lucide/svelte/icons/trash-2';
 	import Upload from '@lucide/svelte/icons/upload';
+	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap, uploadBinaryAvatar, validateAvatarFile } from '$api/client';
 	import type { AccountResponse, PrincipalResponse, UserSummaryDto } from '$api/types';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
@@ -430,7 +431,7 @@
 									<Tag tone="primary">Admin</Tag>
 								{/if}
 								{#if isNoAuthPrincipal}
-									<span class="whitespace-nowrap">No-auth admin</span>
+									<span class="whitespace-nowrap">Authentication disabled</span>
 								{:else}
 									<span class="whitespace-nowrap font-medium text-fg-secondary">
 										@{authStore.principal.username}
@@ -455,7 +456,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						class="shrink-0"
+						class="min-h-11 shrink-0 sm:min-h-8"
 						aria-expanded={avatarPanelOpen}
 						aria-controls="settings-avatar-dropzone"
 						onclick={() => {
@@ -466,8 +467,13 @@
 							}
 						}}
 					>
-						<Camera class="h-3.5 w-3.5" aria-hidden="true" />
-						{avatarPanelOpen ? 'Close' : 'Change photo'}
+						{#if avatarPanelOpen}
+							<X class="h-3.5 w-3.5" aria-hidden="true" />
+							Close
+						{:else}
+							<Camera class="h-3.5 w-3.5" aria-hidden="true" />
+							Change photo
+						{/if}
 					</Button>
 				</div>
 
@@ -500,7 +506,7 @@
 								<label
 									class={cn(
 										buttonVariants({ variant: 'outline', size: 'sm' }),
-										'focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring',
+										'min-h-11 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-focus-ring sm:min-h-8',
 										avatarBusy && 'pointer-events-none opacity-50'
 									)}
 								>
@@ -524,8 +530,8 @@
 									PNG, JPEG, or WebP · up to 512 KiB (larger images are resized automatically)
 								{/if}
 							</p>
-							<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
-								{#if authStore.principal.hasCustomAvatar}
+							{#if authStore.principal.hasCustomAvatar}
+								<div class="flex flex-wrap items-center justify-center gap-2 pt-0.5">
 									<ConfirmDestructiveButton
 										id="settings-remove-avatar"
 										title="Remove custom photo?"
@@ -539,17 +545,8 @@
 										<Trash2 class="h-3.5 w-3.5" aria-hidden="true" />
 										Remove photo
 									</ConfirmDestructiveButton>
-								{/if}
-								<Button
-									type="button"
-									variant="ghost"
-									size="sm"
-									disabled={avatarBusy}
-									onclick={() => void closeAvatarPanel(true)}
-								>
-									Done
-								</Button>
-							</div>
+								</div>
+							{/if}
 						</div>
 					{/if}
 				</div>
@@ -589,13 +586,14 @@
 							displayNameError = null;
 							displayNameSuccess = null;
 						}}
-						class="w-full min-w-0 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:flex-1"
+						class="min-h-11 w-full min-w-0 rounded-lg border border-input-border bg-canvas px-3 py-2 text-sm text-fg-primary placeholder:text-fg-muted focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-9 sm:flex-1"
 					/>
 					<div class="flex flex-wrap items-center gap-2 sm:shrink-0">
 						<Button
 							type="submit"
 							variant={hasDisplayNameChange ? 'primary' : 'secondary'}
 							size="md"
+							class="min-h-11 sm:min-h-9"
 							disabled={savingDisplayName || !hasDisplayNameChange}
 						>
 							{#if savingDisplayName}
@@ -611,16 +609,18 @@
 								type="button"
 								variant="ghost"
 								size="md"
+								class="min-h-11 sm:min-h-9"
 								disabled={savingDisplayName}
 								onclick={resetDisplayNameDraft}
 							>
-								Reset
+								Discard
 							</Button>
 						{:else if authStore.principal.hasCustomDisplayName}
 							<Button
 								type="button"
 								variant="ghost"
 								size="md"
+								class="min-h-11 sm:min-h-9"
 								disabled={savingDisplayName}
 								onclick={() => void handleClearDisplayName()}
 							>
@@ -630,15 +630,19 @@
 					</div>
 				</div>
 				{#if authStore.principal.hasCustomDisplayName}
-					<p class="text-xs text-fg-muted">
+					<p class="text-xs text-fg-muted text-pretty">
 						Custom name shown across Miru instead of your media server name.
 					</p>
 				{:else if authStore.principal.displayName && authStore.principal.displayName !== authStore.principal.username}
-					<p class="text-xs text-fg-muted">
+					<p class="text-xs text-fg-muted text-pretty">
 						Inherited from your media server ({authStore.principal.displayName}). Enter a name to override.
 					</p>
+				{:else if isNoAuthPrincipal}
+					<p class="text-xs text-fg-muted text-pretty">
+						Enter a display name to show across Miru instead of the default Admin label.
+					</p>
 				{:else}
-					<p class="text-xs text-fg-muted">
+					<p class="text-xs text-fg-muted text-pretty">
 						Enter a display name to show across Miru instead of your username.
 					</p>
 				{/if}
@@ -669,17 +673,9 @@
 					</h2>
 					<p class="text-xs text-fg-secondary text-pretty">
 						{#if linkedCount > 0}
-							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for playback history, stats, default profile identity, Personal Highlights, Your Requests, and Year in Review.
-							{:else}
-								Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} for playback history, stats, default profile identity, Personal Highlights, and Year in Review.
-							{/if}
+							Linked to {linkedCount} {linkedCount === 1 ? 'media server profile' : 'media server profiles'} powering your personal history, stats, highlights{capabilitiesStore.seerrIntegrationEnabled ? ', requests,' : ''} and Year in Review.
 						{:else if authStore.isAdmin}
-							{#if capabilitiesStore.seerrIntegrationEnabled}
-								Link your media server profile for personal playback history, stats, default profile identity, Personal Highlights, Your Requests, and Year in Review.
-							{:else}
-								Link your media server profile for personal playback history, stats, default profile identity, Personal Highlights, and Year in Review.
-							{/if}
+							Link your media server profile to power your personal history, stats, highlights{capabilitiesStore.seerrIntegrationEnabled ? ', requests,' : ''} and Year in Review.
 						{:else}
 							Your account is not linked to a media server profile yet. Ask a server administrator to link your profile.
 						{/if}
@@ -690,7 +686,7 @@
 						type="button"
 						variant="outline"
 						size="sm"
-						class="shrink-0"
+						class="min-h-11 shrink-0 sm:min-h-8"
 						disabled={mediaLinksLoading}
 						onclick={() => void openManageMediaLinks()}
 					>

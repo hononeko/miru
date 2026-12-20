@@ -43,7 +43,7 @@
 </script>
 
 {#if validAt !== null}
-	<time datetime={new Date(validAt).toISOString()} title={full} class={cn('tabular-nums', className)}>{label}</time>
+	<time datetime={new Date(validAt).toISOString()} title={full} class={cn('font-mono tabular-nums', className)}>{label}</time>
 {:else}
 	<span class={className}>—</span>
 {/if}

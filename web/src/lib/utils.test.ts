@@ -28,6 +28,7 @@ import {
 	formatPreferencePreview,
 	formatRelativeTime,
 	formatStreamDecision,
+	formatSubtitleDecision,
 	formatTimeZoneShortLabel,
 	formatTimestamp,
 	getApiKeyStatus,
@@ -76,6 +77,16 @@ describe('Miru telemetry formatters', () => {
 		expect(formatBytes(18.4 * 1024 ** 4)).toBe('18.4 TB');
 		expect(formatBandwidthKbps(850)).toBe('850 kbps');
 		expect(formatBandwidthKbps(24_800)).toBe('24.8 Mbps');
+	});
+
+	it('formats subtitle decisions without leaking raw none/ignore values', () => {
+		expect(formatSubtitleDecision('none', null)).toBeNull();
+		expect(formatSubtitleDecision('ignore', null)).toBeNull();
+		expect(formatSubtitleDecision('none', 'srt')).toBe('SRT');
+		expect(formatSubtitleDecision('burn', 'pgs')).toBe('Burn-in (PGS)');
+		expect(formatSubtitleDecision('copy', 'ass')).toBe('Copy (ASS)');
+		expect(formatSubtitleDecision('transcode', 'srt')).toBe('Transcode (SRT)');
+		expect(formatSubtitleDecision('custom', null)).toBe('Custom');
 	});
 
 	it('maps stream decisions and HW transcode flags cleanly with consistent long and short labels', () => {

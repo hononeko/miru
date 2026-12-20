@@ -99,7 +99,7 @@ test.describe('Modal height across phone, tablet and desktop viewports', () => {
 				await page.getByRole('button', { name: /Severance.*2 new episodes/i }).click();
 
 				const dialog = page.locator('dialog.media-details-dialog');
-				await expect(dialog.getByRole('heading', { name: 'Series Overview' })).toBeVisible();
+				await expect(dialog.getByTestId('media-details-series-context')).toBeVisible();
 				await expectAutoFlexBasis(dialog);
 				await expectModalUsesAvailableHeight(dialog);
 				await expectInsideViewport(page, dialog);

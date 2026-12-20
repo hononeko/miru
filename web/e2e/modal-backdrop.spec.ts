@@ -86,7 +86,7 @@ async function openMediaDetailsFromSheet(page: Page): Promise<Locator> {
 	const sheet = await openPlayDetails(page);
 	await sheet.getByRole('button', { name: 'Media info' }).click();
 	const dialog = page.locator('dialog.media-details-dialog');
-	await expect(dialog.getByRole('link', { name: 'Filter in History' })).toBeVisible();
+	await expect(dialog.getByRole('link', { name: /Filter( series)? in History/ })).toBeVisible();
 	await expect(page.locator('[role="dialog"]')).toHaveCount(0);
 	return dialog;
 }
@@ -279,7 +279,7 @@ test.describe('Modals block the page behind them', () => {
 				await openHistory(page, backdropEnv);
 
 				const dialog = await openMediaDetailsFromSheet(page);
-				await dialog.getByRole('link', { name: 'Filter in History' }).click();
+				await dialog.getByRole('link', { name: /Filter( series)? in History/ }).click();
 				await expect(page).toHaveURL(/\/history\?q=/);
 				await expect(dialog).not.toBeVisible();
 				await expect(page.getByLabel('Search playback history')).not.toHaveValue('');

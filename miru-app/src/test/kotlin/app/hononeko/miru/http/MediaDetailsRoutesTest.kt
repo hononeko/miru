@@ -424,6 +424,10 @@ class MediaDetailsRoutesTest :
                     }
                     episode.playSummary.totalPlays shouldBe 2L
                     episode.playSummary.uniqueUsers shouldBe 2
+                    episode.playSummary.transcode shouldBe 1L
+                    episode.playSummary.swTranscode shouldBe 1L
+                    episode.playSummary.hwTranscode shouldBe 0L
+                    episode.playSummary.audioTranscode shouldBe 0L
                     episode.seriesPlaySummary.shouldNotBeNull().let { ss ->
                         ss.totalPlays shouldBe 3L
                         ss.uniqueUsers shouldBe 2

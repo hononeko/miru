@@ -4,6 +4,7 @@
 	import Archive from '@lucide/svelte/icons/archive';
 	import BarChart3 from '@lucide/svelte/icons/bar-chart-3';
 	import History from '@lucide/svelte/icons/history';
+	import RefreshCw from '@lucide/svelte/icons/refresh-cw';
 	import X from '@lucide/svelte/icons/x';
 	import Button, { buttonVariants } from '$components/ui/Button.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
@@ -101,9 +102,37 @@
 			title: u.title,
 			historyQuery: u.historyQuery,
 			serverName: u.serverName,
+			anchorEl: u.anchorEl,
 			forceFetch: true,
 			archivedOnly: true
 		});
+	}
+
+	function checkServerAgain() {
+		const u = unavailable;
+		if (!u) return;
+		void mediaDetailsModal.open(u.ratingKey, {
+			serverId: u.serverId,
+			preferSeries: u.preferSeries,
+			title: u.title,
+			historyQuery: u.historyQuery,
+			serverName: u.serverName,
+			anchorEl: u.anchorEl,
+			forceFetch: true
+		});
+	}
+
+	function getFocusableElements(container: HTMLElement): HTMLElement[] {
+		return Array.from(
+			container.querySelectorAll<HTMLElement>(
+				'a[href], button:not([disabled]), [tabindex]:not([tabindex="-1"])'
+			)
+		).filter(
+			(el) =>
+				!el.hasAttribute('disabled') &&
+				!el.closest('[hidden], [inert]') &&
+				getComputedStyle(el).display !== 'none'
+		);
 	}
 
 	$effect(() => {
@@ -141,6 +170,27 @@
 			if (event.key === 'Escape') {
 				event.preventDefault();
 				dismiss(true);
+				return;
+			}
+			if (event.key === 'Tab' && popoverEl) {
+				const focusables = getFocusableElements(popoverEl);
+				if (focusables.length === 0) {
+					event.preventDefault();
+					popoverEl.focus();
+					return;
+				}
+				const first = focusables[0];
+				const last = focusables[focusables.length - 1];
+				const active = document.activeElement as HTMLElement | null;
+				if (event.shiftKey) {
+					if (!active || active === popoverEl || active === first || !popoverEl.contains(active)) {
+						event.preventDefault();
+						last.focus();
+					}
+				} else if (!active || active === last || !popoverEl.contains(active)) {
+					event.preventDefault();
+					first.focus();
+				}
 			}
 		};
 
@@ -197,14 +247,14 @@
 		style:left={coords ? `${coords.left}px` : undefined}
 		style:top={coords ? `${coords.top}px` : undefined}
 		class={cn(
-			'miru-popover fixed z-50 w-[21rem] max-w-[calc(100vw-1.5rem)] rounded-xl border border-border-strong bg-surface p-3.5 text-fg-primary shadow-xl outline-none',
+			'miru-popover fixed z-50 w-[21rem] max-w-[calc(100vw-1.5rem)] rounded-2xl border border-border-strong bg-surface p-3 text-fg-primary shadow-xl outline-none',
 			!coords && 'inset-x-0 bottom-20 mx-auto md:bottom-6'
 		)}
 	>
 		<div class="flex items-start justify-between gap-2.5">
 			<div class="flex min-w-0 items-start gap-2.5">
 				<div
-					class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-lg bg-elevated text-fg-secondary"
+					class="mt-0.5 flex h-7 w-7 shrink-0 items-center justify-center rounded-md bg-elevated text-fg-secondary"
 					aria-hidden="true"
 				>
 					<Archive class="h-3.5 w-3.5" />
@@ -232,32 +282,35 @@
 				type="button"
 				onclick={() => dismiss(true)}
 				aria-label="Dismiss removed media notice"
-				class="inline-flex h-8 w-8 shrink-0 cursor-pointer items-center justify-center rounded-lg text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100"
+				class="inline-flex h-10 w-10 shrink-0 cursor-pointer items-center justify-center rounded-md text-fg-muted transition-[background-color,color,transform,translate,scale] duration-150 hover:bg-elevated hover:text-fg-primary active:scale-90 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:h-8 sm:w-8"
 			>
 				<X class="h-3.5 w-3.5" aria-hidden="true" />
 			</button>
 		</div>
 
-		{#if unavailable.canViewRecordedStats || historyHref}
-			<div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
-				{#if unavailable.canViewRecordedStats}
-					<Button variant="secondary" size="sm" onclick={viewRecordedStats} class="px-2.5">
-						<BarChart3 class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
-						View Recorded Stats
-					</Button>
-				{/if}
-				{#if historyHref}
-					<a
-						href={historyHref}
-						data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
-						onclick={() => mediaDetailsModal.dismissUnavailable()}
-						class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'px-2.5')}
-					>
-						<History class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
-						Filter in History
-					</a>
-				{/if}
-			</div>
-		{/if}
+		<div class="mt-3 flex flex-wrap items-center gap-2 border-t border-border pt-2.5">
+			{#if unavailable.canViewRecordedStats}
+				<Button variant="secondary" size="sm" onclick={viewRecordedStats} class="min-h-10 rounded-md px-2.5 sm:min-h-8">
+					<BarChart3 class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
+					View Recorded Stats
+				</Button>
+			{:else}
+				<Button variant="secondary" size="sm" onclick={checkServerAgain} class="min-h-10 rounded-md px-2.5 sm:min-h-8">
+					<RefreshCw class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
+					Check server again
+				</Button>
+			{/if}
+			{#if historyHref}
+				<a
+					href={historyHref}
+					data-sveltekit-reset={typeof window !== 'undefined' && window.location.pathname === '/history' ? 'false' : undefined}
+					onclick={() => mediaDetailsModal.dismissUnavailable()}
+					class={cn(buttonVariants({ variant: 'ghost', size: 'sm' }), 'min-h-10 rounded-md px-2.5 sm:min-h-8')}
+				>
+					<History class="h-3.5 w-3.5 text-accent-hi" aria-hidden="true" />
+					Filter in History
+				</a>
+			{/if}
+		</div>
 	</div>
 {/if}

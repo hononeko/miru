@@ -533,6 +533,9 @@ data class MediaPlaySummary(
     val directPlayCount: Long,
     val directStreamCount: Long,
     val transcodeCount: Long,
+    val hwTranscodeCount: Long = 0L,
+    val swTranscodeCount: Long = 0L,
+    val audioTranscodeCount: Long = 0L,
     val totalWatchDurationSec: Long,
 ) {
     companion object {
@@ -547,6 +550,9 @@ data class MediaPlaySummary(
                 directPlayCount = 0L,
                 directStreamCount = 0L,
                 transcodeCount = 0L,
+                hwTranscodeCount = 0L,
+                swTranscodeCount = 0L,
+                audioTranscodeCount = 0L,
                 totalWatchDurationSec = 0L,
             )
     }

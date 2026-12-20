@@ -12708,6 +12708,18 @@ components:
         transcode:
           type: integer
           format: int64
+        hwTranscode:
+          type: integer
+          format: int64
+          description: Hardware-accelerated video transcodes included in `transcode`
+        swTranscode:
+          type: integer
+          format: int64
+          description: Software video transcodes included in `transcode`
+        audioTranscode:
+          type: integer
+          format: int64
+          description: Audio-only transcodes (video direct) included in `transcode`
         totalWatchDurationSec:
           type: integer
           format: int64

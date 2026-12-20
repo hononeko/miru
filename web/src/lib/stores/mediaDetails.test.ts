@@ -784,4 +784,142 @@ describe('MediaDetailsModalStore', () => {
 		expect(errStore.unavailable).toBeNull();
 		expect(errStore.error).toBeNull();
 	});
+
+	it('restores trigger focus on close unless restoreFocus is false, and supports in-modal Back history', async () => {
+		const triggerBtn = document.createElement('button');
+		triggerBtn.textContent = 'Open item';
+		document.body.appendChild(triggerBtn);
+		triggerBtn.focus();
+
+		const store = new MediaDetailsModalStore(async (key) => {
+			if (key === 'series-1') {
+				return { ...makeDetails('series-1', 'Breaking Bad'), mediaType: 'show' };
+			}
+			return makeDetails(key, 'Ozymandias');
+		});
+
+		await store.open('ep-1', { serverId: 'srv-1', anchorEl: triggerBtn });
+		expect(store.canGoBack).toBe(false);
+
+		// Drill into parent series while modal is already open -> pushes ep-1 to history
+		await store.open('series-1', { serverId: 'srv-1' });
+		expect(store.data?.ratingKey).toBe('series-1');
+		expect(store.canGoBack).toBe(true);
+		expect(store.previousItem?.title).toBe('Ozymandias');
+
+		// Going back restores ep-1 without pushing series-1 back onto history
+		await store.back();
+		expect(store.data?.ratingKey).toBe('ep-1');
+		expect(store.canGoBack).toBe(false);
+
+		// Closing restores focus to original trigger button
+		const otherBtn = document.createElement('button');
+		document.body.appendChild(otherBtn);
+		otherBtn.focus();
+		store.close();
+		await Promise.resolve();
+		expect(document.activeElement).toBe(triggerBtn);
+
+		// Closing with restoreFocus: false leaves focus alone (for route navigation links)
+		await store.open('ep-1', { serverId: 'srv-1', anchorEl: triggerBtn });
+		otherBtn.focus();
+		store.close({ restoreFocus: false });
+		await Promise.resolve();
+		expect(document.activeElement).toBe(otherBtn);
+
+		triggerBtn.remove();
+		otherBtn.remove();
+	});
+
+	it('aborts in-flight requests on close/supersede and cancels hidden cold opens on Escape', async () => {
+		vi.useFakeTimers();
+		const signals: AbortSignal[] = [];
+		const req1 = deferred<MediaDetailsResponse>();
+		const req2 = deferred<MediaDetailsResponse>();
+
+		const store = new MediaDetailsModalStore(
+			async (key, _serverId, options) => {
+				if (options?.signal) signals.push(options.signal);
+				return key === 'first' ? req1.promise : req2.promise;
+			},
+			{ loadingRevealDelayMs: 180 }
+		);
+
+		const p1 = store.open('first', { serverId: 'srv-1', title: 'Slow Film' });
+		expect(store.pendingTitle).toBe('Slow Film');
+		expect(store.isOpen).toBe(false);
+		expect(signals[0]?.aborted).toBe(false);
+
+		// Pressing Escape during the 180ms grace window cancels the pending open and aborts fetch
+		window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }));
+		expect(signals[0]?.aborted).toBe(true);
+		expect(store.loading).toBe(false);
+		expect(store.pendingTitle).toBeNull();
+		req1.resolve(makeDetails('first', 'Slow Film'));
+		await p1;
+		expect(store.isOpen).toBe(false);
+
+		// Opening a new item supersedes and aborts the previous in-flight request
+		const p2 = store.open('second', { serverId: 'srv-1' });
+		expect(signals[1]?.aborted).toBe(false);
+		store.close();
+		expect(signals[1]?.aborted).toBe(true);
+		req2.resolve(makeDetails('second', 'Second Film'));
+		await p2;
+		vi.useRealTimers();
+	});
+
+	it('expires missingKeys after TTL and exposes errorStatus + errorCanViewRecordedStats on upstream outage', async () => {
+		vi.useFakeTimers();
+		vi.setSystemTime(new Date('2026-12-20T00:00:00Z'));
+
+		let calls = 0;
+		const store = new MediaDetailsModalStore(
+			async (key) => {
+				calls++;
+				if (key === 'gone-key' && calls === 1) {
+					throw new MiruApiError(404, {
+						type: 'https://miru.hononeko.app/errors/not-found',
+						title: 'Not Found',
+						status: 404,
+						detail: 'Not found'
+					});
+				}
+				if (key === 'outage-key') {
+					throw new MiruApiError(503, {
+						type: 'https://miru.hononeko.app/errors/upstream-unavailable',
+						title: 'Service Unavailable',
+						status: 503,
+						detail: 'Server offline'
+					});
+				}
+				return makeDetails(key, 'Recovered Item');
+			},
+			{ missingKeyTtlMs: 60_000 }
+		);
+
+		await store.open('gone-key', { serverId: 'srv-1', title: 'Gone' });
+		expect(calls).toBe(1);
+		expect(store.unavailable?.ratingKey).toBe('gone-key');
+
+		// Within TTL, cached miss avoids network call
+		await store.open('gone-key', { serverId: 'srv-1', title: 'Gone' });
+		expect(calls).toBe(1);
+
+		// Past 60s TTL, store retries the live fetch and recovers
+		vi.advanceTimersByTime(60_001);
+		await store.open('gone-key', { serverId: 'srv-1', title: 'Gone' });
+		expect(calls).toBe(2);
+		expect(store.isOpen).toBe(true);
+		expect(store.data?.title).toBe('Recovered Item');
+		store.close();
+
+		// 503 upstream outage records errorStatus and enables View Recorded Stats fallback
+		await store.open('outage-key', { serverId: 'srv-1', title: 'Outage Show' });
+		expect(store.isOpen).toBe(true);
+		expect(store.errorStatus).toBe(503);
+		expect(store.errorRetryable).toBe(true);
+		expect(store.errorCanViewRecordedStats).toBe(true);
+		vi.useRealTimers();
+	});
 });

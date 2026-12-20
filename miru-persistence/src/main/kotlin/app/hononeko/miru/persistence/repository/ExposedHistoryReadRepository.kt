@@ -1163,6 +1163,9 @@ class ExposedHistoryReadRepository(
             var directPlayCount = 0L
             var directStreamCount = 0L
             var transcodeCount = 0L
+            var hwTranscodeCount = 0L
+            var swTranscodeCount = 0L
+            var audioTranscodeCount = 0L
             var lastUserId: String? = null
             var lastWatchedAtMs: Long? = null
 
@@ -1188,10 +1191,18 @@ class ExposedHistoryReadRepository(
                 when (decision) {
                     EffectiveStreamDecision.DIRECT_PLAY -> directPlayCount++
                     EffectiveStreamDecision.DIRECT_STREAM -> directStreamCount++
-                    EffectiveStreamDecision.AUDIO_TRANSCODE,
-                    EffectiveStreamDecision.HW_TRANSCODE,
-                    EffectiveStreamDecision.SW_TRANSCODE,
-                    -> transcodeCount++
+                    EffectiveStreamDecision.AUDIO_TRANSCODE -> {
+                        transcodeCount++
+                        audioTranscodeCount++
+                    }
+                    EffectiveStreamDecision.HW_TRANSCODE -> {
+                        transcodeCount++
+                        hwTranscodeCount++
+                    }
+                    EffectiveStreamDecision.SW_TRANSCODE -> {
+                        transcodeCount++
+                        swTranscodeCount++
+                    }
                     EffectiveStreamDecision.UNKNOWN -> Unit
                 }
             }
@@ -1268,6 +1279,9 @@ class ExposedHistoryReadRepository(
                         directPlayCount = directPlayCount,
                         directStreamCount = directStreamCount,
                         transcodeCount = transcodeCount,
+                        hwTranscodeCount = hwTranscodeCount,
+                        swTranscodeCount = swTranscodeCount,
+                        audioTranscodeCount = audioTranscodeCount,
                         totalWatchDurationSec = totalWatchDurationSec,
                     ),
                 recentPlays = recentPlays,

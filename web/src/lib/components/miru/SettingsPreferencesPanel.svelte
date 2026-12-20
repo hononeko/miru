@@ -530,7 +530,7 @@
 			</div>
 
 			<div class="flex flex-col gap-2.5 pt-1">
-				<div class="flex items-center justify-between gap-2">
+				<div class="flex min-h-6 items-center justify-between gap-2">
 					<span id="settings-palette-label" class="font-heading text-xs font-semibold text-fg-primary">
 						Color palette
 					</span>
@@ -538,7 +538,7 @@
 						<button
 							type="button"
 							onclick={() => selectPalette(DEFAULT_PALETTE)}
-							class="inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-accent-soft/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:min-h-8 sm:px-2"
+							class="-my-2.5 inline-flex min-h-11 shrink-0 cursor-pointer items-center gap-1.5 rounded-md px-2.5 py-1 font-heading text-xs font-semibold text-accent-hi transition-colors hover:bg-accent-soft/60 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring sm:-my-1 sm:min-h-8 sm:px-2"
 						>
 							<RotateCcw class="h-3 w-3 shrink-0" aria-hidden="true" />
 							Reset to default

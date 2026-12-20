@@ -1,11 +1,11 @@
 # Miru vs. Tautulli vs. Tracearr Performance Benchmarks
 
-Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `jlink` + native Rust `libmiru_img.so` on Distroless, tested with both **SQLite** and **PostgreSQL 17**), **Tautulli** (`v2.19.1`, Python / CherryPy, SQLite), and **Tracearr** (`v3.3.0`, Node.js / Fastify, TimescaleDB PG 18 + Redis 8) across **10,000-play** and **100,000-play** shared datasets — plus a **1,000,000-play** Miru scaling run — under identical app container CPU and memory limits (`2 vCPU`, `512 MiB` RAM).
+Reproducible side-by-side comparison of **Miru** (Kotlin 2.4 / Ktor 3 / JDK 25 `jlink` + native Rust `libmiru_img.so` on Distroless, tested with both **SQLite** and **PostgreSQL 17**), **Tautulli** (`v2.19.1` at 10k/100k, `v2.19.2` at 1M, Python / CherryPy, SQLite), and **Tracearr** (`v3.3.0`, Node.js / Fastify, TimescaleDB PG 18 + Redis 8) across **10,000-play**, **100,000-play**, and **1,000,000-play** shared datasets under identical app container CPU and memory limits (`2 vCPU`, `512 MiB` RAM).
 
 > [!NOTE]
-> All benchmarks were run with the modular [`benchmarks/run.mjs`](../benchmarks/run.mjs) Docker + Playwright harness against Tautulli `v2.19.1` (`sha256:96eaa1659`) and Tracearr `v3.3.0` (`sha256:96ad2b887` + `timescale/timescaledb-ha:pg18.4-ts2.29.1` + `redis:8-alpine`):
+> All benchmarks were run with the modular [`benchmarks/run.mjs`](../benchmarks/run.mjs) Docker + Playwright harness against Tautulli (`v2.19.1` `sha256:96eaa1659` at 10k/100k; `v2.19.2` at 1M) and Tracearr `v3.3.0` (`sha256:96ad2b887` / `sha256:37ddcc5b2` + `timescale/timescaledb-ha:pg18.4-ts2.29.1` + `redis:8-alpine`):
 > - **10,000-play & 100,000-play Miru runs (refreshed 2026-12-15):** Miru `main` (`c0596211` / `sha256:4b6ec11cb` at 10k; `c4b79b04` / `sha256:dab2a91f2` at 100k; Docker `29.10.2`, Linux `7.3.8-2-cachyos-custom`, `postgres:17-alpine` `114.6 / 418.7 MiB`), compared against the 2026-12-07 Tautulli and Tracearr baselines.
-> - **1,000,000-play Miru scaling run (2026-12-07):** Miru `main` (`a8eb28ac`, local `amd64` OCI digest `sha256:b9d68f389`, including FTS5/`pg_trgm` search, chunked rollup reconciliation, pre-compressed stats cache, and sync-time canonical media graph).
+> - **1,000,000-play 4-way scaling run:** Miru `main` (`a8eb28ac`, local `amd64` OCI digest `sha256:b9d68f389`, 2026-12-07) alongside Tautulli `v2.19.2` and Tracearr `v3.3.0` (2026-12-20, Docker `29.10.2`, Linux `7.3.8-2-cachyos-custom`, same `882.3 MiB` `seed-tautulli-db.mjs` dataset on NVMe `/var/tmp`).
 >
 > Precompressed `.br`/`.gz` static assets, API `gzip` compression (`GZIP_ENABLED=true` enabled on Tracearr for fair direct-access parity), and authentication were enabled on all targets. Large-dataset runs set `TMPDIR=/var/tmp` (NVMe-backed) so bind-mounted databases do not charge `tmpfs` pages against container cgroup limits.
 
@@ -196,30 +196,34 @@ Measured in headless Playwright Chromium (`1440×900`, HTTP cache disabled, 5 co
 
 ---
 
-## 6. Scaling to 1,000,000 Plays (Miru SQLite vs. PostgreSQL 17)
+## 6. Scaling to 1,000,000 Plays (4-Way Comparison)
 
-To measure Miru's upper scaling envelope (`main` @ `a8eb28ac`, `2 vCPU / 512 MiB` app container limit, `TMPDIR=/var/tmp` NVMe disk, `882.3 MiB` Tautulli SQLite dataset uploaded via Miru's chunked staged upload + async job API, `--shm-size=512m` on `postgres:17-alpine`):
+Measured across **Miru SQLite**, **Miru PostgreSQL 17** (`main` @ `a8eb28ac`, 2026-12-07), **Tautulli `v2.19.2`** (2026-12-20), and **Tracearr `v3.3.0`** (2026-12-20) on the shared `1,000,000`-play (`882.3 MiB`) `seed-tautulli-db.mjs` dataset under identical **`2 vCPU / 512 MiB`** app container limits and NVMe `TMPDIR=/var/tmp` (`--shm-size=512m` on both `postgres:17-alpine` and `timescale/timescaledb-ha:pg18.4-ts2.29.1`):
 
-| Metric (`1,000,000` plays) | Miru SQLite | Miru PostgreSQL 17 |
-| :--- | :---: | :---: |
-| **1M-play Tautulli import** *(0 skipped, 0 malformed)* | `2,709.2 s` *(45.2 min; 1.04 s upload)* | **`169.9 s`** *(2.8 min; ~5,886 plays/s)* |
-| **Cold start — 1M DB (median, 5 trials)** | *not reached* | **`1.36 s`** *(min `1.28 s` / max `1.40 s`)* |
-| **Idle 30s working set — app / stack** | **`262.6 MiB`** *(174.1 anon)* | `382.1 MiB` *(max `471.7`)* / `673.5 MiB` |
-| **Active 3-stream working set — app / stack** | **`293.1 MiB`** *(204.4 anon)* | `406.0 MiB` / `618.0 MiB` |
-| **History p.1 (`c = 1` / `c = 10`, uncached)** | `2.26 ms` / `4.87 ms` (`21.0 req/s`*) | **`2.11 ms`** / **`4.20 ms` (`2,042 req/s`)** |
-| **History deep p.20 (`c = 1` / `c = 10`, uncached)** | `2.81 ms` *(p95 `1.09 s`)* / `7.17 ms` (`61.4 req/s`) | **`2.63 ms`** / **`3.83 ms` (`2,393 req/s`)** |
-| **History filtered (`c = 1` / `c = 10`, uncached)** | `341.3 ms` / `1,284 ms` (`6.6 req/s`) | **`58.34 ms`** / **`89.53 ms` (`107.5 req/s`)** |
-| **30d overview stats — uncached (`c = 1`)** | *`ECONNRESET` (timeout under 512 MiB cap)* | `2,998.6 ms` *(p99 `3,927 ms`, ~312k 30d rows)* |
-| **All-time overview stats — uncached (`c = 1`)** | *not reached* | **`3.72 ms`** *(p95 `4.21` / p99 `4.61 ms`)* |
-| **User stats — uncached (`c = 1`)** | *not reached* | **`100.43 ms`** *(p95 `103.9` / p99 `104.0 ms`)* |
-| **Warm `c = 10` stats (30d / all-time / user)** | *not reached* | **`10,398` / `22,988` / `13,038 req/s`** (`0.36–0.73 ms`) |
-| **Artwork proxy (miss `c = 1` / hit `c = 10`)** | — | **`5.18 ms`** / **`0.58 ms` (`13,882 req/s`)** |
+| Metric (`1,000,000` plays) | Miru (SQLite) | Miru (PostgreSQL 17) | Tautulli (`v2.19.2`) | Tracearr (`v3.3.0`, TS + Redis) |
+| :--- | :---: | :---: | :---: | :---: |
+| **1M-play Tautulli import** *(0 skipped, 0 errors)* | `2,709.2 s` *(45.2 min)* | **`169.9 s`** *(2.8 min; ~5,886/s)* | *— (source DB)* | `1,839.3 s` *(30.7 min)*¹ |
+| **Cold start — 1M DB (median, 5 trials)** | *not reached* | **`1.36 s`** *(1.28–1.40 s)* | `1.63 s` *(1.62–1.64 s)* | `1.78 s` *(1.77–1.79 s)* |
+| **Idle 30s working set — app / stack** | `262.6 MiB` *(174.1 anon)* | `382.1` / **`673.5 MiB`** | `82.4 MiB`² | `239.7` / `2,612.8 MiB` *(2.36 GiB TS)* |
+| **Active 3-stream working set — app / stack** | `293.1 MiB` *(204.4 anon)* | `406.0` / **`618.0 MiB`** | `83.2 MiB`² | `195.4` / `2,569.9 MiB` *(2.36 GiB TS)* |
+| **History p.1 (`c = 1` / `c = 10`, uncached)** | `2.26` / `4.87 ms` (`21.0 req/s`³) | **`2.11`** / **`4.20 ms` (`2,042 req/s`)** | `29.9` / `37.5 ms` (`245.7 req/s`) | `363.1` / `695.9 ms` (`14.0 req/s`) |
+| **History deep p.20 (`c = 1` / `c = 10`, uncached)** | `2.81` / `7.17 ms` (`61.4 req/s`) | **`2.63`** / **`3.83 ms` (`2,393 req/s`)** | `36.0` / `45.3 ms` (`139.5 req/s`, `1.12 s` p99) | `372.1` / `698.9 ms` (`13.7 req/s`) |
+| **History filtered (`c = 1` / `c = 10`, uncached)** | `341.3` / `1,284 ms` (`6.6 req/s`) | **`58.3`** / **`89.5 ms` (`107.5 req/s`)** | `1,592` / `44,346 ms` (`0.2 req/s`) | `443.6` / `519.5 ms` (`18.5 req/s`) |
+| **30d overview stats — uncached (`c = 1`)** | *`ECONNRESET` (timeout)* | `2,998.6 ms` *(p99 `3,927 ms`, ~312k rows)* | **`OOMKilled` (`exit 137`)** | **`997.5 ms`** *(top)* / **`429.7 ms`** *(plays)* |
+| **30d overview stats (`c = 10`)** | *not reached* | **`0.65 ms` (`10,398 req/s`)** *(warm)* | *skipped (`c = 1` OOM)* | `1,845 ms` (`4.7`, *top*) / `846 ms` (`9.9`, *plays*) |
+| **All-time overview stats — uncached (`c = 1`)** | *not reached* | **`3.72 ms`** *(p95 `4.21` / p99 `4.61 ms`)* | **`OOMKilled` (`exit 137`)** | `990.7 ms` *(top)* / `466.7 ms` *(plays)* |
+| **All-time overview stats (`c = 10`)** | *not reached* | **`0.36 ms` (`22,988 req/s`)** *(warm)* | *skipped (`c = 1` OOM)* | `1,788 ms` (`4.6`, *top*) / `957 ms` (`8.9`, *plays*) |
+| **User stats (`c = 1` uncached / `c = 10`)** | *not reached* | **`100.4 ms`** / **`13,038 req/s`** *(warm)* | `208.3` / `291.3 ms` (`32.0 req/s`, *watch*) | `386.8` / `1,594 ms` (`5.7 req/s`) |
+| **Dashboard summary (`c = 1` miss / `c = 10` hit)** | — | — | — | `15.2 ms` / `4.77 ms` (`2,002 req/s`) |
+| **Artwork proxy (miss `c = 1` / hit `c = 10`)** | — | **`5.18 ms`** / **`0.58 ms` (`13,882 req/s`)** | — | — |
 
-*\*`miru_sqlite_history_c10` had `4.87 ms` p50 / `11.93 ms` p99, but a single ~9 s tail stall dragged aggregate RPS down to `21.0 req/s`.*
+*¹ Tracearr imported over HTTP from a `4 GiB` source Tautulli helper container so Tautulli's `512 MiB` cap would not crash the export; Tracearr's own app container remained strictly capped at `2 vCPU / 512 MiB`.*
+*² Sampled on a freshly started Tautulli container before heavy stats queries ran; any `get_home_stats` call immediately `OOMKill`s (`exit 137`) at `512 MiB`.*
+*³ `miru_sqlite_history_c10` had `4.87 ms` p50 / `11.93 ms` p99, but a single ~9 s tail stall dragged aggregate RPS down to `21.0 req/s`.*
 
-- **Scaling recommendation:**
-  - **≤ 100k plays:** Both **SQLite** and **PostgreSQL** run effortlessly inside `512 MiB` RAM with single-digit millisecond uncached history and all-time stats.
-  - **200k–1M+ plays:** Use **PostgreSQL 17** (ideally with `768 MiB–1 GiB` app container RAM for comfortable headroom above the `382–406 MiB` post-import RSS). PostgreSQL keeps 1M-play imports under 3 minutes, cold starts at `1.36 s`, uncached history above `2,000 req/s`, and uncached all-time analytics at `3.72 ms`.
+- **1M limits & scaling recommendation:**
+  - **≤ 100k plays:** Both **Miru SQLite** and **Miru PostgreSQL** run effortlessly inside `512 MiB` RAM with single-digit millisecond uncached history and all-time stats.
+  - **200k–1M+ plays:** Use **Miru on PostgreSQL 17** (ideally with `768 MiB–1 GiB` app container RAM for headroom above the `382–406 MiB` post-import RSS). At 1M plays under `512 MiB`, **Tautulli** `OOMKill`s on both `30d` and `all` `get_home_stats` and drops to `44.3 s` (`0.2 req/s`) on concurrent filtered history, **Miru SQLite** hits its page-cache ceiling on `30d` uncached stats, and **Tracearr** finishes every query cleanly (beating Miru PG on cold `30d` stats at `430–997 ms` vs. `3.00 s` and serving Redis-backed `/stats/dashboard` in `4.77 ms`) at the cost of a `30.7 min` import (**10.8× slower** than Miru PG), `2.55 GiB` full-stack RAM (**3.9×–4.2× higher**), `14 req/s` history pagination (**146×–175× lower**), and `467–991 ms` uncached all-time stats (**125×–266× slower** than Miru PG's `3.72 ms`).
 
 ---
 

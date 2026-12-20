@@ -668,7 +668,7 @@ describe('Admin multi-server management (MRU-62)', () => {
 		vi.stubGlobal('fetch', fetchMock);
 		vi.stubGlobal('CompressionStream', undefined);
 
-		window.history.replaceState(null, '', '/admin#import');
+		window.history.replaceState(null, '', '/admin?section=import&source=tautulli');
 		render(AdminPage);
 
 		await waitFor(() => expect(screen.getByText('Target Plex Server')).toBeTruthy());

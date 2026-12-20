@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import ArrowRight from '@lucide/svelte/icons/arrow-right';
 	import Check from '@lucide/svelte/icons/check';
@@ -62,22 +63,37 @@
 	const eligibleServers = $derived(servers.filter(isHistoryExportEligible));
 
 	let selectedServerRef = $state('');
-	let userChangedSelection = $state(false);
+	let lastAppliedInitialRef = $state<string | null>(null);
 
-	// Initialize or reconcile selected server from eligible list and optional URL param.
+	// Initialize or reconcile selected server from eligible list and external URL/handoff prop.
 	$effect(() => {
 		const list = eligibleServers;
 		if (list.length === 0) {
 			selectedServerRef = '';
 			return;
 		}
+		const requested = initialServerRef?.trim() || null;
+		if (requested && requested !== lastAppliedInitialRef) {
+			const matched = list.find((s) => s.slug === requested || s.id === requested);
+			if (matched) {
+				const nextRef = serverHistoryRef(matched);
+				lastAppliedInitialRef = requested;
+				if (nextRef !== selectedServerRef) {
+					selectedServerRef = nextRef;
+					resetServerScopedState();
+				}
+				return;
+			}
+		}
 		if (selectedServerRef && list.some((s) => serverHistoryRef(s) === selectedServerRef)) {
 			return;
 		}
-		const requested = !userChangedSelection ? initialServerRef?.trim() : null;
 		const matched = requested
 			? list.find((s) => s.slug === requested || s.id === requested)
 			: undefined;
+		if (requested && matched) {
+			lastAppliedInitialRef = requested;
+		}
 		selectedServerRef = serverHistoryRef(matched ?? list[0]);
 	});
 
@@ -130,6 +146,15 @@
 	let cliCmdCopied = $state(false);
 
 	let activeAbortController: AbortController | null = null;
+	let cliCopyTimer: ReturnType<typeof setTimeout> | null = null;
+
+	onDestroy(() => {
+		activeAbortController?.abort();
+		if (cliCopyTimer) {
+			clearTimeout(cliCopyTimer);
+			cliCopyTimer = null;
+		}
+	});
 
 	const selectedUserIdList = $derived.by((): string[] | null => {
 		if (!filterByUsers || !preflight) return null;
@@ -203,10 +228,7 @@
 		return Math.max(2, Math.min(100, pct));
 	});
 
-	function handleServerChange(nextRef: string) {
-		if (submitting || nextRef === selectedServerRef) return;
-		userChangedSelection = true;
-		selectedServerRef = nextRef;
+	function resetServerScopedState() {
 		importReport = null;
 		reportOptionsSignature = null;
 		importError = null;
@@ -215,6 +237,12 @@
 		showAllUnlinked = false;
 		filterByUsers = false;
 		selectedUserIds = {};
+	}
+
+	function handleServerChange(nextRef: string) {
+		if (submitting || nextRef === selectedServerRef) return;
+		selectedServerRef = nextRef;
+		resetServerScopedState();
 		onServerRefChange?.(nextRef);
 	}
 
@@ -225,7 +253,7 @@
 		return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
 	}
 
-	function formatProgressText(progress: ServerHistoryImportProgress): string {
+	function progressPhaseLabel(progress: ServerHistoryImportProgress): string {
 		switch (progress.phase) {
 			case 'PREFLIGHT':
 				return 'Checking server readiness…';
@@ -233,14 +261,8 @@
 				return 'Hydrating cached library metadata…';
 			case 'BUILDING_DEDUP_INDEX':
 				return 'Building cross-server deduplication index…';
-			case 'IMPORTING_HISTORY': {
-				const totalPart =
-					progress.totalEstimated && progress.totalEstimated > 0
-						? ` of ${progress.totalEstimated.toLocaleString()}`
-						: '';
-				const dupes = progress.playsSkippedExactDuplicate + progress.playsSkippedSemanticDuplicate;
-				return `Importing history · ${progress.playsRead.toLocaleString()}${totalPart} read · ${progress.playsImported.toLocaleString()} imported · ${dupes.toLocaleString()} duplicates`;
-			}
+			case 'IMPORTING_HISTORY':
+				return 'Importing history';
 			case 'DONE':
 				return 'Finalizing import…';
 		}
@@ -359,7 +381,11 @@
 	async function handleCopyCliCommand() {
 		if (await copyToClipboard(cliCommand)) {
 			cliCmdCopied = true;
-			setTimeout(() => (cliCmdCopied = false), 2000);
+			if (cliCopyTimer) clearTimeout(cliCopyTimer);
+			cliCopyTimer = setTimeout(() => {
+				cliCmdCopied = false;
+				cliCopyTimer = null;
+			}, 2000);
 		}
 	}
 
@@ -396,13 +422,25 @@
 			<!-- Server selector & contextual ordering tip -->
 			<div class="flex flex-col gap-2.5 px-4 py-4">
 				<div class="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-					<div class="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:items-center sm:gap-3">
-						<label
-							for="server-history-select"
-							class="shrink-0 font-heading text-xs font-semibold text-fg-primary"
-						>
-							Media Server
-						</label>
+					<div class="flex min-w-0 flex-1 flex-col gap-2 sm:flex-row sm:items-center sm:gap-3">
+						<div class="flex items-center justify-between gap-2 sm:contents">
+							<label
+								for="server-history-select"
+								class="shrink-0 font-heading text-xs font-semibold text-fg-primary"
+							>
+								Media Server
+							</label>
+							<Button
+								variant="outline"
+								size="sm"
+								disabled={preflightQuery.fetching || submitting || deepSyncing}
+								onclick={() => void preflightQuery.refetch()}
+								class="sm:hidden"
+							>
+								<RefreshCw class={preflightQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
+								Refresh Check
+							</Button>
+						</div>
 						<div class="flex min-w-0 flex-1 items-center gap-2 sm:max-w-sm">
 							<div class="min-w-0 flex-1">
 								<Select
@@ -411,6 +449,7 @@
 									value={selectedServerRef}
 									onchange={handleServerChange}
 									disabled={submitting || deepSyncing}
+									size="md"
 									placeholder="Select a media server…"
 								/>
 							</div>
@@ -424,7 +463,7 @@
 						size="sm"
 						disabled={preflightQuery.fetching || submitting || deepSyncing}
 						onclick={() => void preflightQuery.refetch()}
-						class="self-start sm:self-auto"
+						class="hidden shrink-0 sm:inline-flex"
 					>
 						<RefreshCw class={preflightQuery.fetching ? 'h-3.5 w-3.5 animate-spin motion-reduce:animate-none' : 'h-3.5 w-3.5'} />
 						Refresh Check
@@ -433,37 +472,22 @@
 
 				{#if selectedServer?.serverType.toLowerCase() === 'plex'}
 					<p class="text-xs text-fg-muted text-pretty">
-						Already use
-						{#if onSwitchSource}
-							<button
+						Already use {#if onSwitchSource}<button
 								type="button"
 								onclick={() => onSwitchSource('tautulli')}
-								class="cursor-pointer font-medium text-accent-hi underline decoration-border-strong underline-offset-2 hover:decoration-accent-hi"
-							>
-								Tautulli
-							</button>
-							or
-							<button
+								class="cursor-pointer rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>Tautulli</button> or <button
 								type="button"
 								onclick={() => onSwitchSource('tracearr')}
-								class="cursor-pointer font-medium text-accent-hi underline decoration-border-strong underline-offset-2 hover:decoration-accent-hi"
-							>
-								Tracearr
-							</button>
-						{:else}
-							Tautulli or Tracearr
-						{/if}
-						? Import there first for full codec and transcode history.
+								class="cursor-pointer rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							>Tracearr</button>{:else}Tautulli or Tracearr{/if}? Import there first for full codec and transcode history.
 					</p>
 				{:else if preflight?.multiServerContext}
 					<p class="text-xs text-fg-muted text-pretty">
-						Migrating servers? Import your older server first, then link matching users in
-						<a
+						Migrating servers? Import your older server first, then link matching users in <a
 							href="/users"
-							class="font-medium text-accent-hi underline decoration-border-strong underline-offset-2 hover:decoration-accent-hi"
-						>
-							People
-						</a>.
+							class="rounded-xs font-medium text-accent-hi underline decoration-border-strong underline-offset-2 transition-colors hover:decoration-accent-hi focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+						>People</a>.
 					</p>
 				{/if}
 			</div>
@@ -476,8 +500,9 @@
 					</h3>
 					{#if preflight}
 						{@const activeUserCount = preflight.users?.length ?? 0}
-						<span class="font-mono text-xs text-fg-muted tabular-nums">
-							{activeUserCount} active user{activeUserCount === 1 ? '' : 's'}
+						<span class="text-xs text-fg-muted">
+							<span class="font-mono font-medium text-fg-secondary tabular-nums">{activeUserCount.toLocaleString()}</span>
+							active {activeUserCount === 1 ? 'user' : 'users'}
 						</span>
 					{/if}
 				</div>
@@ -574,16 +599,16 @@
 									<StatusBadge tone="warning">
 										{unlinkedCount} user{unlinkedCount === 1 ? '' : 's'} not linked across servers
 									</StatusBadge>
-									<span class="font-mono text-fg-primary">
+									<span class="font-medium text-fg-primary">
 										{visibleUnlinkedUsers.map((u) => u.username).join(', ')}
 									</span>
 									{#if hiddenUnlinkedCount > 0}
 										<button
 											type="button"
 											onclick={() => (showAllUnlinked = true)}
-											class="cursor-pointer font-medium text-accent-hi hover:underline"
+											class="cursor-pointer rounded-xs font-medium text-accent-hi hover:underline focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
 										>
-											+{hiddenUnlinkedCount} more
+											+<span class="font-mono tabular-nums">{hiddenUnlinkedCount}</span> more
 										</button>
 									{/if}
 								</div>
@@ -614,7 +639,7 @@
 					aria-expanded={optionsOpen}
 					aria-controls="server-history-import-options"
 					onclick={() => (optionsOpen = !optionsOpen)}
-					class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+					class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:py-0.5"
 				>
 					<span>Import options{activeOptionsSummary}</span>
 					<ChevronDown
@@ -779,12 +804,18 @@
 				class="flex flex-col gap-2 border-t border-border bg-canvas/50 px-4 py-3"
 			>
 				<div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-					<span class="font-medium text-fg-primary font-mono tabular-nums">
-						{formatProgressText(jobProgress)}
+					<span class="font-medium text-fg-primary">
+						{progressPhaseLabel(jobProgress)}
+						{#if jobProgress.phase === 'IMPORTING_HISTORY'}
+							{@const dupes = jobProgress.playsSkippedExactDuplicate + jobProgress.playsSkippedSemanticDuplicate}
+							· <span class="font-mono tabular-nums">{jobProgress.playsRead.toLocaleString()}</span>{#if jobProgress.totalEstimated && jobProgress.totalEstimated > 0} of <span class="font-mono tabular-nums">{jobProgress.totalEstimated.toLocaleString()}</span>{/if} read ·
+							<span class="font-mono tabular-nums">{jobProgress.playsImported.toLocaleString()}</span> imported ·
+							<span class="font-mono tabular-nums">{dupes.toLocaleString()}</span> duplicates
+						{/if}
 					</span>
 					{#if jobProgress.rateLimitWaitMs > 0}
-						<span class="font-mono text-xs text-fg-muted tabular-nums">
-							Paced {Math.round(jobProgress.rateLimitWaitMs / 1000)}s for server rate limit
+						<span class="text-xs text-fg-muted">
+							Paced <span class="font-mono tabular-nums">{Math.round(jobProgress.rateLimitWaitMs / 1000)}s</span> for server rate limit
 						</span>
 					{/if}
 				</div>
@@ -838,6 +869,9 @@
 
 		<!-- Dry-run or committed report -->
 		{#if importReport}
+			{@const showNoPlayDateKpi =
+				importReport.playsSkippedMissingTimestamp > 0 ||
+				importReport.historyExportMode === 'LAST_PLAYED_ONLY'}
 			<div class="flex flex-col gap-3 border-t border-border px-4 py-4">
 				<div class="flex flex-wrap items-center justify-between gap-2">
 					<div class="flex flex-wrap items-center gap-2">
@@ -847,8 +881,8 @@
 						<span class="font-heading text-xs font-semibold text-fg-primary">
 							{importReport.serverName}
 						</span>
-						<span class="font-mono text-xs text-fg-muted tabular-nums">
-							{importReport.playsRead.toLocaleString()} read
+						<span class="text-xs text-fg-muted">
+							<span class="font-mono tabular-nums">{importReport.playsRead.toLocaleString()}</span> read
 						</span>
 					</div>
 					{#if !importReport.dryRun && importReport.playsImported > 0}
@@ -872,7 +906,11 @@
 					</div>
 				{/if}
 
-				<div class="grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3 lg:grid-cols-6">
+				<div
+					class={showNoPlayDateKpi
+						? 'grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3 lg:grid-cols-6'
+						: 'grid grid-cols-2 gap-4 border-t border-border pt-3 sm:grid-cols-3 lg:grid-cols-5'}
+				>
 					<div>
 						<p class="text-xs font-medium text-fg-muted">Plays Read</p>
 						<p class="mt-0.5 font-mono text-base font-bold text-fg-primary tabular-nums">
@@ -899,7 +937,7 @@
 							{importReport.playsSkippedSemanticDuplicate.toLocaleString()}
 						</p>
 					</div>
-					{#if importReport.playsSkippedMissingTimestamp > 0 || importReport.historyExportMode === 'LAST_PLAYED_ONLY'}
+					{#if showNoPlayDateKpi}
 						<div>
 							<p class="text-xs font-medium text-fg-muted">No Play Date</p>
 							<p class="mt-0.5 font-mono text-base font-bold text-fg-secondary tabular-nums">
@@ -930,7 +968,7 @@
 										<th class="pb-2 pr-3 text-right font-medium">
 											{importReport.dryRun ? 'Would Import' : 'Imported'}
 										</th>
-										<th class="pb-2 pr-3 text-right font-medium">Exact Dupes</th>
+										<th class="pb-2 pr-3 text-right font-medium">Already Imported</th>
 										<th class="pb-2 pr-3 text-right font-medium">Matched Existing</th>
 										<th class="pb-2 text-right font-medium">Skipped</th>
 									</tr>
@@ -982,7 +1020,7 @@
 											</span>
 										</span>
 										<span>
-											Exact dupes:
+											Already imported:
 											<span class="font-mono text-fg-secondary tabular-nums">
 												{user.playsSkippedExactDuplicate.toLocaleString()}
 											</span>
@@ -1013,9 +1051,9 @@
 							aria-expanded={warningsOpen}
 							aria-controls="server-history-warnings-list"
 							onclick={() => (warningsOpen = !warningsOpen)}
-							class="flex w-full cursor-pointer items-center justify-between gap-2 py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+							class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0"
 						>
-							<span>Warnings ({importReport.warnings.length})</span>
+							<span>Warnings (<span class="font-mono tabular-nums">{importReport.warnings.length}</span>)</span>
 							<ChevronDown
 								aria-hidden="true"
 								class={warningsOpen
@@ -1032,9 +1070,9 @@
 						>
 							<div class="miru-collapse-inner">
 								{#if warningsOpen}
-									<ul class="flex flex-col gap-1 pt-1.5 font-mono text-xs text-fg-muted">
+									<ul class="flex flex-col gap-1 pt-1.5 text-xs text-fg-secondary">
 										{#each importReport.warnings as warning, idx (`${idx}:${warning}`)}
-											<li>• {warning}</li>
+											<li class="text-pretty">• {warning}</li>
 										{/each}
 									</ul>
 								{/if}
@@ -1052,7 +1090,7 @@
 				aria-expanded={cliTipsOpen}
 				aria-controls="server-history-cli-tips"
 				onclick={() => (cliTipsOpen = !cliTipsOpen)}
-				class="flex w-full cursor-pointer items-center justify-between gap-2 py-0.5 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring"
+				class="flex min-h-10 w-full cursor-pointer items-center justify-between gap-2 rounded-md py-1 text-left font-heading text-xs font-semibold text-fg-secondary transition-colors hover:text-fg-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring sm:min-h-0 sm:py-0.5"
 			>
 				<span>CLI import for large histories</span>
 				<ChevronDown
@@ -1076,13 +1114,15 @@
 								For unattended runs or large histories, run the CLI directly on the Miru host:
 							</p>
 							<Button variant="outline" size="sm" class="shrink-0" onclick={handleCopyCliCommand}>
-								{#if cliCmdCopied}
-									<Check class="h-3.5 w-3.5 text-success" />
-									Copied
-								{:else}
-									<Copy class="h-3.5 w-3.5" />
-									Copy CLI command
-								{/if}
+								<span aria-hidden="true" class="miru-icon-swap h-3.5 w-3.5">
+									<span class="miru-icon-swap-layer" data-active={cliCmdCopied ? 'true' : 'false'}>
+										<Check class="h-3.5 w-3.5 text-success" />
+									</span>
+									<span class="miru-icon-swap-layer" data-active={!cliCmdCopied ? 'true' : 'false'}>
+										<Copy class="h-3.5 w-3.5" />
+									</span>
+								</span>
+								<span>{cliCmdCopied ? 'Copied' : 'Copy CLI command'}</span>
 							</Button>
 						</div>
 						<pre class="max-w-full overflow-x-auto rounded-lg bg-canvas px-3 py-2 font-mono text-xs text-fg-primary"><code>{cliCommand}</code></pre>

@@ -261,19 +261,20 @@
 		/>
 	</span>
 {:else}
-	<div
-		aria-label={alt}
+	<span
+		aria-label={alt || undefined}
 		class={cn(
 			'relative flex shrink-0 flex-col justify-end overflow-hidden rounded-lg border border-border-strong bg-elevated p-2',
 			className
 		)}
 	>
-		<div class="pointer-events-none absolute inset-x-0 top-0 h-[42%] bg-cyan-soft/90"></div>
-		<div
+		<span aria-hidden="true" class="pointer-events-none absolute inset-x-0 top-0 h-[42%] bg-cyan-soft/90"></span>
+		<span
+			aria-hidden="true"
 			class="pointer-events-none absolute left-1/2 top-[24%] h-7 w-7 -translate-x-1/2 rounded-full bg-primary/30"
-		></div>
+		></span>
 		<span class="relative line-clamp-2 font-display text-xs font-bold leading-tight text-fg-primary">
 			{fallbackLabel || alt}
 		</span>
-	</div>
+	</span>
 {/if}

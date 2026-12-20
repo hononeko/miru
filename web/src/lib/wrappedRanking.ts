@@ -43,15 +43,26 @@ export function buildDuplicateTitleSet(items: ReadonlyArray<{ title: string }>):
 	return duplicates;
 }
 
+export type ServerNameResolver = (serverId: string | null | undefined) => string | null | undefined;
+
 export function formatMediaTitleWithYear(
-	item: { title: string; year?: number | null },
-	duplicateTitles: ReadonlySet<string>
+	item: { title: string; year?: number | null; serverId?: string | null },
+	duplicateTitles: ReadonlySet<string>,
+	resolveServerName?: ServerNameResolver | null
 ): string {
 	const key = item.title.trim().toLowerCase();
-	if (item.year != null && item.year > 0 && duplicateTitles.has(key)) {
-		return `${item.title} (${item.year})`;
+	if (!duplicateTitles.has(key)) {
+		return item.title;
 	}
-	return item.title;
+	const qualifiers: string[] = [];
+	if (item.year != null && item.year > 0) {
+		qualifiers.push(String(item.year));
+	}
+	const serverName = resolveServerName?.(item.serverId)?.trim();
+	if (serverName) {
+		qualifiers.push(serverName);
+	}
+	return qualifiers.length > 0 ? `${item.title} (${qualifiers.join(' · ')})` : item.title;
 }
 
 export function topMoviesCardHeading(year: number, mode: TopMoviesRankingMode): string {
@@ -166,7 +177,10 @@ export function formatMusicRecapSummary(
 	return parts.join(' · ');
 }
 
-export function formatPeakActivitySubtitle(wrapped: WrappedStatsResponse): string {
+export function formatPeakActivitySubtitle(
+	wrapped: WrappedStatsResponse,
+	resolveServerName?: ServerNameResolver | null
+): string {
 	const mode = resolveTopMoviesRankingMode(wrapped);
 	const movieDuplicates = buildDuplicateTitleSet(wrapped.topMovies);
 	const showDuplicates = buildDuplicateTitleSet(wrapped.topShows);
@@ -174,13 +188,13 @@ export function formatPeakActivitySubtitle(wrapped: WrappedStatsResponse): strin
 	const topShow = wrapped.topShows[0];
 
 	if (mode !== 'longest' && topMovie?.title) {
-		return `Top movie: ${formatMediaTitleWithYear(topMovie, movieDuplicates)}`;
+		return `Top movie: ${formatMediaTitleWithYear(topMovie, movieDuplicates, resolveServerName)}`;
 	}
 	if (topShow?.title) {
-		return `Top show: ${formatMediaTitleWithYear(topShow, showDuplicates)}`;
+		return `Top show: ${formatMediaTitleWithYear(topShow, showDuplicates, resolveServerName)}`;
 	}
 	if (mode === 'longest' && topMovie?.title) {
-		return `Longest film: ${formatMediaTitleWithYear(topMovie, movieDuplicates)}`;
+		return `Longest film: ${formatMediaTitleWithYear(topMovie, movieDuplicates, resolveServerName)}`;
 	}
 	if (wrapped.uniqueMoviesCount > 0) {
 		return `${formatCount(wrapped.uniqueMoviesCount, 'movie', 'movies')} finished`;

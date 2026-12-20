@@ -67,6 +67,15 @@ describe('SegmentedControl', () => {
 		expect(screen.getByRole('radio', { name: '7d' }).className).toContain('font-mono');
 	});
 
+	it('raises mobile segment height to min-h-11 when mobileTouchTarget is enabled', () => {
+		render(SegmentedControl, {
+			props: { options: OPTIONS, value: '7d', onchange: vi.fn(), label: 'Range', mobileTouchTarget: true }
+		});
+		const btn = screen.getByRole('radio', { name: '7d' });
+		expect(btn.className).toContain('min-h-11');
+		expect(btn.className).toContain('sm:min-h-7');
+	});
+
 	it('supports tablist semantics, skips disabled options, and handles empty options safely', async () => {
 		const onchange = vi.fn();
 		const { rerender } = render(SegmentedControl, {

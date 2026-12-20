@@ -120,7 +120,7 @@ test.describe('Personal Wrapped Highlights & Patterns Deck (MRU-149)', () => {
 
 		// Server-wide Wrapped (unlinked admin) must include ?tz=America/New_York for year boundaries, omit ?serverId=, and never render Highlights & Patterns
 		await page.goto(`${miru.baseUrl}/wrapped`);
-		await page.getByRole('heading', { name: /Monthly Activity/ }).waitFor({ state: 'visible' });
+		await page.getByRole('heading', { name: /Monthly (Plays|Watch Time|Listening Time|Activity)/ }).waitFor({ state: 'visible' });
 		const serverWideReq = observedWrappedUrls.find((u) => !u.searchParams.has('userId'));
 		expect(serverWideReq).toBeTruthy();
 		expect(serverWideReq?.searchParams.get('tz')).toBe('America/New_York');

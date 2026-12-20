@@ -101,6 +101,37 @@ describe('wrappedRanking helpers', () => {
 		expect(formatMediaTitleWithYear(items[3], duplicates)).toBe('No Year');
 	});
 
+	it('includes server name in duplicate-title disambiguation when a multi-server resolver is provided', () => {
+		const resolver = (id: string | null | undefined) =>
+			id === 'srv-plex' ? 'Home Plex' : id === 'srv-jf' ? 'Studio Jellyfin' : null;
+		const items = [
+			{ title: 'Dune', year: 2021, serverId: 'srv-plex' },
+			{ title: 'Dune', year: 2021, serverId: 'srv-jf' },
+			{ title: 'Severance', year: null, serverId: 'srv-plex' },
+			{ title: 'Severance', year: null, serverId: 'srv-jf' },
+			{ title: 'Arrival', year: 2016, serverId: 'srv-plex' }
+		];
+		const duplicates = buildDuplicateTitleSet(items);
+		expect(formatMediaTitleWithYear(items[0], duplicates, resolver)).toBe('Dune (2021 · Home Plex)');
+		expect(formatMediaTitleWithYear(items[1], duplicates, resolver)).toBe('Dune (2021 · Studio Jellyfin)');
+		expect(formatMediaTitleWithYear(items[2], duplicates, resolver)).toBe('Severance (Home Plex)');
+		expect(formatMediaTitleWithYear(items[3], duplicates, resolver)).toBe('Severance (Studio Jellyfin)');
+		expect(formatMediaTitleWithYear(items[4], duplicates, resolver)).toBe('Arrival');
+
+		expect(
+			formatPeakActivitySubtitle(
+				baseWrapped({
+					topMoviesRankingMode: 'watches',
+					topMovies: [
+						{ ratingKey: 'm-1', title: 'Dune', year: 2021, serverId: 'srv-plex', playCount: 4, completedPlayCount: 4, watchDurationSec: 36_000 },
+						{ ratingKey: 'm-2', title: 'Dune', year: 2021, serverId: 'srv-jf', playCount: 2, completedPlayCount: 2, watchDurationSec: 18_000 }
+					]
+				}),
+				resolver
+			)
+		).toBe('Top movie: Dune (2021 · Home Plex)');
+	});
+
 	it('formats movie headings, captions, and row metadata per ranking mode', () => {
 		expect(topMoviesCardHeading(2026, 'longest')).toBe('Longest Films (2026)');
 		expect(topMoviesCardHeading(2026, 'viewers')).toBe('Top Movies (2026)');

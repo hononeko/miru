@@ -41,6 +41,8 @@
 		fullWidth?: boolean;
 		/** Control height density ('md' aligns to 36px form inputs/selects) */
 		size?: 'sm' | 'md';
+		/** Raise mobile (<sm) button height to 44px (`min-h-11`) for WCAG touch target compliance */
+		mobileTouchTarget?: boolean;
 		/** Track background/border treatment ('canvas' matches sunken form controls) */
 		surface?: 'surface' | 'canvas';
 		/** Use "tablist" when the control switches distinct tab panels */
@@ -58,6 +60,7 @@
 		mono = false,
 		fullWidth = false,
 		size = 'sm',
+		mobileTouchTarget = false,
 		surface = 'surface',
 		role = 'radiogroup',
 		idPrefix,
@@ -310,7 +313,11 @@
 			onkeydown={(event) => handleKeydown(event, index)}
 			class={cn(
 				'relative z-[1] inline-flex shrink-0 cursor-pointer items-center justify-center gap-1.5 rounded-md border px-2.5 py-1 text-xs duration-150 ease-[var(--ease-in-out)] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-focus-ring active:scale-[0.97] disabled:pointer-events-none motion-reduce:transition-none motion-reduce:active:scale-100',
-				size === 'md' ? 'min-h-[30px]' : 'min-h-8 sm:min-h-7',
+				size === 'md'
+					? 'min-h-[30px]'
+					: mobileTouchTarget
+						? 'min-h-11 sm:min-h-7'
+						: 'min-h-8 sm:min-h-7',
 				indicator
 					? 'transition-[color,scale]'
 					: 'transition-[background-color,border-color,color,scale]',

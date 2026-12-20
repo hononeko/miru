@@ -49,6 +49,10 @@ describe('wrappedSeason', () => {
 		expect(getWrappedYearOptions(2026, new Date(2026, 9, 20))).toEqual([2026, 2025, 2024, 2023]);
 		// Off-season with historical ?year=2020 deep-link: appends sorted descending and deduplicated
 		expect(getWrappedYearOptions(2020, new Date(2026, 3, 15))).toEqual([2025, 2024, 2023, 2020]);
+		// Pinned deep-linked year stays in picker options even after switching selectedYear
+		expect(getWrappedYearOptions(2025, new Date(2026, 11, 15), null, [2022])).toEqual([
+			2026, 2025, 2024, 2022
+		]);
 	});
 
 	it('evaluates season boundaries and default year in an explicit IANA timezone', () => {

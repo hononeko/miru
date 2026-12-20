@@ -1153,11 +1153,11 @@
 						<a
 							href="/wrapped"
 							aria-current={wrappedRouteActive ? 'page' : undefined}
-							aria-label={`${wrappedSeasonYear} Year in Review`}
+							aria-label={`${wrappedSeasonYear} Review — Year in Review`}
 							title={`${wrappedSeasonYear} Year in Review`}
 							data-testid="mobile-header-wrapped-link"
 							class={cn(
-								'inline-flex h-8 shrink-0 items-center gap-1 rounded-full px-2.5 font-mono text-xs font-semibold tabular-nums transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
 								wrappedRouteActive
 									? 'border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
 									: 'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80'
@@ -1167,7 +1167,10 @@
 								aria-hidden="true"
 								class={cn('h-3.5 w-3.5 shrink-0', !wrappedRouteActive && 'miru-seasonal-sparkle')}
 							/>
-							<span>{wrappedSeasonYear}</span>
+							<span class="whitespace-nowrap">
+								<span class="font-mono tabular-nums">{wrappedSeasonYear}</span>
+								<span class="font-heading">Review</span>
+							</span>
 						</a>
 					{/if}
 					{#if serversStore.hasMultipleServers}

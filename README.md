@@ -2,6 +2,8 @@
 
 [![ghcr.io](https://img.shields.io/github/v/release/hononeko/miru?logo=docker&label=ghcr.io)](https://github.com/hononeko/miru/pkgs/container/miru)
 [![Artifact Hub](https://img.shields.io/endpoint?url=https://artifacthub.io/badge/repository/miru)](https://artifacthub.io/packages/search?repo=miru)
+[![Tests](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/tests.json)](https://hononeko.github.io/miru/)
+[![Coverage](https://img.shields.io/endpoint?url=https://hononeko.github.io/miru/badges/coverage.json)](https://hononeko.github.io/miru/kover/)
 
 Fast, security-hardened media server telemetry, live stream monitor, playback history tracker, and library analytics engine for **Plex**, **Jellyfin**, and **Silo**.
 

@@ -1,0 +1,273 @@
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import {
+	buildBadges,
+	buildReport,
+	coverageBadgeColor,
+	formatDuration,
+	parseJUnitXml,
+	parseKoverXml,
+	parsePlaywrightJson,
+	parseVitestJson
+} from './build-test-report.mjs';
+
+test('parseJUnitXml parses Gradle single-testsuite and Helm multi-testsuite XML', () => {
+	const gradleXml = `<?xml version="1.0" encoding="UTF-8"?>
+<testsuite name="app.hononeko.miru.SampleTest" tests="5" skipped="1" failures="1" errors="0" time="1.234">
+  <testcase name="a" classname="SampleTest" time="0.5"/>
+</testsuite>`;
+	assert.deepEqual(parseJUnitXml(gradleXml), {
+		tests: 5,
+		passed: 3,
+		failed: 1,
+		skipped: 1,
+		durationMs: 1234,
+		suitesCount: 1
+	});
+
+	const helmXml = `<testsuites>
+  <testsuite id="0" tests="18" failures="0" errors="0" time="0.101" name="Deployment"/>
+  <testsuite id="1" tests="8" failures="0" errors="1" time="0.092" name="Grafana"/>
+</testsuites>`;
+	assert.deepEqual(parseJUnitXml(helmXml), {
+		tests: 26,
+		passed: 25,
+		failed: 1,
+		skipped: 0,
+		durationMs: 193,
+		suitesCount: 2
+	});
+});
+
+test('parseVitestJson aggregates counts and wall duration', () => {
+	const vitestJson = JSON.stringify({
+		numTotalTests: 12,
+		numPassedTests: 10,
+		numFailedTests: 1,
+		numPendingTests: 1,
+		numTodoTests: 0,
+		startTime: 1000,
+		testResults: [
+			{ startTime: 1000, endTime: 1400, assertionResults: [{ duration: 10 }] },
+			{ startTime: 1050, endTime: 2250, assertionResults: [{ duration: 20 }] }
+		]
+	});
+
+	assert.deepEqual(parseVitestJson(vitestJson), {
+		tests: 12,
+		passed: 10,
+		failed: 1,
+		skipped: 1,
+		durationMs: 1250,
+		suitesCount: 2
+	});
+});
+
+test('parsePlaywrightJson counts expected, flaky, skipped, and unexpected tests', () => {
+	const pwJson = JSON.stringify({
+		suites: [{ file: 'a.spec.ts' }, { file: 'b.spec.ts' }],
+		stats: {
+			duration: 45200.4,
+			expected: 42,
+			flaky: 2,
+			unexpected: 0,
+			skipped: 1
+		}
+	});
+
+	assert.deepEqual(parsePlaywrightJson(pwJson), {
+		tests: 45,
+		passed: 44,
+		failed: 0,
+		skipped: 1,
+		flaky: 2,
+		durationMs: 45200,
+		suitesCount: 2
+	});
+});
+
+test('parseKoverXml reads root counters and per-package counters accurately', () => {
+	const koverXml = `<?xml version="1.0" ?>
+<report name="Kover Gradle Plugin XML report for :">
+<package name="app/hononeko/miru/auth">
+<class name="app/hononeko/miru/auth/Foo" sourcefilename="Foo.kt">
+<counter type="LINE" missed="1" covered="9"/>
+</class>
+<sourcefile name="Foo.kt">
+<counter type="LINE" missed="1" covered="9"/>
+</sourcefile>
+<counter type="INSTRUCTION" missed="10" covered="90"/>
+<counter type="BRANCH" missed="5" covered="15"/>
+<counter type="LINE" missed="10" covered="90"/>
+<counter type="METHOD" missed="1" covered="9"/>
+<counter type="CLASS" missed="0" covered="2"/>
+</package>
+<package name="app/hononeko/miru/service">
+<sourcefile name="Bar.kt">
+<counter type="LINE" missed="20" covered="180"/>
+</sourcefile>
+<counter type="INSTRUCTION" missed="50" covered="450"/>
+<counter type="BRANCH" missed="20" covered="80"/>
+<counter type="LINE" missed="20" covered="180"/>
+<counter type="METHOD" missed="2" covered="18"/>
+<counter type="CLASS" missed="0" covered="5"/>
+</package>
+<counter type="INSTRUCTION" missed="60" covered="540"/>
+<counter type="BRANCH" missed="25" covered="95"/>
+<counter type="LINE" missed="30" covered="270"/>
+<counter type="METHOD" missed="3" covered="27"/>
+<counter type="CLASS" missed="0" covered="7"/>
+</report>`;
+
+	const parsed = parseKoverXml(koverXml);
+	assert.equal(parsed.line.covered, 270);
+	assert.equal(parsed.line.missed, 30);
+	assert.equal(parsed.line.total, 300);
+	assert.equal(parsed.line.percent, 90);
+	assert.equal(parsed.branch.percent, 79.2);
+	assert.equal(parsed.packages.length, 2);
+	assert.equal(parsed.packages[0].name, 'app.hononeko.miru.service');
+	assert.equal(parsed.packages[1].name, 'app.hononeko.miru.auth');
+});
+
+test('buildBadges and coverageBadgeColor produce Shields.io v1 endpoint schemas', () => {
+	assert.equal(coverageBadgeColor(93.4), 'brightgreen');
+	assert.equal(coverageBadgeColor(80), 'green');
+	assert.equal(coverageBadgeColor(68), 'yellowgreen');
+	assert.equal(coverageBadgeColor(55), 'yellow');
+	assert.equal(coverageBadgeColor(42), 'orange');
+
+	const badges = buildBadges({
+		totals: { tests: 1234, passed: 1234, failed: 0, skipped: 0, suites: 50 },
+		coverage: { line: { percent: 93.4 } }
+	});
+	assert.deepEqual(badges.tests, {
+		schemaVersion: 1,
+		label: 'tests',
+		message: '1,234 passing',
+		color: 'brightgreen'
+	});
+	assert.deepEqual(badges.coverage, {
+		schemaVersion: 1,
+		label: 'coverage',
+		message: '93.4%',
+		color: 'brightgreen'
+	});
+});
+
+test('formatDuration formats milliseconds, seconds, and minutes cleanly', () => {
+	assert.equal(formatDuration(0), '—');
+	assert.equal(formatDuration(420), '420ms');
+	assert.equal(formatDuration(12340), '12.3s');
+	assert.equal(formatDuration(125000), '2m 5s');
+});
+
+test('buildReport generates site artifacts, badges, HTML, and Markdown summary end-to-end', () => {
+	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'miru-report-test-'));
+	try {
+		const unitDir = path.join(tmp, 'unit');
+		const intDir = path.join(tmp, 'integration');
+		const koverHtml = path.join(tmp, 'kover-html');
+		const pwHtml = path.join(tmp, 'pw-html');
+		const outDir = path.join(tmp, 'site');
+		const summaryMd = path.join(tmp, 'step-summary.md');
+
+		fs.mkdirSync(unitDir, { recursive: true });
+		fs.mkdirSync(intDir, { recursive: true });
+		fs.mkdirSync(koverHtml, { recursive: true });
+		fs.mkdirSync(pwHtml, { recursive: true });
+
+		fs.writeFileSync(
+			path.join(unitDir, 'TEST-Unit.xml'),
+			'<testsuite name="Unit" tests="100" skipped="0" failures="0" errors="0" time="4.5"/>'
+		);
+		fs.writeFileSync(
+			path.join(intDir, 'TEST-PostgresIT.xml'),
+			'<testsuite name="PostgresIT" tests="25" skipped="0" failures="0" errors="0" time="12.0"/>'
+		);
+		const frontendJson = path.join(tmp, 'vitest.json');
+		fs.writeFileSync(
+			frontendJson,
+			JSON.stringify({
+				numTotalTests: 50,
+				numPassedTests: 50,
+				numFailedTests: 0,
+				numPendingTests: 0,
+				numTodoTests: 0,
+				startTime: 1000,
+				testResults: [{ startTime: 1000, endTime: 2500, assertionResults: [] }]
+			})
+		);
+		const e2eJson = path.join(tmp, 'pw.json');
+		fs.writeFileSync(
+			e2eJson,
+			JSON.stringify({
+				suites: [{ file: 'login.spec.ts' }],
+				stats: { duration: 60000, expected: 30, flaky: 1, unexpected: 0, skipped: 0 }
+			})
+		);
+		const helmXml = path.join(tmp, 'helm.xml');
+		fs.writeFileSync(
+			helmXml,
+			'<testsuites><testsuite tests="40" failures="0" errors="0" time="0.2" name="Helm"/></testsuites>'
+		);
+		const koverXml = path.join(tmp, 'kover.xml');
+		fs.writeFileSync(
+			koverXml,
+			`<report><package name="app/hononeko/miru/core"><counter type="LINE" missed="7" covered="93"/><counter type="BRANCH" missed="20" covered="80"/><counter type="INSTRUCTION" missed="10" covered="90"/><counter type="METHOD" missed="1" covered="9"/><counter type="CLASS" missed="0" covered="2"/></package><counter type="LINE" missed="7" covered="93"/><counter type="BRANCH" missed="20" covered="80"/><counter type="INSTRUCTION" missed="10" covered="90"/><counter type="METHOD" missed="1" covered="9"/><counter type="CLASS" missed="0" covered="2"/></report>`
+		);
+		fs.writeFileSync(path.join(koverHtml, 'index.html'), '<html>kover</html>');
+		fs.writeFileSync(path.join(pwHtml, 'index.html'), '<html>playwright</html>');
+
+		const { summary } = buildReport({
+			backendUnitDir: unitDir,
+			backendIntegrationDir: intDir,
+			koverXml,
+			koverHtmlDir: koverHtml,
+			frontendJson,
+			e2eJson,
+			e2eHtmlDir: pwHtml,
+			helmXml,
+			outDir,
+			summaryMd,
+			pagesUrl: 'https://hononeko.github.io/miru/',
+			commit: 'abcdef1234567890',
+			repo: 'hononeko/miru',
+			runUrl: 'https://github.com/hononeko/miru/actions/runs/42',
+			generatedAt: '2026-12-20T15:00:00.000Z'
+		});
+
+		assert.equal(summary.totals.tests, 246);
+		assert.equal(summary.totals.passed, 246);
+		assert.equal(summary.totals.failed, 0);
+		assert.equal(summary.suites.length, 5);
+		assert.equal(summary.coverage.line.percent, 93);
+
+		assert.ok(fs.existsSync(path.join(outDir, '.nojekyll')));
+		assert.ok(fs.existsSync(path.join(outDir, 'index.html')));
+		assert.ok(fs.existsSync(path.join(outDir, 'summary.json')));
+		assert.ok(fs.existsSync(path.join(outDir, 'kover', 'index.html')));
+		assert.ok(fs.existsSync(path.join(outDir, 'playwright', 'index.html')));
+
+		const testsBadge = JSON.parse(fs.readFileSync(path.join(outDir, 'badges', 'tests.json'), 'utf8'));
+		assert.equal(testsBadge.message, '246 passing');
+		const covBadge = JSON.parse(fs.readFileSync(path.join(outDir, 'badges', 'coverage.json'), 'utf8'));
+		assert.equal(covBadge.message, '93.0%');
+
+		const html = fs.readFileSync(path.join(outDir, 'index.html'), 'utf8');
+		assert.match(html, /Miru/);
+		assert.match(html, /kover\/index\.html/);
+		assert.match(html, /playwright\/index\.html/);
+		assert.match(html, /abcdef1/);
+
+		const md = fs.readFileSync(summaryMd, 'utf8');
+		assert.match(md, /Published Quality & Test Report/);
+		assert.match(md, /246/);
+		assert.match(md, /93\.0%/);
+	} finally {
+		fs.rmSync(tmp, { recursive: true, force: true });
+	}
+});

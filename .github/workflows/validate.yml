@@ -42,6 +42,10 @@ on:
         description: Run OpenAPI schema sync check, svelte-check, and Vitest unit tests
         type: boolean
         default: true
+      upload-reports:
+        description: Upload structured test and coverage reports for GitHub Pages publishing
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -61,6 +65,10 @@ jobs:
       - name: Lint workflows and actions
         if: inputs.run-lint
         uses: hononeko/actions/lint-actions@v1
+
+      - name: Test CI report builder
+        if: inputs.run-lint
+        run: node --test .github/scripts/build-test-report.test.mjs
 
       - name: Lint Dockerfile
         if: inputs.run-docker-lint
@@ -321,9 +329,30 @@ jobs:
 
       - name: Run Helm unit tests
         if: inputs.run-helm
+        env:
+          UPLOAD_REPORTS: ${{ inputs.upload-reports }}
         run: |
-          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/charts/miru:/apps" \
-            helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 .
+          set -euo pipefail
+          if [ "$UPLOAD_REPORTS" = "true" ]; then
+            mkdir -p "$RUNNER_TEMP/helm-report"
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD/charts/miru:/apps" \
+              -v "$RUNNER_TEMP/helm-report:/out" \
+              helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 \
+              -t JUnit -o /out/helm-unittest.xml .
+          else
+            docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD/charts/miru:/apps" \
+              helmunittest/helm-unittest:4.3.0-1.2.1@sha256:28ea86c3e0b07f501f0c2e9c08b9f41e240f4a4b571cb5106b36cf0f0607e989 .
+          fi
+
+      - name: Upload Helm unit test report
+        if: inputs.run-helm && inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-helm
+          path: ${{ runner.temp }}/helm-report/helm-unittest.xml
+          retention-days: 1
+          if-no-files-found: error
 
   frontend:
     name: Frontend (SvelteKit PWA)
@@ -355,7 +384,23 @@ jobs:
         run: bun run check
 
       - name: Run frontend unit tests
-        run: bun run test
+        env:
+          UPLOAD_REPORTS: ${{ inputs.upload-reports }}
+        run: |
+          if [ "$UPLOAD_REPORTS" = "true" ]; then
+            bun run test -- --reporter=default --reporter=json --outputFile.json="$RUNNER_TEMP/vitest-results.json"
+          else
+            bun run test
+          fi
+
+      - name: Upload frontend unit test report
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-frontend
+          path: ${{ runner.temp }}/vitest-results.json
+          retention-days: 1
+          if-no-files-found: error
 
   detekt-main:
     name: Detekt (detektMain)
@@ -532,7 +577,13 @@ jobs:
       - name: Run unit tests and Kover
         env:
           MIRU_GRADLE_BUILD_CACHE_DIR: ${{ runner.temp }}/gradle-build-cache
-        run: ./gradlew test :koverXmlReport :koverVerify --no-daemon
+          UPLOAD_REPORTS: ${{ inputs.upload-reports }}
+        run: |
+          if [ "$UPLOAD_REPORTS" = "true" ]; then
+            ./gradlew test :koverXmlReport :koverHtmlReport :koverVerify --no-daemon
+          else
+            ./gradlew test :koverXmlReport :koverVerify --no-daemon
+          fi
 
       - name: Prune unused Gradle build-cache entries
         if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache-write.outputs.cache-hit != 'true'
@@ -569,6 +620,15 @@ jobs:
           name: kover-reports
           path: build/reports/kover/
           if-no-files-found: ignore
+
+      - name: Upload backend unit test reports
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-backend-unit
+          path: miru-*/build/test-results/test/TEST-*.xml
+          retention-days: 1
+          if-no-files-found: error
 
   integration:
     name: Backend (PostgreSQL Integration)
@@ -646,3 +706,12 @@ jobs:
         with:
           cache-dir: ${{ runner.temp }}/gradle-build-cache
           mode: prune
+
+      - name: Upload PostgreSQL integration test reports
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-backend-integration
+          path: miru-*/build/test-results/integrationTest/TEST-*.xml
+          retention-days: 1
+          if-no-files-found: error

@@ -3,7 +3,12 @@ name: E2E (Playwright)
 # Runs the Playwright E2E suite across three balanced shards against the prebuilt backend fat JAR
 # and static PWA bundle uploaded by artifacts.yml.
 on:
-  workflow_call: {}
+  workflow_call:
+    inputs:
+      upload-reports:
+        description: Upload Playwright blob reports for merged HTML publishing
+        type: boolean
+        default: false
 
 permissions: {}
 
@@ -91,6 +96,7 @@ jobs:
         working-directory: web
         env:
           SUITE: ${{ matrix.suite }}
+          PLAYWRIGHT_BLOB_NAME: ${{ inputs.upload-reports && matrix.suite || '' }}
         run: |
           set -euo pipefail
           case "$SUITE" in
@@ -126,6 +132,15 @@ jobs:
               exit 1
               ;;
           esac
+
+      - name: Upload Playwright blob report
+        if: inputs.upload-reports
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: report-e2e-${{ matrix.suite }}
+          path: web/blob-report/
+          retention-days: 1
+          if-no-files-found: error
 
       - name: Upload Playwright report and failure artifacts
         if: failure()

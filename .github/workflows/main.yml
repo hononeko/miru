@@ -3,6 +3,7 @@ name: Main Validation
 on:
   push:
     branches: ["main"]
+  workflow_dispatch: {}
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -38,6 +39,7 @@ jobs:
       build_artifacts: ${{ steps.scope.outputs.build_artifacts }}
       build_rc: ${{ steps.scope.outputs.build_rc }}
       rc_tags: ${{ steps.scope.outputs.rc_tags }}
+      publish_reports: ${{ steps.scope.outputs.publish_reports }}
     steps:
       - name: Checkout repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
@@ -62,6 +64,8 @@ jobs:
       - name: Decide validation and RC scope
         id: scope
         env:
+          EVENT_NAME: ${{ github.event_name }}
+          REF_NAME: ${{ github.ref }}
           VERSION_TYPE: ${{ needs.version.outputs.version_type }}
           RC_VERSION: ${{ needs.version.outputs.rc_version }}
           COMMIT_TAG: ${{ needs.version.outputs.commit_tag }}
@@ -72,7 +76,7 @@ jobs:
         run: |
           set -euo pipefail
           build_rc=false
-          if [ "$VERSION_TYPE" != "none" ]; then
+          if [ "$EVENT_NAME" != "workflow_dispatch" ] && [ "$VERSION_TYPE" != "none" ]; then
             if [ "$HEAD_IS_RELEASABLE" = "true" ]; then
               build_rc=true
             elif docker buildx imagetools inspect "$IMAGE:$RC_TAG" >/dev/null 2>&1; then
@@ -103,7 +107,7 @@ jobs:
           run_e2e=false
           build_artifacts=false
 
-          if [ "$build_rc" = "true" ]; then
+          if [ "$build_rc" = "true" ] || [ "$EVENT_NAME" = "workflow_dispatch" ]; then
             run_lint=true
             run_docker_lint=true
             run_helm=true
@@ -212,6 +216,14 @@ jobs:
             run_validate=true
           fi
 
+          publish_reports=false
+          if [ "$REF_NAME" = "refs/heads/main" ] \
+            && [ "$run_helm" = "true" ] && [ "$run_unit_tests" = "true" ] \
+            && [ "$run_integration" = "true" ] && [ "$run_frontend" = "true" ] \
+            && [ "$run_e2e" = "true" ]; then
+            publish_reports=true
+          fi
+
           {
             echo "run_validate=$run_validate"
             echo "run_lint=$run_lint"
@@ -227,6 +239,7 @@ jobs:
             echo "build_artifacts=$build_artifacts"
             echo "build_rc=$build_rc"
             echo "rc_tags=$rc_tags"
+            echo "publish_reports=$publish_reports"
           } >> "$GITHUB_OUTPUT"
 
   artifacts:
@@ -252,6 +265,7 @@ jobs:
       run-unit-tests: ${{ needs.plan.outputs.run_unit_tests == 'true' }}
       run-integration: ${{ needs.plan.outputs.run_integration == 'true' }}
       run-frontend: ${{ needs.plan.outputs.run_frontend == 'true' }}
+      upload-reports: ${{ needs.plan.outputs.publish_reports == 'true' }}
     permissions:
       contents: read
 
@@ -260,6 +274,8 @@ jobs:
     needs: [plan, artifacts]
     if: needs.plan.outputs.run_e2e == 'true'
     uses: ./.github/workflows/e2e.yml
+    with:
+      upload-reports: ${{ needs.plan.outputs.publish_reports == 'true' }}
     permissions:
       contents: read
 
@@ -282,6 +298,7 @@ jobs:
     needs: [plan, version, validate, e2e, image]
     if: >-
       ${{ !cancelled()
+      && github.ref == 'refs/heads/main'
       && needs.plan.outputs.build_rc == 'true'
       && (needs.plan.outputs.run_validate != 'true' || needs.validate.result == 'success')
       && (needs.plan.outputs.run_e2e != 'true' || needs.e2e.result == 'success')
@@ -326,7 +343,7 @@ jobs:
   draft-release:
     name: Update Draft Release
     needs: version
-    if: needs.version.outputs.version_type != 'none'
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main' && needs.version.outputs.version_type != 'none'
     runs-on: ubuntu-26.04
     permissions:
       contents: write
@@ -433,6 +450,116 @@ jobs:
             echo "Created draft release for \`$VERSION_TAG\` (\`${GITHUB_SHA:0:7}\`)" >> "$GITHUB_STEP_SUMMARY"
           fi
 
+  # Publishes a static quality dashboard (test counts across all 5 suites, Kover HTML coverage,
+  # merged Playwright HTML report, summary.json, and Shields.io badge JSONs) to GitHub Pages
+  # off the critical path of release-candidate publishing.
+  publish-reports:
+    name: Publish Quality Report
+    needs: [plan, validate, e2e]
+    if: >-
+      ${{ !cancelled()
+      && github.ref == 'refs/heads/main'
+      && needs.plan.outputs.publish_reports == 'true'
+      && needs.validate.result == 'success'
+      && needs.e2e.result == 'success' }}
+    runs-on: ubuntu-26.04
+    permissions:
+      contents: read
+      pages: write
+      id-token: write
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+
+      - name: Set up Bun
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2
+        with:
+          bun-version: "1.5.0"
+
+      - name: Install Playwright report merge dependencies
+        working-directory: web
+        run: bun install --frozen-lockfile
+
+      - name: Download backend unit test reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-backend-unit
+          path: ${{ runner.temp }}/reports/backend-unit
+
+      - name: Download Kover coverage reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: kover-reports
+          path: ${{ runner.temp }}/reports/kover
+
+      - name: Download PostgreSQL integration test reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-backend-integration
+          path: ${{ runner.temp }}/reports/backend-integration
+
+      - name: Download frontend unit test report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-frontend
+          path: ${{ runner.temp }}/reports/frontend
+
+      - name: Download Helm unit test report
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: report-helm
+          path: ${{ runner.temp }}/reports/helm
+
+      - name: Download Playwright E2E blob reports
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: report-e2e-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/reports/playwright-blobs
+
+      - name: Merge Playwright E2E blob reports
+        working-directory: web
+        env:
+          PLAYWRIGHT_HTML_OPEN: never
+          PLAYWRIGHT_HTML_OUTPUT_DIR: ${{ runner.temp }}/reports/playwright-html
+          PLAYWRIGHT_JSON_OUTPUT_FILE: ${{ runner.temp }}/reports/playwright-results.json
+        run: bunx playwright merge-reports --reporter=html,json "$RUNNER_TEMP/reports/playwright-blobs"
+
+      - name: Configure GitHub Pages
+        id: pages
+        uses: actions/configure-pages@45bfe0192ca1faeb007ade9deae92b16b8254a0d # v6.0.0
+
+      - name: Build static quality report
+        env:
+          PAGES_URL: ${{ steps.pages.outputs.base_url }}
+        run: |
+          node .github/scripts/build-test-report.mjs \
+            --backend-unit-dir "$RUNNER_TEMP/reports/backend-unit" \
+            --backend-integration-dir "$RUNNER_TEMP/reports/backend-integration" \
+            --kover-xml "$RUNNER_TEMP/reports/kover/report.xml" \
+            --kover-html-dir "$RUNNER_TEMP/reports/kover/html" \
+            --frontend-json "$RUNNER_TEMP/reports/frontend/vitest-results.json" \
+            --e2e-json "$RUNNER_TEMP/reports/playwright-results.json" \
+            --e2e-html-dir "$RUNNER_TEMP/reports/playwright-html" \
+            --helm-xml "$RUNNER_TEMP/reports/helm/helm-unittest.xml" \
+            --out-dir "$RUNNER_TEMP/site" \
+            --summary-md "$GITHUB_STEP_SUMMARY" \
+            --pages-url "$PAGES_URL"
+
+      - name: Upload GitHub Pages artifact
+        uses: actions/upload-pages-artifact@184611a949513b20f61dfa428290541c8711cfdf # v5.0.1
+        with:
+          path: ${{ runner.temp }}/site
+
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@368f82528645a54fb793d4d04e342629a3f51346 # v5.0.1
+
   # Prunes superseded refs/heads/main Actions cache entries (Gradle build caches, setup-java
   # dependency caches, Playwright browsers, and BuildKit warm markers) off the critical path so
   # repository cache usage stays comfortably below GitHub's 10 GiB quota without granting
@@ -442,6 +569,7 @@ jobs:
     needs: [plan, validate, e2e, image]
     if: >-
       ${{ !cancelled()
+      && github.ref == 'refs/heads/main'
       && (needs.plan.outputs.run_validate == 'true'
         || needs.plan.outputs.run_e2e == 'true'
         || needs.plan.outputs.build_rc == 'true') }}

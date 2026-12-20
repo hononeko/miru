@@ -1,6 +1,16 @@
-import { defineConfig, devices } from '@playwright/test';
+import { defineConfig, devices, type ReporterDescription } from '@playwright/test';
 
 const isCI = Boolean(process.env.CI);
+const blobName = process.env.PLAYWRIGHT_BLOB_NAME?.trim();
+
+const reporters: ReporterDescription[] = [
+	['list'],
+	['html', { open: 'never', outputFolder: 'playwright-report' }]
+];
+
+if (blobName) {
+	reporters.push(['blob', { outputDir: 'blob-report', fileName: `report-${blobName}.zip` }]);
+}
 
 export default defineConfig({
 	testDir: './e2e',
@@ -12,10 +22,7 @@ export default defineConfig({
 	expect: {
 		timeout: 15_000
 	},
-	reporter: [
-		['list'],
-		['html', { open: 'never', outputFolder: 'playwright-report' }]
-	],
+	reporter: reporters,
 	outputDir: 'test-results',
 	use: {
 		trace: 'retain-on-failure',

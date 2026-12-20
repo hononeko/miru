@@ -57,7 +57,7 @@
 	import { preferencesStore } from '$stores/preferences.svelte';
 	import { mediaDetailsModal } from '$stores/mediaDetails.svelte';
 	import { serversStore } from '$stores/servers.svelte';
-	import { quickScrollToElement } from '$lib/motion';
+	import { modalBanner, quickScrollToElement } from '$lib/motion';
 	import { createMiruQuery, queryKeys } from '$lib/query/createMiruQuery.svelte';
 	import { ROUTE_CACHE_TTL_MS } from '$lib/routeCache';
 	import { useMediaQuery } from '$lib/viewport';
@@ -187,12 +187,10 @@
 		platformFilters: string[];
 	}
 
+	const DEFAULT_HEATMAP_RANGE: HeatmapRange = '7d';
+
 	function normalizeOverviewRange(r: StatsRange): StatsRange {
 		return r === 'all' ? '30d' : r;
-	}
-
-	function alignedHeatmapRange(r: StatsRange): HeatmapRange {
-		return r === '7d' ? '7d' : '30d';
 	}
 
 	function canonicalizeSearchParams(params: Pick<URLSearchParams, 'entries'>): string {
@@ -246,17 +244,15 @@
 
 	let lastDefaultOverviewRange = normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange);
 	let overviewRange = $state<StatsRange>(lastDefaultOverviewRange);
-	let heatmapRange = $state<HeatmapRange>(alignedHeatmapRange(lastDefaultOverviewRange));
+	let heatmapRange = $state<HeatmapRange>(DEFAULT_HEATMAP_RANGE);
 
 	const defaultOverviewRange = $derived(normalizeOverviewRange(preferencesStore.prefs.defaultStatsRange));
-	const defaultHeatmapRange = $derived(alignedHeatmapRange(defaultOverviewRange));
 
 	$effect(() => {
 		const nextDefault = defaultOverviewRange;
 		if (nextDefault !== lastDefaultOverviewRange) {
 			lastDefaultOverviewRange = nextDefault;
 			overviewRange = nextDefault;
-			heatmapRange = alignedHeatmapRange(nextDefault);
 		}
 	});
 
@@ -285,6 +281,7 @@
 	let viewerCausesOpen = $state(false);
 	let viewerCausesScope = $state<TranscodeCausesScope>('video_transcode');
 	let playbackLogEl: HTMLElement | undefined = $state();
+	let paginationFooterEl: HTMLDivElement | undefined = $state();
 
 	$effect(() => {
 		void preferencesStore.prefs.timeZone;
@@ -304,6 +301,13 @@
 	let pendingScrollToLog = $state(false);
 	let pendingScrollFallbackTimer: ReturnType<typeof setTimeout> | null = null;
 	let removePendingScrollCancelListeners: (() => void) | null = null;
+	let pendingPageSizeScroll = $state<{
+		anchorTop: number;
+		prevDataKey: string | null;
+		targetPageSize: number;
+		scopeSignature: string;
+	} | null>(null);
+	let removePendingPageSizeScrollCancelListeners: (() => void) | null = null;
 
 	function clearJumpHighlight() {
 		highlightedJumpDate = null;
@@ -339,8 +343,28 @@
 		removePendingScrollCancelListeners = null;
 	}
 
+	function clearPendingPageSizeScroll() {
+		pendingPageSizeScroll = null;
+		removePendingPageSizeScrollCancelListeners?.();
+		removePendingPageSizeScrollCancelListeners = null;
+	}
+
+	function scrollToKeepPaginationInView(anchorTop: number) {
+		if (!paginationFooterEl?.isConnected || typeof window === 'undefined') return;
+		const isMobileViewport = window.innerWidth < 768;
+		cancelPlaybackLogScroll?.();
+		cancelPlaybackLogScroll = quickScrollToElement(paginationFooterEl, {
+			duration: 280,
+			block: 'nearest',
+			anchorTop,
+			topInset: isMobileViewport ? 80 : 16,
+			bottomInset: isMobileViewport ? 96 : 24
+		});
+	}
+
 	function scrollToPlaybackLog() {
 		clearPendingScrollToLog();
+		clearPendingPageSizeScroll();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = quickScrollToElement(playbackLogEl, { duration: 320 });
 	}
@@ -352,6 +376,7 @@
 	 */
 	function scrollToPlaybackLogAfterFilter() {
 		clearPendingScrollToLog();
+		clearPendingPageSizeScroll();
 		pendingScrollToLog = true;
 		if (typeof window !== 'undefined') {
 			const cancelOnUserScroll = () => clearPendingScrollToLog();
@@ -389,6 +414,7 @@
 		if (debounceTimer) clearTimeout(debounceTimer);
 		clearJumpHighlight();
 		clearPendingScrollToLog();
+		clearPendingPageSizeScroll();
 		cancelPlaybackLogScroll?.();
 		cancelPlaybackLogScroll = null;
 	});
@@ -893,6 +919,7 @@
 
 	function goToPage(target: number) {
 		if (totalPages <= 0) return;
+		clearPendingPageSizeScroll();
 		const clamped = Math.min(Math.max(1, Math.floor(target)), totalPages);
 		pageNum = clamped;
 		pageJumpInput = '';
@@ -906,6 +933,26 @@
 	function onPageSizeChange(next: string) {
 		const parsed = Number.parseInt(next, 10);
 		if (!VALID_PAGE_SIZES.has(parsed) || parsed === pageSize) return;
+		clearPendingScrollToLog();
+		clearPendingPageSizeScroll();
+		const anchorTop = paginationFooterEl?.getBoundingClientRect().top ?? null;
+		if (anchorTop !== null && Number.isFinite(anchorTop)) {
+			pendingPageSizeScroll = {
+				anchorTop,
+				prevDataKey: historyLogQuery.dataKey,
+				targetPageSize: parsed,
+				scopeSignature: historyLogScopeSignature
+			};
+			if (typeof window !== 'undefined') {
+				const cancelOnUserScroll = () => clearPendingPageSizeScroll();
+				window.addEventListener('wheel', cancelOnUserScroll, { passive: true, once: true });
+				window.addEventListener('touchstart', cancelOnUserScroll, { passive: true, once: true });
+				removePendingPageSizeScrollCancelListeners = () => {
+					window.removeEventListener('wheel', cancelOnUserScroll);
+					window.removeEventListener('touchstart', cancelOnUserScroll);
+				};
+			}
+		}
 		pageSize = parsed;
 		pageNum = 1;
 		pageJumpInput = '';
@@ -1177,7 +1224,7 @@
 		if (overviewRange !== defaultOverviewRange) {
 			nextParams.set('overviewRange', overviewRange);
 		}
-		if (heatmapRange !== defaultHeatmapRange) {
+		if (heatmapRange !== DEFAULT_HEATMAP_RANGE) {
 			nextParams.set('heatmapRange', heatmapRange);
 		}
 		return nextParams;
@@ -1348,7 +1395,7 @@
 		if (VALID_HEATMAP_RANGES.has(rawHeatmapRange as HeatmapRange)) {
 			heatmapRange = rawHeatmapRange as HeatmapRange;
 		} else if (isSubsequentNavigation) {
-			heatmapRange = defaultHeatmapRange;
+			heatmapRange = DEFAULT_HEATMAP_RANGE;
 		}
 
 		if (jumpToLog && playbackLogEl) {
@@ -1507,6 +1554,10 @@
 			sortDir === 'desc'
 	);
 
+	const historyLogScopeSignature = $derived(
+		`${selectedServerId ?? ''}|${effectiveQ}|${effectiveUserIds.join(',')}|${effectiveMediaTypes.join(',')}|${effectiveDecisions.join(',')}|${fromIso ?? ''}|${toIso ?? ''}|${effectiveTranscodeCauses.join(',')}|${effectivePlayers.join(',')}|${effectivePlatforms.join(',')}|${sortBy}|${sortDir}`
+	);
+
 	let cursorFilterSignature = '';
 	const cursorByPage = new Map<number, string>();
 
@@ -1526,7 +1577,7 @@
 		const curSortDir = sortDir;
 		const curPage = pageNum;
 		const curPageSize = pageSize;
-		const filterSignature = `${sid ?? ''}|${curQ}|${curUserIds.join(',')}|${curMediaTypes.join(',')}|${curDecisions.join(',')}|${curFrom ?? ''}|${curTo ?? ''}|${curCauses.join(',')}|${curPlayers.join(',')}|${curPlatforms.join(',')}|${curSortBy}|${curSortDir}|${curPageSize}`;
+		const filterSignature = `${historyLogScopeSignature}|${curPageSize}`;
 		if (filterSignature !== cursorFilterSignature) {
 			cursorFilterSignature = filterSignature;
 			cursorByPage.clear();
@@ -1596,6 +1647,35 @@
 				if (pendingScrollToLog && !historyLogQuery.fetching) {
 					scrollToPlaybackLog();
 				}
+			});
+		}
+	});
+
+	$effect(() => {
+		const pending = pendingPageSizeScroll;
+		if (!pending) return;
+		if (
+			pageSize !== pending.targetPageSize ||
+			pageNum !== 1 ||
+			historyLogScopeSignature !== pending.scopeSignature
+		) {
+			clearPendingPageSizeScroll();
+			return;
+		}
+		if (historyLogQuery.error && !historyLogQuery.fetching) {
+			clearPendingPageSizeScroll();
+			return;
+		}
+		const currentDataKey = historyLogQuery.dataKey;
+		if (
+			currentDataKey !== null &&
+			currentDataKey !== pending.prevDataKey &&
+			!historyLogQuery.isPlaceholderData
+		) {
+			const { anchorTop } = pending;
+			clearPendingPageSizeScroll();
+			void tick().then(() => {
+				scrollToKeepPaginationInView(anchorTop);
 			});
 		}
 	});
@@ -1810,6 +1890,7 @@
 			{/if}
 		</div>
 
+	<div class="flex flex-col">
 	<PlaybackLogFilterBar
 		{searchInput}
 		{onSearchInput}
@@ -1865,9 +1946,11 @@
 
 	{#if drilldownUndo}
 		<div
+			in:modalBanner={{ duration: 180, slideY: 4 }}
+			out:modalBanner={{ duration: 150, slideY: 4 }}
 			role="status"
 			data-testid="history-drilldown-banner"
-			class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
+			class="mt-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-accent/35 bg-accent-soft/55 px-3 py-2 text-xs text-fg-primary"
 		>
 			<span>
 				Filtered by <strong class="font-heading font-semibold text-accent-hi">{drilldownUndo.label}</strong>
@@ -1891,10 +1974,17 @@
 	{/if}
 
 	{#if jumpStatus}
-		<p role="status" data-testid="history-jump-status" class="text-xs text-fg-muted">
+		<p
+			in:modalBanner={{ duration: 160, slideY: 4 }}
+			out:modalBanner={{ duration: 140, slideY: 4 }}
+			role="status"
+			data-testid="history-jump-status"
+			class="mt-2.5 text-xs text-fg-muted"
+		>
 			{jumpStatus}
 		</p>
 	{/if}
+	</div>
 
 	{#if error}
 		<div
@@ -2227,7 +2317,11 @@
 
 	<!-- Pagination Footer -->
 	{#if totalPages > 0}
-		<div class="flex flex-wrap items-center justify-between gap-3 pt-1">
+		<div
+			bind:this={paginationFooterEl}
+			data-testid="history-pagination-footer"
+			class="flex flex-wrap items-center justify-between gap-3 pt-1"
+		>
 			<div class="flex flex-wrap items-center gap-2.5">
 				<span class="font-mono text-xs text-fg-muted tabular-nums">
 					Page {pageNum} of {totalPages} · {totalCount.toLocaleString()} total
@@ -2241,7 +2335,7 @@
 					surface="surface"
 					fullWidth={false}
 					mono
-					class="h-8"
+					class="h-11 sm:h-8"
 				/>
 			</div>
 			<nav aria-label="History pagination" class="flex flex-wrap items-center gap-2">
@@ -2249,6 +2343,7 @@
 					<Button
 						variant="outline"
 						size="sm"
+						class="h-11 sm:h-8"
 						disabled={pageNum <= 1 || loading}
 						onclick={() => goToPage(pageNum - 1)}
 					>
@@ -2285,6 +2380,7 @@
 					<Button
 						variant="outline"
 						size="sm"
+						class="h-11 sm:h-8"
 						disabled={pageNum >= totalPages || loading}
 						onclick={() => goToPage(pageNum + 1)}
 					>
@@ -2305,9 +2401,9 @@
 							placeholder="Page #"
 							bind:value={pageJumpInput}
 							aria-label="Go to page"
-							class="h-8 w-20 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary placeholder:text-fg-muted tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
+							class="h-11 w-20 rounded-lg border border-input-border bg-surface px-2 text-center font-mono text-xs text-fg-primary placeholder:text-fg-muted tabular-nums [appearance:textfield] focus:border-focus-ring focus:outline-none focus:ring-2 focus:ring-focus-ring sm:h-8 [&::-webkit-inner-spin-button]:appearance-none [&::-webkit-outer-spin-button]:appearance-none"
 						/>
-						<Button type="submit" variant="outline" size="sm" disabled={loading}>Go</Button>
+						<Button type="submit" variant="outline" size="sm" class="h-11 sm:h-8" disabled={loading}>Go</Button>
 					</form>
 				{/if}
 			</nav>

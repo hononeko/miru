@@ -1,4 +1,5 @@
 <script lang="ts">
+	import { onDestroy } from 'svelte';
 	import AlertTriangle from '@lucide/svelte/icons/alert-triangle';
 	import CalendarClock from '@lucide/svelte/icons/calendar-clock';
 	import CheckCircle2 from '@lucide/svelte/icons/check-circle-2';
@@ -11,7 +12,12 @@
 	import SlidersHorizontal from '@lucide/svelte/icons/sliders-horizontal';
 	import X from '@lucide/svelte/icons/x';
 	import { api, MiruApiError, unwrap } from '$api/client';
-	import type { ScheduledJobDto, ScheduledJobRunDto, ScheduledJobRunStatus } from '$api/types';
+	import type {
+		ScheduledJobDto,
+		ScheduledJobRunDto,
+		ScheduledJobRunsResponse,
+		ScheduledJobRunStatus
+	} from '$api/types';
 	import Button from '$components/ui/Button.svelte';
 	import EmptyState from '$components/ui/EmptyState.svelte';
 	import Sheet from '$components/ui/Sheet.svelte';
@@ -43,8 +49,31 @@
 	let scheduleError = $state<string | null>(null);
 
 	// Run history sheet state
+	const RUN_HISTORY_PAGE_SIZE = 25;
 	let historyTarget = $state<ScheduledJobDto | null>(null);
 	let historyOpen = $state(false);
+	let extraHistoryRuns = $state<ScheduledJobRunDto[]>([]);
+	let extraHistoryCursor = $state<string | null>(null);
+	let extraHistoryHasMore = $state<boolean | null>(null);
+	let loadingMoreHistory = $state(false);
+	let loadMoreHistoryError = $state<string | null>(null);
+	let historyLoadMoreEl = $state<HTMLDivElement | null>(null);
+	let historyLoadMoreController: AbortController | null = null;
+
+	function resetHistoryPagination() {
+		historyLoadMoreController?.abort();
+		historyLoadMoreController = null;
+		extraHistoryRuns = [];
+		extraHistoryCursor = null;
+		extraHistoryHasMore = null;
+		loadingMoreHistory = false;
+		loadMoreHistoryError = null;
+	}
+
+	onDestroy(() => {
+		historyLoadMoreController?.abort();
+		historyLoadMoreController = null;
+	});
 
 	const jobsQuery = createMiruQuery<ScheduledJobDto[]>(() => ({
 		key: queryKeys.adminJobs(),
@@ -56,7 +85,7 @@
 				.then((res) => res.jobs)
 	}));
 
-	const historyQuery = createMiruQuery<ScheduledJobRunDto[]>(() => {
+	const historyQuery = createMiruQuery<ScheduledJobRunsResponse>(() => {
 		const targetId = historyTarget?.id ?? null;
 		return {
 			key: historyOpen && targetId ? queryKeys.adminJobRuns(targetId) : null,
@@ -67,11 +96,10 @@
 			fetcher: (signal) =>
 				api
 					.GET('/api/v1/admin/jobs/{id}/runs', {
-						params: { path: { id: targetId! }, query: { limit: 30 } },
+						params: { path: { id: targetId! }, query: { limit: RUN_HISTORY_PAGE_SIZE } },
 						signal
 					})
 					.then(unwrap)
-					.then((res) => res.runs)
 		};
 	});
 
@@ -80,9 +108,104 @@
 	const refreshing = $derived(jobsQuery.refreshing);
 	const error = $derived(actionError ?? jobsQuery.error);
 
-	const historyRuns = $derived(historyQuery.data ?? []);
+	const historyRuns = $derived.by<ScheduledJobRunDto[]>(() => {
+		const firstPage = historyQuery.data?.runs ?? [];
+		if (extraHistoryRuns.length === 0) return firstPage;
+		const seen = new Set(firstPage.map((run) => run.id));
+		const merged = [...firstPage];
+		for (const run of extraHistoryRuns) {
+			if (!seen.has(run.id)) {
+				seen.add(run.id);
+				merged.push(run);
+			}
+		}
+		return merged;
+	});
+	const historyNextCursor = $derived(
+		extraHistoryHasMore !== null ? extraHistoryCursor : (historyQuery.data?.nextCursor ?? null)
+	);
+	const historyHasMore = $derived(
+		extraHistoryHasMore !== null
+			? extraHistoryHasMore
+			: Boolean(historyQuery.data?.hasMore && historyQuery.data?.nextCursor)
+	);
 	const historyLoading = $derived(historyQuery.loading);
 	const historyError = $derived(historyQuery.error);
+
+	async function loadMoreHistory() {
+		const targetId = historyTarget?.id ?? null;
+		const cursor = historyNextCursor;
+		if (!historyOpen || !targetId || !cursor || !historyHasMore || loadingMoreHistory) return;
+
+		historyLoadMoreController?.abort();
+		const controller = new AbortController();
+		historyLoadMoreController = controller;
+		loadingMoreHistory = true;
+		loadMoreHistoryError = null;
+
+		try {
+			const page = unwrap(
+				await api.GET('/api/v1/admin/jobs/{id}/runs', {
+					params: {
+						path: { id: targetId },
+						query: { limit: RUN_HISTORY_PAGE_SIZE, cursor }
+					},
+					signal: controller.signal
+				})
+			);
+			if (
+				historyLoadMoreController !== controller ||
+				controller.signal.aborted ||
+				historyTarget?.id !== targetId
+			) {
+				return;
+			}
+			const existingIds = new Set(historyRuns.map((run) => run.id));
+			const appended = page.runs.filter((run) => !existingIds.has(run.id));
+			extraHistoryRuns = [...extraHistoryRuns, ...appended];
+			extraHistoryCursor = page.nextCursor ?? null;
+			extraHistoryHasMore = Boolean(page.hasMore && page.nextCursor);
+		} catch (err) {
+			if (
+				historyLoadMoreController !== controller ||
+				controller.signal.aborted ||
+				historyTarget?.id !== targetId
+			) {
+				return;
+			}
+			loadMoreHistoryError = err instanceof MiruApiError ? err.detail : 'Failed to load older runs.';
+		} finally {
+			if (historyLoadMoreController === controller) {
+				historyLoadMoreController = null;
+				loadingMoreHistory = false;
+			}
+		}
+	}
+
+	$effect(() => {
+		const sentinel = historyLoadMoreEl;
+		if (
+			!historyOpen ||
+			!sentinel ||
+			!historyHasMore ||
+			loadingMoreHistory ||
+			loadMoreHistoryError !== null ||
+			typeof IntersectionObserver === 'undefined'
+		) {
+			return;
+		}
+		const scrollRoot = sentinel.closest<HTMLElement>('[data-sheet-body]');
+		const observer = new IntersectionObserver(
+			(entries) => {
+				if (entries.some((entry) => entry.isIntersecting)) {
+					void loadMoreHistory();
+				}
+			},
+			{ root: scrollRoot, rootMargin: '120px 0px' }
+		);
+		observer.observe(sentinel);
+		return () => observer.disconnect();
+	});
 
 	const CRON_MONTH_NAMES = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'] as const;
 	const CRON_DAY_NAMES = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
@@ -251,6 +374,7 @@
 				void invalidateMiruQueries(queryKeys.adminBackups());
 			}
 			if (historyOpen && historyTarget?.id === job.id) {
+				resetHistoryPagination();
 				await historyQuery.refetch();
 			}
 		} catch (err) {
@@ -329,6 +453,7 @@
 	}
 
 	function openRunHistory(job: ScheduledJobDto) {
+		resetHistoryPagination();
 		historyTarget = job;
 		historyOpen = true;
 	}
@@ -624,6 +749,7 @@
 			scheduleError = null;
 		}
 	}}
+	showCloseButton={false}
 	title={scheduleTarget ? `Schedule · ${scheduleTarget.name}` : 'Edit Schedule'}
 	description="5-field UTC cron expression (minute hour day-of-month month day-of-week)"
 >
@@ -726,6 +852,7 @@
 	}}
 	onOpenChangeComplete={(open) => {
 		if (!open && !historyOpen) {
+			resetHistoryPagination();
 			historyTarget = null;
 		}
 	}}
@@ -790,5 +917,37 @@
 				</li>
 			{/each}
 		</ul>
+
+		{#if historyHasMore}
+			<div bind:this={historyLoadMoreEl} class="mt-3 flex flex-col items-center gap-2 border-t border-border pt-3">
+				{#if loadMoreHistoryError}
+					<div
+						role="alert"
+						class="flex w-full items-center justify-between gap-2 rounded-lg border border-danger/40 bg-danger-soft px-3 py-2 text-xs text-danger"
+					>
+						<span>{loadMoreHistoryError}</span>
+						<Button variant="outline" size="sm" onclick={() => void loadMoreHistory()}>
+							Retry
+						</Button>
+					</div>
+				{:else}
+					<Button
+						type="button"
+						variant="outline"
+						size="sm"
+						class="min-h-11 w-full sm:min-h-8"
+						disabled={loadingMoreHistory}
+						onclick={() => void loadMoreHistory()}
+					>
+						{#if loadingMoreHistory}
+							<Loader2 aria-hidden="true" class="h-3.5 w-3.5 animate-spin motion-reduce:animate-none" />
+							Loading more…
+						{:else}
+							Load more runs
+						{/if}
+					</Button>
+				{/if}
+			</div>
+		{/if}
 	{/if}
 </Sheet>

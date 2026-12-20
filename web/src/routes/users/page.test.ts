@@ -242,7 +242,8 @@ describe('Users page', () => {
 		const unlinkedCard = screen.getByTestId('account-only-card');
 		await fireEvent.click(within(unlinkedCard).getByRole('button', { name: /Manage/ }));
 		await waitFor(() => expect(screen.getByRole('heading', { name: 'Manage Account · admin' })).toBeTruthy());
-		await fireEvent.click(screen.getByRole('button', { name: 'Close panel' }));
+		expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull();
+		await fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
 		await waitFor(() => expect(screen.queryByRole('heading', { name: 'Manage Account · admin' })).toBeNull());
 
 		// Filter to No Login and open Connect sheet

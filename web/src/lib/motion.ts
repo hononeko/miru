@@ -394,6 +394,19 @@ export function blurCrossfade(
 export interface QuickScrollOptions {
 	/** Scroll animation duration in milliseconds (default 320). */
 	duration?: number;
+	/**
+	 * Vertical alignment inside the viewport (default `'start'`).
+	 * - `'start'`: aligns the element's top edge with the top of the viewport (honoring `scroll-margin-top`).
+	 * - `'nearest'`: scrolls only as needed to keep the element inside the viewport (honoring `topInset` / `bottomInset`),
+	 *   or preserves `anchorTop` (clamped within those insets) when provided.
+	 */
+	block?: 'start' | 'nearest';
+	/** Preferred viewport top offset (px) when `block === 'nearest'`, e.g. to keep a control anchored across a height change. */
+	anchorTop?: number;
+	/** Top viewport clearance in px when `block === 'nearest'` (defaults to CSS `scroll-margin-top` or 16). */
+	topInset?: number;
+	/** Bottom viewport clearance in px when `block === 'nearest'` (defaults to 16). */
+	bottomInset?: number;
 }
 
 /**
@@ -414,26 +427,61 @@ export function quickScrollToElement(
 		typeof getComputedStyle === 'function'
 			? Number.parseFloat(getComputedStyle(el).scrollMarginTop) || 0
 			: 0;
+	const block = options.block ?? 'start';
+	const topPad = options.topInset ?? (scrollMarginTop || 16);
+	const bottomPad = options.bottomInset ?? 16;
+	const hasAnchorTop = typeof options.anchorTop === 'number' && Number.isFinite(options.anchorTop);
+
+	// For `block: 'nearest'` without an explicit anchorTop, pick the alignment edge once so the target
+	// cannot flip mid-animation once the element enters the viewport.
+	let nearestEdge: 'top' | 'bottom' | null = null;
+	if (block === 'nearest' && !hasAnchorTop) {
+		const initialRect = el.getBoundingClientRect();
+		const initialHeight = Number.isFinite(initialRect.height) ? initialRect.height : 0;
+		const initialMaxTop = Math.max(topPad, window.innerHeight - bottomPad - initialHeight);
+		if (initialRect.top < topPad) {
+			nearestEdge = 'top';
+		} else if (initialRect.top > initialMaxTop) {
+			nearestEdge = 'bottom';
+		} else {
+			return () => {};
+		}
+	}
+
 	const docEl = document.documentElement;
 	const readTargetY = () => {
 		const liveMaxScroll = Math.max(0, (docEl?.scrollHeight ?? 0) - window.innerHeight);
-		const liveRawTarget = el.getBoundingClientRect().top + window.scrollY - scrollMarginTop;
+		const rect = el.getBoundingClientRect();
+		let desiredTop = scrollMarginTop;
+		if (block === 'nearest') {
+			const rectHeight = Number.isFinite(rect.height) ? rect.height : 0;
+			const maxTop = Math.max(topPad, window.innerHeight - bottomPad - rectHeight);
+			if (hasAnchorTop) {
+				desiredTop = Math.min(Math.max(options.anchorTop!, topPad), maxTop);
+			} else {
+				desiredTop = nearestEdge === 'bottom' ? maxTop : topPad;
+			}
+		}
+		const liveRawTarget = rect.top + window.scrollY - desiredTop;
 		return Math.min(Math.max(0, liveRawTarget), liveMaxScroll);
 	};
 	const targetY = readTargetY();
 	const startY = window.scrollY;
 	const delta = targetY - startY;
 
+	if (Math.abs(delta) < 1) {
+		return () => {};
+	}
+
 	if (
 		prefersReducedMotion() ||
-		Math.abs(delta) < 1 ||
 		typeof requestAnimationFrame !== 'function' ||
 		typeof window.scrollTo !== 'function'
 	) {
-		if (typeof window.scrollTo === 'function' && Math.abs(delta) >= 1) {
+		if (typeof window.scrollTo === 'function') {
 			window.scrollTo(0, targetY);
 		} else if (typeof el.scrollIntoView === 'function') {
-			el.scrollIntoView({ behavior: 'auto', block: 'start' });
+			el.scrollIntoView({ behavior: 'auto', block: block === 'nearest' ? 'nearest' : 'start' });
 		}
 		return () => {};
 	}

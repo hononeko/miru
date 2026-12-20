@@ -5,6 +5,8 @@ import app.hononeko.miru.persistence.DatabaseHandle
 import app.hononeko.miru.persistence.exposedQuery
 import app.hononeko.miru.persistence.exposedReadQuery
 import app.hononeko.miru.persistence.model.ScheduledJobRecord
+import app.hononeko.miru.persistence.model.ScheduledJobRunCursor
+import app.hononeko.miru.persistence.model.ScheduledJobRunPage
 import app.hononeko.miru.persistence.model.ScheduledJobRunRecord
 import app.hononeko.miru.persistence.model.ScheduledJobRunStatus
 import app.hononeko.miru.persistence.model.ScheduledJobTriggerType
@@ -16,6 +18,8 @@ import org.jetbrains.exposed.v1.core.SortOrder
 import org.jetbrains.exposed.v1.core.and
 import org.jetbrains.exposed.v1.core.eq
 import org.jetbrains.exposed.v1.core.inList
+import org.jetbrains.exposed.v1.core.less
+import org.jetbrains.exposed.v1.core.or
 import org.jetbrains.exposed.v1.jdbc.Database
 import org.jetbrains.exposed.v1.jdbc.deleteWhere
 import org.jetbrains.exposed.v1.jdbc.insert
@@ -111,20 +115,48 @@ class ExposedScheduledJobRepository(
             } > 0
         }
 
-    override suspend fun listRunsForJob(
+    override suspend fun listRunsPageForJob(
         jobId: String,
         limit: Int,
-    ): Either<MiruError.PersistenceError, List<ScheduledJobRunRecord>> =
+        cursor: ScheduledJobRunCursor?,
+    ): Either<MiruError.PersistenceError, ScheduledJobRunPage> =
         readDatabase.exposedReadQuery("scheduled_job_run_list") {
             val boundedLimit = limit.coerceIn(1, ScheduledJobRepository.MAX_RUNS_LIMIT)
-            ScheduledJobRunsTable
-                .selectAll()
-                .where { ScheduledJobRunsTable.jobId eq jobId }
-                .orderBy(
-                    ScheduledJobRunsTable.startedAtMs to SortOrder.DESC,
-                    ScheduledJobRunsTable.id to SortOrder.DESC,
-                ).limit(boundedLimit)
-                .map { it.toScheduledJobRunRecord() }
+            val rows =
+                ScheduledJobRunsTable
+                    .selectAll()
+                    .where {
+                        val base = ScheduledJobRunsTable.jobId eq jobId
+                        if (cursor == null) {
+                            base
+                        } else {
+                            base and
+                                (
+                                    (ScheduledJobRunsTable.startedAtMs less cursor.startedAtMs) or
+                                        (
+                                            (ScheduledJobRunsTable.startedAtMs eq cursor.startedAtMs) and
+                                                (ScheduledJobRunsTable.id less cursor.id)
+                                        )
+                                )
+                        }
+                    }.orderBy(
+                        ScheduledJobRunsTable.startedAtMs to SortOrder.DESC,
+                        ScheduledJobRunsTable.id to SortOrder.DESC,
+                    ).limit(boundedLimit + 1)
+                    .map { it.toScheduledJobRunRecord() }
+            val hasMore = rows.size > boundedLimit
+            val pageRuns = if (hasMore) rows.take(boundedLimit) else rows
+            val nextCursor =
+                if (hasMore) {
+                    pageRuns.lastOrNull()?.let { ScheduledJobRunCursor(startedAtMs = it.startedAtMs, id = it.id) }
+                } else {
+                    null
+                }
+            ScheduledJobRunPage(
+                runs = pageRuns,
+                nextCursor = nextCursor,
+                hasMore = hasMore,
+            )
         }
 
     override suspend fun pruneRunsForJob(

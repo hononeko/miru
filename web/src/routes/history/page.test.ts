@@ -636,8 +636,10 @@ describe('History search shortcut, direct pagination, and jump to date', () => {
 		await fireEvent.click(screen.getByRole('button', { name: /Clear filters/ }));
 		await screen.findByText('Page 1 of 8 · 200 total');
 		expect(dateInput.value).toBe('');
-		expect(screen.queryByTestId('history-jump-status')).toBeNull();
-		expect(screen.queryByRole('button', { name: /Clear filters/ })).toBeNull();
+		await waitFor(() => {
+			expect(screen.queryByTestId('history-jump-status')).toBeNull();
+			expect(screen.queryByRole('button', { name: /Clear filters/ })).toBeNull();
+		});
 	});
 
 	it('caps #history-jump-date at local today, rejects future dates without probing, and allows jumping to today', async () => {
@@ -1062,7 +1064,7 @@ describe('History Activity Overview & Playback Log layout', () => {
 
 		// Viewing Heatmap sits below Top Players & Apps inside analytics, above Playback Log
 		const playersHeading = screen.getByRole('heading', { name: 'Top Players & Apps' });
-		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (30d)' });
+		const heatmapHeading = screen.getByRole('heading', { name: 'Viewing Heatmap (7d)' });
 		expect(
 			Boolean(playersHeading.compareDocumentPosition(heatmapHeading) & Node.DOCUMENT_POSITION_FOLLOWING)
 		).toBe(true);
@@ -2638,7 +2640,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			expect(vi.mocked(replaceState)).toHaveBeenCalledWith('/history?decision=sw_transcode', {})
 		);
 
-		// Changing Activity Overview range to 90d and Heatmap range to 7d syncs both to URL
+		// Changing Activity Overview range to 90d and Heatmap range to 30d syncs both to URL
 		await fireEvent.click(
 			within(screen.getByRole('radiogroup', { name: 'Time range' })).getByRole('radio', { name: '90d' })
 		);
@@ -2649,11 +2651,11 @@ describe('History P1 critique fixes (F1–F9)', () => {
 			)
 		);
 		await fireEvent.click(
-			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '7d' })
+			within(screen.getByRole('radiogroup', { name: 'Heatmap time range' })).getByRole('radio', { name: '30d' })
 		);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=7d',
+				'/history?decision=sw_transcode&overviewRange=90d&heatmapRange=30d',
 				{}
 			)
 		);
@@ -2662,7 +2664,7 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'Media' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
+				'/history?decision=sw_transcode&sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
 				{}
 			)
 		);
@@ -2671,16 +2673,16 @@ describe('History P1 critique fixes (F1–F9)', () => {
 		await fireEvent.click(screen.getAllByRole('button', { name: /Clear filters/ })[0]);
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
-				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=7d',
+				'/history?sortBy=title&sortDir=asc&overviewRange=90d&heatmapRange=30d',
 				{}
 			)
 		);
 
-		// Switching overview back to default (30d) and heatmap back to default (30d) strips them cleanly
+		// Switching overview back to default (30d) and heatmap back to default (7d) strips them cleanly
 		const overviewGroup = screen.getByRole('radiogroup', { name: 'Time range' });
 		await fireEvent.click(within(overviewGroup).getByRole('radio', { name: '30d' }));
 		const heatmapGroup = screen.getByRole('radiogroup', { name: 'Heatmap time range' });
-		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '30d' }));
+		await fireEvent.click(within(heatmapGroup).getByRole('radio', { name: '7d' }));
 		await waitFor(() =>
 			expect(vi.mocked(replaceState)).toHaveBeenLastCalledWith(
 				'/history?sortBy=title&sortDir=asc',
@@ -3396,5 +3398,201 @@ describe('History Wave 2 critique fixes (F10–F25)', () => {
 		await fireEvent.click(within(disclosure).getByRole('button', { name: /Transcode Root Causes/ }));
 		await screen.findByTestId('transcode-causes-panel');
 		expect(transcodeCausesFetches).toBe(1);
+	});
+
+	it('scrolls to keep the pagination footer and page size selector in view when increasing page size', async () => {
+		const makeItem = (idx: number): HistoryItemDto => ({
+			id: `p-${idx}`,
+			serverId: 'srv-1',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			userId: 'u-1',
+			username: 'admin',
+			displayName: 'Admin',
+			userDeactivated: false,
+			ratingKey: `rk-${idx}`,
+			mediaType: 'movie',
+			title: `Movie ${idx}`,
+			durationMs: 3_600_000,
+			viewOffsetMs: 3_600_000,
+			watchedDurationSec: 3_600,
+			pausedDurationSec: 0,
+			completionPercent: 100,
+			isWatched: true,
+			streamDecision: 'direct_play',
+			videoDecision: 'direct_play',
+			audioDecision: 'direct_play',
+			hwTranscode: false,
+			playerName: 'Infuse Pro',
+			playerPlatform: 'tvOS',
+			startedAtMs: 1_700_000_000_000 + idx * 1_000,
+			stoppedAtMs: 1_700_003_600_000 + idx * 1_000
+		});
+
+		let resolveNextPage: ((value: unknown) => void) | null = null;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const reqPageSize = Number(init?.params?.query?.pageSize ?? 25);
+			if (reqPageSize === 50) {
+				return new Promise((resolve) => {
+					resolveNextPage = resolve;
+				});
+			}
+			return {
+				data: {
+					items: Array.from({ length: 25 }, (_, i) => makeItem(i + 1)),
+					page: 1,
+					pageSize: reqPageSize,
+					totalCount: 100,
+					totalPages: Math.ceil(100 / reqPageSize)
+				},
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 4000 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+		Object.defineProperty(window, 'scrollY', { configurable: true, value: 1200 });
+		vi.spyOn(window, 'matchMedia').mockReturnValue({
+			matches: true,
+			media: '(prefers-reduced-motion: reduce)',
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		} as unknown as MediaQueryList);
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+		render(HistoryPage);
+		await screen.findByText('Movie 1');
+
+		const footer = screen.getByTestId('history-pagination-footer');
+		let footerTop = 820;
+		vi.spyOn(footer, 'getBoundingClientRect').mockImplementation(
+			() => ({ top: footerTop, height: 32, bottom: footerTop + 32 } as DOMRect)
+		);
+
+		// Increase page size from 25 -> 50; should not scroll before new rows arrive
+		await fireEvent.click(screen.getByLabelText('Plays per page'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: '50 / page' }));
+		await waitFor(() => expect(resolveNextPage).not.toBeNull());
+		expect(scrollToSpy).not.toHaveBeenCalled();
+
+		// Simulate 25 additional rows pushing the pagination footer off-screen below the viewport
+		footerTop = 2220;
+		resolveNextPage!({
+			data: {
+				items: Array.from({ length: 50 }, (_, i) => makeItem(i + 1)),
+				page: 1,
+				pageSize: 50,
+				totalCount: 100,
+				totalPages: 2
+			},
+			response: new Response(null, { status: 200 })
+		});
+
+		// Scrolls by +1400px (from 1200 to 2600) so the pagination footer stays anchored at top=820
+		await waitFor(() => expect(scrollToSpy).toHaveBeenCalledWith(0, 2600));
+	});
+
+	it('cancels the pending page-size scroll if the user manually scrolls while new rows are loading', async () => {
+		const sampleItem: HistoryItemDto = {
+			id: 'p-1',
+			serverId: 'srv-1',
+			serverName: 'Home Plex',
+			serverType: 'plex',
+			userId: 'u-1',
+			username: 'admin',
+			displayName: 'Admin',
+			userDeactivated: false,
+			ratingKey: 'rk-1',
+			mediaType: 'movie',
+			title: 'Movie 1',
+			durationMs: 3_600_000,
+			viewOffsetMs: 3_600_000,
+			watchedDurationSec: 3_600,
+			pausedDurationSec: 0,
+			completionPercent: 100,
+			isWatched: true,
+			streamDecision: 'direct_play',
+			videoDecision: 'direct_play',
+			audioDecision: 'direct_play',
+			hwTranscode: false,
+			playerName: 'Infuse Pro',
+			playerPlatform: 'tvOS',
+			startedAtMs: 1_700_000_000_000,
+			stoppedAtMs: 1_700_003_600_000
+		};
+
+		let resolveNextPage: ((value: unknown) => void) | null = null;
+		vi.spyOn(api, 'GET').mockImplementation((async (url: string, init?: { params?: { query?: Record<string, unknown> } }) => {
+			const stats = analyticsMockResponse(url);
+			if (stats) return stats;
+			if (url === '/api/v1/users') {
+				return { data: { users: [] }, response: new Response(null, { status: 200 }) };
+			}
+			const reqPageSize = Number(init?.params?.query?.pageSize ?? 25);
+			if (reqPageSize === 100) {
+				return new Promise((resolve) => {
+					resolveNextPage = resolve;
+				});
+			}
+			return {
+				data: { items: [sampleItem], page: 1, pageSize: reqPageSize, totalCount: 100, totalPages: 4 },
+				response: new Response(null, { status: 200 })
+			};
+		}) as never);
+
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 4000 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+		Object.defineProperty(window, 'scrollY', { configurable: true, value: 1200 });
+		vi.spyOn(window, 'matchMedia').mockReturnValue({
+			matches: true,
+			media: '(prefers-reduced-motion: reduce)',
+			onchange: null,
+			addEventListener: vi.fn(),
+			removeEventListener: vi.fn(),
+			addListener: vi.fn(),
+			removeListener: vi.fn(),
+			dispatchEvent: vi.fn()
+		} as unknown as MediaQueryList);
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+
+		render(HistoryPage);
+		await screen.findByText('Movie 1');
+
+		const footer = screen.getByTestId('history-pagination-footer');
+		let footerTop = 820;
+		vi.spyOn(footer, 'getBoundingClientRect').mockImplementation(
+			() => ({ top: footerTop, height: 32, bottom: footerTop + 32 } as DOMRect)
+		);
+
+		await fireEvent.click(screen.getByLabelText('Plays per page'));
+		await fireEvent.pointerUp(await screen.findByRole('option', { name: '100 / page' }));
+		await waitFor(() => expect(resolveNextPage).not.toBeNull());
+
+		// User manually scrolls before the 100-item page resolves
+		window.dispatchEvent(new Event('wheel'));
+
+		footerTop = 3400;
+		resolveNextPage!({
+			data: {
+				items: [sampleItem, { ...sampleItem, id: 'p-2', title: 'Movie 2' }],
+				page: 1,
+				pageSize: 100,
+				totalCount: 100,
+				totalPages: 1
+			},
+			response: new Response(null, { status: 200 })
+		});
+
+		await screen.findByText('Movie 2');
+		expect(scrollToSpy).not.toHaveBeenCalled();
 	});
 });

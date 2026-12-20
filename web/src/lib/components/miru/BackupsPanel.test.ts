@@ -302,24 +302,46 @@ describe('BackupsPanel', () => {
 				countOverridden: true
 			}
 		});
-		getSpy.mockImplementation(((path: string) => {
+		getSpy.mockImplementation(((path: string, init?: { params?: { query?: { cursor?: string } } }) => {
 			if (path === '/api/v1/admin/backups/s3') return mockOk(makeS3Config());
 			if (path === '/api/v1/admin/backups') return mockOk(initial);
 			if (path === '/api/v1/admin/jobs/{id}/runs') {
+				const cursor = init?.params?.query?.cursor;
+				if (!cursor) {
+					return mockOk({
+						runs: [
+							{
+								id: 'run-1',
+								jobId: 'database_backup',
+								triggerType: 'CRON',
+								startedAtMs: 1_765_681_200_000,
+								finishedAtMs: 1_765_681_200_420,
+								durationMs: 420,
+								status: 'SUCCEEDED',
+								summary: 'Created miru-backup-test.db.gz (2.0 MiB, verified)',
+								errorDetail: null
+							}
+						],
+						nextCursor: 'backup-cursor-1',
+						hasMore: true
+					});
+				}
 				return mockOk({
 					runs: [
 						{
-							id: 'run-1',
+							id: 'run-2',
 							jobId: 'database_backup',
-							triggerType: 'CRON',
-							startedAtMs: 1_765_681_200_000,
-							finishedAtMs: 1_765_681_200_420,
-							durationMs: 420,
+							triggerType: 'MANUAL',
+							startedAtMs: 1_765_594_800_000,
+							finishedAtMs: 1_765_594_800_310,
+							durationMs: 310,
 							status: 'SUCCEEDED',
-							summary: 'Created miru-backup-test.db.gz (2.0 MiB, verified)',
+							summary: 'Created miru-backup-older.db.gz (1.9 MiB, verified)',
 							errorDetail: null
 						}
-					]
+					],
+					nextCursor: null,
+					hasMore: false
 				});
 			}
 			throw new Error(`Unexpected GET ${path}`);
@@ -351,11 +373,17 @@ describe('BackupsPanel', () => {
 			});
 		});
 
-		// Open Run History sheet
+		// Open Run History sheet and load older page
 		await fireEvent.click(screen.getByRole('button', { name: /Run History/i }));
 		await waitFor(() => {
 			expect(screen.getByText(/Created miru-backup-test\.db\.gz/i)).toBeTruthy();
 		});
+		const loadMoreBtn = screen.getByRole('button', { name: 'Load more runs' });
+		await fireEvent.click(loadMoreBtn);
+		await waitFor(() => {
+			expect(screen.getByText(/Created miru-backup-older\.db\.gz/i)).toBeTruthy();
+		});
+		expect(screen.queryByRole('button', { name: 'Load more runs' })).toBeNull();
 	});
 
 	it('renders Off-Site S3 card, configures S3 target with Test Connection, shows degraded banner & Upload to S3', async () => {

@@ -262,7 +262,7 @@ describe('ScheduledTasksPanel', () => {
 				});
 			}
 			return Promise.resolve({
-				data: { runs: makeRuns() },
+				data: { runs: makeRuns(), nextCursor: null, hasMore: false },
 				error: undefined,
 				response: new Response(null, { status: 200 })
 			});
@@ -274,11 +274,154 @@ describe('ScheduledTasksPanel', () => {
 		await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
 
 		await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
+		expect(getSpy).toHaveBeenCalledWith(
+			'/api/v1/admin/jobs/{id}/runs',
+			expect.objectContaining({
+				params: { path: { id: 'session_cleanup' }, query: { limit: 25 } }
+			})
+		);
 		const historyDialog = screen.getByRole('dialog');
+		const sheetBody = historyDialog.querySelector('[data-sheet-body]');
+		expect(sheetBody?.className).toContain('miru-overlay-scroll');
 		expect(within(historyDialog).getByText('Manual')).toBeTruthy();
 		expect(within(historyDialog).getByText('Scheduled')).toBeTruthy();
 		expect(within(historyDialog).getByText('145ms')).toBeTruthy();
 		expect(within(historyDialog).getByText('2.5s')).toBeTruthy();
+		expect(within(historyDialog).queryByRole('button', { name: 'Load more runs' })).toBeNull();
+	});
+
+	it('paginates run history via Load more button, inline retry, and IntersectionObserver infinite scroll', async () => {
+		const observedCallbacks: Array<(entries: Array<{ isIntersecting: boolean }>) => void> = [];
+		const originalIntersectionObserver = globalThis.IntersectionObserver;
+		class MockIntersectionObserver {
+			constructor(cb: (entries: Array<{ isIntersecting: boolean }>) => void) {
+				observedCallbacks.push(cb);
+			}
+			observe = vi.fn();
+			disconnect = vi.fn();
+			unobserve = vi.fn();
+		}
+		globalThis.IntersectionObserver = MockIntersectionObserver as unknown as typeof IntersectionObserver;
+
+		let cursor1Attempts = 0;
+		getSpy.mockImplementation(((path: string, init?: { params?: { query?: { cursor?: string; limit?: number } } }) => {
+			if (path === '/api/v1/admin/jobs') {
+				return Promise.resolve({
+					data: { jobs: makeJobs() },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			const cursor = init?.params?.query?.cursor;
+			if (!cursor) {
+				return Promise.resolve({
+					data: { runs: makeRuns(), nextCursor: 'cursor-1', hasMore: true },
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (cursor === 'cursor-1') {
+				cursor1Attempts += 1;
+				if (cursor1Attempts === 1) {
+					return Promise.resolve({
+						data: undefined,
+						error: {
+							type: 'https://miru.hononeko.app/errors/internal',
+							title: 'Internal Server Error',
+							status: 500,
+							detail: 'Temporary database lock'
+						},
+						response: new Response(null, { status: 500 })
+					});
+				}
+				return Promise.resolve({
+					data: {
+						runs: [
+							{
+								id: 'run-3',
+								jobId: 'session_cleanup',
+								triggerType: 'CRON',
+								startedAtMs: 1_700_000_200_000,
+								finishedAtMs: 1_700_000_200_320,
+								durationMs: 320,
+								status: 'SUCCEEDED',
+								summary: 'Page 2 run summary',
+								errorDetail: null
+							}
+						],
+						nextCursor: 'cursor-2',
+						hasMore: true
+					},
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			if (cursor === 'cursor-2') {
+				return Promise.resolve({
+					data: {
+						runs: [
+							{
+								id: 'run-4',
+								jobId: 'session_cleanup',
+								triggerType: 'STARTUP',
+								startedAtMs: 1_700_000_100_000,
+								finishedAtMs: 1_700_000_100_120,
+								durationMs: 120,
+								status: 'SUCCEEDED',
+								summary: 'Page 3 oldest run',
+								errorDetail: null
+							}
+						],
+						nextCursor: null,
+						hasMore: false
+					},
+					error: undefined,
+					response: new Response(null, { status: 200 })
+				});
+			}
+			throw new Error(`Unexpected cursor ${cursor}`);
+		}) as never);
+
+		try {
+			render(ScheduledTasksPanel);
+
+			await waitFor(() => expect(screen.getByText('Auth Session Cleanup')).toBeTruthy());
+			await fireEvent.click(screen.getByRole('button', { name: 'View run history for Auth Session Cleanup' }));
+
+			await waitFor(() => expect(screen.getByText('Database busy')).toBeTruthy());
+			const historyDialog = screen.getByRole('dialog');
+			const loadMoreBtn = within(historyDialog).getByRole('button', { name: 'Load more runs' });
+
+			// First attempt fails -> inline retry shown, existing runs preserved
+			await fireEvent.click(loadMoreBtn);
+			await waitFor(() => expect(within(historyDialog).getByText('Temporary database lock')).toBeTruthy());
+			expect(within(historyDialog).getByText('Database busy')).toBeTruthy();
+
+			// Retry loads page 2
+			await fireEvent.click(within(historyDialog).getByRole('button', { name: 'Retry' }));
+			await waitFor(() => expect(within(historyDialog).getByText('Page 2 run summary')).toBeTruthy());
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/jobs/{id}/runs',
+				expect.objectContaining({
+					params: { path: { id: 'session_cleanup' }, query: { limit: 25, cursor: 'cursor-1' } }
+				})
+			);
+
+			// IntersectionObserver loads page 3 automatically and hides Load more button
+			await waitFor(() => expect(observedCallbacks.length).toBeGreaterThan(0));
+			observedCallbacks.at(-1)?.([{ isIntersecting: true }]);
+
+			await waitFor(() => expect(within(historyDialog).getByText('Page 3 oldest run')).toBeTruthy());
+			expect(getSpy).toHaveBeenCalledWith(
+				'/api/v1/admin/jobs/{id}/runs',
+				expect.objectContaining({
+					params: { path: { id: 'session_cleanup' }, query: { limit: 25, cursor: 'cursor-2' } }
+				})
+			);
+			expect(within(historyDialog).queryByRole('button', { name: 'Load more runs' })).toBeNull();
+		} finally {
+			globalThis.IntersectionObserver = originalIntersectionObserver;
+		}
 	});
 
 	it('renders a calm skeleton list while loading and includes focus-ring and reduced-motion classes on the enable switch', async () => {

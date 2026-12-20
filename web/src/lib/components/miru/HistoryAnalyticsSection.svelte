@@ -75,13 +75,9 @@
 		return r === 'all' ? '30d' : r;
 	}
 
-	function alignedHeatmapRange(r: StatsRange): HeatmapRange {
-		return r === '7d' ? '7d' : '30d';
-	}
-
 	let lastDefaultRange = normalizeRange(preferencesStore.prefs.defaultStatsRange);
 	let localRange = $state<StatsRange>(lastDefaultRange);
-	let localHeatmapRange = $state<HeatmapRange>(alignedHeatmapRange(lastDefaultRange));
+	let localHeatmapRange = $state<HeatmapRange>('7d');
 	let transcodeCausesScope = $state<TranscodeCausesScope>('video_transcode');
 
 	const range = $derived<StatsRange>(controlledOverviewRange ?? localRange);

@@ -105,11 +105,12 @@
 		/>
 	</div>
 
+	<!-- Reserve 3 ranked rows (3 × 3.875rem + 2 × 0.5rem gap = 12.625rem) so switching between 0–3 shows and movies never shifts layout height -->
 	<div
 		role="tabpanel"
 		id={`top-watched-panel-${activeTab}`}
 		aria-labelledby={`top-watched-tab-${activeTab}`}
-		class="flex flex-1 flex-col"
+		class="flex min-h-[12.625rem] flex-1 flex-col"
 	>
 		{#if loading && visibleItems.length === 0}
 			<div role="status" aria-busy="true" class="flex flex-col gap-2">

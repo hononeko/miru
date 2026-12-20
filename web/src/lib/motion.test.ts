@@ -103,6 +103,69 @@ describe('motion helpers', () => {
 		target.remove();
 	});
 
+	it('quickScrollToElement supports block=nearest with anchorTop preservation, viewport clamping, and no-op when already anchored', () => {
+		const target = document.createElement('div');
+		document.body.appendChild(target);
+		Object.defineProperty(document.documentElement, 'scrollHeight', { configurable: true, value: 4000 });
+		Object.defineProperty(window, 'innerHeight', { configurable: true, value: 900 });
+		Object.defineProperty(window, 'scrollY', { configurable: true, value: 1200 });
+		const scrollToSpy = vi.spyOn(window, 'scrollTo').mockImplementation(() => {});
+		const scrollIntoViewSpy = vi.spyOn(target, 'scrollIntoView').mockImplementation(() => {});
+		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: true } as MediaQueryList);
+
+		// Element pushed down to top=2186 after content above grew; anchorTop=820 fits within [16, 900-24-32=844]
+		const rectSpy = vi.spyOn(target, 'getBoundingClientRect').mockReturnValue({
+			top: 2186,
+			height: 32
+		} as DOMRect);
+
+		quickScrollToElement(target, {
+			block: 'nearest',
+			anchorTop: 820,
+			topInset: 16,
+			bottomInset: 24
+		});
+		// targetY = 2186 + 1200 - 820 = 2566
+		expect(scrollToSpy).toHaveBeenCalledWith(0, 2566);
+
+		// anchorTop below bottom inset is clamped to maxTop (900 - 96 - 76 = 728)
+		scrollToSpy.mockClear();
+		rectSpy.mockReturnValue({ top: 2000, height: 76 } as DOMRect);
+		quickScrollToElement(target, {
+			block: 'nearest',
+			anchorTop: 860,
+			topInset: 80,
+			bottomInset: 96
+		});
+		// targetY = 2000 + 1200 - 728 = 2472
+		expect(scrollToSpy).toHaveBeenCalledWith(0, 2472);
+
+		// Already at anchorTop (delta === 0): does not scroll or fall back to scrollIntoView
+		scrollToSpy.mockClear();
+		scrollIntoViewSpy.mockClear();
+		rectSpy.mockReturnValue({ top: 820, height: 32 } as DOMRect);
+		quickScrollToElement(target, {
+			block: 'nearest',
+			anchorTop: 820,
+			topInset: 16,
+			bottomInset: 24
+		});
+		expect(scrollToSpy).not.toHaveBeenCalled();
+		expect(scrollIntoViewSpy).not.toHaveBeenCalled();
+
+		// Without anchorTop: already in view -> no-op; below viewport -> aligns bottom edge with bottomInset
+		rectSpy.mockReturnValue({ top: 400, height: 32 } as DOMRect);
+		quickScrollToElement(target, { block: 'nearest', topInset: 16, bottomInset: 24 });
+		expect(scrollToSpy).not.toHaveBeenCalled();
+
+		rectSpy.mockReturnValue({ top: 1500, height: 32 } as DOMRect);
+		quickScrollToElement(target, { block: 'nearest', topInset: 16, bottomInset: 24 });
+		// maxTop = 900 - 24 - 32 = 844 -> targetY = 1500 + 1200 - 844 = 1856
+		expect(scrollToSpy).toHaveBeenCalledWith(0, 1856);
+
+		target.remove();
+	});
+
 	it('honors explicit data-motion overrides and generates compositor-friendly sweepIn/sweepOut CSS', () => {
 		const el = document.createElement('div');
 		vi.spyOn(window, 'matchMedia').mockReturnValue({ matches: false } as MediaQueryList);

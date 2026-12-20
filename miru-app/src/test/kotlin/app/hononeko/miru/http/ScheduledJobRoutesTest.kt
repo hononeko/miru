@@ -27,6 +27,8 @@ import arrow.core.right
 import io.kotest.assertions.arrow.core.shouldBeRight
 import io.kotest.core.spec.style.FunSpec
 import io.kotest.matchers.collections.shouldHaveSize
+import io.kotest.matchers.nulls.shouldBeNull
+import io.kotest.matchers.nulls.shouldNotBeNull
 import io.kotest.matchers.shouldBe
 import io.kotest.matchers.string.shouldContain
 import io.ktor.client.request.cookie
@@ -309,6 +311,87 @@ class ScheduledJobRoutesTest :
                     client.post("/api/v1/admin/jobs/slow_job/run") {
                         cookie(SESSION_COOKIE_NAME, adminSession)
                     }.status shouldBe HttpStatusCode.ServiceUnavailable
+                }
+            }
+        }
+
+        test("paginates job runs with cursor and rejects malformed cursors") {
+            var counter = 0
+            val definitions =
+                listOf(
+                    ScheduledJobDefinition(
+                        id = "session_cleanup",
+                        name = "Auth Session Cleanup",
+                        description = "Prunes expired sessions",
+                        category = "maintenance",
+                        defaultCron = "0 * * * *",
+                        action = {
+                            counter += 1
+                            "Run #$counter".right()
+                        },
+                    ),
+                )
+            createScheduledJobRoutesHarness(definitions).use { harness ->
+                val adminSession = harness.authService.setupInitialAdmin("admin", "AdminPass123!").shouldBeRight().signedToken
+
+                testApplication {
+                    application {
+                        miruModule(
+                            config = harness.appConfig,
+                            authService = harness.authService,
+                            scheduledJobService = harness.scheduledJobService,
+                            leadershipState = harness.leadershipState,
+                        )
+                    }
+
+                    repeat(5) {
+                        client.post("/api/v1/admin/jobs/session_cleanup/run") {
+                            cookie(SESSION_COOKIE_NAME, adminSession)
+                        }.status shouldBe HttpStatusCode.OK
+                    }
+
+                    val collectedIds = mutableListOf<String>()
+                    var cursor: String? = null
+                    var pages = 0
+
+                    do {
+                        val url =
+                            if (cursor == null) {
+                                "/api/v1/admin/jobs/session_cleanup/runs?limit=2"
+                            } else {
+                                "/api/v1/admin/jobs/session_cleanup/runs?limit=2&cursor=$cursor"
+                            }
+                        val res =
+                            client.get(url) {
+                                cookie(SESSION_COOKIE_NAME, adminSession)
+                            }
+                        res.status shouldBe HttpStatusCode.OK
+                        val page = MiruJson.decodeFromString<ScheduledJobRunsResponse>(res.bodyAsText())
+                        pages += 1
+                        collectedIds.addAll(page.runs.map { it.id })
+                        if (pages < 3) {
+                            page.runs shouldHaveSize 2
+                            page.hasMore shouldBe true
+                            cursor = page.nextCursor.shouldNotBeNull()
+                        } else {
+                            page.runs shouldHaveSize 1
+                            page.hasMore shouldBe false
+                            page.nextCursor.shouldBeNull()
+                            cursor = null
+                        }
+                    } while (cursor != null)
+
+                    pages shouldBe 3
+                    collectedIds.distinct() shouldHaveSize 5
+
+                    // Malformed cursor returns 400 Problem Details
+                    val badCursor =
+                        client.get("/api/v1/admin/jobs/session_cleanup/runs?cursor=not-valid-cursor") {
+                            cookie(SESSION_COOKIE_NAME, adminSession)
+                        }
+                    badCursor.status shouldBe HttpStatusCode.BadRequest
+                    badCursor.contentType()?.withoutParameters() shouldBe ContentType.Application.ProblemJson
+                    badCursor.bodyAsText() shouldContain "cursor"
                 }
             }
         }

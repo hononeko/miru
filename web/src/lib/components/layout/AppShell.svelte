@@ -496,17 +496,7 @@
 		};
 	});
 
-	const mobileHeaderDegraded = $derived(
-		serversStore.allOffline ||
-			serversStore.hasPartialOutage ||
-			singleServerStatus?.kind === 'offline' ||
-			singleServerStatus?.kind === 'reconnecting' ||
-			streamsStore.status === 'reconnecting' ||
-			(serversStore.loaded && !connection.live)
-	);
-	const showMobileWrappedLink = $derived(
-		wrappedSeason && (wrappedRouteActive || !mobileHeaderDegraded)
-	);
+	const showMobileWrappedLink = $derived(wrappedSeason);
 
 	const collapsedStatus = $derived.by(() => {
 		if (serversStore.hasMultipleServers) {
@@ -743,7 +733,9 @@
 								isCollapsed ? 'pointer-events-none opacity-0 duration-100' : 'opacity-100 duration-150 delay-75'
 							)}
 						>
-							<span class="truncate">{item.label}</span>
+							<span class={cn('truncate', item.seasonalYear && !active && 'miru-seasonal-text-glint')}>
+								{item.label}
+							</span>
 							{#if !isCollapsed}
 								{#if item.badge}
 									<span class="shrink-0 rounded-full bg-accent px-2 py-0.5 font-mono text-xs font-semibold text-accent-fg tabular-nums">
@@ -753,10 +745,10 @@
 									<span
 										data-testid="seasonal-wrapped-year"
 										class={cn(
-											'inline-flex shrink-0 items-center rounded-full px-2 py-0.5 font-mono text-xs font-semibold tabular-nums',
+											'inline-flex shrink-0 items-center rounded-full border border-primary/25 px-2 py-0.5 font-mono text-xs font-semibold text-primary-text tabular-nums',
 											active
-												? 'border border-primary/25 bg-surface text-primary-text'
-												: 'miru-seasonal-shimmer border border-primary/25 bg-primary-soft text-primary-text'
+												? 'bg-surface'
+												: 'miru-seasonal-shimmer miru-seasonal-shimmer-tail bg-primary-soft'
 										)}
 									>
 										{item.seasonalYear}
@@ -1188,15 +1180,10 @@
 							title={`${wrappedSeasonYear} Year in Review`}
 							data-testid="mobile-header-wrapped-link"
 							class={cn(
-								'min-h-11 shrink-0 items-center gap-1.5 rounded-full px-3 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 [-webkit-tap-highlight-color:transparent]',
+								'inline-flex min-h-11 shrink-0 items-center gap-1.5 rounded-full px-2.5 text-xs font-semibold transition-[background-color,border-color,color,transform,translate,scale] duration-150 ease-[var(--ease-out-quart)] active:scale-95 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-focus-ring motion-reduce:transition-none motion-reduce:active:scale-100 sm:px-3 [-webkit-tap-highlight-color:transparent]',
 								wrappedRouteActive
-									? 'inline-flex border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
-									: cn(
-											'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80',
-											serversStore.hasMultipleServers
-												? 'hidden sm:inline-flex'
-												: 'hidden min-[360px]:inline-flex'
-										)
+									? 'border border-primary/60 bg-primary-soft text-primary-text ring-1 ring-primary/25'
+									: 'miru-seasonal-shimmer border border-primary/35 bg-primary-soft/45 text-primary-text hover:bg-primary-soft/80'
 							)}
 						>
 							<Sparkles

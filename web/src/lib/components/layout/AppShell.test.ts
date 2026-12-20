@@ -471,7 +471,7 @@ describe('AppShell media server status', () => {
 		expect(mobileTrigger()).toBeNull();
 	});
 
-	it('declutters the mobile top bar: omits stream count from Live pill, collapses multi-dot server status at narrow widths, and yields the seasonal pill when degraded or narrow', async () => {
+	it('declutters the mobile top bar while keeping the seasonal Year in Review pill visible on Live Activity', async () => {
 		vi.useFakeTimers({ toFake: ['Date'] });
 		try {
 			vi.setSystemTime(new Date(2026, 11, 15)); // In seasonal window
@@ -501,22 +501,25 @@ describe('AppShell media server status', () => {
 				expect(dot.className).toContain('sm:inline-block');
 			}
 
-			// Multi-server seasonal pill yields below sm:
+			// Multi-server seasonal pill remains visible on mobile Live Activity with shimmer + sparkle
 			const wrappedLink = screen.getByTestId('mobile-header-wrapped-link');
-			expect(wrappedLink.className).toContain('hidden');
-			expect(wrappedLink.className).toContain('sm:inline-flex');
+			expect(wrappedLink.className).toContain('inline-flex');
+			expect(wrappedLink.className).not.toContain('hidden');
+			expect(wrappedLink.className).toContain('miru-seasonal-shimmer');
+			expect(wrappedLink.querySelector('.miru-seasonal-sparkle')).toBeTruthy();
 
-			// Partial outage hides the seasonal pill entirely on non-/wrapped routes
+			// Partial outage still keeps the seasonal pill accessible on mobile header
 			serversStore.servers = [plex, jellyfin];
 			await tick();
-			expect(screen.queryByTestId('mobile-header-wrapped-link')).toBeNull();
+			expect(screen.getByTestId('mobile-header-wrapped-link').className).toContain('inline-flex');
 
-			// Single-server healthy also omits "· 3" and yields seasonal pill below 360px
+			// Single-server healthy also omits "· 3" and keeps the seasonal pill visible
 			serversStore.servers = [plex];
 			await tick();
 			expect(document.querySelector('header [data-badge="status"]')?.textContent?.trim()).toBe('Live');
 			const singleWrapped = screen.getByTestId('mobile-header-wrapped-link');
-			expect(singleWrapped.className).toContain('min-[360px]:inline-flex');
+			expect(singleWrapped.className).toContain('inline-flex');
+			expect(singleWrapped.className).not.toContain('hidden');
 		} finally {
 			vi.useRealTimers();
 		}
@@ -774,6 +777,8 @@ describe('AppShell mobile Manage sheet', () => {
 		const desktopAdmin = within(desktopNav).getByRole('link', { name: 'Admin' });
 		expect(desktopWrapped.getAttribute('href')).toBe('/wrapped');
 		expect(desktopWrapped.className).toContain('text-primary-text');
+		expect(desktopWrapped.className).not.toContain('miru-seasonal-shimmer');
+		expect(desktopWrapped.querySelector('.miru-seasonal-text-glint')?.textContent?.trim()).toBe('Year in Review');
 		const desktopWrappedPill = within(desktopWrapped).getByTestId('seasonal-wrapped-year');
 		expect(desktopWrappedPill.textContent?.trim()).toBe('2026');
 		expect(desktopWrappedPill.className).toContain('bg-primary-soft');
@@ -1006,6 +1011,8 @@ describe('AppShell mobile Manage sheet', () => {
 		expect(activeWrappedLink.getAttribute('aria-current')).toBe('page');
 		expect(activeWrappedLink.className).toContain('bg-primary-soft');
 		expect(activeWrappedLink.className).toContain('text-primary-text');
+		expect(activeWrappedLink.className).not.toContain('miru-seasonal-shimmer');
+		expect(activeWrappedLink.querySelector('.miru-seasonal-text-glint')).toBeNull();
 		expect(activeWrappedLink.querySelector('.miru-seasonal-sparkle')?.getAttribute('class')).toContain('text-primary-text');
 		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('bg-surface');
 		expect(within(activeWrappedLink).getByTestId('seasonal-wrapped-year').className).toContain('text-primary-text');

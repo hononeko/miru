@@ -1,7 +1,58 @@
+import { createRawSnippet } from 'svelte';
 import { cleanup, render, screen, waitFor } from '@testing-library/svelte';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import Modal from './Modal.svelte';
 import Sheet from './Sheet.svelte';
+
+describe('Modal & Sheet close button visibility', () => {
+	afterEach(() => {
+		cleanup();
+	});
+
+	it('shows header close X on Modal when no footer is present and hides it when footer provides Close/Cancel', () => {
+		const view = render(Modal, {
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Read-only notice'
+		});
+		expect(screen.getByRole('button', { name: 'Close panel' })).toBeTruthy();
+
+		view.unmount();
+
+		const footer = createRawSnippet(() => ({
+			render: () => '<button type="button">Cancel</button>'
+		}));
+		render(Modal, {
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Form modal',
+			footer
+		});
+		expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull();
+		expect(screen.getByRole('button', { name: 'Cancel' })).toBeTruthy();
+	});
+
+	it('shows header close X on Sheet by default and hides it when showCloseButton is false', () => {
+		const view = render(Sheet, {
+			open: true,
+			onOpenChange: vi.fn(),
+			title: 'Play Details'
+		});
+		expect(screen.getByRole('button', { name: 'Close panel' })).toBeTruthy();
+		const sheetBody = screen.getByRole('dialog').querySelector('[data-sheet-body]');
+		expect(sheetBody?.className).toContain('miru-overlay-scroll');
+
+		view.unmount();
+
+		render(Sheet, {
+			open: true,
+			onOpenChange: vi.fn(),
+			showCloseButton: false,
+			title: 'Terminate Active Stream'
+		});
+		expect(screen.queryByRole('button', { name: 'Close panel' })).toBeNull();
+	});
+});
 
 describe('Modal & Sheet exit transition state preservation', () => {
 	afterEach(() => {

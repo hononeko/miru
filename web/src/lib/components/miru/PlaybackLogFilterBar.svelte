@@ -771,7 +771,7 @@
 			</div>
 
 			<!-- The compact cards below xl have no column headers to sort by -->
-			<div class="flex min-w-0 flex-1 items-center gap-1.5 sm:flex-none sm:gap-2 xl:hidden">
+			<div class="flex min-w-[10.5rem] flex-1 items-center gap-1.5 sm:min-w-0 sm:flex-none sm:gap-2 xl:hidden">
 				<Select
 					options={SORT_OPTIONS}
 					value={sortBy}
@@ -860,6 +860,7 @@
 	{#if showActiveFiltersRow}
 		<div
 			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
 			onintroend={flushPendingFacetOpen}
 			class="mt-2.5 flex flex-wrap items-center gap-2 rounded-lg bg-elevated/55 px-3 py-2"
 			aria-label="Active playback log filters"
@@ -1026,6 +1027,8 @@
 
 	{#if unrecognizedSearchTokens.length > 0}
 		<div
+			in:modalBanner={{ duration: FACET_BAR_ENTER_MS, slideY: 4 }}
+			out:modalBanner={{ duration: FACET_BAR_EXIT_MS, slideY: 4 }}
 			role="status"
 			data-testid="history-search-token-hint"
 			class="mt-2 flex flex-col gap-1 rounded-lg border border-warning/40 bg-warning-soft px-3 py-2 text-xs text-warning"

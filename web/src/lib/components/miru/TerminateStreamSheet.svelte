@@ -212,6 +212,7 @@
 <Sheet
 	bind:open
 	{onOpenChange}
+	showCloseButton={false}
 	title="Terminate Active Stream"
 	description="Stop this stream on the media server and optionally show a message to the viewer."
 >

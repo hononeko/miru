@@ -327,6 +327,37 @@ describe('TopWatchedPanel', () => {
 		expect(initialBars.map((b) => b.style.transform)).toEqual(['scaleX(1)', 'scaleX(0.25)']);
 	});
 
+	it('reserves a 3-item minimum height on the tabpanel so switching between 1 show and 3 movies does not expand the layout', async () => {
+		const threeMovies: TopMediaStatDto[] = [
+			...sampleMovies,
+			{
+				ratingKey: 'rk-m3',
+				title: 'Princess Mononoke',
+				playCount: 1,
+				watchDurationSec: 4_000,
+				thumbUrl: null
+			}
+		];
+
+		render(TopWatchedPanel, {
+			props: {
+				shows: [sampleShows[0]],
+				movies: threeMovies,
+				range: '30d',
+				metric: 'plays',
+				onselect: vi.fn()
+			}
+		});
+
+		const showsPanel = screen.getByRole('tabpanel');
+		expect(showsPanel.className).toContain('min-h-[12.625rem]');
+
+		await fireEvent.click(screen.getByRole('tab', { name: 'Movies' }));
+		const moviesPanel = screen.getByRole('tabpanel');
+		expect(moviesPanel).toBe(showsPanel);
+		expect(moviesPanel.className).toContain('min-h-[12.625rem]');
+	});
+
 	it('renders ranked row skeletons with status semantics while loading', () => {
 		const { container } = render(TopWatchedPanel, {
 			props: {

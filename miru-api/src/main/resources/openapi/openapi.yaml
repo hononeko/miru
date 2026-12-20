@@ -3330,16 +3330,22 @@ paths:
             type: integer
             minimum: 1
             maximum: 100
-            default: 20
+            default: 25
+        - name: cursor
+          in: query
+          required: false
+          description: Opaque keyset pagination cursor returned as `nextCursor` by a previous response.
+          schema:
+            type: string
       responses:
         '200':
-          description: Recent job runs ordered newest first
+          description: Paginated job runs ordered newest first
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/ScheduledJobRunsResponse'
         '400':
-          description: Invalid limit query parameter
+          description: Invalid limit or cursor query parameter
           content:
             application/problem+json:
               schema:
@@ -14720,12 +14726,19 @@ components:
 
     ScheduledJobRunsResponse:
       type: object
-      required: [runs]
+      required: [runs, hasMore]
       properties:
         runs:
           type: array
           items:
             $ref: '#/components/schemas/ScheduledJobRunDto'
+        nextCursor:
+          type: string
+          nullable: true
+          description: Opaque cursor to request the next (older) page of runs; omitted or null when no further pages exist.
+        hasMore:
+          type: boolean
+          description: True when older runs exist beyond this page.
 
     UpdateScheduledJobRequest:
       type: object

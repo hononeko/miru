@@ -231,7 +231,8 @@ test.describe('Playback History filtering, search, pagination, sorting & detail 
 		const mediaDialog = page.locator('dialog.media-details-dialog');
 		await expect(mediaDialog).toBeVisible();
 		await expect(mediaDialog).toBeFocused();
-		await expect(mediaDialog.getByRole('button', { name: 'Close media details' })).not.toBeFocused();
+		await expect(mediaDialog.getByRole('button', { name: 'Close media details' })).toHaveCount(0);
+		await expect(mediaDialog.getByRole('button', { name: 'Close' })).not.toBeFocused();
 		await expect(mediaDialog.getByRole('heading', { name: 'Akira' })).toBeVisible();
 		await expect(mediaDialog).toContainText('Katsuhiro Otomo');
 		await expect(mediaDialog).toContainText('Miru Play Summary');
